@@ -377,19 +377,40 @@ try {
     Require (!$state.pending_remove_profile) "Retry must finish the saved DSH cleanup."
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Retry must preserve DSH settings outside this installation."
     [IO.File]::Delete($dshCredential)
+    $manualHome = Join-Path $fixtureRoot "manual clients"
+    $zcodeFile = Join-Path $manualHome ".zcode/cli/config.json"
+    $zcodeServer = @{command = "powershell.exe"; args = @(Get-DesktopBridgeArguments "generic-zcode")}
+    $zcodeConfig = @{mcp = @{servers = @{$fixtureProject = $zcodeServer}}}
+    Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
+    Require (Test-DesktopManualHarness "zcode" $manualHome) "The enabled ZCode user configuration was not detected."
+    $zcodeServer.enabled = $false
+    Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
+    Require (!(Test-DesktopManualHarness "zcode" $manualHome)) "A disabled ZCode configuration cannot count as active."
+    $defaultWorkspace = Join-Path $instanceRoot "documents-workspace"
+    $customWorkspace = Join-Path $fixtureRoot "custom workspace"
+    $settings = Run-Desktop "status" | ConvertFrom-Json
+    Require ($settings.workspace_default -ceq $defaultWorkspace) "The default workspace was not reported."
+    Require-Failure { Run-Desktop "workspace-set" @{"--path" = "relative"} } "desktop_workspace_path"
+    Run-Desktop "workspace-set" @{"--path" = $customWorkspace}
+    $settings = Run-Desktop "status" | ConvertFrom-Json
+    Require ($settings.workspace_root -ceq $customWorkspace) "The custom workspace was not persisted."
     $workspace = Run-Desktop "client-workspace" @{"--client" = "dsh"; "--mode" = "location"} | ConvertFrom-Json
-    Require ($workspace.workspace -ceq (Join-Path $instanceRoot "workspace")) "DSH workspace must be owned by the current instance."
+    Require ($workspace.workspace -ceq $defaultWorkspace) "Changing the default must keep the workspace of an existing connection."
     Run-Desktop "attach" @{"--client" = "dsh"; "--preset" = "readonly"; "--profile" = "desk-test"}
     Run-Desktop "detach" @{"--client" = "dsh"}
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Revocation must only remove the active instance's DSH configuration."
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
-    $openCodePath = Join-Path $instanceRoot "opencode-workspace/opencode.jsonc"
+    $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
     $previousPath = $env:PATH
     try {
         $env:PATH = (Split-Path -Parent $versionShim) + ";" + $previousPath
         Write-File $versionShim "@echo off`r`necho 1.9.0`r`n"
         Install-OpenCode
-        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode 1 should get a scoped project configuration."
+        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode 1 should use the chosen project folder."
+        Run-Desktop "workspace-set"
+        $settings = Run-Desktop "status" | ConvertFrom-Json
+        Require ($settings.workspace_root -ceq $defaultWorkspace) "The workspace setting could not be reset."
+        Require ((Get-DesktopClientWorkspace "opencode") -ceq $customWorkspace) "The configured OpenCode workspace was not preserved."
         Write-File $versionShim "@echo off`r`necho 2.0.0`r`n"
         Install-OpenCode
         $openCodeConfig = (Get-Content -LiteralPath $openCodePath | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json

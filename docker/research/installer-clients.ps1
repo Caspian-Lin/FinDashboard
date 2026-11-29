@@ -121,6 +121,7 @@ function Install-OpenCode {
         if ((Test-Path -LiteralPath $path) -and !(Test-DesktopManagedOpenCode $path)) {
             throw "desktop_opencode_config: Desktop will only replace its own OpenCode workspace configuration."
         }
+        Remember-DesktopClientWorkspace "opencode" $workspace
         # 保存项目级接入，避免改写 OpenCode 的全局模型、MCP 或用户项目设置。
         Write-File $path ($owner + [Environment]::NewLine + (@{mcp = $mcp} | ConvertTo-Json -Depth 8))
         Install-Skill (Join-Path $workspace ".opencode/skills")
@@ -211,9 +212,12 @@ function Install-Dsh {
 $skillEntry
 # END FINDASHBOARD$ownership
 "@
-    Write-File $path ($existing.TrimEnd() + [Environment]::NewLine + $block + [Environment]::NewLine)
     $workspace = if ($DesktopAction) { Get-DesktopClientWorkspace "dsh" } else { Join-Path $Root "workspace" }
-    if ($DesktopAction) { Assert-DesktopPath (Join-Path $workspace ".agents/skills") }
+    if ($DesktopAction) {
+        Assert-DesktopPath (Join-Path $workspace ".agents/skills")
+        Remember-DesktopClientWorkspace "dsh" $workspace
+    }
+    Write-File $path ($existing.TrimEnd() + [Environment]::NewLine + $block + [Environment]::NewLine)
     Install-Skill (Join-Path $workspace ".agents/skills")
     Write-Host "For DSH skills, open this project folder: $workspace"
 }

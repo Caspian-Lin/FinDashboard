@@ -55,6 +55,10 @@ pub enum Operation {
         client: Harness,
         open: bool,
     },
+    WorkspaceSave {
+        path: Option<String>,
+    },
+    WorkspaceOpen {},
     ClientConfig {
         name: String,
     },
@@ -79,6 +83,8 @@ pub enum Invocation {
     Attach(Harness, Option<String>),
     Detach(Harness),
     ClientWorkspace(Harness, bool),
+    WorkspaceSave(Option<String>),
+    WorkspaceOpen,
     ClientConfig(String),
     ClientRevoke(String),
     SourceStatus,
@@ -134,6 +140,15 @@ impl TryFrom<Operation> for Invocation {
             Operation::ClientWorkspace { .. } => {
                 return Err("请选择 DSH 或 OpenCode 工作区。".into())
             }
+            Operation::WorkspaceSave { path }
+                if path.as_ref().is_none_or(|path| {
+                    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+                }) =>
+            {
+                Self::WorkspaceSave(path)
+            }
+            Operation::WorkspaceSave { .. } => return Err("请输入有效的工作区目录。".into()),
+            Operation::WorkspaceOpen {} => Self::WorkspaceOpen,
             Operation::ClientConfig { name } if valid_client_name(&name) => {
                 Self::ClientConfig(name)
             }
@@ -181,6 +196,9 @@ impl Invocation {
             Self::Attach(..) => &["desktop-attach"],
             Self::Detach(_) => &["desktop-detach", "--client"],
             Self::ClientWorkspace(_, _) => &["desktop-client-workspace", "--client"],
+            Self::WorkspaceSave(Some(_)) => &["desktop-workspace-set", "--path"],
+            Self::WorkspaceSave(None) => &["desktop-workspace-set"],
+            Self::WorkspaceOpen => &["desktop-workspace-open"],
             Self::ClientConfig(_) => &["desktop-client-config", "--name"],
             Self::ClientRevoke(_) => &["desktop-client-revoke", "--name"],
             Self::SourceStatus => &["desktop-source-status"],
@@ -213,6 +231,7 @@ impl Invocation {
                     if *open { "open" } else { "location" }.into(),
                 ]);
             }
+            Self::WorkspaceSave(Some(path)) => args.push(path.clone()),
             Self::ClientConfig(name) | Self::ClientRevoke(name) => args.push(name.clone()),
             _ => {}
         }
@@ -250,6 +269,10 @@ pub struct Status {
     pub dsh_profiles: Vec<String>,
     #[serde(default)]
     pub installed_harnesses: Vec<HarnessInstallation>,
+    pub workspace_default: Option<String>,
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub manual_configured: BTreeMap<String, Option<bool>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -270,6 +293,7 @@ pub struct HarnessStatus {
     pub pending_revocation: bool,
     pub repair_required: bool,
     pub configured: Option<bool>,
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -448,7 +472,18 @@ fn equivalent_command(script: &Path, args: &[String]) -> String {
     format!(
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}' {}",
         script.to_string_lossy().replace('\'', "''"),
-        args.join(" ")
+        args.iter()
+            .map(|arg| {
+                if arg.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                }) {
+                    arg.clone()
+                } else {
+                    format!("'{}'", arg.replace('\'', "''"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     )
 }
 

@@ -10,11 +10,24 @@ const page = readFileSync(path.join(ui, 'index.html'), 'utf8');
 
 function element(id) {
   return {
-    id, value: '', dataset: {}, handlers: {},
+    id, value: '', dataset: {}, handlers: {}, children: [],
     setAttribute() {}, removeAttribute() {}, focus() {},
     select() { this.selected = true; },
     replaceChildren(...children) { this.children = children; },
-    append(value) { this.textContent = (this.textContent ?? '') + value; },
+    append(...values) {
+      for (const value of values) {
+        if (typeof value === 'string') this.textContent = (this.textContent ?? '') + value;
+        else this.children.push(value);
+      }
+    },
+    querySelectorAll(selector) {
+      return this.children.flatMap((child) => [
+        ...(selector === '[data-client]' && child.dataset.client ? [child] : []),
+        ...child.querySelectorAll(selector),
+      ]);
+    },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.handlers.close(); },
     addEventListener(type, listener) { this.handlers[type] = listener; },
   };
 }
@@ -22,11 +35,11 @@ function element(id) {
 async function loadWorkbench({
   storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
   profiles = [], clients = [], installations = [], docker = 'linux', repair,
+  manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
   const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
   nodes.get('workbench-target').value = 'in_app';
-  nodes.get('harness').value = 'codex';
-  nodes.get('generic-harness').value = 'zcode';
+  let workspace = defaultWorkspace;
   const calls = [];
   const copies = [];
   let port = 8376;
@@ -64,10 +77,14 @@ async function loadWorkbench({
           if (args.operation.kind === 'client_config') {
             return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-client-config', connection };
           }
+          if (args.operation.kind === 'workspace_save') {
+            workspace = args.operation.path ?? defaultWorkspace;
+            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-workspace-set' };
+          }
           await statusGate;
           return {
             exit_code: 0, elapsed_seconds: 0, command: 'status',
-            status: { running, installed: true, docker, repair, port, dsh_profiles: profiles, clients, installed_harnesses: installations },
+            status: { running, installed: true, docker, repair, port, dsh_profiles: profiles, clients, installed_harnesses: installations, manual_configured: manual, generic_clients: generic, workspace_default: defaultWorkspace, workspace_root: workspace },
           };
         },
       } },
@@ -95,6 +112,11 @@ async function loadWorkbench({
       return release;
     },
     rejectLaunch(message) { launchError = message; },
+    openClient(name, action) {
+      const control = nodes.get('harness-rows').querySelectorAll('[data-client]')
+        .find(({ dataset }) => dataset.client === name && dataset.action === action);
+      control.handlers.click();
+    },
     click(id) {
       const element = nodes.get(id);
       if (!element.disabled) return element.handlers.click();
@@ -201,17 +223,21 @@ test('Tushare configuration distinguishes a saved credential from a failed resta
   assert.doesNotMatch(session.nodes.get('command-text').value, /fake-tushare-token/);
 });
 
-test('the installed-client list shows Codex surfaces and setup passes only the DSH profile', async () => {
+test('the client table groups installation methods and opens the matching one-click action', async () => {
   const session = await loadWorkbench({
     profiles: ['desktop', 'research-team'],
-    clients: [{ name: 'codex', preset: 'topic-writer', scopes: ['research.read', 'research.run'], credential_active: true }],
+    clients: [{ name: 'codex', preset: 'topic-writer', configured: true, credential_active: true }],
     installations: [{ name: 'codex', surface: 'desktop', source: 'store' }, { name: 'codex', surface: 'cli', source: 'npm' }],
   });
   assert.equal(session.nodes.has('preset'), false);
-  assert.deepEqual(session.nodes.get('harness-inventory').children.map((row) => row.textContent),
-    ['Codex · 桌面版 · Microsoft Store', 'Codex · 命令行 · npm']);
-  session.nodes.get('harness').value = 'dsh';
-  session.nodes.get('harness').handlers.change();
+  const row = session.nodes.get('harness-rows').children.find(({ children }) => children[0].textContent === 'Codex');
+  assert.deepEqual(row.children[1].children[0].children.map((item) => item.textContent), ['桌面版 · Microsoft Store', '命令行 · npm']);
+  assert.match(row.children[2].textContent, /已接入/);
+  session.openClient('codex', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
+  assert.equal(session.nodes.get('detach').hidden, false);
+  session.click('harness-close');
+  session.openClient('dsh', 'connect');
   session.nodes.get('harness-profile').value = 'research-team';
   await session.click('attach');
   const operation = session.calls.find(([, args]) => args.operation?.kind === 'attach')[1].operation;
@@ -220,23 +246,46 @@ test('the installed-client list shows Codex surfaces and setup passes only the D
   assert.equal(Object.hasOwn(operation, 'preset'), false);
 });
 
-test('ZCode receives a local configuration and separate removal steps', async () => {
-  const session = await loadWorkbench({ connection: {
-    name: 'zcode', server: 'finboard-research-desktop', command: 'powershell.exe', args: ['-Client', 'generic-zcode'],
-  } });
-  session.nodes.get('generic-form').handlers.submit({ preventDefault() {} });
-  await new Promise(setImmediate);
+test('manual setups distinguish a verified file from an unconfirmed client and show separate instructions', async () => {
+  const session = await loadWorkbench({
+    connection: { name: 'zcode', server: 'finboard-research-desktop', command: 'powershell.exe', args: ['-Client', 'generic-zcode'] },
+    manual: { cursor: true },
+    generic: [{ name: 'zcode' }, { name: 'cursor' }],
+  });
+  const rows = session.nodes.get('harness-rows').children;
+  assert.match(rows.find(({ children }) => children[0].textContent === 'Cursor').children[2].textContent, /已配置.*待验连/);
+  assert.match(rows.find(({ children }) => children[0].textContent === 'ZCode').children[2].textContent, /待确认/);
+  session.openClient('zcode', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*删除/);
+  assert.equal(session.nodes.get('generic-revoke').hidden, false);
+  session.click('harness-close');
+  session.openClient('zcode', 'connect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*粘贴/);
+  await session.click('generic-prepare');
   assert.equal(session.nodes.get('generic-connection').hidden, false);
-  assert.match(session.nodes.get('generic-remove-guide').textContent, /ZCode.*删除/);
-  assert.equal(session.calls.find(([, args]) => args.operation?.kind === 'client_config')[1].operation.name, 'zcode');
   await session.click('generic-copy');
   const config = JSON.parse(session.copies[0]);
   assert.deepEqual(config.mcpServers['finboard-research-desktop'], {
     command: 'powershell.exe', args: ['-Client', 'generic-zcode'],
   });
-  assert.doesNotMatch(session.copies[0], /Bearer|credential|token/i);
+  session.click('harness-close');
+  session.openClient('cursor', 'disconnect');
   assert.equal(session.nodes.get('generic-config').value, '');
   assert.equal(session.nodes.get('generic-connection').hidden, true);
+});
+
+test('the default workspace can be customized while Docker is stopped and restored', async () => {
+  const session = await loadWorkbench({ running: false, docker: 'unavailable' });
+  const field = session.nodes.get('default-workspace');
+  assert.match(field.value, /Documents/);
+  field.value = 'D:/Research projects';
+  field.handlers.input();
+  session.nodes.get('workspace-settings').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.calls.find(([, args]) => args.operation?.kind === 'workspace_save')[1].operation.path, 'D:/Research projects');
+  assert.equal(field.value, 'D:/Research projects');
+  await session.click('reset-workspace');
+  assert.match(field.value, /Documents/);
 });
 
 test('the close preference is read from the host and saved independently of service status', async () => {

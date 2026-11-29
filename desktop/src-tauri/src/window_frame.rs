@@ -114,7 +114,9 @@ pub(crate) fn perform_window_action(
         }),
         WindowAction::Close => window.close().map(|_| None),
         WindowAction::StartDragging => window.start_dragging().map(|_| None),
-        WindowAction::GetCloseToTray | WindowAction::SetCloseToTray | WindowAction::SetQuitOnClose => unreachable!(),
+        WindowAction::GetCloseToTray
+        | WindowAction::SetCloseToTray
+        | WindowAction::SetQuitOnClose => unreachable!(),
     }
 }
 

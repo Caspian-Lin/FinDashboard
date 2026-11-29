@@ -17,6 +17,8 @@ const labels = {
   import: copy('正在校验并导入合成样例', 'Verifying and importing the synthetic sample'),
   attach: copy('正在配置客户端并验连', 'Configuring the client and checking the connection'),
   detach: copy('正在撤销所选客户端的接入', 'Disconnecting the selected client'),
+  workspace_save: copy('正在保存工作区位置', 'Saving the workspace location'),
+  workspace_open: copy('正在打开默认工作区', 'Opening the default workspace'),
   client_workspace: copy('正在检查本机工作区', 'Checking the local workspace'),
   client_config: copy('正在准备本机接入配置', 'Preparing local connection settings'),
   client_revoke: copy('正在解除本机连接', 'Disconnecting locally'),
@@ -32,6 +34,9 @@ const done = {
   import: copy('合成样例已登记。可以打开研究工作台。', 'The sample was imported. Open the research workspace to use it.'),
   attach: copy('接入已验证。请重开所选客户端，使新配置生效。', 'Connection verified. Reopen the client to use its new settings.'),
   detach: copy('所选客户端的接入已撤销。', 'The selected client was disconnected.'),
+  workspace_save: copy('工作区位置已保存。', 'Workspace location saved.'),
+  workspace_open: copy('已打开默认工作区。', 'Opened the default workspace.'),
+  client_workspace: copy('已打开客户端工作区。', 'Opened the client workspace.'),
   client_revoke: copy('本机连接已解除。可从客户端移除对应配置。', 'The local connection was disconnected. You can remove its client entry.'),
   uninstall_preserve: copy('服务已卸载，研究数据已保留。可从 Windows「已安装的应用」移除管理程序。', 'Services were removed and research data was kept. You can remove the manager from Windows Installed apps.'),
   uninstall_purge: copy('本实例已清理。可从 Windows「已安装的应用」移除管理程序。', 'This instance was removed. You can remove the manager from Windows Installed apps.'),
@@ -62,7 +67,7 @@ const installedNames = { ...harnesses, zcode: 'ZCode', cursor: 'Cursor', vscode:
   copilot: 'GitHub Copilot CLI', 'claude-desktop': 'Claude Desktop' };
 const harnessGuides = {
   codex: [
-    copy('完全退出并重开 Codex。桌面版打开 Plugins，确认 FinDashboard Research 已启用，再进入任意本机项目开启新会话。CLI 重新运行 codex 后使用同一配置。', 'Quit and reopen Codex. In Desktop, check that FinDashboard Research is enabled under Plugins, then start a new chat in a local project. Restart the CLI to use the same setup.'),
+    copy('完全退出并重开 Codex。桌面版打开 Plugins，确认 FinDashboard Research 已启用，再把默认工作区作为项目打开并开启新会话。CLI 重新运行 codex 后使用同一配置。', 'Quit and reopen Codex. In Desktop, check that FinDashboard Research is enabled under Plugins, then open the default workspace as a project and start a new chat. Restart the CLI to use the same setup.'),
     copy('点「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。变更会反映到同一配置下的 CLI。', 'Use Disconnect, or remove FinDashboard Research under Codex Plugins. The change applies to the CLI using the same configuration.'),
   ],
   dsh: [
@@ -74,17 +79,17 @@ const harnessGuides = {
     copy('点「解除接入」，或从该工作区的 opencode.jsonc 移除 FinDashboard 的 MCP 条目。', 'Use Disconnect, or remove the FinDashboard MCP entry from the workspace’s opencode.jsonc.'),
   ],
   claude: [
-    copy('重新启动 Claude Code，进入任意本机项目，然后用 /mcp 查看 FinDashboard。', 'Restart Claude Code, open any local project, and check FinDashboard with /mcp.'),
+    copy('重新启动 Claude Code，打开默认工作区，然后用 /mcp 查看 FinDashboard。', 'Restart Claude Code, open the default workspace, and check FinDashboard with /mcp.'),
     copy('点「解除接入」，或从 Claude Code 的用户级 MCP 配置移除该服务器。', 'Use Disconnect, or remove the server from your Claude Code user MCP settings.'),
   ],
   gemini: [
-    copy('退出并重新运行 gemini，进入任意本机项目，然后用 /mcp 查看 FinDashboard。', 'Quit and restart gemini, open any local project, and check FinDashboard with /mcp.'),
+    copy('退出并重新运行 gemini，打开默认工作区，然后用 /mcp 查看 FinDashboard。', 'Quit and restart gemini, open the default workspace, and check FinDashboard with /mcp.'),
     copy('点「解除接入」，或从 Gemini CLI 的用户 settings.json 移除该服务器。', 'Use Disconnect, or remove the server from the Gemini CLI user settings.json.'),
   ],
 };
 const manualGuides = {
   zcode: [
-    copy('在 ZCode「设置 → MCP 服务器 → 新建」切到 JSON，选用户范围并粘贴配置。保存后开启新会话，已有会话可以发送 /reload。', 'In ZCode Settings → MCP Servers → New, select JSON and User scope, then paste the settings. Save and start a new session, or send /reload in an open session.'),
+    copy('在 ZCode「设置 → MCP 服务器 → 新建」切到 JSON，选用户范围并粘贴配置。确认服务器已启用，再把默认工作区作为项目打开并开启新会话。已有会话可发送 /reload。', 'In ZCode Settings → MCP Servers → New, select JSON and User scope, then paste the settings. Save and enable the server, then open the default workspace as a project and start a new session. Send /reload in an open session.'),
     copy('解除时打开 ZCode 的同名 MCP 服务器，在编辑页删除。', 'To disconnect, open the matching MCP server in ZCode and delete it on the edit page.'),
   ],
   cursor: [
@@ -136,6 +141,8 @@ const sourceChecks = {
 let status;
 let busy = false;
 let lastSourceChecks;
+let activeClient;
+let activeAction;
 
 function withEllipsis(message) {
   return copy(`${message.zh}…`, `${message.en}…`);
@@ -143,8 +150,8 @@ function withEllipsis(message) {
 
 preferences.refreshCopy(() => {
   for (const [node, message] of currentCopy) node.textContent = preferences.text(message);
-  renderHarnessInventory();
-  renderGenericClients();
+  renderHarnessTable();
+  renderHarnessDialog();
   if (lastSourceChecks) renderSourceCapabilities(lastSourceChecks);
 });
 
@@ -204,102 +211,188 @@ function renderSourceCapabilities(checks) {
   ui['source-details'].hidden = fields.length === 0;
 }
 
-function harnessStatus() {
-  return status?.clients?.find((entry) => entry.name === ui.harness.value);
-}
-
-function renderHarnessStatus() {
-  const entry = harnessStatus();
-  const profiles = status?.dsh_profiles ?? [];
-  ui['harness-profile'].replaceChildren(...profiles.map((profile) => {
-    const option = document.createElement('option');
-    option.value = profile;
-    option.textContent = profile;
-    return option;
-  }));
-  ui['harness-profile'].value = profiles.includes(entry?.profile)
-    ? entry.profile : profiles.includes('desktop') ? 'desktop' : profiles[0] ?? '';
-  ui['workspace-address'].hidden = true;
-  const name = harnesses[ui.harness.value];
-  let message = entry?.pending_revocation
-    ? copy('上次接入还没完成，请重新接入。', 'The previous setup is incomplete. Reconnect to finish it.')
-    : entry?.repair_required || entry?.credential_active === false
-      ? copy('当前连接需要修复，请重新接入。', 'This connection needs repair. Reconnect to try again.')
-      : entry?.preset && entry.configured !== false
-        ? entry.credential_active ? copy(`${name} 已配置，服务验连通过。`, `${name} is configured and the service verified.`)
-          : copy(`${name} 已配置。`, `${name} is configured.`)
-        : copy(`尚未接入 ${name}。`, `${name} is not connected.`);
-  if (ui.harness.value === 'dsh' && !profiles.length) {
-    message = copy('请在 DeepSeek Harness 创建一个 profile，再刷新状态。', 'Create a profile in DeepSeek Harness, then refresh status.');
-  }
-  showCopy(ui['harness-state'], message);
-  const [connect, disconnect] = harnessGuides[ui.harness.value];
-  showCopy(ui['harness-guide'], connect);
-  showCopy(ui['harness-remove-guide'], disconnect);
-}
-
-function renderHarnessInventory() {
-  const entries = status?.installed_harnesses ?? [];
-  ui['harness-inventory'].replaceChildren(...entries.map((entry) => {
-    const row = document.createElement('li');
-    const surface = preferences.text(installationSurfaces[entry.surface] ?? entry.surface);
-    const source = preferences.text(installationSources[entry.source] ?? entry.source);
-    row.textContent = `${installedNames[entry.name] ?? entry.name} · ${surface} · ${source}`;
-    if (entry.path) row.title = entry.path;
-    return row;
-  }));
-  ui['harness-inventory'].hidden = !entries.length;
-  ui['harness-inventory-state'].hidden = entries.length > 0;
-  showCopy(ui['harness-inventory-state'], status
-    ? copy('未检测到已安装的客户端。可以按下方的客户端说明手动接入。', 'No installed clients were detected. You can still use the setup instructions below.')
-    : copy('正在等待本机检测。', 'Waiting for local detection.'));
-}
-
-function genericHarness() {
-  return ui['generic-harness'].value || 'zcode';
-}
-
-function genericName() {
-  const client = genericHarness();
-  if (client === 'other') return ui['generic-name'].value;
+function genericKey(client) {
   return client === 'vscode' ? 'copilot' : client;
 }
 
-function renderGenericGuide() {
-  const [connect, disconnect] = manualGuides[genericHarness()];
-  showCopy(ui['generic-guide'], connect);
-  showCopy(ui['generic-remove-guide'], disconnect);
+function connectionStatus(client) {
+  if (!status) return { label: copy('检测中', 'Checking') };
+  const entry = status.clients?.find(({ name }) => name === client);
+  if (Object.hasOwn(harnesses, client)) {
+    if (!entry) return { label: copy('未确认', 'Unconfirmed') };
+    const repair = entry.repair_required || entry.pending_revocation || entry.credential_active === false;
+    if (repair) return { label: copy('需要修复', 'Needs repair'), removable: !!entry.preset, repair };
+    if (entry.configured) return {
+      label: entry.credential_active ? copy('已接入 · 验连通过', 'Connected · verified')
+        : copy('已接入 · 未验连', 'Connected · unverified'),
+      connected: true, removable: true,
+    };
+    return { label: copy('未接入', 'Disconnected'), removable: !!entry.preset };
+  }
+  const key = genericKey(client);
+  const local = status.generic_clients?.find(({ name }) => name === key);
+  const configured = status.manual_configured?.[key];
+  if (local?.pending_revocation) return { label: copy('待完成解除', 'Disconnect pending'), removable: true, repair: true };
+  if (configured === true && local) return {
+    label: copy('已配置 · 待验连', 'Configured · unverified'), removable: true, connected: true,
+  };
+  if (configured === true) return { label: copy('客户端有配置 · 本机未接入', 'Client configured · disconnected locally'), removable: true };
+  if (local) return {
+    label: configured === false ? copy('配置已准备 · 客户端未接入', 'Settings ready · client disconnected')
+      : copy('配置已准备 · 客户端待确认', 'Settings ready · client unconfirmed'),
+    removable: true,
+  };
+  return { label: configured === false ? copy('未接入', 'Disconnected') : copy('未确认', 'Unconfirmed') };
 }
 
-function renderGenericClients() {
-  const selected = ui['generic-list'].value;
-  const clients = status?.generic_clients ?? [];
-  const options = clients.map((entry) => {
-    const option = document.createElement('option');
-    option.value = entry.name;
-    const pending = entry.pending_revocation ? preferences.text(copy(' · 待完成撤销', ' · Revocation pending')) : '';
-    option.textContent = `${installedNames[entry.name] ?? entry.name}${pending}`;
-    return option;
-  });
-  ui['generic-list'].replaceChildren(...options);
-  if (clients.some((entry) => entry.name === selected)) ui['generic-list'].value = selected;
-  ui['generic-current'].hidden = clients.length === 0;
+function clientName(client) {
+  if (client === 'other') return copy('其他本机客户端', 'Other local clients');
+  return Object.hasOwn(installedNames, client) ? installedNames[client] : client;
 }
 
-function clearGenericConnection() {
+function renderHarnessTable() {
+  const installed = status?.installed_harnesses ?? [];
+  const known = Object.keys(installedNames);
+  const extra = (status?.generic_clients ?? []).map(({ name }) => name).filter((name) => !Object.hasOwn(installedNames, name));
+  ui['harness-rows'].replaceChildren(...[...known, ...extra.filter((name) => name !== 'other'), 'other'].map((client) => {
+    const row = document.createElement('tr');
+    const heading = document.createElement('th');
+    heading.setAttribute('scope', 'row');
+    heading.textContent = preferences.text(clientName(client));
+    const installations = document.createElement('td');
+    const matches = installed.filter(({ name }) => name === client);
+    if (matches.length) {
+      const list = document.createElement('ul');
+      for (const entry of matches) {
+        const item = document.createElement('li');
+        const surface = preferences.text(installationSurfaces[entry.surface] ?? entry.surface);
+        const source = preferences.text(installationSources[entry.source] ?? entry.source);
+        item.textContent = `${surface} · ${source}`;
+        if (entry.path) item.title = entry.path;
+        list.append(item);
+      }
+      installations.append(list);
+    } else {
+      installations.textContent = preferences.text(!status ? copy('检测中', 'Checking')
+        : known.includes(client) ? copy('未检测到', 'Not detected') : '—');
+    }
+    const state = connectionStatus(client);
+    const summary = document.createElement('td');
+    summary.textContent = preferences.text(state.label);
+    const actions = document.createElement('td');
+    const group = document.createElement('div');
+    group.className = 'actions';
+    const button = (action, label) => {
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.dataset.client = client;
+      control.dataset.action = action;
+      control.textContent = preferences.text(label);
+      control.addEventListener('click', () => openHarnessDialog(client, action));
+      group.append(control);
+    };
+    const managed = Object.hasOwn(harnesses, client);
+    if (state.removable || (!managed && client !== 'other')) button('disconnect', managed
+      ? copy('解除接入', 'Disconnect') : copy('解除说明', 'Removal instructions'));
+    button('connect', state.connected ? copy('使用说明', 'Usage instructions')
+      : managed ? state.repair ? copy('修复接入', 'Repair connection') : copy('一键接入', 'One-click setup')
+      : copy('接入说明', 'Setup instructions'));
+    actions.append(group);
+    row.append(heading, installations, summary, actions);
+    return row;
+  }));
+}
+
+function genericName() {
+  return activeClient === 'other' ? ui['generic-name'].value.trim() : genericKey(activeClient);
+}
+
+function renderHarnessDialog() {
+  if (!activeClient) return;
+  const client = activeClient;
+  const disconnect = activeAction === 'disconnect';
+  const managed = Object.hasOwn(harnesses, client);
+  const state = connectionStatus(client);
+  const entry = status?.clients?.find(({ name }) => name === client);
+  const guides = managed ? harnessGuides[client] : Object.hasOwn(manualGuides, client) ? manualGuides[client] : manualGuides.other;
+  showCopy(ui['harness-dialog-title'], clientName(client));
+  showCopy(ui['harness-dialog-state'], status && !status.running && !state.connected && !disconnect
+    ? copy('启动研究服务后可接入。', 'Start the research service to connect.') : state.label);
+  showCopy(ui['harness-guide-title'], disconnect ? copy('解除步骤', 'How to disconnect') : copy('接入和使用步骤', 'How to connect and use'));
+  showCopy(ui['harness-guide'], guides[disconnect ? 1 : 0]);
+  const isDsh = client === 'dsh' && !disconnect;
+  ui['harness-profile-field'].hidden = !isDsh;
+  if (isDsh) {
+    const previous = ui['harness-profile'].value;
+    const profiles = status?.dsh_profiles ?? [];
+    ui['harness-profile'].replaceChildren(...profiles.map((profile) => {
+      const option = document.createElement('option');
+      option.value = profile;
+      option.textContent = profile;
+      return option;
+    }));
+    ui['harness-profile'].value = [previous, entry?.profile, 'desktop', profiles[0]].find((profile) => profiles.includes(profile)) ?? '';
+    if (!profiles.length) showCopy(ui['harness-dialog-state'],
+      copy('请先在 DeepSeek Harness 创建一个配置。', 'Create a profile in DeepSeek Harness first.'));
+  }
+  const workspace = entry?.workspace;
+  ui['workspace-actions'].hidden = disconnect || !workspace;
+  ui['workspace-address'].value = workspace ?? '';
+  ui['generic-name-field'].hidden = client !== 'other' || disconnect;
+  ui.attach.hidden = disconnect || !managed || state.connected;
+  ui.detach.hidden = !disconnect || !managed || !state.removable;
+  ui['generic-prepare'].hidden = disconnect || managed;
+  ui['generic-revoke'].hidden = !disconnect || managed || !status?.generic_clients?.some(({ name }) => name === genericName());
+}
+
+function setHarnessActionState(message, error = false) {
+  const element = ui['harness-action-state'];
+  element.hidden = false;
+  element.dataset.error = String(error);
+  showCopy(element, message);
+}
+
+function openHarnessDialog(client, action) {
+  activeClient = client;
+  activeAction = action;
+  ui['harness-profile'].value = '';
+  ui['generic-name'].value = '';
+  ui['harness-action-state'].hidden = true;
   ui['generic-config'].value = '';
   ui['generic-connection'].hidden = true;
+  renderHarnessDialog();
+  reconcile();
+  ui['harness-dialog'].showModal();
+  ui['harness-dialog-title'].focus();
 }
 
 function renderGenericConnection(connection) {
-  const client = genericHarness();
   const server = { command: connection.command, args: connection.args };
-  if (client === 'vscode' || client === 'copilot') server.type = 'stdio';
-  if (client === 'vscode' || client === 'copilot') server.tools = ['*'];
+  if (genericKey(activeClient) === 'copilot') {
+    server.type = 'stdio';
+    server.tools = ['*'];
+  }
   const config = { mcpServers: { [connection.server]: server } };
   ui['generic-config'].value = JSON.stringify(config, null, 2);
   ui['generic-connection'].hidden = false;
-  showCopy(ui['generic-state'], copy('本机配置已准备好。复制后按所选客户端的步骤添加。', 'Local settings are ready. Copy them and follow the selected client’s setup instructions.'));
+}
+
+async function copyField(field, notify) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    notify(copy('已复制。', 'Copied.'));
+  } catch {
+    field.focus();
+    field.select();
+    notify(copy('请按 Ctrl+C 复制已选中的内容。', 'Press Ctrl+C to copy the selected text.'));
+  }
+}
+
+function setWorkspaceState(message, error = false) {
+  const element = ui['workspace-settings-state'];
+  element.hidden = false;
+  element.dataset.error = String(error);
+  showCopy(element, message);
 }
 
 function setResult(message, error = false) {
@@ -370,24 +463,23 @@ function reconcile() {
   ui['source-token'].disabled = busy || !running;
   ui['source-save'].disabled = busy || !running || !ui['source-token'].value;
   ui['source-probe'].disabled = busy || !running;
-  const client = harnessStatus();
-  const isDsh = ui.harness.value === 'dsh';
-  ui.harness.disabled = busy;
   ui['harness-refresh'].disabled = busy;
-  ui['harness-profile-field'].hidden = !isDsh;
+  ui['default-workspace'].disabled = busy || !status?.workspace_root;
+  ui['save-workspace'].disabled = ui['default-workspace'].disabled ||
+    !ui['default-workspace'].value.trim() || ui['default-workspace'].value.trim() === status?.workspace_root;
+  ui['reset-workspace'].disabled = busy || !status?.workspace_default ||
+    (status.workspace_default === status.workspace_root && ui['default-workspace'].value === status.workspace_root);
+  ui['open-default-workspace'].disabled = busy || !status?.workspace_root;
   ui['harness-profile'].disabled = busy || !running;
-  ui.attach.disabled = busy || !running || (isDsh && !/^[a-zA-Z0-9_-]{1,64}$/.test(ui['harness-profile'].value));
-  showCopy(ui.attach, client?.preset ? copy('重新接入', 'Reconnect') : copy('接入并验连', 'Connect and verify'));
-  ui.detach.disabled = busy || !running || !(client?.preset || client?.repair_required);
-  ui['workspace-actions'].hidden = !['dsh', 'opencode'].includes(ui.harness.value) || !client?.preset;
-  ui['workspace-open'].disabled = busy;
+  ui.attach.disabled = busy || !running || (activeClient === 'dsh' && !ui['harness-profile'].value);
+  ui.detach.disabled = busy || !running;
+  ui['workspace-open'].disabled = busy || !status?.clients?.some((entry) => entry.name === activeClient && entry.configured);
   ui['workspace-copy'].disabled = busy;
-  ui['generic-name'].disabled = busy || !running;
-  ui['generic-harness'].disabled = busy;
-  ui['generic-name-field'].hidden = genericHarness() !== 'other';
-  ui['generic-prepare'].disabled = busy || !running || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(genericName());
-  ui['generic-list'].disabled = busy;
-  ui['generic-revoke'].disabled = busy || !running || !ui['generic-list'].value;
+  ui['generic-name'].disabled = busy;
+  const localName = genericName();
+  const nameAvailable = activeClient !== 'other' || (localName !== 'other' && !Object.hasOwn(installedNames, localName));
+  ui['generic-prepare'].disabled = busy || !running || !nameAvailable || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(localName);
+  ui['generic-revoke'].disabled = busy || !running;
   for (const operation of ['open-workbench', 'open-workbench-alternate', 'copy-workbench-address', 'open-release-bundles']) {
     ui[operation].disabled = busy || !running;
   }
@@ -416,6 +508,7 @@ function renderStatus(next) {
     setWorkbenchStatus(next.running
       ? copy('可以打开工作台或复制本机地址。', 'Open the workspace or copy its address.') : workbenchStopped);
   }
+  if (status?.workspace_root !== next.workspace_root) ui['default-workspace'].value = next.workspace_root ?? '';
   status = next;
   const badge = ui['service-state'];
   const phaseLabels = {
@@ -434,15 +527,13 @@ function renderStatus(next) {
   showCopy(ui['service-detail'], serviceHints[next.docker] ?? phaseHints[next.phase] ?? repairHint);
   if (next.repair) addLog({ stream: 'stderr', line: next.repair });
   ui.port.value = String(next.port);
-  renderHarnessStatus();
-  renderHarnessInventory();
-  renderGenericClients();
+  renderHarnessTable();
+  renderHarnessDialog();
   ui['purge-scope'].textContent = [next.project, ...(next.volumes ?? [])].filter(Boolean).join(' · ');
   reconcile();
 }
 
 function startRecord() {
-  clearGenericConnection();
   ui.log.textContent = '';
   ui.log.hidden = true;
   ui.command.hidden = true;
@@ -500,17 +591,19 @@ async function perform(operation) {
     return;
   }
   busy = true;
-  const genericOperation = operation.kind === 'client_config' || operation.kind === 'client_revoke';
+  const harnessOperation = ['attach', 'detach', 'client_config', 'client_revoke', 'client_workspace'].includes(operation.kind);
+  const workspaceOperation = ['workspace_save', 'workspace_open'].includes(operation.kind);
+  const originatingClient = activeClient;
+  const notify = harnessOperation ? (message, error) => {
+    if (originatingClient === activeClient) setHarnessActionState(message, error);
+  } : workspaceOperation ? setWorkspaceState : null;
   startRecord();
   setResult(withEllipsis(labels[operation.kind]));
   if (operation.kind.startsWith('source_')) {
     showCopy(ui['source-state'], withEllipsis(labels[operation.kind]));
     ui['source-state'].dataset.error = 'false';
   }
-  if (genericOperation) {
-    ui['generic-state'].hidden = false;
-    showCopy(ui['generic-state'], withEllipsis(labels[operation.kind]));
-  }
+  notify?.(withEllipsis(labels[operation.kind]));
   reconcile();
   try {
     const result = await run(operation);
@@ -534,22 +627,10 @@ async function perform(operation) {
     }
 
     if (result.connection) {
-      renderGenericConnection(result.connection);
-      setResult(copy('本机接入配置已准备好。', 'Local connection settings are ready.'));
-    } else if (result.workspace) {
-      if (operation.open) setResult(copy('已打开本机工作区。', 'Opened the local workspace.'));
-      else {
-        try {
-          await navigator.clipboard.writeText(result.workspace);
-          setResult(copy('已复制工作区路径。', 'Workspace path copied.'));
-        } catch {
-          ui['workspace-address'].value = result.workspace;
-          ui['workspace-address'].hidden = false;
-          ui['workspace-address'].focus();
-          ui['workspace-address'].select();
-          setResult(copy('剪贴板不可用。请按 Ctrl+C 复制已选中的路径。', 'Clipboard unavailable. Press Ctrl+C to copy the selected path.'), true);
-        }
-      }
+      if (originatingClient === activeClient) renderGenericConnection(result.connection);
+      const message = copy('配置已准备好。复制后按上面的步骤添加。', 'Settings are ready. Copy them and follow the steps above.');
+      notify?.(message);
+      setResult(message);
     } else if (result.source) {
       renderSourceDiagnostic(result.source, operation.kind === 'source_configure');
       setResult(currentCopy.get(ui['source-state']), ui['source-state'].dataset.error === 'true');
@@ -557,12 +638,13 @@ async function perform(operation) {
       setResult(copy('安装器没有返回可识别的状态，请刷新后重试。', 'The installer returned an unknown status. Refresh status and try again.'), true);
     } else if (result.exit_code === 0) {
       setResult(done[operation.kind]);
-      if (operation.kind === 'client_revoke') showCopy(ui['generic-state'], done.client_revoke);
+      notify?.(done[operation.kind]);
+      if (operation.kind === 'workspace_save') ui['default-workspace'].value = status?.workspace_root ?? '';
       if (operation.kind.startsWith('uninstall_')) closePurge();
     } else {
       const message = copy('操作未完成。请查看诊断，处理后可以重试。', 'The operation did not finish. Review Diagnostics and try again.');
       setResult(message, true);
-      if (genericOperation) showCopy(ui['generic-state'], message);
+      notify?.(message, true);
     }
   } catch (error) {
     if (operation.kind === 'status') setStatusUnknown();
@@ -573,7 +655,7 @@ async function perform(operation) {
       ui['source-details'].hidden = true;
       lastSourceChecks = undefined;
     }
-    if (genericOperation) showCopy(ui['generic-state'], message);
+    notify?.(message, true);
     setResult(message, true);
   } finally {
     busy = false;
@@ -583,14 +665,14 @@ async function perform(operation) {
 
 function setStatusUnknown() {
   status = undefined;
+  ui['default-workspace'].value = '';
   ui['workbench-address'].hidden = true;
   setWorkbenchStatus(copy('请刷新本机状态，确认服务就绪。', 'Refresh local status to check that the service is ready.'));
   showCopy(ui['service-state'], copy('未确认', 'Unconfirmed'));
   ui['service-state'].dataset.tone = 'warning';
   showCopy(ui['service-detail'], copy('请刷新本机状态。', 'Refresh local status.'));
-  showCopy(ui['harness-state'], copy('尚未确认客户端状态。请先刷新本机状态。', 'Client status is unknown. Refresh local status first.'));
-  renderHarnessInventory();
-  ui['generic-current'].hidden = true;
+  renderHarnessTable();
+  renderHarnessDialog();
 }
 
 function closePurge() {
@@ -603,13 +685,6 @@ function closePurge() {
 ui.refresh.addEventListener('click', () => perform({ kind: 'status' }));
 ui.port.addEventListener('input', reconcile);
 ui['harness-refresh'].addEventListener('click', () => perform({ kind: 'status' }));
-ui['harness-detection'].addEventListener('toggle', () => {
-  if (ui['harness-detection'].open) perform({ kind: 'status' });
-});
-ui.harness.addEventListener('change', () => {
-  renderHarnessStatus();
-  reconcile();
-});
 ui['harness-profile'].addEventListener('change', reconcile);
 ui['service-form'].addEventListener('submit', (event) => {
   event.preventDefault();
@@ -626,47 +701,37 @@ ui['source-form'].addEventListener('submit', (event) => {
   ui['source-token'].value = '';
   perform({ kind: 'source_configure', token });
 });
-ui.attach.addEventListener('click', () => {
-  const client = ui.harness.value;
-  perform({
-    kind: 'attach', client,
-    profile: client === 'dsh' ? ui['harness-profile'].value : null,
-  });
+ui['default-workspace'].addEventListener('input', reconcile);
+ui['workspace-settings'].addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!ui['save-workspace'].disabled) perform({ kind: 'workspace_save', path: ui['default-workspace'].value.trim() });
 });
-ui.detach.addEventListener('click', () => perform({ kind: 'detach', client: ui.harness.value }));
-ui['workspace-open'].addEventListener('click', () => perform({ kind: 'client_workspace', client: ui.harness.value, open: true }));
-ui['workspace-copy'].addEventListener('click', () => perform({ kind: 'client_workspace', client: ui.harness.value, open: false }));
-ui['generic-name'].addEventListener('input', reconcile);
-ui['generic-harness'].addEventListener('change', () => {
-  clearGenericConnection();
-  ui['generic-state'].hidden = true;
-  renderGenericGuide();
+ui['reset-workspace'].addEventListener('click', () => perform({ kind: 'workspace_save', path: null }));
+ui['open-default-workspace'].addEventListener('click', () => perform({ kind: 'workspace_open' }));
+renderHarnessTable();
+ui['harness-close'].addEventListener('click', () => ui['harness-dialog'].close());
+ui['harness-dialog'].addEventListener('close', () => {
+  const client = activeClient;
+  const action = activeAction;
+  activeClient = undefined;
+  activeAction = undefined;
+  const buttons = Array.from(ui['harness-rows'].querySelectorAll('[data-client]')).filter((item) => item.dataset.client === client);
+  (buttons.find((item) => item.dataset.action === action) ?? buttons[0] ?? ui['harness-refresh']).focus();
+});
+ui.attach.addEventListener('click', () => perform({
+  kind: 'attach', client: activeClient, profile: activeClient === 'dsh' ? ui['harness-profile'].value : null,
+}));
+ui.detach.addEventListener('click', () => perform({ kind: 'detach', client: activeClient }));
+ui['workspace-open'].addEventListener('click', () => perform({ kind: 'client_workspace', client: activeClient, open: true }));
+ui['workspace-copy'].addEventListener('click', () => copyField(ui['workspace-address'], setHarnessActionState));
+ui['generic-name'].addEventListener('input', () => {
+  ui['generic-connection'].hidden = true;
+  ui['generic-config'].value = '';
   reconcile();
 });
-ui['generic-list'].addEventListener('change', reconcile);
-ui['generic-form'].addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (ui['generic-prepare'].disabled) return;
-  perform({ kind: 'client_config', name: genericName() });
-});
-ui['generic-revoke'].addEventListener('click', () => perform({ kind: 'client_revoke', name: ui['generic-list'].value }));
-ui['generic-close'].addEventListener('click', () => {
-  clearGenericConnection();
-  ui['generic-state'].hidden = true;
-  ui['generic-harness'].focus();
-});
-ui['generic-copy'].addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(ui['generic-config'].value);
-    clearGenericConnection();
-    showCopy(ui['generic-state'], copy('配置已复制。请粘贴到所选客户端。', 'Settings copied. Paste them into your client.'));
-    ui['generic-harness'].focus();
-  } catch {
-    ui['generic-config'].focus();
-    ui['generic-config'].select();
-    showCopy(ui['generic-state'], copy('剪贴板不可用。请按 Ctrl+C 复制已选中的配置，随后点击完成。', 'Clipboard unavailable. Press Ctrl+C to copy the selected settings, then select Done.'));
-  }
-});
+ui['generic-prepare'].addEventListener('click', () => perform({ kind: 'client_config', name: genericName() }));
+ui['generic-revoke'].addEventListener('click', () => perform({ kind: 'client_revoke', name: genericName() }));
+ui['generic-copy'].addEventListener('click', () => copyField(ui['generic-config'], setHarnessActionState));
 ui.preserve.addEventListener('click', () => perform({ kind: 'uninstall_preserve' }));
 ui['show-purge'].addEventListener('click', () => {
   ui['purge-form'].hidden = false;
@@ -740,9 +805,6 @@ ui.copy.addEventListener('click', async () => {
   }
 });
 
-renderHarnessStatus();
-renderHarnessInventory();
-renderGenericGuide();
 reconcile();
 if (core) {
   perform({ kind: 'status' });

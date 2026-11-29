@@ -50,6 +50,10 @@
 
 ## 重启、备份与卸载
 
+管理台「Agent 接入」按客户端汇总本机安装方式和 MCP 配置状态。接入或解除的具体步骤显示在对应客户端的操作窗口。通用接入先准备配置，客户端实际生效须以它的 MCP 列表为准。ZCode、Cursor、Copilot 与 Claude Desktop 支持检测常用用户级配置，无法确认的手动配置显示为待确认。 [ZCode MCP 配置](https://zcode.z.ai/cn/docs/mcp-services)
+
+默认工作区位于 Windows「文档」中的 `FinDashboard Research`（预览版使用 `FinDashboard Research Preview`）。在 Harness 中把这个目录作为项目打开，再开一个会话让 Agent 在项目里开展研究。管理台可保存其他本地目录或恢复默认位置。已经接入的 DeepSeek Harness 和 OpenCode 保留自己的工作区，并在该客户端的使用说明中显示路径。
+
 默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。Docker Desktop 与其他 Docker 项目继续运行。
 
 - 停止后重新启动，原课题、研究运行与冻结发布可继续读取。升级前备份桌面项目的 `finboard-research-desktop_postgres`、`finboard-research-desktop_research` 卷和 `%LOCALAPPDATA%\FinDashboard\Desktop`。其中数据库口令与卷配套，选用同一份备份。Codex 的 DPAPI 凭据只供原 Windows 用户使用，迁移后重新接入。

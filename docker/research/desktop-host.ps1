@@ -425,6 +425,9 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
         clients = @()
         installed_harnesses = @()
         generic_clients = @()
+        manual_configured = @{}
+        workspace_default = Get-DesktopDefaultWorkspace
+        workspace_root = Get-DesktopWorkspaceRoot
         dsh_profiles = @()
         pending_revocation = $false
         repair = $null
@@ -476,6 +479,9 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
     } catch {
         if (!$result.repair) { $result.repair = "Check the local generic MCP client setup before changing its credentials." }
     }
+    foreach ($name in @("zcode", "cursor", "copilot", "claude-desktop")) {
+        $result.manual_configured[$name] = Test-DesktopManualHarness $name
+    }
     $profileRoot = Get-DshProfileRoot
     if (Test-Path -LiteralPath $profileRoot -PathType Container) {
         $result.dsh_profiles = @(Get-ChildItem -LiteralPath $profileRoot -Directory -ErrorAction SilentlyContinue |
@@ -501,21 +507,104 @@ function Update-DesktopClientBridge {
     }
 }
 
+function Get-DesktopDefaultWorkspace {
+    if ($env:FINBOARD_DESKTOP_TEST_PROJECT) { return (Join-Path $Root "documents-workspace") }
+    $documents = [Environment]::GetFolderPath("MyDocuments", "DoNotVerify")
+    if ($documents -notmatch '^[a-zA-Z]:' -or $documents[2] -notin @([char]92, [char]47)) {
+        $documents = Join-Path $HOME "Documents"
+    }
+    $name = if ($DesktopProject -ceq "finboard-research-desktop-preview") { "FinDashboard Research Preview" }
+        else { "FinDashboard Research" }
+    return (Join-Path $documents $name)
+}
+
+function Resolve-DesktopWorkspacePath([string]$Path) {
+    if ($Path -notmatch '^[a-zA-Z]:' -or $Path[2] -notin @([char]92, [char]47) -or
+        $Path.Length -gt 1024 -or $Path.Substring(2) -match '[\x00-\x1f"<>|?*:]') {
+        throw "desktop_workspace_path: Use a full local Windows directory path."
+    }
+    try { $full = [IO.Path]::GetFullPath($Path) }
+    catch { throw "desktop_workspace_path: Use a full local Windows directory path." }
+    Assert-DesktopPath $full
+    if ((Test-Path -LiteralPath $full) -and !(Test-Path -LiteralPath $full -PathType Container)) {
+        throw "desktop_workspace_path: Choose a directory instead of a file."
+    }
+    if ($full -ieq [IO.Path]::GetPathRoot($full)) {
+        throw "desktop_workspace_path: Choose a folder inside the drive."
+    }
+    return $full.TrimEnd([char[]]@([char]92, [char]47))
+}
+
+function Get-DesktopWorkspaceRoot {
+    $setting = Join-Path $Root "workspace-root.txt"
+    try {
+        Assert-DesktopPath $setting
+        if (Test-Path -LiteralPath $setting -PathType Leaf) {
+            return (Resolve-DesktopWorkspacePath ([IO.File]::ReadAllText($setting)))
+        }
+    } catch { Write-Verbose "The saved workspace path could not be used." }
+    return (Get-DesktopDefaultWorkspace)
+}
+
 function Get-DesktopClientWorkspace([string]$ClientName) {
     $directory = switch -CaseSensitive ($ClientName) {
         "dsh" { "workspace" }
         "opencode" { "opencode-workspace" }
         default { throw "desktop_invalid_arguments: Only DSH and OpenCode have a Desktop workspace." }
     }
-    $workspace = Join-Path $Root $directory
-    Assert-DesktopPath $workspace
-    return $workspace
+    $memory = Join-Path $Root "$ClientName-workspace.txt"
+    Assert-DesktopPath $memory
+    if (Test-Path -LiteralPath $memory -PathType Leaf) {
+        return (Resolve-DesktopWorkspacePath ([IO.File]::ReadAllText($memory)))
+    }
+    $legacy = Join-Path $Root $directory
+    $record = Join-Path $Root "$ClientName.json"
+    if ((Test-Path -LiteralPath $record -PathType Leaf) -and (Test-Path -LiteralPath $legacy -PathType Container)) {
+        return (Resolve-DesktopWorkspacePath $legacy)
+    }
+    return (Resolve-DesktopWorkspacePath (Get-DesktopWorkspaceRoot))
+}
+
+function Remember-DesktopClientWorkspace([string]$Name, [string]$Workspace) {
+    $path = Join-Path $Root "$Name-workspace.txt"
+    Assert-DesktopPath $path
+    Write-File $path $Workspace
+}
+
+function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME) {
+    $paths = switch -CaseSensitive ($Name) {
+        "zcode" { Join-Path $HomeDirectory ".zcode/cli/config.json" }
+        "cursor" { Join-Path $HomeDirectory ".cursor/mcp.json" }
+        "copilot" { Join-Path $HomeDirectory ".copilot/mcp-config.json" }
+        "claude-desktop" {
+            Join-Path $env:APPDATA "Claude/claude_desktop_config.json"
+            $packages = Join-Path $env:LOCALAPPDATA "Packages"
+            foreach ($package in (Get-ChildItem -LiteralPath $packages -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue)) {
+                Join-Path $package.FullName "LocalCache/Roaming/Claude/claude_desktop_config.json"
+            }
+        }
+    }
+    $arguments = @(Get-DesktopBridgeArguments "generic-$Name")
+    $unconfirmed = $false
+    foreach ($path in $paths) {
+        try {
+            Assert-DesktopPath $path
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+            $config = Read-DesktopJson $path "desktop_client_setup: Cannot inspect the manual client configuration."
+            $servers = if ($Name -ceq "zcode") { $config.mcp.servers } else { $config.mcpServers }
+            $server = $servers.$DesktopProject
+            if ($server -and $server.enabled -ne $false -and $server.command -ieq "powershell.exe" -and
+                ($server.args -join [char]0) -ceq ($arguments -join [char]0)) { return $true }
+        } catch { $unconfirmed = $true }
+    }
+    if (!$unconfirmed) { return $false }
 }
 
 function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
     $entry = [ordered]@{name = $Name; preset = $null; scopes = @(); profile = $null
-        credential_active = $null; pending_revocation = $false; repair_required = $false; configured = $false}
+        credential_active = $null; pending_revocation = $false; repair_required = $false; configured = $false; workspace = $null}
     try {
+        if ($Name -cin @("dsh", "opencode")) { $entry.workspace = Get-DesktopClientWorkspace $Name }
         $path = Join-Path $Root "$Name.json"
         Assert-DesktopPath $path
         if (Test-Path -LiteralPath $path) {
@@ -644,6 +733,11 @@ function Revoke-DesktopHarness([string]$Name) {
         "gemini" { Update-DesktopJsonHarness $Name -Remove }
     }
     if (Test-Path -LiteralPath $DesktopCredentialPath) { Revoke-Client }
+    if ($Name -cin @("dsh", "opencode")) {
+        $memory = Join-Path $Root "$Name-workspace.txt"
+        Assert-DesktopPath $memory
+        [IO.File]::Delete($memory)
+    }
 }
 
 function Test-DesktopVolumePair($Resources) {
@@ -755,6 +849,8 @@ function Invoke-DesktopAction {
         "desktop-attach" { "--preset"; "--client"; "--profile" }
         "desktop-detach" { "--client" }
         "desktop-client-workspace" { "--client"; "--mode" }
+        "desktop-workspace-set" { "--path" }
+        "desktop-workspace-open" {}
         "desktop-client-config" { "--name" }
         "desktop-client-revoke" { "--name" }
         "desktop-uninstall" { "--mode"; "--confirm" }
@@ -799,6 +895,24 @@ function Invoke-DesktopAction {
         }
         if ($Options["--mode"] -ceq "open") { Start-Process -FilePath $workspace -ErrorAction Stop }
         @{workspace = $workspace} | ConvertTo-Json -Compress
+        return
+    }
+    if ($Action -cin @("desktop-workspace-set", "desktop-workspace-open")) {
+        if ($Action -ceq "desktop-workspace-open") {
+            $workspace = Resolve-DesktopWorkspacePath (Get-DesktopWorkspaceRoot)
+            [void][IO.Directory]::CreateDirectory($workspace)
+            Start-Process -FilePath $workspace -ErrorAction Stop
+        } else {
+            $setting = Join-Path $Root "workspace-root.txt"
+            Assert-DesktopPath $setting
+            if ($Options.ContainsKey("--path")) {
+                $workspace = Resolve-DesktopWorkspacePath $Options["--path"]
+                [void][IO.Directory]::CreateDirectory($workspace)
+                Write-File $setting $workspace
+            } elseif (Test-Path -LiteralPath $setting -PathType Leaf) {
+                [IO.File]::Delete($setting)
+            }
+        }
         return
     }
     $StatePath = Join-Path $Root "state.json"

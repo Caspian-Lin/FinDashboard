@@ -88,8 +88,16 @@ function Get-DesktopHarnessInventory {
         foreach ($name in $desktopNames.Keys) {
             if ($app.DisplayName -notmatch $desktopNames[$name]) { continue }
             $location = $app.InstallLocation
+            if (!$location -and $app.DisplayIcon -match '^"?([a-zA-Z]:.+?\.exe)"?(?:,-?\d+)?$') {
+                $location = Split-Path -Parent $Matches[1]
+            }
             if (!$seen.Add("$name|${location}")) { break }
-            [PSCustomObject]@{name = $name; surface = "desktop"; source = "registry"; path = $location; program = $null}
+            $program = $null
+            if ($name -ceq "opencode" -and $location) {
+                $bundled = Join-Path $location "resources/opencode-cli.exe"
+                if (Test-Path -LiteralPath $bundled -PathType Leaf) { $program = $bundled }
+            }
+            [PSCustomObject]@{name = $name; surface = "desktop"; source = "registry"; path = $location; program = $program}
             break
         }
     }

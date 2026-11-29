@@ -3,7 +3,7 @@ $Action = $args | Select-Object -First 1
 $DesktopHostScript = Join-Path $PSScriptRoot "desktop-host.ps1"
 $Options = @{}
 for ($i = 1; $i -lt $args.Count; $i += 2) {
-    if ($args[$i] -notin @("--client", "--preset", "--port", "--profile", "--bundle", "--mode", "--confirm", "--name") -or
+    if ($args[$i] -notin @("--client", "--preset", "--port", "--profile", "--bundle", "--mode", "--confirm", "--name", "--path") -or
         $i + 1 -ge $args.Count -or $Options.ContainsKey($args[$i])) {
         throw "Invalid arguments. See finboard help."
     }
@@ -22,6 +22,7 @@ finboard revoke --client codex|dsh|opencode
 finboard desktop-status | desktop-install [--port 8276] | desktop-stop | desktop-import
 finboard desktop-attach --client codex|dsh|opencode|claude|gemini [--profile desktop]
 finboard desktop-detach --client codex|dsh|opencode|claude|gemini
+finboard desktop-workspace-set [--path DIRECTORY] | desktop-workspace-open
 finboard desktop-client-config --name NAME
 finboard desktop-client-revoke --name NAME
 finboard desktop-uninstall --mode preserve|purge [--confirm DELETE-THIS-INSTANCE]
