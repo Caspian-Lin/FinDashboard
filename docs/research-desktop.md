@@ -52,6 +52,12 @@
 
 管理台「Agent 接入」按客户端汇总本机安装方式和 MCP 配置状态。接入或解除的具体步骤显示在对应客户端的操作窗口。通用接入先准备配置，客户端实际生效须以它的 MCP 列表为准。ZCode、Cursor、Copilot 与 Claude Desktop 支持检测常用用户级配置，无法确认的手动配置显示为待确认。 [ZCode MCP 配置](https://zcode.z.ai/cn/docs/mcp-services)
 
+安装方式下方显示实际路径。同一客户端装有多个版本时，在接入窗口先选择安装位置。OpenCode 会使用所选版本的项目级 MCP 格式。Claude Desktop 可通过 Windows MSIX 包识别，模型服务或订阅设置由客户端自行管理。
+
+DeepSeek Harness 的 \`desktop\` 用于桌面应用，\`web\` 用于浏览器界面，\`headless\` 用于无图形界面的命令和脚本，\`acp\` 用于编辑器或其他 ACP 客户端。桌面接入前先完全退出 DeepSeek Harness，接入后重新打开，在「插件 → 已安装」查看 FinDashboard Research。旧版只写入桌面补丁的连接可点「修复接入」迁移。 [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+
+Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_config.json\`。在桌面应用中把对应目录作为项目打开。使用同一工作区的 Antigravity 客户端会遵循 Google 的工作区配置规则。 [Antigravity 配置发现](https://antigravity.google/docs/customization-discovery/)
+
 默认工作区位于 Windows「文档」中的 `FinDashboard Research`（预览版使用 `FinDashboard Research Preview`）。在 Harness 中把这个目录作为项目打开，再开一个会话让 Agent 在项目里开展研究。管理台可保存其他本地目录或恢复默认位置。已经接入的 DeepSeek Harness 和 OpenCode 保留自己的工作区，并在该客户端的使用说明中显示路径。
 
 默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。Docker Desktop 与其他 Docker 项目继续运行。

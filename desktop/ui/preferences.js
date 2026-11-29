@@ -48,6 +48,7 @@
     "openDefaultWorkspace": "Open in File Explorer",
     "clientConnections": "Client connections",
     "installations": "Local installations",
+    "selectedInstallation": "Connect this installation",
     "mcpStatus": "MCP connection",
     "clientActions": "Actions",
     "refreshHarnesses": "Detect again",

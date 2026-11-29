@@ -459,7 +459,8 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
             $result.repair = "Check Docker Desktop and verify this instance's project resources."
         }
     }
-    $result.installed_harnesses = @(Get-DesktopHarnessInventory | Select-Object name, surface, source, path)
+    $result.installed_harnesses = @(Get-DesktopHarnessInventory | Select-Object name, surface, source, path,
+        @{Name = "attachable"; Expression = { [bool]$_.program }})
     $result.clients = @(foreach ($name in $DesktopManagedHarnesses) {
         Get-DesktopHarnessStatus $name $result.running
     })
@@ -486,7 +487,8 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
     if (Test-Path -LiteralPath $profileRoot -PathType Container) {
         $result.dsh_profiles = @(Get-ChildItem -LiteralPath $profileRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -cmatch '^[a-zA-Z0-9_-]{1,64}$' -and
-                !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+                !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName "package.json") -PathType Leaf) } |
             Select-Object -ExpandProperty Name | Sort-Object)
     }
     return $result
@@ -550,17 +552,20 @@ function Get-DesktopClientWorkspace([string]$ClientName) {
     $directory = switch -CaseSensitive ($ClientName) {
         "dsh" { "workspace" }
         "opencode" { "opencode-workspace" }
-        default { throw "desktop_invalid_arguments: Only DSH and OpenCode have a Desktop workspace." }
+        "antigravity" { $null }
+        default { throw "desktop_invalid_arguments: Choose the DSH, OpenCode or Antigravity Desktop workspace." }
     }
     $memory = Join-Path $Root "$ClientName-workspace.txt"
     Assert-DesktopPath $memory
     if (Test-Path -LiteralPath $memory -PathType Leaf) {
         return (Resolve-DesktopWorkspacePath ([IO.File]::ReadAllText($memory)))
     }
-    $legacy = Join-Path $Root $directory
-    $record = Join-Path $Root "$ClientName.json"
-    if ((Test-Path -LiteralPath $record -PathType Leaf) -and (Test-Path -LiteralPath $legacy -PathType Container)) {
-        return (Resolve-DesktopWorkspacePath $legacy)
+    if ($directory) {
+        $legacy = Join-Path $Root $directory
+        $record = Join-Path $Root "$ClientName.json"
+        if ((Test-Path -LiteralPath $record -PathType Leaf) -and (Test-Path -LiteralPath $legacy -PathType Container)) {
+            return (Resolve-DesktopWorkspacePath $legacy)
+        }
     }
     return (Resolve-DesktopWorkspacePath (Get-DesktopWorkspaceRoot))
 }
@@ -577,10 +582,11 @@ function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME
         "cursor" { Join-Path $HomeDirectory ".cursor/mcp.json" }
         "copilot" { Join-Path $HomeDirectory ".copilot/mcp-config.json" }
         "claude-desktop" {
-            Join-Path $env:APPDATA "Claude/claude_desktop_config.json"
-            $packages = Join-Path $env:LOCALAPPDATA "Packages"
-            foreach ($package in (Get-ChildItem -LiteralPath $packages -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue)) {
-                Join-Path $package.FullName "LocalCache/Roaming/Claude/claude_desktop_config.json"
+            foreach ($name in @("Claude", "Claude-3p")) {
+                Join-Path $env:APPDATA "$name/claude_desktop_config.json"
+                foreach ($app in (Get-DesktopClaudePackages)) {
+                    Join-Path $env:LOCALAPPDATA "Packages/$($app.PackageFamilyName)/LocalCache/Roaming/$name/claude_desktop_config.json"
+                }
             }
         }
     }
@@ -602,15 +608,16 @@ function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME
 
 function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
     $entry = [ordered]@{name = $Name; preset = $null; scopes = @(); profile = $null
-        credential_active = $null; pending_revocation = $false; repair_required = $false; configured = $false; workspace = $null}
+        credential_active = $null; pending_revocation = $false; repair_required = $false; configured = $false; workspace = $null; installation = $null}
     try {
-        if ($Name -cin @("dsh", "opencode")) { $entry.workspace = Get-DesktopClientWorkspace $Name }
+        if ($Name -cin @("dsh", "opencode", "antigravity")) { $entry.workspace = Get-DesktopClientWorkspace $Name }
         $path = Join-Path $Root "$Name.json"
         Assert-DesktopPath $path
         if (Test-Path -LiteralPath $path) {
             $credential = Read-DesktopJson $path "desktop_client_setup: The local client setup could not be read."
             if ($credential.preset -cnotin @("readonly", "topic-writer")) { throw "invalid preset" }
             $entry.preset = $credential.preset
+            $entry.installation = $credential.installation
             $entry.scopes = @(Get-DesktopClientScopes $credential.preset)
             $entry.pending_revocation = [bool]$credential.pending_revoke_id
             $entry.repair_required = [bool]$credential.pending_remove_profile
@@ -623,8 +630,14 @@ function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
                     if (!$entry.profile) { $false; break }
                     $patch = Get-DshProfilePatch $entry.profile
                     Assert-DesktopPath $patch
-                    (Test-Path -LiteralPath $patch -PathType Leaf) -and
-                        [IO.File]::ReadAllText($patch).Contains((Get-DesktopDshMarker))
+                    if ($entry.profile -ceq "desktop") {
+                        $bundle = Get-DesktopDshBundleState
+                        if (!$bundle.enabled) { $entry.repair_required = $true }
+                        $bundle.enabled
+                    } else {
+                        (Test-Path -LiteralPath $patch -PathType Leaf) -and
+                            ([IO.File]::ReadAllText($patch) -cmatch (Get-DesktopDshMarker))
+                    }
                 }
                 "opencode" {
                     $path = Join-Path (Get-DesktopClientWorkspace $Name) "opencode.jsonc"
@@ -731,9 +744,10 @@ function Revoke-DesktopHarness([string]$Name) {
         }
         "claude" { Update-DesktopJsonHarness $Name -Remove }
         "gemini" { Update-DesktopJsonHarness $Name -Remove }
+        "antigravity" { Update-DesktopJsonHarness $Name -Remove }
     }
     if (Test-Path -LiteralPath $DesktopCredentialPath) { Revoke-Client }
-    if ($Name -cin @("dsh", "opencode")) {
+    if ($Name -cin @("dsh", "opencode", "antigravity")) {
         $memory = Join-Path $Root "$Name-workspace.txt"
         Assert-DesktopPath $memory
         [IO.File]::Delete($memory)
@@ -846,7 +860,7 @@ function Remove-DesktopInstallation($State, $Resources) {
 function Invoke-DesktopAction {
     $allowedOptions = switch -CaseSensitive ($Action) {
         "desktop-install" { "--port" }
-        "desktop-attach" { "--preset"; "--client"; "--profile" }
+        "desktop-attach" { "--preset"; "--client"; "--profile"; "--installation" }
         "desktop-detach" { "--client" }
         "desktop-client-workspace" { "--client"; "--mode" }
         "desktop-workspace-set" { "--path" }
@@ -914,6 +928,15 @@ function Invoke-DesktopAction {
             }
         }
         return
+    }
+    $DesktopSelectedInstallation = $null
+    if ($Action -ceq "desktop-attach" -and $Options.ContainsKey("--installation")) {
+        $DesktopSelectedInstallation = Get-DesktopHarnessInventory | Where-Object {
+            $_.name -ceq $Options["--client"] -and $_.program -and $_.path -ieq $Options["--installation"]
+        } | Select-Object -First 1
+        if (!$DesktopSelectedInstallation) {
+            throw "desktop_installation_missing: Refresh the client inventory and select an installed location."
+        }
     }
     $StatePath = Join-Path $Root "state.json"
     $Bridge = Join-Path $Root "mcp-bridge.ps1"

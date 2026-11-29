@@ -20,6 +20,7 @@ pub enum Harness {
     Opencode,
     Claude,
     Gemini,
+    Antigravity,
 }
 
 impl Harness {
@@ -30,6 +31,7 @@ impl Harness {
             Self::Opencode => "opencode",
             Self::Claude => "claude",
             Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -47,6 +49,7 @@ pub enum Operation {
         #[serde(default)]
         client: Harness,
         profile: Option<String>,
+        installation: Option<String>,
     },
     Detach {
         client: Harness,
@@ -80,7 +83,7 @@ pub enum Invocation {
     Install(u16),
     Stop,
     Import,
-    Attach(Harness, Option<String>),
+    Attach(Harness, Option<String>, Option<String>),
     Detach(Harness),
     ClientWorkspace(Harness, bool),
     WorkspaceSave(Option<String>),
@@ -124,21 +127,34 @@ impl TryFrom<Operation> for Invocation {
             Operation::Install { .. } => return Err("请输入 1024 至 65535 的端口。".into()),
             Operation::Stop {} => Self::Stop,
             Operation::Import {} => Self::Import,
-            Operation::Attach { client, profile }
-                if (client == Harness::Dsh && profile.as_deref().is_some_and(valid_profile))
-                    || (client != Harness::Dsh && profile.is_none()) =>
-            {
-                Self::Attach(client, profile)
+            Operation::Attach {
+                client,
+                profile,
+                installation,
+            } => {
+                if (client == Harness::Dsh && !profile.as_deref().is_some_and(valid_profile))
+                    || (client != Harness::Dsh && profile.is_some())
+                {
+                    return Err("请选择已有的 DSH profile。".into());
+                }
+                if installation.as_ref().is_some_and(|path| {
+                    path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control)
+                }) {
+                    return Err("请选择有效的客户端安装位置。".into());
+                }
+                Self::Attach(client, profile, installation)
             }
-            Operation::Attach { .. } => return Err("请选择已有的 DSH profile。".into()),
             Operation::Detach { client } => Self::Detach(client),
             Operation::ClientWorkspace { client, open }
-                if matches!(client, Harness::Dsh | Harness::Opencode) =>
+                if matches!(
+                    client,
+                    Harness::Dsh | Harness::Opencode | Harness::Antigravity
+                ) =>
             {
                 Self::ClientWorkspace(client, open)
             }
             Operation::ClientWorkspace { .. } => {
-                return Err("请选择 DSH 或 OpenCode 工作区。".into())
+                return Err("请选择 DSH、OpenCode 或 Antigravity 工作区。".into())
             }
             Operation::WorkspaceSave { path }
                 if path.as_ref().is_none_or(|path| {
@@ -215,12 +231,15 @@ impl Invocation {
         let mut args: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
         match self {
             Self::Install(port) => args.push(port.to_string()),
-            Self::Attach(client, profile) => {
-                if *client != Harness::Codex {
+            Self::Attach(client, profile, installation) => {
+                if *client != Harness::Codex || installation.is_some() {
                     args.extend(["--client".into(), client.arg().into()]);
                 }
                 if let Some(profile) = profile {
                     args.extend(["--profile".into(), profile.clone()]);
+                }
+                if let Some(path) = installation {
+                    args.extend(["--installation".into(), path.clone()]);
                 }
             }
             Self::Detach(client) => args.push(client.arg().into()),
@@ -277,6 +296,8 @@ pub struct Status {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct HarnessInstallation {
+    #[serde(default)]
+    pub attachable: bool,
     pub name: String,
     pub surface: String,
     pub source: String,
@@ -286,6 +307,7 @@ pub struct HarnessInstallation {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct HarnessStatus {
     pub name: String,
+    pub installation: Option<String>,
     pub preset: Option<String>,
     pub scopes: Vec<String>,
     pub profile: Option<String>,
@@ -658,12 +680,38 @@ mod tests {
         let attach = Invocation::try_from(Operation::Attach {
             client: Harness::Codex,
             profile: None,
+            installation: None,
         })
         .unwrap();
         assert_eq!(attach.args(), ["desktop-attach"]);
         assert!(
             equivalent_command(Path::new("C:/option 'test'/finboard.ps1"), &attach.args())
                 .contains("'C:/option ''test''/finboard.ps1'")
+        );
+    }
+
+    #[test]
+    fn attach_passes_the_selected_installation_as_one_argument() {
+        let path = "C:/Program Files/OpenCode";
+        let attach = Invocation::try_from(Operation::Attach {
+            client: Harness::Opencode,
+            profile: None,
+            installation: Some(path.into()),
+        })
+        .unwrap();
+        assert_eq!(
+            attach.args(),
+            [
+                "desktop-attach",
+                "--client",
+                "opencode",
+                "--installation",
+                path
+            ]
+        );
+        assert!(
+            equivalent_command(Path::new("finboard.ps1"), &attach.args())
+                .contains("--installation 'C:/Program Files/OpenCode'")
         );
     }
 
@@ -711,6 +759,7 @@ mod tests {
         assert!(Invocation::try_from(Operation::Attach {
             client: Harness::Dsh,
             profile: Some("../other-profile".into()),
+            installation: None,
         })
         .is_err());
         let response = br#"{"connection":{"name":"report-reader","server":"finboard-research-desktop","command":"powershell.exe","args":["-Client","generic-report-reader"]}}"#;

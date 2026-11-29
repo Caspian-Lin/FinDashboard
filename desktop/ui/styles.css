@@ -197,7 +197,8 @@ p { color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
 .harness-table thead th { color: hsl(var(--muted-foreground)); font-weight: 600; }
 .harness-table tbody th { font-weight: 650; }
 .harness-table td ul { list-style: none; margin: 0; padding: 0; }
-.harness-table li + li { margin-block-start: .2rem; }
+.harness-table li + li { margin-block-start: .35rem; }
+.harness-install-location { display: block; margin-block-start: .12rem; color: hsl(var(--muted-foreground)); font-size: .76rem; overflow-wrap: anywhere; }
 .harness-table .actions { align-items: flex-start; }
 .workspace-setting { width: 100%; display: grid; gap: .5rem; }
 #workspace-settings, #workspace-actions { display: grid; gap: .5rem; }

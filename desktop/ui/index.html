@@ -143,7 +143,9 @@
           <h4 id="harness-guide-title"></h4>
           <p id="harness-guide"></p>
         </div>
-        <label class="field" id="harness-profile-field" hidden><span data-l10n="dshProfile">DSH 配置</span><select id="harness-profile"></select></label>
+        <label class="field" id="harness-install-field" hidden><span data-l10n="selectedInstallation">接入指定安装位置</span><select id="harness-installation"></select></label>
+        <label class="field" id="harness-profile-field" hidden><span data-l10n="dshProfile">DSH 配置</span><select id="harness-profile" aria-describedby="harness-profile-help"></select></label>
+        <p id="harness-profile-help" hidden></p>
         <label class="field" id="generic-name-field" hidden><span data-l10n="clientName">客户端名称</span><input id="generic-name" maxlength="32" placeholder="research-tool"></label>
         <div id="workspace-actions" hidden>
           <label class="field"><span data-l10n="workspaceAddress">客户端工作区路径</span><input id="workspace-address" readonly></label>

@@ -62,7 +62,7 @@ const repairHints = new Map([
   ['Check the local generic MCP client setup before changing its credentials.',
     copy('请先检查通用 MCP 客户端的本机配置，再更改凭据。', 'Check local generic MCP client settings before changing its credentials.')],
 ]);
-const harnesses = { codex: 'Codex', dsh: 'DeepSeek Harness', opencode: 'OpenCode', claude: 'Claude Code', gemini: 'Gemini CLI' };
+const harnesses = { codex: 'Codex', dsh: 'DeepSeek Harness', opencode: 'OpenCode', claude: 'Claude Code', gemini: 'Gemini CLI', antigravity: 'Antigravity Desktop' };
 const installedNames = { ...harnesses, zcode: 'ZCode', cursor: 'Cursor', vscode: 'VS Code',
   copilot: 'GitHub Copilot CLI', 'claude-desktop': 'Claude Desktop' };
 const harnessGuides = {
@@ -71,8 +71,8 @@ const harnessGuides = {
     copy('点「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。变更会反映到同一配置下的 CLI。', 'Use Disconnect, or remove FinDashboard Research under Codex Plugins. The change applies to the CLI using the same configuration.'),
   ],
   dsh: [
-    copy('在 DeepSeek Harness 切到这里选择的配置，打开「工作区」所指目录。若未出现研究工具，在插件列表确认 FinDashboard MCP 与 Skill 文件扫描已启用。', 'Switch to the selected profile in DeepSeek Harness and open the workspace shown here. If tools are missing, check that FinDashboard MCP and the Skill filesystem plugin are enabled.'),
-    copy('点「解除接入」，或在该配置的插件列表移除 FinDashboard MCP。', 'Use Disconnect, or remove FinDashboard MCP from the plugin list for that profile.'),
+    copy('接入 Desktop 前先完全退出 DeepSeek Harness。接入后重新打开，在「插件 → 已安装」查看 finboard-research-desktop（预览版带 -preview 后缀），然后把下方工作区作为项目打开并新建会话。', 'Fully quit DeepSeek Harness before connecting Desktop. Reopen it, check finboard-research-desktop (with a -preview suffix in preview builds) in Plugins → Installed, then open the workspace below as a project and start a session.'),
+    copy('完全退出 DeepSeek Harness 后点「解除接入」。也可在 Desktop 的「插件 → 已安装」移除 FinDashboard Research，再重开应用。', 'Fully quit DeepSeek Harness before selecting Disconnect. You can also remove FinDashboard Research from Plugins → Installed and reopen the app.'),
   ],
   opencode: [
     copy('在 OpenCode 中打开下方的工作区目录并新建会话。用终端时，在这个目录运行 opencode。接入只对这个工作区生效。', 'Open the workspace below in OpenCode and start a new session. For the CLI, run opencode from that directory. This connection is scoped to that workspace.'),
@@ -81,6 +81,10 @@ const harnessGuides = {
   claude: [
     copy('重新启动 Claude Code，打开默认工作区，然后用 /mcp 查看 FinDashboard。', 'Restart Claude Code, open the default workspace, and check FinDashboard with /mcp.'),
     copy('点「解除接入」，或从 Claude Code 的用户级 MCP 配置移除该服务器。', 'Use Disconnect, or remove the server from your Claude Code user MCP settings.'),
+  ],
+  antigravity: [
+    copy('在 Antigravity 桌面应用中把下方工作区添加为项目，再新建会话。在「Customizations → MCP Servers」检查 FinDashboard。接入对这个项目生效。', 'In the Antigravity desktop app, add the workspace below as a project and start a new session. Check FinDashboard under Customizations → MCP Servers. This connection applies to that project.'),
+    copy('点「解除接入」，或从项目的 .agents/mcp_config.json 移除 FinDashboard 条目，再新建会话。', 'Select Disconnect, or remove the FinDashboard entry from the project’s .agents/mcp_config.json and start a new session.'),
   ],
   gemini: [
     copy('退出并重新运行 gemini，打开默认工作区，然后用 /mcp 查看 FinDashboard。', 'Quit and restart gemini, open the default workspace, and check FinDashboard with /mcp.'),
@@ -116,8 +120,8 @@ const manualGuides = {
 const installationSurfaces = {
   cli: copy('命令行', 'CLI'), desktop: copy('桌面版', 'Desktop'), editor: copy('编辑器扩展', 'Editor extension'),
 };
-const installationSources = { store: 'Microsoft Store', npm: 'npm', winget: 'WinGet', scoop: 'Scoop', volta: 'Volta',
-  path: 'PATH', registry: copy('Windows 安装记录', 'Windows installation'), extension: copy('扩展目录', 'Extension directory') };
+const installationSources = { store: 'Microsoft Store', msix: 'Windows MSIX', npm: 'npm', winget: 'WinGet', scoop: 'Scoop', volta: 'Volta',
+  path: 'PATH', local: copy('本机安装目录', 'Local installation folder'), registry: copy('Windows 安装记录', 'Windows installation'), extension: copy('扩展目录', 'Extension directory') };
 const workbenchPreferenceKey = 'finboard-workbench-target';
 const workbenchActions = { in_app: copy('在应用内打开', 'Open in app'), browser: copy('在浏览器中打开', 'Open in browser') };
 const workbenchStopped = copy('启动研究服务后可打开工作台。', 'Start the research service to open the workspace.');
@@ -223,7 +227,7 @@ function connectionStatus(client) {
     const repair = entry.repair_required || entry.pending_revocation || entry.credential_active === false;
     if (repair) return { label: copy('需要修复', 'Needs repair'), removable: !!entry.preset, repair };
     if (entry.configured) return {
-      label: entry.credential_active ? copy('已接入 · 验连通过', 'Connected · verified')
+      label: entry.credential_active ? copy('已接入 · 网关验连通过', 'Connected · gateway verified')
         : copy('已接入 · 未验连', 'Connected · unverified'),
       connected: true, removable: true,
     };
@@ -250,6 +254,43 @@ function clientName(client) {
   return Object.hasOwn(installedNames, client) ? installedNames[client] : client;
 }
 
+function installationLabel(entry) {
+  const surface = preferences.text(installationSurfaces[entry.surface] ?? entry.surface);
+  const source = preferences.text(installationSources[entry.source] ?? entry.source);
+  return surface + ' · ' + source;
+}
+
+function selectableInstallations(client) {
+  const all = (status?.installed_harnesses ?? []).filter((entry) =>
+    entry.name === client && entry.path && entry.attachable);
+  if (client === 'dsh' && ui['harness-profile'].value === 'desktop') {
+    return all.filter((entry) => entry.surface === 'desktop');
+  }
+  return all.sort((a, b) => Number(b.surface === 'desktop') - Number(a.surface === 'desktop'));
+}
+
+const dshProfileHelp = {
+  desktop: copy('桌面应用使用这份配置。需要完全退出应用后安装本机插件。', 'The desktop app uses this profile. Fully quit it before installing the local plugin.'),
+  web: copy('用于在浏览器打开的 DSH Web 服务。修改配置后重启 Web 服务。', 'Used by the DSH browser interface. Restart the Web service after changing the profile.'),
+  headless: copy('用于命令行脚本和无界面运行。修改后重新运行使用此配置的命令。', 'Used by scripts and noninteractive runs. Run the command with this profile again after changing it.'),
+  acp: copy('用于经 ACP 启动 DSH 的编辑器或其他客户端。修改后重连 ACP。', 'Used by editors and other clients starting DSH over ACP. Reconnect ACP after changing it.'),
+};
+
+function renderInstallPicker(client, entry) {
+  const choices = selectableInstallations(client);
+  const picker = ui['harness-installation'];
+  const chosen = [picker.value, entry?.installation, choices[0]?.path]
+    .find((path) => choices.some((choice) => choice.path === path));
+  picker.replaceChildren(...choices.map((choice) => {
+    const option = document.createElement('option');
+    option.value = choice.path;
+    option.textContent = installationLabel(choice) + ' · ' + choice.path;
+    return option;
+  }));
+  picker.value = chosen ?? '';
+  ui['harness-install-field'].hidden = !choices.length;
+}
+
 function renderHarnessTable() {
   const installed = status?.installed_harnesses ?? [];
   const known = Object.keys(installedNames);
@@ -265,10 +306,13 @@ function renderHarnessTable() {
       const list = document.createElement('ul');
       for (const entry of matches) {
         const item = document.createElement('li');
-        const surface = preferences.text(installationSurfaces[entry.surface] ?? entry.surface);
-        const source = preferences.text(installationSources[entry.source] ?? entry.source);
-        item.textContent = `${surface} · ${source}`;
-        if (entry.path) item.title = entry.path;
+        item.textContent = installationLabel(entry);
+        if (entry.path) {
+          const location = document.createElement('small');
+          location.className = 'harness-install-location';
+          location.textContent = entry.path;
+          item.append(location);
+        }
         list.append(item);
       }
       installations.append(list);
@@ -279,6 +323,13 @@ function renderHarnessTable() {
     const state = connectionStatus(client);
     const summary = document.createElement('td');
     summary.textContent = preferences.text(state.label);
+    const connectedAt = status?.clients?.find((entry) => entry.name === client)?.installation;
+    if (state.connected && connectedAt) {
+      const location = document.createElement('small');
+      location.className = 'harness-install-location';
+      location.textContent = connectedAt;
+      summary.append(location);
+    }
     const actions = document.createElement('td');
     const group = document.createElement('div');
     group.className = 'actions';
@@ -335,11 +386,22 @@ function renderHarnessDialog() {
     if (!profiles.length) showCopy(ui['harness-dialog-state'],
       copy('请先在 DeepSeek Harness 创建一个配置。', 'Create a profile in DeepSeek Harness first.'));
   }
+  if (isDsh) showCopy(ui['harness-profile-help'], dshProfileHelp[ui['harness-profile'].value]
+    ?? copy('这是本机的自定义配置。请在启动 DSH 时选择相同配置。', 'This is a custom profile on this machine. Start DSH with the same profile.'));
+  ui['harness-profile-help'].hidden = !isDsh;
+  if (managed && !disconnect) renderInstallPicker(client, entry);
+  else ui['harness-install-field'].hidden = true;
+  if (isDsh && ui['harness-profile'].value !== 'desktop') {
+    showCopy(ui['harness-guide'], copy('一键接入会写入所选配置的 MCP 设置。重启使用该配置的 DSH 进程，再打开下方工作区。', 'Setup writes the MCP entry to this profile. Restart DSH with the selected profile and open the workspace below.'));
+  }
+  if (client === 'dsh' && disconnect && entry?.profile !== 'desktop') {
+    showCopy(ui['harness-guide'], copy('点「解除接入」，再重启使用这一配置的 DSH 进程。', 'Select Disconnect, then restart DSH with this profile.'));
+  }
   const workspace = entry?.workspace;
   ui['workspace-actions'].hidden = disconnect || !workspace;
   ui['workspace-address'].value = workspace ?? '';
   ui['generic-name-field'].hidden = client !== 'other' || disconnect;
-  ui.attach.hidden = disconnect || !managed || state.connected;
+  ui.attach.hidden = disconnect || !managed;
   ui.detach.hidden = !disconnect || !managed || !state.removable;
   ui['generic-prepare'].hidden = disconnect || managed;
   ui['generic-revoke'].hidden = !disconnect || managed || !status?.generic_clients?.some(({ name }) => name === genericName());
@@ -356,6 +418,7 @@ function openHarnessDialog(client, action) {
   activeClient = client;
   activeAction = action;
   ui['harness-profile'].value = '';
+  ui['harness-installation'].value = '';
   ui['generic-name'].value = '';
   ui['harness-action-state'].hidden = true;
   ui['generic-config'].value = '';
@@ -471,7 +534,19 @@ function reconcile() {
     (status.workspace_default === status.workspace_root && ui['default-workspace'].value === status.workspace_root);
   ui['open-default-workspace'].disabled = busy || !status?.workspace_root;
   ui['harness-profile'].disabled = busy || !running;
-  ui.attach.disabled = busy || !running || (activeClient === 'dsh' && !ui['harness-profile'].value);
+  ui['harness-installation'].disabled = busy || !running;
+  const clientState = activeClient ? connectionStatus(activeClient) : {};
+  const deployed = status?.clients?.find((entry) => entry.name === activeClient);
+  const selection = ui['harness-installation'].value;
+  const profile = ui['harness-profile'].value;
+  const changed = (selection && selection !== deployed?.installation) ||
+    (activeClient === 'dsh' && profile && profile !== deployed?.profile);
+  if (activeClient && Object.hasOwn(harnesses, activeClient) && activeAction !== 'disconnect') {
+    ui.attach.hidden = !!clientState.connected && !changed;
+    showCopy(ui.attach, clientState.connected && changed ? copy('接入所选安装', 'Connect selected installation')
+      : copy('一键接入并验连', 'Connect and verify'));
+  }
+  ui.attach.disabled = busy || !running || (activeClient === 'dsh' && !profile);
   ui.detach.disabled = busy || !running;
   ui['workspace-open'].disabled = busy || !status?.clients?.some((entry) => entry.name === activeClient && entry.configured);
   ui['workspace-copy'].disabled = busy;
@@ -685,7 +760,11 @@ function closePurge() {
 ui.refresh.addEventListener('click', () => perform({ kind: 'status' }));
 ui.port.addEventListener('input', reconcile);
 ui['harness-refresh'].addEventListener('click', () => perform({ kind: 'status' }));
-ui['harness-profile'].addEventListener('change', reconcile);
+ui['harness-profile'].addEventListener('change', () => {
+  renderHarnessDialog();
+  reconcile();
+});
+ui['harness-installation'].addEventListener('change', reconcile);
 ui['service-form'].addEventListener('submit', (event) => {
   event.preventDefault();
   perform({ kind: 'install', port: Number(ui.port.value) });
@@ -720,6 +799,7 @@ ui['harness-dialog'].addEventListener('close', () => {
 });
 ui.attach.addEventListener('click', () => perform({
   kind: 'attach', client: activeClient, profile: activeClient === 'dsh' ? ui['harness-profile'].value : null,
+  installation: ui['harness-installation'].value || null,
 }));
 ui.detach.addEventListener('click', () => perform({ kind: 'detach', client: activeClient }));
 ui['workspace-open'].addEventListener('click', () => perform({ kind: 'client_workspace', client: activeClient, open: true }));

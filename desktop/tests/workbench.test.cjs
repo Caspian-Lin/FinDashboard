@@ -227,22 +227,32 @@ test('the client table groups installation methods and opens the matching one-cl
   const session = await loadWorkbench({
     profiles: ['desktop', 'research-team'],
     clients: [{ name: 'codex', preset: 'topic-writer', configured: true, credential_active: true }],
-    installations: [{ name: 'codex', surface: 'desktop', source: 'store' }, { name: 'codex', surface: 'cli', source: 'npm' }],
+    installations: [
+      { name: 'codex', surface: 'desktop', source: 'store', attachable: true, path: 'C:/Program Files/Codex' },
+      { name: 'codex', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/codex.cmd' },
+      { name: 'dsh', surface: 'desktop', source: 'registry', attachable: true, path: 'C:/Program Files/DSH' },
+      { name: 'dsh', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/dsh.cmd' },
+    ],
   });
   assert.equal(session.nodes.has('preset'), false);
   const row = session.nodes.get('harness-rows').children.find(({ children }) => children[0].textContent === 'Codex');
   assert.deepEqual(row.children[1].children[0].children.map((item) => item.textContent), ['桌面版 · Microsoft Store', '命令行 · npm']);
   assert.match(row.children[2].textContent, /已接入/);
+  assert.equal(row.children[1].children[0].children[1].children[0].textContent, 'D:/npm/codex.cmd');
   session.openClient('codex', 'disconnect');
   assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
   assert.equal(session.nodes.get('detach').hidden, false);
   session.click('harness-close');
   session.openClient('dsh', 'connect');
+  assert.match(session.nodes.get('harness-profile-help').textContent, /桌面应用/);
   session.nodes.get('harness-profile').value = 'research-team';
+  session.nodes.get('harness-profile').handlers.change();
+  session.nodes.get('harness-installation').value = 'D:/npm/dsh.cmd';
   await session.click('attach');
   const operation = session.calls.find(([, args]) => args.operation?.kind === 'attach')[1].operation;
   assert.equal(operation.client, 'dsh');
   assert.equal(operation.profile, 'research-team');
+  assert.equal(operation.installation, 'D:/npm/dsh.cmd');
   assert.equal(Object.hasOwn(operation, 'preset'), false);
 });
 

@@ -402,6 +402,8 @@ try {
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
     $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
     $previousPath = $env:PATH
+    $previousSelection = $DesktopSelectedInstallation
+    $DesktopSelectedInstallation = @{name = "opencode"; surface = "cli"; path = $versionShim; program = $versionShim}
     try {
         $env:PATH = (Split-Path -Parent $versionShim) + ";" + $previousPath
         Write-File $versionShim "@echo off`r`necho 1.9.0`r`n"
@@ -411,13 +413,16 @@ try {
         $settings = Run-Desktop "status" | ConvertFrom-Json
         Require ($settings.workspace_root -ceq $defaultWorkspace) "The workspace setting could not be reset."
         Require ((Get-DesktopClientWorkspace "opencode") -ceq $customWorkspace) "The configured OpenCode workspace was not preserved."
-        Write-File $versionShim "@echo off`r`necho 2.0.0`r`n"
+        Write-File $versionShim "@echo off`r`necho opencode v2.0.0`r`n"
         Install-OpenCode
         $openCodeConfig = (Get-Content -LiteralPath $openCodePath | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json
         Require ($openCodeConfig.mcp.servers.$fixtureProject.type -ceq "local") "OpenCode 2 needs an instance-specific stdio server."
         Write-File $openCodePath "// FinDashboard Desktop $fixtureProject`r`n{""model"":""custom""}"
         Require-Failure { Install-OpenCode } "desktop_opencode_config"
-    } finally { $env:PATH = $previousPath }
+    } finally {
+        $env:PATH = $previousPath
+        $DesktopSelectedInstallation = $previousSelection
+    }
     $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
     Require ($state.port -eq 18198 -and $fixture.loads -eq 1) "The first install did not commit the expected port and image load."
     $savedOwner = $state.instance_id
