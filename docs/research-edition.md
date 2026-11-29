@@ -31,6 +31,14 @@ Web 默认入口为 `http://127.0.0.1:8176/`，MCP 为同端口的 `/mcp`。端�
 .\finboard.cmd revoke --client codex
 ```
 
+## 首次使用 Web
+
+打开「设置」，在「偏好」中调整当前浏览器的语言与主题。到「系统诊断」核对研究 REST、数据库和沙箱状态，到「数据同步」核对数据源。「Agent 接入」列出客户端、连接与权限设置。桌面版可从桌面控制台管理宿主机服务；在线 ZIP 可在其安装目录运行 `.\finboard.cmd status`。服务恢复后点「刷新诊断」。
+
+空实例在「系统诊断」提供合成入门包导入命令。已具备可用发布时，可直接打开策略 Studio 或研究课题。修改宿主 Tushare 凭据通过下文命令处理，重启研究服务后回 Web 刷新。配置状态表示已加载凭据，接口权限、配额与窗口覆盖以 `source-status` 为准。
+
+「数据同步」链接到数据基座，在其中提交同步、补数和发布。旧版定时配置仍可在设置中保存至宿主机。在「数据基座 → 同步与发布 → 共享数据补数」可从标的目录选择候选和基准，或从原课题预填最近研究的范围字段。核对数据来源、覆盖窗口和预检结果后显式提交。提交后当前链接保存回执，刷新可查看原任务、失败续补和新发布。当前研究部署按需提交数据任务；保存旧配置时页面反馈持久化结果。两个会话同时编辑时，后提交的过期版本会被拦截，先重读服务器配置，再核对并重新保存。
+
 ## 准备数据
 
 ### 离线入门包
@@ -45,7 +53,13 @@ Web 默认入口为 `http://127.0.0.1:8176/`，MCP 为同端口的 `/mcp`。端�
 
 让 Agent 用 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，锁定 `synthetic-starter-v1` 发布。先在策略 Studio 保存并发布使用 `momentum` 与 `volatility_20d` 的无代码规格。然后在课题下预览 2024-01-02 至 2024-02-23、每周调仓、有至少一个尾部交易日的数据范围。将预览返回的 `resolution_id` 与 scope 一起提交 `finboard_topic_run_start`，沿用原 `BJ-` 等待，并读取原 `RR-` 的摘要和冻结依据。固定复测规格可查 `scripts/smoke_research_distribution.py`。
 
+### 桌面 Agent 接入
+
+Windows MSI 将 Codex CLI、DSH、OpenCode 的预设与凭据绑定到当前桌面实例。通用 Streamable HTTP 客户端可领取独立的只读配置。每个客户端的切换、撤销和停启验证见桌面指南。 [桌面接入操作](research-desktop.md#agent-接入)
+
 ### 自备数据源
+
+Windows MSI 可在桌面控制台的「Tushare 数据源」保存凭据、重启研究服务并查看接口权限。下列命令适用于在线 ZIP。Web 可查看已配置状态，凭据由桌面控制台或命令行维护。 [桌面操作指南](research-desktop.md#tushare-数据源)
 
 ```powershell
 .\finboard.cmd source-configure
@@ -94,3 +108,5 @@ GitHub Actions 构建研究镜像并在空库验证迁移、HTTP MCP、离线入
 复测时设 `FINBOARD_SMOKE_OFFLINE=1` 在隔离 Docker 网络运行样例，先用门槛 `0` 跑对照，再用默认门槛跑研究版。CI 使用空库迁移，样例 worker 预算 10 秒。Release 工作流对安装器和入门包各设 256 KiB 预算，必需镜像冷拉取去重压缩层设 384 MiB 预算。可选沙箱镜像单列。用 `scripts/measure_research_images.py` 读取镜像发布后的 amd64 层清单。
 
 同日完成真实 Tushare 验证。同步标的目录和沪深交易日历后，以 8 只股票和 `000001.SH` 为样例冻结 qfq 发布，运行 2024-06-03 至 2024-06-28 的周频研究。发布为 `DR-bars-qfq-BF-F040D84748D84E32`，运行 `RR-8db262f16501f747ad50eeca` 已完成。凭据和真实数据不随分发包发布。
+
+冻结发布迁移与离线导入见[冻结发布包](research/release-bundles.md)。

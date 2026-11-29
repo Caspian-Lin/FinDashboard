@@ -103,6 +103,9 @@ validation_experiment_create 的 selection_config.validation_trial_runner 显式
   `finboard_report_run(view="detail", decision_id=...)` 下钻。
 
 ### finboard_run_queue(✅ #127 + #170 + #183,写)
+
+已准备好运行入参时可调用 `finboard_run_queue(payload=..., preview_only=true)` 查看生效冻结输入。预览无需登记 RR 或 BJ。正式入队时可将预览的 `manifest_checksum` 作为 `expected_manifest_checksum` 放入原 payload。冻结输入变化时重新预览。
+
 冻结输入 + 登记 queued ResearchRun(**不执行回测**,执行由离线 worker 完成)。
 issue #170 起 `multi_factor` 已发布规格可由 worker 端到端执行
 (信号引擎 + 组合流水线 → 14 stage artifacts → COMPLETED);issue #218 起
@@ -590,7 +593,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
 更新定时任务调度器配置(合并写入 `data_config.json`,只更新非空字段)。
 - 参数:`sync_enabled?` / `sync_time?` / `download_enabled?` / `download_time?` /
   `download_lookback_days?` / `download_markets?` / `download_types?`(均可选)
-- 返回:更新后的完整配置(同 `config_get` 结构)
+- 返回:更新后的完整配置(同 `config_get` 结构)。可带 `expected_revision`(取自上次读取的 `revision`)保存;版本变化时重读核对。
 
 ### finboard_etf_sync **[写]**
 批量同步 ETF 元数据(akshare → 分类 → 写库 / 预览)。默认 `dry_run=True` 只预览。
@@ -1420,7 +1423,9 @@ SDK fail-fast。
   (queued|running|retry_waiting|succeeded|failed|cancel_requested|cancelled|
   interrupted)、`queue?: list[str]`、`limit?: int = 100`(1-500)、
   `archived?: "exclude"|"only"|"all" = "exclude"`(#221:默认只看未归档;
-  `only` 只看已归档;`all` 不区分)
+  `only` 只看已归档;`all` 不区分)、`topic_id?`、`request_source?`
+  (web|mcp|worker|other，取自声明的请求者标签)、`created_from?` / `created_before?`
+  (带时区的 ISO 时间，含起点，不含终点)
 - 返回:`list[JobOut]`(`job_id/kind/queue/status/priority/payload/
   progress_done/progress_total/phase/result_ref/error_*/attempt/max_attempts/
   worker_id/heartbeat_at/lease_until/requested_by/created_at/started_at/
@@ -2066,6 +2071,10 @@ context 含目标、最近生命周期、开放问题、最近轮次摘录、断
 
 ## finboard_topic_action（✅ #516：1 写，白名单）
 
+正式规格实验可先用 `action="validation_experiment.create"`、`preview_only=true` 读取冻结版本、发布、窗口、门槛和覆盖参数。登记实验时把返回的 `preview_checksum` 放入 payload 的 `expected_preview_checksum`；摘要变化需重新预览。预检和登记均不会揭盲。已登记实验从原课题显式提交一次性揭盲。
+
+探索回测与快照生成可分别用 `finboard_backtest_run`、`finboard_feature_snapshot_job_start` 的 `preview_only=true` 核对生效输入；原工具仍接受直接提交。
+
 课题内**显式执行**入口，与 REST `POST /api/research/topics/{id}/actions` 同一实现。
 工具级作用域 `research.write`；运行类动作在服务端再按 `research.run` 强制。
 `payload` 按 action 校验，未知字段拒绝（`extra="forbid"`），**没有任何代码字段**。
@@ -2163,8 +2172,9 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 运维签发审计客户端 `finboard mcp client create --scopes audit.read`。
 
 - 参数:`audit_id?`(给了返回单条)/ `actor?` / `client_id?` / `source?`
-  (web|mcp|worker|system)/ `topic_id?` / `entity_id?` / `operation?` /
-  `outcome?`(succeeded|failed|rejected|denied)/ `from?` / `to?`
+  (web|mcp|worker|system)/ `topic_id?` / `entry_id?` / `entity_id?` / `job_id?` /
+  `run_id?` / `operation?` / `outcome?`(succeeded|failed|rejected|denied)/
+  `from?` / `to?` / `before?`
   (ISO 时间)/ `limit?: int = 100`(1..200)
 - 返回:`{event}` 或 `{items, count, has_more, limit, filters, coverage_note}`;
   每条含 `audit_id / occurred_at / actor / actor_type / source / client_id /
@@ -2179,3 +2189,9 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 
 审计只记录 scope_checksum / fingerprint / 数据集清单,不记录完整 symbols;
 `POST /api/jobs` 与 `finboard_job_enqueue` 不开放 `data_backfill` kind。
+
+## 冻结发布包（#559）
+
+- `finboard_data_bundle_export(release_ids)` 需 `data.write`。导出原 release ID 与 checksum 到托管目录，返回 `bundle_id`、`checksum`、`archive_bytes`、清单摘要。
+- `finboard_data_bundle_status(bundle_id | job_id)` 需 `research.read`。读取脱敏文件索引或队列阶段。
+- 文件导入走本机 CLI 或 REST/Web 的预览与显式提交。MCP 不接收文件路径。

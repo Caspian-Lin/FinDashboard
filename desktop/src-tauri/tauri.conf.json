@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "capabilities": ["management", "research-window"],
+      "capabilities": ["management"],
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: https://ipc.localhost; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     }
   },
