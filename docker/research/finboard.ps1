@@ -150,6 +150,19 @@ if (!(Get-Command docker.exe -ErrorAction SilentlyContinue)) { throw "Install Do
 $dockerType = & docker info --format "{{.OSType}}" 2>$null
 if ($LASTEXITCODE -ne 0 -or $dockerType -ne "linux") { throw "Start Docker Desktop in Linux containers mode and retry." }
 if (!$env:FINBOARD_IMAGE) { $env:FINBOARD_IMAGE = ([IO.File]::ReadAllText((Join-Path $PSScriptRoot "image.txt"))).Trim() }
+$localPreview = $env:FINBOARD_IMAGE -cmatch '^finboard-research-local:preview-250\.\d{1,3}\.\d{1,5}$'
+$localUpArgs = @()
+if ($localPreview) {
+    if ($Action -cin @("setup", "start")) {
+        foreach ($image in @($env:FINBOARD_IMAGE, "postgres:16-alpine")) {
+            & docker image inspect --format "{{.Id}}" -- $image 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Missing local image $image. Build this preview on this machine or use its offline MSI."
+            }
+        }
+    }
+    $localUpArgs = @("--pull", "never", "--no-build")
+}
 $env:FINBOARD_DB_SECRET_FILE = Join-Path $Root "postgres-password"
 if ($Options["--port"]) {
     if ($Options["--port"] -notmatch "^\d{1,5}$" -or [int]$Options["--port"] -lt 1024 -or [int]$Options["--port"] -gt 65535) {
@@ -168,12 +181,12 @@ switch ($Action) {
             throw "Install the $Client CLI and reopen the terminal."
         }
         Initialize-State
-        if ($env:FINBOARD_IMAGE -ne "finboard-research:local") { Invoke-Stack pull }
-        Invoke-Stack up -d --wait
+        if (!$localPreview -and $env:FINBOARD_IMAGE -ne "finboard-research:local") { Invoke-Stack pull }
+        Invoke-Stack up -d --wait @localUpArgs
         Write-File $StatePath ($State | ConvertTo-Json -Compress)
         Configure-Client
     }
-    "start" { Invoke-Stack up -d --wait; Write-Host $Endpoint }
+    "start" { Invoke-Stack up -d --wait @localUpArgs; Write-Host $Endpoint }
     "stop" { Invoke-Stack stop }
     "status" { Invoke-Stack ps --all }
     "import" {
@@ -187,7 +200,7 @@ switch ($Action) {
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($handle) }
         Invoke-Operator "source-configure" $token | ConvertTo-Json -Depth 6
         Invoke-Stack restart gateway worker
-        Invoke-Stack up -d --wait
+        Invoke-Stack up -d --wait @localUpArgs
     }
     "source-status" { Invoke-Operator "source-status" "" | ConvertTo-Json -Depth 6 }
     "revoke" { Revoke-Client }

@@ -73,11 +73,17 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
 - 用同一 `RT-`、`RR-` 与冻结发布校验和复核停启、升级和保留卸载再重装。另启第二个 Docker 项目，验证两种卸载和故障重试只作用于选中的桌面实例。这覆盖 `phase1_doc.md` §3.4 第 11 项的恢复要求。
 
-### 本地离线预览 MSI
+### 本地预览 MSI 和 ZIP
 
 正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
 
 在 Windows x64 的 Visual Studio Developer PowerShell 中准备 PowerShell 7、Python 3.11+、Node.js、Rust MSVC、已缓存的 npm 与 Cargo 依赖和 WiX。Docker Desktop 需使用 Linux 引擎，并提供本地 Linux amd64 研究镜像和打包脚本固定的 PostgreSQL 镜像摘要。只改桌面壳时直接指定已有研究镜像。
+
+```powershell
+make research-desktop VERSION=250.0.18036 APP_IMAGE=finboard-research:local CARGO_TARGET_DIR=C:/build-cache/finboard-desktop
+```
+
+可用 `STARTER_ZIP` 指定已有合成样例、`DESKTOP_PYTHON` 指定 Python、`WEB_DIST` 指定已构建的研究版 Web、`DESKTOP_OUTPUT` 指定输出目录。Windows 本机没有 GNU Make 时，可直接运行同一个 PowerShell 脚本。
 
 ```powershell
 pwsh -File .\scripts\build_research_desktop_local.ps1 `
@@ -100,6 +106,6 @@ npm run build
 Pop-Location
 ```
 
-产物写入 `.tmp/desktop-msi-local/<版本>`，包含带版本的 MSI、`SHA256SUMS-desktop-local` 和候选 JSON。清单记录实际 MSI 产品版本、文件校验和、本地镜像身份和源码提交。只需要核验安装包内容时，可用 Windows Installer 的管理提取模式检查资源和可执行文件。
+产物写入 `.tmp/desktop-msi-local/<版本>`。离线 MSI 内含 Docker 镜像和合成数据，安装 ZIP 使用打包时保存在本机的 `finboard-research-local:preview-<版本>` 镜像，并复用 `postgres:16-alpine`。另外输出可单独导入的 `synthetic-starter-v1.zip`。候选清单与 `SHA256SUMS-desktop-local` 记录镜像身份、版本、源码提交和文件校验和。只需要核验 MSI 内容时，可用 Windows Installer 的管理提取模式检查资源和可执行文件。
 
 从数据基座的「同步与发布」可打开[冻结发布包](research/release-bundles.md)操作。

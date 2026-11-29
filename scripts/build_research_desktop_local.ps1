@@ -91,6 +91,9 @@ $webBaseTag = "finboard-research-desktop/local-web-base:$buildId"
 $webBuildTag = "finboard-research-desktop/local-web-build:$buildId"
 $removeWebBase = $false
 $removeWebBuild = $false
+$localZipTag = "finboard-research-local:preview-$Version"
+$createdLocalZipTag = $false
+$publishedArtifacts = $false
 $packageImage = $appId
 try {
     $null = New-Item -ItemType Directory -Path $cargoTarget -Force
@@ -165,7 +168,23 @@ USER $runtimeUser
     $destination = Join-Path $artifactStage $name
     Copy-Item -LiteralPath $msi[0].FullName -Destination $destination
     $sha = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$sha  $name" | Set-Content -LiteralPath (Join-Path $artifactStage 'SHA256SUMS-desktop-local') -Encoding ascii
+    $zipName = "FinDashboard-Research-Local-Preview-$actualVersion-windows-amd64.zip"
+    $zip = Join-Path $artifactStage $zipName
+    $starterName = Split-Path -Leaf $starter
+    Copy-Item -LiteralPath $starter -Destination (Join-Path $artifactStage $starterName)
+    Invoke-Checked $python @((Join-Path $repo 'scripts/package_research_edition.py'), $zip, $localZipTag, '--local-image')
+    $zipSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $starterSha = (Get-FileHash -LiteralPath $starter -Algorithm SHA256).Hash.ToLowerInvariant()
+    @("$sha  $name", "$zipSha  $zipName", "$starterSha  $starterName") |
+        Set-Content -LiteralPath (Join-Path $artifactStage 'SHA256SUMS-desktop-local') -Encoding ascii
+
+    $cachedZipImage = & docker image inspect --format '{{.Id}}' -- $localZipTag 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Invoke-Checked 'docker' @('image', 'tag', '--', $packageImage, $localZipTag)
+        $createdLocalZipTag = $true
+    } elseif ($cachedZipImage -cne $packageImage) {
+        throw "The local ZIP image tag '$localZipTag' already points to another image. Use a new version."
+    }
     $manifest = Get-Content -LiteralPath (Join-Path $resources 'offline-manifest.json') -Raw | ConvertFrom-Json
     @{
         schema_version = 1; channel = $manifest.channel
@@ -174,11 +193,13 @@ USER $runtimeUser
         images = $manifest.images
         msi = @{ file = $name; version = $actualVersion; bytes = (Get-Item -LiteralPath $destination).Length; sha256 = $sha }
         archive_sha256 = $manifest.archive_sha256
-        starter_sha256 = (Get-FileHash -LiteralPath $starter -Algorithm SHA256).Hash.ToLowerInvariant()
+        installer_zip = @{ file = $zipName; bytes = (Get-Item -LiteralPath $zip).Length; sha256 = $zipSha; local_image = $localZipTag }
+        starter_sha256 = $starterSha
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $artifactStage 'desktop-local-candidate.json') -Encoding utf8
     # The staging and final directories are allocated beneath the same resolved output directory.
     [IO.Directory]::Move($artifactStage, $artifactDir)
-    Get-Item -LiteralPath (Join-Path $artifactDir $name)
+    $publishedArtifacts = $true
+    Get-Item -LiteralPath (Join-Path $artifactDir $name), (Join-Path $artifactDir $zipName), (Join-Path $artifactDir $starterName)
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path
     $resolvedOutput = (Resolve-Path -LiteralPath $output).Path
     if ([IO.Path]::GetDirectoryName($resolvedWork) -ceq $resolvedOutput) {
@@ -187,6 +208,7 @@ USER $runtimeUser
 } finally {
     if ($buildLock) { $buildLock.Dispose() }
     $env:CARGO_TARGET_DIR = $oldTarget
+    if ($createdLocalZipTag -and !$publishedArtifacts) { & docker image rm -- $localZipTag | Out-Null }
     if ($removeWebBuild) { & docker image rm -- $webBuildTag | Out-Null }
     if ($removeWebBase) { & docker image rm -- $webBaseTag | Out-Null }
 }

@@ -6,13 +6,15 @@
 # =============================================================================
 .PHONY: help install sync lint format typecheck test test-unit test-integration \
         db-up db-down db-logs migrate migrate-new run serve \
-        web-install web-dev web-build web-lint \
+        web-install web-dev web-build web-lint research-desktop \
         mcp-serve mcp-serve-http mcp-serve-http-remote \
         mcp-client-create mcp-client-list mcp-client-revoke \
         worker dev clean
 
 PYTHON ?= python3.12
 UV ?= uv
+DESKTOP_POWERSHELL ?= pwsh
+DESKTOP_PYTHON ?= python
 
 # Windows 上 Node 可能通过安装器安装但未加入 PATH;允许命令行用 NPM=... 覆盖。
 ifeq ($(OS),Windows_NT)
@@ -24,6 +26,12 @@ endif
 
 help: ## 显示所有可用目标
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+research-desktop: ## Windows 本地打包研究版 MSI、安装 ZIP 和合成样例 ZIP
+	$(if $(strip $(VERSION)),,$(error 请指定 VERSION=250.x.y))
+	$(if $(strip $(APP_IMAGE)),,$(error 请指定 APP_IMAGE=本机研究镜像))
+	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -File scripts/build_research_desktop_local.ps1 -Version "$(VERSION)" -AppImage "$(APP_IMAGE)" -PythonExe "$(DESKTOP_PYTHON)" $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)")
+
 
 install: sync ## 安装/同步依赖(等同于 sync)
 
