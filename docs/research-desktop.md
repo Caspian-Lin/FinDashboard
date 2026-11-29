@@ -48,4 +48,33 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
 - 用同一 `RT-`、`RR-` 与冻结发布校验和复核停启、升级和保留卸载再重装。另启第二个 Docker 项目，验证两种卸载和故障重试只作用于选中的桌面实例。这覆盖 `phase1_doc.md` §3.4 第 11 项的恢复要求。
 
+### 本地离线预览 MSI
+
+正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
+
+在 Windows x64 的 Visual Studio Developer PowerShell 中准备 PowerShell 7、Python 3.11+、Node.js、Rust MSVC、已缓存的 npm 与 Cargo 依赖和 WiX。Docker Desktop 需使用 Linux 引擎，并提供本地 Linux amd64 研究镜像和打包脚本固定的 PostgreSQL 镜像摘要。只改桌面壳时直接指定已有研究镜像。
+
+```powershell
+pwsh -File .\scripts\build_research_desktop_local.ps1 `
+  -Version 250.0.18032 -AppImage finboard-research:local `
+  -CargoTargetDirectory 'C:\build-cache\finboard-desktop' `
+  -StarterZip 'C:\offline-inputs\synthetic-starter-v1.zip'
+```
+
+`-Version` 必须显式选择未用过的 `250.x.y`，并高于已安装的 `FinDashboard Research Preview`。本地包和 CI 预览包走同一 Windows 预览产品升级路径。选版本时同时检查已下载的 CI 候选，避免把不同内容打成同一版本，或使以后打算安装的 CI 包版本偏低。示例版本仅演示格式。
+
+`-CargoTargetDirectory` 复用该目录的构建缓存和 `.tauri/WixTools314`，也可预设 `CARGO_TARGET_DIR`。npm 使用当前的本地缓存，可在启动前指定 `npm_config_cache`。传入官方合成包可省去本地生成。未传 `-StarterZip` 时，`-PythonExe` 应指向已安装研究依赖的 Python 环境。构建临时使用当下的桌面工作树内容和本地 Docker 镜像，失败时留下命令打印的临时目录供排查。
+
+只改 Web 时，在 `web` 下用已缓存的 npm 依赖生成研究版 `dist`，随后给同一打包命令追加 `-WebDist .\web\dist`。该选项用本地 Docker 构建器和已有运行时镜像替换静态文件，构建阶段关闭网络，沿用运行时的 Python 后端和入口。后端、迁移或镜像依赖有变化时，先用 `docker/research/Dockerfile` 构建对应研究镜像，再传入新镜像。
+
+```powershell
+Push-Location .\web
+npm ci --offline
+$env:VITE_FINBOARD_RESEARCH_EDITION = 'true'
+npm run build
+Pop-Location
+```
+
+产物写入 `.tmp/desktop-msi-local/<版本>`，包含带版本的 MSI、`SHA256SUMS-desktop-local` 和候选 JSON。清单记录实际 MSI 产品版本、文件校验和、本地镜像身份和源码提交。只需要核验安装包内容时，可用 Windows Installer 的管理提取模式检查资源和可执行文件。
+
 从数据基座的「同步与发布」可打开[冻结发布包](research/release-bundles.md)操作。
