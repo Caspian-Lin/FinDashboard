@@ -77,26 +77,29 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 
 正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
 
-在 Windows x64 的 Visual Studio Developer PowerShell 中准备 PowerShell 7、Python 3.11+、Node.js、Rust MSVC、已缓存的 npm 与 Cargo 依赖和 WiX。Docker Desktop 需使用 Linux 引擎，并提供本地 Linux amd64 研究镜像和打包脚本固定的 PostgreSQL 镜像摘要。只改桌面壳时直接指定已有研究镜像。
+在 Windows x64 的汇总工作树运行即可。PowerShell 会加载 Visual Studio x64 C++ 编译环境，并使用主工作树的 Python 环境、本机最新缓存的研究镜像和 `%LOCALAPPDATA%\FinDashboard\DesktopBuild` 下的构建缓存。需要 PowerShell 7、Node.js、Rust MSVC、npm/Cargo 依赖缓存和 WiX。Docker Desktop 使用 Linux 容器模式。需要固定版本的 PostgreSQL 镜像时，使用打包脚本对应的本机缓存。
 
 ```powershell
-make research-desktop VERSION=250.0.18036 APP_IMAGE=finboard-research:local CARGO_TARGET_DIR=C:/build-cache/finboard-desktop
+make research-desktop
+make research-desktop PRODUCTS=starter,zip
 ```
 
-可用 `STARTER_ZIP` 指定已有合成样例、`DESKTOP_PYTHON` 指定 Python、`WEB_DIST` 指定已构建的研究版 Web、`DESKTOP_OUTPUT` 指定输出目录。Windows 本机没有 GNU Make 时，可直接运行同一个 PowerShell 脚本。
+每次调用预留一次版本号。默认取已安装预览版、现有版本目录和上一次预留版本的最大值，再加一。只打部分产物或中途失败也占用该版本号。可用 `VERSION` 显式指定更高的预览版本，也可用 `APP_IMAGE` 指定另一张本机研究镜像。
 
-```powershell
-pwsh -File .\scripts\build_research_desktop_local.ps1 `
-  -Version 250.0.18032 -AppImage finboard-research:local `
-  -CargoTargetDirectory 'C:\build-cache\finboard-desktop' `
-  -StarterZip 'C:\offline-inputs\synthetic-starter-v1.zip'
-```
+四种产物写到**主工作树**的 `.tmp/desktop-msi-local/<版本>/`。
 
-`-Version` 必须显式选择未用过的 `250.x.y`，并高于已安装的 `FinDashboard Research Preview`。本地包和 CI 预览包走同一 Windows 预览产品升级路径。选版本时同时检查已下载的 CI 候选，避免把不同内容打成同一版本，或使以后打算安装的 CI 包版本偏低。示例版本仅演示格式。
+| `PRODUCTS` | 产物 |
+| --- | --- |
+| `msi` | 内含 Docker 镜像和样例数据的离线 Windows MSI |
+| `starter` | 可单独导入的 `synthetic-starter-v1.zip` |
+| `bundle` | 完整产物 ZIP，包含同一 MSI、样例 ZIP、`SHA256SUMS` 和候选 JSON |
+| `zip` | 从仓库脚本、Compose 与研究 Skill 打包的 Windows 运行模式 ZIP，使用本机同版本 Docker 镜像 |
 
-`-CargoTargetDirectory` 复用该目录的构建缓存和 `.tauri/WixTools314`，也可预设 `CARGO_TARGET_DIR`。npm 使用当前的本地缓存，可在启动前指定 `npm_config_cache`。传入官方合成包可省去本地生成。未传 `-StarterZip` 时，`-PythonExe` 应指向已安装研究依赖的 Python 环境。构建临时使用当下的桌面工作树内容和本地 Docker 镜像，失败时留下命令打印的临时目录供排查。
+默认生成全部四种。只选 `bundle` 仍会构建 MSI 和样例，外层只输出完整产物 ZIP。缓存、版本记录和中间文件放在产物目录之外，失败时会保留已经生成的产物。
 
-只改 Web 时，在 `web` 下用已缓存的 npm 依赖生成研究版 `dist`，随后给同一打包命令追加 `-WebDist .\web\dist`。该选项用本地 Docker 构建器和已有运行时镜像替换静态文件，构建阶段关闭网络，沿用运行时的 Python 后端和入口。后端、迁移或镜像依赖有变化时，先用 `docker/research/Dockerfile` 构建对应研究镜像，再传入新镜像。
+可用 `STARTER_ZIP` 复用已有样例、`DESKTOP_PYTHON` 指定 Python、`CARGO_TARGET_DIR` 指定带 `.tauri/WixTools314` 的 Cargo 目标目录、`DESKTOP_CACHE` 指定缓存、`DESKTOP_OUTPUT` 指定产物目录。没有 GNU Make 时也可以直接运行 `pwsh -File .\scripts\build_research_desktop_local.ps1`。
+
+只改 Web 时，可在 `web` 中用缓存依赖构建研究版，再用 `WEB_DIST` 覆盖镜像里的静态文件。后端、迁移或镜像依赖有变化时，先构建对应的研究镜像，再传入 `APP_IMAGE`。
 
 ```powershell
 Push-Location .\web
@@ -104,8 +107,7 @@ npm ci --offline
 $env:VITE_FINBOARD_RESEARCH_EDITION = 'true'
 npm run build
 Pop-Location
+make research-desktop WEB_DIST=web/dist
 ```
-
-产物写入 `.tmp/desktop-msi-local/<版本>`。离线 MSI 内含 Docker 镜像和合成数据，安装 ZIP 使用打包时保存在本机的 `finboard-research-local:preview-<版本>` 镜像，并复用 `postgres:16-alpine`。另外输出可单独导入的 `synthetic-starter-v1.zip`。候选清单与 `SHA256SUMS-desktop-local` 记录镜像身份、版本、源码提交和文件校验和。只需要核验 MSI 内容时，可用 Windows Installer 的管理提取模式检查资源和可执行文件。
 
 从数据基座的「同步与发布」可打开[冻结发布包](research/release-bundles.md)操作。
