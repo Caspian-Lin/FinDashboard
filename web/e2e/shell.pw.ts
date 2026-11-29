@@ -1,5 +1,28 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { mockApi, preferences, releaseId, topicId } from "./fixtures";
+
+test("the desktop workbench and browser keep the same Web toolbar", async ({ page }, info) => {
+  test.skip(info.project.name !== "research", "The desktop workbench runs the research edition.");
+  await preferences(page, "en", "dark");
+  await mockApi(page);
+  await page.goto("/research/strategy");
+  const header = page.getByRole("banner");
+  const tools = header.getByRole("button", { name: "Research tools" });
+  await expect(tools).toBeVisible();
+  await expect(header).toHaveCSS("padding-right", "16px");
+
+  const bootstrap = readFileSync(new URL("../../desktop/ui/window-frame.js", import.meta.url), "utf8");
+  await page.addInitScript({ content: `
+    (${bootstrap})({ window: "research", origin: location.origin });
+  ` });
+  await page.reload();
+  await expect(tools).toBeVisible();
+  await expect(header).toHaveCSS("padding-right", "16px");
+  await expect(page.locator("finboard-window-frame")).toHaveCount(0);
+  await tools.click();
+  await expect(tools).toHaveAttribute("aria-expanded", "true");
+});
 
 test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, info) => {
   const research = info.project.name === "research";
