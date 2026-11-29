@@ -43,7 +43,6 @@ function SidebarContent({ collapsed, onNavigate }: { collapsed: boolean; onNavig
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Link
-        data-finboard-workbench-brand
         to="/"
         aria-label={tl({ zh: "FinDashboard 工作总览", en: "FinDashboard workspace overview" })}
         onClick={onNavigate}

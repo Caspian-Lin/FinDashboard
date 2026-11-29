@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { mockApi, preferences, releaseId, topicId } from "./fixtures";
 
-test("the desktop workbench and browser keep the same Web toolbar", async ({ page }, info) => {
+test("the desktop workbench adds its window controls to the Web toolbar", async ({ page }, info) => {
   test.skip(info.project.name !== "research", "The desktop workbench runs the research edition.");
   await preferences(page, "en", "dark");
   await mockApi(page);
@@ -11,32 +11,55 @@ test("the desktop workbench and browser keep the same Web toolbar", async ({ pag
   const tools = header.getByRole("button", { name: "Research tools" });
   await expect(tools).toBeVisible();
   await expect(header).toHaveCSS("padding-right", "16px");
+  await expect(page.locator("finboard-window-frame")).toHaveCount(0);
 
   const bootstrap = readFileSync(new URL("../../desktop/ui/window-frame.js", import.meta.url), "utf8");
+  const stylesheet = readFileSync(new URL("../../desktop/ui/window-frame.css", import.meta.url), "utf8");
   await page.addInitScript({ content: `
-    (${bootstrap})({ window: "research", origin: location.origin });
+    const workbench = new EventTarget();
+    let maximized = false;
+    workbench.postMessage = (action) => {
+      if (action === "finboard-window:toggle_maximize") maximized = !maximized;
+      if (action === "finboard-window:toggle_maximize" || action === "finboard-window:is_maximized") {
+        setTimeout(() => workbench.dispatchEvent(new MessageEvent("message", {
+          data: maximized ? "finboard-window:maximized" : "finboard-window:normal"
+        })));
+      }
+    };
+    Object.defineProperty(window.chrome ??= {}, "webview", { value: workbench });
+    (${bootstrap})({ window: "research", origin: location.origin, stylesheet: ${JSON.stringify(stylesheet)} });
   ` });
   await page.reload();
   await expect(tools).toBeVisible();
-  await expect(header).toHaveCSS("padding-right", "16px");
-  await expect(page.locator("finboard-window-frame")).toHaveCount(0);
+  const minimize = header.getByRole("button", { name: "Minimize", exact: true });
+  const maximize = header.getByRole("button", { name: "Maximize", exact: true });
+  const close = header.getByRole("button", { name: "Close", exact: true });
+  await expect(close).toBeVisible();
+  await expect(header).toHaveCSS("-webkit-app-region", "drag");
   await tools.click();
   await expect(tools).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");
 
-  await page.evaluate(() => {
-    const desktop = window as Window & { finboardPlaceCaption: (width: number, height: number) => void };
-    desktop.finboardPlaceCaption(142, 30);
-  });
   for (const width of [1020, 800, 390, 330]) {
     await page.setViewportSize({ width, height: 800 });
     const theme = header.getByRole("button", { name: "Toggle theme" });
-    const [toolBox, themeBox] = await Promise.all([tools.boundingBox(), theme.boundingBox()]);
-    if (!toolBox || !themeBox) throw new Error("Missing embedded toolbar bounds");
-    expect(toolBox.x + toolBox.width).toBeLessThanOrEqual(themeBox.x);
-    expect(themeBox.x + themeBox.width).toBeLessThanOrEqual(width - 142);
-    expect(Math.abs(toolBox.y + toolBox.height / 2 - themeBox.y - themeBox.height / 2)).toBeLessThan(2);
+    const boxes = await Promise.all([tools, theme, minimize, maximize, close].map((button) => button.boundingBox()));
+    const first = boxes[0];
+    if (!first) throw new Error("Missing embedded toolbar bounds");
+    let right = first.x;
+    for (const box of boxes) {
+      if (!box) throw new Error("Missing embedded toolbar bounds");
+      expect(box.x).toBeGreaterThanOrEqual(right - 1);
+      expect(Math.abs(box.y + box.height / 2 - first.y - first.height / 2)).toBeLessThan(2);
+      right = box.x + box.width;
+    }
+    expect(right).toBeLessThanOrEqual(width - 7);
   }
+  await maximize.click();
+  const restore = header.getByRole("button", { name: "Restore", exact: true });
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(maximize).toBeVisible();
   await tools.click();
   await expect(tools).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");

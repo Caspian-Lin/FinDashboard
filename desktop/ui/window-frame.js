@@ -8,69 +8,15 @@ function mountWindowFrame({ window: kind, origin, recovery, recoveryAppearance, 
   if (location.href === recovery && recoveryAppearance) {
     window.finboardDesktopRecoveryAppearance = recoveryAppearance;
   }
-  if (kind === "research") {
-    let rules;
-    window.finboardPlaceCaption = (buttonWidth, buttonHeight) => {
-      if (!buttonWidth) {
-        rules?.replaceSync("");
-        return;
-      }
-      if (!rules) {
-        rules = new CSSStyleSheet();
-        document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
-      }
-      rules.replaceSync(`
-        :root {
-          --finboard-caption-space: ${buttonWidth + 4}px;
-          --finboard-caption-height: ${Math.max(buttonHeight, 32)}px;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header, .workbench-unavailable > .topbar) {
-          box-sizing: border-box;
-          height: var(--finboard-caption-height);
-          padding-right: var(--finboard-caption-space);
-          gap: .25rem;
-          app-region: drag;
-          -webkit-app-region: drag;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child {
-          min-width: 0;
-          overflow: hidden;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child > button {
-          flex: none;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child > div {
-          min-width: 0;
-          overflow: hidden;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :last-child {
-          flex: none;
-        }
-        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) :is(button, a, input, select, [role="button"]) {
-          max-height: calc(var(--finboard-caption-height) - 4px);
-          app-region: no-drag;
-          -webkit-app-region: no-drag;
-        }
-        :is([data-finboard-workbench-brand], #root > .h-dvh > aside > a:first-child, #root > .h-dvh > aside > div:first-child > a:first-child) {
-          height: var(--finboard-caption-height);
-        }
-        @media (max-width: 550px) {
-          :is([data-finboard-workbench-help], #root > .h-dvh > div > header > :last-child > button:first-child:not(:last-child)) {
-            width: 32px;
-            padding-inline: 0;
-            font-size: 0;
-          }
-          [data-finboard-workbench-help] > span { display: none; }
-        }
-      `);
-    };
-    return;
-  }
-  if (kind !== "management") return;
 
-  function mount() {
+  const research = kind === "research";
+  const webview = window.chrome?.webview;
+  if (research ? !webview : kind !== "management") return;
+  const headerSelector = "[data-finboard-workbench-header], #root > .h-dvh > div > header, .workbench-unavailable > .topbar";
+
+  function mount(header, initialMaximized = false) {
     const core = window.__TAURI__?.core;
-    if (!core || document.querySelector("finboard-window-frame")) return;
+    if ((!research && !core) || document.querySelector("finboard-window-frame")) return;
 
     const layout = new CSSStyleSheet();
     layout.replaceSync(`
@@ -80,11 +26,39 @@ function mountWindowFrame({ window: kind, origin, recovery, recoveryAppearance, 
         --finboard-window-controls-height: 34px;
         --finboard-window-controls-inset: 8px;
       }
+      ${research ? `
+      :is(${headerSelector}) {
+        padding-right: var(--finboard-window-controls-inset);
+        gap: .25rem;
+        app-region: drag;
+        -webkit-app-region: drag;
+      }
+      :is(${headerSelector}) :is(button, a, input, select, [role="button"], finboard-window-frame) {
+        app-region: no-drag;
+        -webkit-app-region: no-drag;
+      }
+      :is(${headerSelector}) > :first-child,
+      :is(${headerSelector}) > :first-child > div {
+        min-width: 0;
+        overflow: hidden;
+      }
+      :is(${headerSelector}) > :first-child > button,
+      :is(${headerSelector}) > :last-child { flex: none; }
+      @media (max-width: 550px) {
+        :root[data-finboard-window] { --finboard-window-button-width: 36px; }
+        :is([data-finboard-workbench-help], #root > .h-dvh > div > header > :last-child > button:first-child:nth-last-child(3)) {
+          width: 32px;
+          padding-inline: 0;
+          font-size: 0;
+        }
+        [data-finboard-workbench-help] > span { display: none; }
+      }` : ""}
     `);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, layout];
     document.documentElement.dataset.finboardWindow = kind;
 
     const frame = document.createElement("finboard-window-frame");
+    if (research) frame.dataset.placement = "inline";
     const shadow = frame.attachShadow({ mode: "open" });
     const chrome = new CSSStyleSheet();
     chrome.replaceSync(stylesheet);
@@ -117,14 +91,20 @@ function mountWindowFrame({ window: kind, origin, recovery, recoveryAppearance, 
       error.textContent = labels.error;
     }
 
+    function update(maximized) {
+      maximize.dataset.maximized = String(maximized);
+      localize();
+    }
+
     async function perform(action) {
       try {
-        const maximized = await core.invoke("desktop_window_action", { action });
-        if (typeof maximized === "boolean") {
-          maximize.dataset.maximized = String(maximized);
-          localize();
-        }
         error.hidden = true;
+        if (research) {
+          webview.postMessage(`finboard-window:${action}`);
+        } else {
+          const maximized = await core.invoke("desktop_window_action", { action });
+          if (typeof maximized === "boolean") update(maximized);
+        }
       } catch {
         error.hidden = false;
       }
@@ -138,28 +118,61 @@ function mountWindowFrame({ window: kind, origin, recovery, recoveryAppearance, 
     controls.addEventListener("mousedown", (event) => {
       if (event.button === 0) event.preventDefault();
     });
-    document.addEventListener("mousedown", (event) => {
-      const target = event.target;
-      if (event.buttons !== 1 || !(target instanceof Element) || !target.matches(".topbar")) return;
-      perform(event.detail === 2 ? "toggle_maximize" : "start_dragging");
-    });
     let resizeTimer;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => perform("is_maximized"), 90);
     });
 
-    localize();
+    update(initialMaximized);
     new MutationObserver(localize).observe(document.documentElement, { attributeFilter: ["lang"] });
-    const skipLink = document.querySelector(".skip-link");
-    if (skipLink) skipLink.after(frame);
-    else document.body.prepend(frame);
-    perform("is_maximized");
+    if (research) {
+      webview.addEventListener("message", ({ data }) => {
+        if (data === "finboard-window:failed") error.hidden = false;
+        if (data === "finboard-window:normal" || data === "finboard-window:maximized") {
+          update(data === "finboard-window:maximized");
+        }
+      });
+      const tools = header.classList.contains("topbar") ? header : header.lastElementChild;
+      tools.append(frame);
+    } else {
+      document.addEventListener("mousedown", (event) => {
+        const target = event.target;
+        if (event.buttons !== 1 || !(target instanceof Element) || !target.matches(".topbar")) return;
+        perform(event.detail === 2 ? "toggle_maximize" : "start_dragging");
+      });
+      const skipLink = document.querySelector(".skip-link");
+      if (skipLink) skipLink.after(frame);
+      else document.body.prepend(frame);
+      perform("is_maximized");
+    }
+  }
+
+  function onReady() {
+    if (!research) {
+      mount();
+      return;
+    }
+    function receive({ data }) {
+      if (data !== "finboard-window:normal" && data !== "finboard-window:maximized") return;
+      webview.removeEventListener("message", receive);
+      const observer = new MutationObserver(findHeader);
+      function findHeader() {
+        const header = document.querySelector(headerSelector);
+        if (!header) return;
+        observer.disconnect();
+        mount(header, data === "finboard-window:maximized");
+      }
+      observer.observe(document.body, { childList: true, subtree: true });
+      findHeader();
+    }
+    webview.addEventListener("message", receive);
+    webview.postMessage("finboard-window:is_maximized");
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mount, { once: true });
+    document.addEventListener("DOMContentLoaded", onReady, { once: true });
   } else {
-    mount();
+    onReady();
   }
 }

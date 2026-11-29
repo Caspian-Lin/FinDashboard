@@ -236,7 +236,7 @@ async fn show_workbench(
         .title(title)
         .inner_size(1240.0, 800.0)
         .min_inner_size(330.0, 240.0)
-        // DWM continues to own the native buttons and Snap.
+        // A plain Windows caption is also the fallback for older WebView2 runtimes.
         .decorations(true)
         .visible(!cfg!(windows))
         .use_https_scheme(true)
@@ -250,12 +250,6 @@ async fn show_workbench(
                 )
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
-    #[cfg(windows)]
-    let builder = builder.on_page_load(|window, payload| {
-        if payload.event() == tauri::webview::PageLoadEvent::Finished {
-            embedded_caption::sync(&window);
-        }
-    });
     let builder =
         with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
@@ -265,15 +259,6 @@ async fn show_workbench(
     })?;
     #[cfg(windows)]
     {
-        let frame = window.clone();
-        window.on_window_event(move |event| {
-            if matches!(
-                event,
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
-            ) {
-                embedded_caption::sync(&frame);
-            }
-        });
         if embedded_caption::open(&window, url).await.is_err() {
             let _ = window.destroy();
             workbench_port.set(0);

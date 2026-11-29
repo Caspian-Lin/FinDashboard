@@ -80,8 +80,15 @@ pub(crate) async fn desktop_window_action(
 ) -> Result<Option<bool>, String> {
     crate::authorize(&window)?;
 
+    perform_window_action(&window, action).map_err(|_| "窗口操作未完成。".into())
+}
+
+pub(crate) fn perform_window_action(
+    window: &WebviewWindow,
+    action: WindowAction,
+) -> tauri::Result<Option<bool>> {
     // Tauri 注入调用方窗口。请求参数只指定动作，无法指定目标窗口。
-    let result = match action {
+    match action {
         WindowAction::IsMaximized => window.is_maximized().map(Some),
         WindowAction::Minimize => window.minimize().map(|_| None),
         WindowAction::ToggleMaximize => window.is_maximized().and_then(|maximized| {
@@ -93,8 +100,7 @@ pub(crate) async fn desktop_window_action(
         }),
         WindowAction::Close => window.close().map(|_| None),
         WindowAction::StartDragging => window.start_dragging().map(|_| None),
-    };
-    result.map_err(|_| "窗口操作未完成。".into())
+    }
 }
 
 #[cfg(test)]

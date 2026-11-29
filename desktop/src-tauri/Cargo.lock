@@ -821,7 +821,6 @@ dependencies = [
  "tauri-build",
  "webview2-com",
  "windows-core",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

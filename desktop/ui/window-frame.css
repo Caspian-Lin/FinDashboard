@@ -13,6 +13,14 @@
   box-sizing: border-box;
 }
 
+:host([data-placement="inline"]) {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: none;
+  --finboard-window-controls-surface: transparent;
+}
+
 .error {
   position: absolute;
   inset-block-start: calc(100% + 4px);

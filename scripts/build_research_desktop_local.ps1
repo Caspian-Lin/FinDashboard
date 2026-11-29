@@ -62,12 +62,6 @@ $null = Get-Command rustc.exe -CommandType Application
 $engine = Invoke-Checked 'docker' @('info', '--format', '{{.OSType}}')
 if ($engine -cne 'linux') { throw 'Select Docker Desktop Linux containers before packaging.' }
 $appId = Invoke-Checked 'docker' @('image', 'inspect', '--format', '{{.Id}}', '--', $AppImage)
-$wixTools = Join-Path $cargoTarget '.tauri/WixTools314'
-foreach ($tool in @('candle.exe', 'light.exe')) {
-    if (!(Test-Path -LiteralPath (Join-Path $wixTools $tool) -PathType Leaf)) {
-        throw "WiX cache lacks $tool under '$wixTools'. Supply a prepared Cargo target directory."
-    }
-}
 $source = Invoke-Checked 'git' @('-C', $repo, 'rev-parse', 'HEAD')
 $sourceDirty = [bool](Invoke-Checked 'git' @('-C', $repo, 'status', '--porcelain'))
 
@@ -99,7 +93,17 @@ $removeWebBase = $false
 $removeWebBuild = $false
 $packageImage = $appId
 try {
+    $null = New-Item -ItemType Directory -Path $cargoTarget -Force
     $buildLock = [IO.File]::Open((Join-Path $cargoTarget '.finboard-local-msi.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $wixTools = Join-Path $cargoTarget '.tauri/WixTools314'
+    # Tauri CLI 2.12.6 replaces an incomplete cache by downloading WiX.
+    $wixFiles = @('candle.exe', 'candle.exe.config', 'darice.cub', 'light.exe', 'light.exe.config',
+        'wconsole.dll', 'winterop.dll', 'wix.dll', 'WixUIExtension.dll', 'WixUtilExtension.dll')
+    foreach ($file in $wixFiles) {
+        if (!(Test-Path -LiteralPath (Join-Path $wixTools $file) -PathType Leaf)) {
+            throw "WiX cache lacks $file under '$wixTools'. Supply a prepared Cargo target directory."
+        }
+    }
     Push-Location -LiteralPath $repo
     try {
         if ($starterSource) { Copy-Item -LiteralPath $starterSource -Destination $starter }

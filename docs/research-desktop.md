@@ -15,7 +15,7 @@
 
 「研究工作台」提供应用内打开、系统默认浏览器和复制地址，默认使用独立的 WebView2 窗口。「默认打开方式」保存于当前控制台。每次打开或复制都会重新检查本实例和已生效的回环端口。修改端口后先点击「应用端口」，再用工作台入口打开新地址。若浏览器无法打开，可检查系统默认浏览器或复制地址。如果剪贴板不可用，控制台会选中可手动复制的地址。主机操作由管理窗口提供。桌面版的 Docker 项目默认为 `finboard-research-desktop`，在线 ZIP 使用 `finboard-research`。
 
-应用内工作台共用一条顶栏，右侧依次是研究入口、主题切换、最小化、最大化和关闭。可拖动顶栏留白，双击切换最大化和还原。Windows 11 下可悬停最大化按钮或按 Win+Z 使用系统贴靠布局。旧版 WebView2 若缺少原生拖拽区域能力，会使用独立的 Windows 标题栏。 [Microsoft Windows Snap 指南](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)
+应用内工作台共用一条顶栏，右侧依次是研究入口、主题切换、最小化、最大化和关闭。窗口按钮沿用管理台样式。可拖动顶栏留白，双击最大化或还原。拖到屏幕边缘，或使用 Windows 的贴靠快捷键，即可使用系统布局。旧版 WebView2 若缺少拖拽区域能力，会使用独立的 Windows 标题栏。 [Microsoft WebView2 拖拽区域](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2settings9?view=webview2-1.0.3912.50)
 
 ## Tushare 数据源
 
@@ -44,6 +44,7 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 
 - Windows CI 运行原生 Tauri 测试和 `scripts/test_research_desktop_host.ps1`，覆盖操作参数、管理来源、归档损坏、Docker 不可用、端口冲突、跨项目归属及卸载恢复。
 - 本仓库桌面 PR 的 Actions 构建会产出 `research-desktop-pr-msi`，其中的安装包名为 `FinDashboard-Research-Preview-<版本>-windows-amd64.msi`。预览包用独立的 Windows 产品、Docker 项目、本机状态和 `8376` 端口，构建版本区分运行及重试。正式版的默认端口为 `8276`。
+- 用已有的匹配资源调试桌面壳时，可单独下载同一次执行的 `research-desktop-pr-app`。产物包含程序和候选清单，在隔离目录中验证 `desktop_app.sha256` 后与本机 `edition` 资源配合使用。需要验证完整安装或升级时使用 MSI。
 - 本地端到端脚本在独立 Docker 项目中复测离线导入、真实研究、重装和 Codex CLI 权限切换。 [桌面端到端验收](research-desktop-e2e.md)
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
 - 用同一 `RT-`、`RR-` 与冻结发布校验和复核停启、升级和保留卸载再重装。另启第二个 Docker 项目，验证两种卸载和故障重试只作用于选中的桌面实例。这覆盖 `phase1_doc.md` §3.4 第 11 项的恢复要求。
