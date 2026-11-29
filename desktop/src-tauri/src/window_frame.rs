@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 pub(crate) const WORKBENCH_UNAVAILABLE: &str = "https://tauri.localhost/workbench-unavailable.html";
 
@@ -71,6 +71,9 @@ pub(crate) enum WindowAction {
     ToggleMaximize,
     Close,
     StartDragging,
+    GetCloseToTray,
+    SetCloseToTray,
+    SetQuitOnClose,
 }
 
 #[tauri::command]
@@ -79,6 +82,17 @@ pub(crate) async fn desktop_window_action(
     action: WindowAction,
 ) -> Result<Option<bool>, String> {
     crate::authorize(&window)?;
+
+    if matches!(
+        action,
+        WindowAction::GetCloseToTray | WindowAction::SetCloseToTray | WindowAction::SetQuitOnClose
+    ) {
+        let preference = window.state::<crate::tray::ClosePreference>();
+        if !matches!(action, WindowAction::GetCloseToTray) {
+            preference.set(matches!(action, WindowAction::SetCloseToTray))?;
+        }
+        return Ok(Some(preference.get()));
+    }
 
     // Tauri 注入调用方窗口。请求参数只指定动作，无法指定目标窗口。
     let result = match action {
@@ -93,6 +107,9 @@ pub(crate) async fn desktop_window_action(
         }),
         WindowAction::Close => window.close().map(|_| None),
         WindowAction::StartDragging => window.start_dragging().map(|_| None),
+        WindowAction::GetCloseToTray
+        | WindowAction::SetCloseToTray
+        | WindowAction::SetQuitOnClose => unreachable!(),
     };
     result.map_err(|_| "窗口操作未完成。".into())
 }

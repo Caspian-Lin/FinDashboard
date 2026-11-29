@@ -20,9 +20,9 @@ finboard revoke --client codex|dsh|opencode
     if (Test-Path -LiteralPath $DesktopHostScript -PathType Leaf) {
         Write-Host @"
 finboard desktop-status | desktop-install [--port 8276] | desktop-stop | desktop-import
-finboard desktop-attach --client codex|dsh|opencode --preset readonly|topic-writer [--profile desktop]
-finboard desktop-detach --client codex|dsh|opencode
-finboard desktop-client-issue --name NAME [--preset readonly|topic-writer]
+finboard desktop-attach --client codex|dsh|opencode|claude|gemini [--profile desktop]
+finboard desktop-detach --client codex|dsh|opencode|claude|gemini
+finboard desktop-client-config --name NAME
 finboard desktop-client-revoke --name NAME
 finboard desktop-uninstall --mode preserve|purge [--confirm DELETE-THIS-INSTANCE]
 "@
@@ -118,6 +118,7 @@ function Import-Bundle([string]$Bundle) {
 . (Join-Path $PSScriptRoot "installer-clients.ps1")
 if ($DesktopAction) {
     try {
+        [Console]::OutputEncoding = $Utf8
         if (!(Test-Path -LiteralPath $DesktopHostScript -PathType Leaf)) {
             throw "desktop_offline_package_required: Run this command from the offline Desktop package."
         }

@@ -149,7 +149,7 @@ jobs:
           $hasPayload = $env:FINBOARD_DESKTOP_PR_BUILD -eq 'true'
           if ($hasPayload) {
             $edition = 'src-tauri/resources/edition'
-            foreach ($file in @('offline-manifest.json','images.tar','starter.zip','image.txt','finboard.ps1','finboard.cmd','desktop-host.ps1','installer-clients.ps1','mcp-bridge.ps1','compose.yaml','compose.desktop.yaml','finboard-research/SKILL.md')) {
+            foreach ($file in @('offline-manifest.json','images.tar','starter.zip','image.txt','finboard.ps1','finboard.cmd','desktop-host.ps1','desktop-harnesses.ps1','installer-clients.ps1','mcp-bridge.ps1','compose.yaml','compose.desktop.yaml','finboard-research/SKILL.md')) {
               if (!(Test-Path -LiteralPath (Join-Path $edition $file) -PathType Leaf)) {
                 throw "The offline preview resource $file is missing."
               }

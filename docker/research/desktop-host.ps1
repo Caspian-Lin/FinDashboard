@@ -2,6 +2,7 @@
 $DesktopOwnerLabel = "io.findashboard.desktop.instance"
 $DesktopDockerHost = "npipe:////./pipe/dockerDesktopLinuxEngine"
 $DesktopResourceRoot = $PSScriptRoot
+. (Join-Path $PSScriptRoot "desktop-harnesses.ps1")
 
 function Test-DesktopPort($Value) {
     return ("$Value" -cmatch '^\d{4,5}$' -and [int]$Value -ge 1024 -and [int]$Value -le 65535)
@@ -358,11 +359,11 @@ function Install-DesktopImages($State, $Manifest) {
 }
 
 function Invoke-DesktopCodex {
-    $codex = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (!$codex) {
-        throw "desktop_codex_missing: Install or update Codex so its CLI is on PATH, then retry."
+    if (!$script:DesktopCodexProgram) { $script:DesktopCodexProgram = Find-DesktopHarnessProgram "codex" }
+    if (!$script:DesktopCodexProgram) {
+        throw "desktop_codex_missing: Install or update Codex Desktop or the Codex CLI, then refresh local clients."
     }
-    $result = Invoke-DesktopNative $codex.Source $args
+    $result = Invoke-DesktopHarnessProgram $script:DesktopCodexProgram $args
     if ($result.exitCode -ne 0) {
         throw "desktop_codex_failed: Codex could not update its local plugin registration. Update Codex and retry."
     }
@@ -393,6 +394,14 @@ function Unregister-DesktopCodex {
     [void](Invoke-DesktopCodex "plugin" "marketplace" "remove" $DesktopProject "--json")
 }
 
+function Test-DesktopCodexConfigured {
+    if (!(Get-DesktopCodexMarketplace)) { return $false }
+    $plugins = Invoke-DesktopCodex "plugin" "list" "--marketplace" $DesktopProject "--json" | ConvertFrom-Json
+    return [bool]($plugins.installed | Where-Object {
+        $_.name -ceq "finboard-research" -and $_.marketplaceName -ceq $DesktopProject -and $_.enabled -ne $false
+    })
+}
+
 function Test-DesktopGateway([int]$Port) {
     $result = Invoke-DesktopDocker @("container", "inspect", "--format",
         '{{json (index .NetworkSettings.Ports "8000/tcp")}}', "$DesktopProject-gateway-1")
@@ -414,6 +423,7 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
         scopes = @()
         credential_active = $null
         clients = @()
+        installed_harnesses = @()
         generic_clients = @()
         dsh_profiles = @()
         pending_revocation = $false
@@ -446,7 +456,8 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
             $result.repair = "Check Docker Desktop and verify this instance's project resources."
         }
     }
-    $result.clients = @(foreach ($name in @("codex", "dsh", "opencode")) {
+    $result.installed_harnesses = @(Get-DesktopHarnessInventory | Select-Object name, surface, source, path)
+    $result.clients = @(foreach ($name in $DesktopManagedHarnesses) {
         Get-DesktopHarnessStatus $name $result.running
     })
     $codexStatus = $result.clients[0]
@@ -480,6 +491,16 @@ function Get-DesktopClientScopes([string]$Preset) {
     if ($Preset -ceq "topic-writer") { return @("research.read", "research.write", "research.run") }
 }
 
+function Update-DesktopClientBridge {
+    $source = Join-Path $DesktopResourceRoot "mcp-bridge.ps1"
+    Assert-DesktopPath $source
+    Assert-DesktopPath $Bridge
+    $current = [IO.File]::ReadAllText($source)
+    if (!(Test-Path -LiteralPath $Bridge -PathType Leaf) -or [IO.File]::ReadAllText($Bridge) -cne $current) {
+        Write-File $Bridge $current
+    }
+}
+
 function Get-DesktopClientWorkspace([string]$ClientName) {
     $directory = switch -CaseSensitive ($ClientName) {
         "dsh" { "workspace" }
@@ -493,7 +514,7 @@ function Get-DesktopClientWorkspace([string]$ClientName) {
 
 function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
     $entry = [ordered]@{name = $Name; preset = $null; scopes = @(); profile = $null
-        credential_active = $null; pending_revocation = $false; repair_required = $false}
+        credential_active = $null; pending_revocation = $false; repair_required = $false; configured = $false}
     try {
         $path = Join-Path $Root "$Name.json"
         Assert-DesktopPath $path
@@ -506,6 +527,22 @@ function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
             $entry.repair_required = [bool]$credential.pending_remove_profile
             if ($Name -ceq "dsh" -and $credential.profile -cmatch '^[a-zA-Z0-9_-]{1,64}$') {
                 $entry.profile = $credential.profile
+            }
+            $entry.configured = switch -CaseSensitive ($Name) {
+                "codex" { Test-DesktopCodexConfigured }
+                "dsh" {
+                    if (!$entry.profile) { $false; break }
+                    $patch = Get-DshProfilePatch $entry.profile
+                    Assert-DesktopPath $patch
+                    (Test-Path -LiteralPath $patch -PathType Leaf) -and
+                        [IO.File]::ReadAllText($patch).Contains((Get-DesktopDshMarker))
+                }
+                "opencode" {
+                    $path = Join-Path (Get-DesktopClientWorkspace $Name) "opencode.jsonc"
+                    Assert-DesktopPath $path
+                    Test-DesktopManagedOpenCode $path
+                }
+                default { Update-DesktopJsonHarness $Name -Check }
             }
             if ($Running) { $entry.credential_active = Test-Credential (Get-Plaintext $credential.sealed) }
         }
@@ -544,27 +581,36 @@ function Get-DesktopGenericRecords {
     }
 }
 
-function Issue-DesktopGenericClient([string]$Name, [string]$Preset) {
-    $path = Get-DesktopGenericPath $Name
-    $previous = Read-DesktopGenericRecord $Name
-    Complete-ClientRotation $path $previous
-    $issued = Register-ClientCredential "generic-$Name" $Preset
+function Register-DesktopLocalClient([string]$Name, [string]$Path, $Previous) {
+    $issued = Register-ClientCredential "generic-$Name" "topic-writer"
     try {
         if (!(Test-Credential $issued.token)) { throw "desktop_client_setup: MCP initialization did not succeed." }
-        $state = [PSCustomObject]@{name = $Name; client_id = $issued.client_id; preset = $Preset}
-        if ($previous) {
-            $state | Add-Member -NotePropertyName pending_revoke_id -NotePropertyValue $previous.client_id
+        $state = [PSCustomObject]@{name = $Name; client_id = $issued.client_id; preset = "topic-writer"
+            sealed = Protect-ClientToken $issued.token}
+        if ($Previous) {
+            $state | Add-Member -NotePropertyName pending_revoke_id -NotePropertyValue $Previous.client_id
         }
-        Write-File $path ($state | ConvertTo-Json -Compress)
+        Write-File $Path ($state | ConvertTo-Json -Compress)
     } catch {
         $failure = $_
         try { [void](Invoke-Operator "client-revoke" (@{client_id = $issued.client_id} | ConvertTo-Json -Compress)) }
         catch { Write-Warning "An unused credential could not be revoked. Its token was not returned." }
         throw $failure
     }
+    Complete-ClientRotation $Path $state
+}
+
+function Get-DesktopGenericConfig([string]$Name) {
+    $path = Get-DesktopGenericPath $Name
+    $state = Read-DesktopGenericRecord $Name
     Complete-ClientRotation $path $state
-    return @{connection = @{name = $Name; url = "$Endpoint/mcp"; credential = $issued.token
-        scopes = @(Get-DesktopClientScopes $Preset)}}
+    $valid = $false
+    if ($state.sealed -and $state.preset -ceq "topic-writer") {
+        try { $valid = Test-Credential (Get-Plaintext $state.sealed) } catch { $valid = $false }
+    }
+    if (!$valid) { Register-DesktopLocalClient $Name $path $state }
+    return @{connection = @{name = $Name; server = $DesktopProject; command = "powershell.exe"
+        args = @(Get-DesktopBridgeArguments "generic-$Name")}}
 }
 
 function Revoke-DesktopGenericClient([string]$Name) {
@@ -594,6 +640,8 @@ function Revoke-DesktopHarness([string]$Name) {
             Assert-DesktopPath $path
             if (Test-DesktopManagedOpenCode $path) { [IO.File]::Delete($path) }
         }
+        "claude" { Update-DesktopJsonHarness $Name -Remove }
+        "gemini" { Update-DesktopJsonHarness $Name -Remove }
     }
     if (Test-Path -LiteralPath $DesktopCredentialPath) { Revoke-Client }
 }
@@ -627,7 +675,7 @@ function Remove-DesktopInstallation($State, $Resources) {
         Write-File $StatePath ($State | ConvertTo-Json -Depth 8 -Compress)
     }
     Write-Host "Checking this Desktop instance's client credentials and Docker resources..."
-    $harnesses = @("codex", "dsh", "opencode" | Where-Object {
+    $harnesses = @($DesktopManagedHarnesses | Where-Object {
         $path = Join-Path $Root "$_.json"
         Assert-DesktopPath $path
         Test-Path -LiteralPath $path
@@ -707,7 +755,7 @@ function Invoke-DesktopAction {
         "desktop-attach" { "--preset"; "--client"; "--profile" }
         "desktop-detach" { "--client" }
         "desktop-client-workspace" { "--client"; "--mode" }
-        "desktop-client-issue" { "--name"; "--preset" }
+        "desktop-client-config" { "--name" }
         "desktop-client-revoke" { "--name" }
         "desktop-uninstall" { "--mode"; "--confirm" }
         { $_ -cin @("desktop-status", "desktop-stop", "desktop-import",
@@ -717,16 +765,16 @@ function Invoke-DesktopAction {
     if ($Options.Keys | Where-Object { $_ -cnotin $allowedOptions }) {
         throw "desktop_invalid_arguments: Unsupported option for this Desktop operation."
     }
-    if ($Action -ceq "desktop-client-issue" -and !$Options.ContainsKey("--preset")) {
-        $Options["--preset"] = "readonly"
+    if ($Action -ceq "desktop-attach" -and !$Options.ContainsKey("--preset")) {
+        $Options["--preset"] = "topic-writer"
     }
-    if ($Action -cin @("desktop-attach", "desktop-client-issue") -and
+    if ($Action -ceq "desktop-attach" -and
         $Options["--preset"] -cnotin @("readonly", "topic-writer")) {
         throw "desktop_invalid_arguments: Choose readonly or topic-writer."
     }
     if ($Action -ceq "desktop-attach" -and !$Options.ContainsKey("--client")) { $Options["--client"] = "codex" }
-    if ($Action -cin @("desktop-attach", "desktop-detach") -and $Options["--client"] -cnotin @("codex", "dsh", "opencode")) {
-        throw "desktop_invalid_arguments: Choose Codex, DSH, or OpenCode."
+    if ($Action -cin @("desktop-attach", "desktop-detach") -and $Options["--client"] -cnotin $DesktopManagedHarnesses) {
+        throw "desktop_invalid_arguments: Choose a supported Desktop client."
     }
     if ($Action -ceq "desktop-attach" -and (($Options["--client"] -ceq "dsh" -and
             $Options["--profile"] -cnotmatch '^[a-zA-Z0-9_-]{1,64}$') -or
@@ -846,7 +894,8 @@ function Invoke-DesktopAction {
                 if (!(Test-DesktopGateway $State.port)) {
                     throw "desktop_gateway_unavailable: Start this Desktop instance before connecting a client."
                 }
-                Write-Host "Configuring the selected client and checking its research credential..."
+                Update-DesktopClientBridge
+                Write-Host "Configuring the selected client and checking its connection..."
                 try { Configure-Client }
                 catch {
                     if ($_.Exception.Message -match '^desktop_[a-z_]+: ') { throw }
@@ -854,11 +903,13 @@ function Invoke-DesktopAction {
                 }
             }
             "desktop-detach" { Revoke-DesktopHarness $Client }
-            "desktop-client-issue" {
+            "desktop-client-config" {
                 if (!(Test-DesktopGateway $State.port)) {
-                    throw "desktop_gateway_unavailable: Start this Desktop instance before connecting a client."
+                    throw "desktop_gateway_unavailable: Start this Desktop instance before preparing a client configuration."
                 }
-                Issue-DesktopGenericClient $Options["--name"] $Options["--preset"] | ConvertTo-Json -Depth 4 -Compress
+                [void](Get-DesktopGenericPath $Options["--name"])
+                Update-DesktopClientBridge
+                Get-DesktopGenericConfig $Options["--name"] | ConvertTo-Json -Depth 5 -Compress
             }
             "desktop-client-revoke" { Revoke-DesktopGenericClient $Options["--name"] }
             "desktop-import" {

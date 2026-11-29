@@ -75,8 +75,12 @@ export default function AgentConnect() {
             <CardHeader><CardTitle>{tl({ zh: "Docker 研究版", en: "Docker Research Edition" })}</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               <p className="text-sm">{tl({
-                zh: "在安装包目录运行一条命令，选用 Codex、DeepSeek Harness 或 OpenCode。接入后重新打开客户端。",
-                en: "Run setup from the installer folder, then reopen Codex, DeepSeek Harness, or OpenCode.",
+                zh: "Windows MSI 用户可在桌面管理台打开「Agent 接入」，检测本机客户端并按所选客户端的说明接入或解除。",
+                en: "If you installed the Windows MSI, open Agent connections in the desktop manager to find local clients and follow the setup or removal steps for your client.",
+              })}</p>
+              <p className="text-sm">{tl({
+                zh: "在线 ZIP 用户在解压目录运行安装命令，接着重开 Codex、DeepSeek Harness 或 OpenCode。",
+                en: "If you use the online ZIP, run setup from the extracted folder, then reopen Codex, DeepSeek Harness, or OpenCode.",
               })}</p>
               <CodeBlock>{".\\finboard.cmd setup --client codex\n.\\finboard.cmd import --bundle synthetic-starter-v1.zip"}</CodeBlock>
               <code className="text-xs">{window.location.origin}/mcp</code>

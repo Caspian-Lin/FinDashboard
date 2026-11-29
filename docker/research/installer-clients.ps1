@@ -34,6 +34,12 @@ function Get-Plaintext([string]$Sealed) {
     return $Utf8.GetString($bytes)
 }
 
+function Protect-ClientToken([string]$Token) {
+    Add-Type -AssemblyName System.Security
+    return [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
+        $Utf8.GetBytes($Token), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+
 function Install-Skill([string]$Skills) {
     [void][IO.Directory]::CreateDirectory($Skills)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "finboard-research") -Destination $Skills -Force -Recurse
@@ -95,10 +101,11 @@ function Test-DesktopManagedOpenCode([string]$Path) {
 
 function Install-OpenCode {
     if ($DesktopAction) {
-        $executable = Get-Command opencode.cmd, opencode.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        $executable = Find-DesktopHarnessProgram "opencode"
         if (!$executable) { throw "desktop_client_missing: Install OpenCode and retry its Desktop setup." }
-        $version = (& $executable.Source --version 2>$null | Select-Object -Last 1)
-        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v?([12])\.') {
+        $probe = Invoke-DesktopHarnessProgram $executable @("--version") 7
+        $version = ($probe.stdout -split '\r?\n')[-1]
+        if ($probe.exitCode -ne 0 -or $version -notmatch '^v?([12])\.') {
             throw "desktop_opencode_version: Desktop requires a supported OpenCode CLI version."
         }
         $generation = $Matches[1]
@@ -264,6 +271,8 @@ function Set-ClientCredential {
         "codex" { Install-Codex }
         "dsh" { Install-Dsh }
         "opencode" { Install-OpenCode }
+        "claude" { Update-DesktopJsonHarness "claude" }
+        "gemini" { Update-DesktopJsonHarness "gemini" }
     }
     $valid = $false
     if ($old -and $old.preset -eq $preset) {
@@ -278,9 +287,7 @@ function Set-ClientCredential {
         $token = $registered.token
         try {
             if (!(Test-Credential $token)) { throw "MCP initialization failed. Check finboard status and rerun setup." }
-            Add-Type -AssemblyName System.Security
-            $sealed = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
-                $Utf8.GetBytes($token), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+            $sealed = Protect-ClientToken $token
             $credential = [PSCustomObject]@{client_id = $id; preset = $preset; sealed = $sealed}
             if ($profile) { $credential | Add-Member -NotePropertyName profile -NotePropertyValue $profile }
             if ($old) {
@@ -308,7 +315,7 @@ function Set-ClientCredential {
         Write-File $path ($old | ConvertTo-Json -Compress)
         Complete-ClientRotation $path $old
     }
-    Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the $preset credential."
+    Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the connection."
 }
 
 function Revoke-Client {
