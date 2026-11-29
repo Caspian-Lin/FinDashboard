@@ -76,7 +76,12 @@ test("the desktop workbench adds its window controls to the Web toolbar", async 
     if (label) label.replaceWith(document.createTextNode(label.textContent ?? ""));
   });
   await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("dialog", { name: "Navigation menu" })).toBeVisible();
+  const menu = page.getByRole("dialog", { name: "Navigation menu" });
+  await expect(menu).toBeVisible();
+  const embeddedMaximize = page.locator('finboard-window-frame button[data-action="toggle_maximize"]');
+  await embeddedMaximize.click();
+  await expect(embeddedMaximize).toHaveAttribute("aria-label", "Restore");
+  await expect(menu).toBeVisible();
 });
 
 test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, info) => {
