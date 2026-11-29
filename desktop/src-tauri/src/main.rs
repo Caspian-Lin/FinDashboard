@@ -1,7 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
-mod native_caption;
 mod operator;
 mod window_frame;
 
@@ -221,16 +219,18 @@ fn show_workbench(
         }
         workbench.destroy().map_err(|_| "无法关闭旧研究工作台。")?;
     }
+    let title = appearance.workbench_title();
     let frame = window_frame::initialization(
         "research",
         &url.origin().ascii_serialization(),
         Some(appearance),
     );
     let builder = WebviewWindowBuilder::new(app, "research", WebviewUrl::External(url))
-        .title("FinDashboard 研究工作台")
+        .title(title)
         .inner_size(1240.0, 800.0)
         .min_inner_size(330.0, 240.0)
-        .decorations(false)
+        // Keep the native caption so Windows owns dragging, caption buttons, and Snap.
+        .decorations(true)
         .use_https_scheme(true)
         .incognito(true)
         .initialization_script(frame)
@@ -241,12 +241,10 @@ fn show_workbench(
     let builder =
         with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
-    let window = builder.build().map_err(|_| {
+    builder.build().map_err(|_| {
         workbench_port.set(0);
         "无法打开研究工作台，请检查 WebView2。"
     })?;
-    #[cfg(windows)]
-    native_caption::attach(&window).map_err(|_| "无法初始化 Windows 窗口控制。")?;
     Ok(())
 }
 
