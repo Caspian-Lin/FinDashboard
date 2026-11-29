@@ -8,7 +8,64 @@ function mountWindowFrame({ window: kind, origin, recovery, recoveryAppearance, 
   if (location.href === recovery && recoveryAppearance) {
     window.finboardDesktopRecoveryAppearance = recoveryAppearance;
   }
-  // The research window uses the Windows caption. Its page keeps the browser layout.
+  if (kind === "research") {
+    let rules;
+    window.finboardPlaceCaption = (buttonWidth, buttonHeight) => {
+      if (!buttonWidth) {
+        rules?.replaceSync("");
+        return;
+      }
+      if (!rules) {
+        rules = new CSSStyleSheet();
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
+      }
+      rules.replaceSync(`
+        :root {
+          --finboard-caption-space: ${buttonWidth + 4}px;
+          --finboard-caption-height: ${Math.max(buttonHeight, 32)}px;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header, .workbench-unavailable > .topbar) {
+          box-sizing: border-box;
+          height: var(--finboard-caption-height);
+          padding-right: var(--finboard-caption-space);
+          gap: .25rem;
+          app-region: drag;
+          -webkit-app-region: drag;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child {
+          min-width: 0;
+          overflow: hidden;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child > button {
+          flex: none;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :first-child > div {
+          min-width: 0;
+          overflow: hidden;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) > :last-child {
+          flex: none;
+        }
+        :is([data-finboard-workbench-header], #root > .h-dvh > div > header) :is(button, a, input, select, [role="button"]) {
+          max-height: calc(var(--finboard-caption-height) - 4px);
+          app-region: no-drag;
+          -webkit-app-region: no-drag;
+        }
+        :is([data-finboard-workbench-brand], #root > .h-dvh > aside > a:first-child, #root > .h-dvh > aside > div:first-child > a:first-child) {
+          height: var(--finboard-caption-height);
+        }
+        @media (max-width: 550px) {
+          :is([data-finboard-workbench-help], #root > .h-dvh > div > header > :last-child > button:first-child:not(:last-child)) {
+            width: 32px;
+            padding-inline: 0;
+            font-size: 0;
+          }
+          [data-finboard-workbench-help] > span { display: none; }
+        }
+      `);
+    };
+    return;
+  }
   if (kind !== "management") return;
 
   function mount() {

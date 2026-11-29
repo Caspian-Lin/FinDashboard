@@ -229,10 +229,24 @@ jobs:
               checkout_commit = $sourceCommit; source_tree = $sourceTree; pull_request_head = $env:FINBOARD_DESKTOP_PR_HEAD
               run_id = $env:GITHUB_RUN_ID; run_attempt = $env:GITHUB_RUN_ATTEMPT
               msi = @{file = $out; version = $productVersion; bytes = (Get-Item -LiteralPath $out).Length; sha256 = $sha}
+              desktop_app = @{
+                file = $app[0].Name; bytes = $app[0].Length
+                sha256 = (Get-FileHash -LiteralPath $app[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              }
               starter_file = 'synthetic-starter-v1.zip'; installed_resources = $resources
               images = $manifest.images; administrative_install_verified = $true
             } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 desktop-pr-candidate.json
+            Copy-Item -LiteralPath $app[0].FullName -Destination finboard-research-desktop.exe
           }
+      - uses: actions/upload-artifact@v4
+        if: env.FINBOARD_DESKTOP_PR_BUILD == 'true'
+        with:
+          name: research-desktop-pr-app
+          path: |
+            desktop/finboard-research-desktop.exe
+            desktop/desktop-pr-candidate.json
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         if: env.FINBOARD_DESKTOP_PR_BUILD == 'true'
         with:

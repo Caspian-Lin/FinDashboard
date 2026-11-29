@@ -15,7 +15,7 @@
 
 「研究工作台」提供应用内打开、系统默认浏览器和复制地址，默认使用独立的 WebView2 窗口。「默认打开方式」保存于当前控制台。每次打开或复制都会重新检查本实例和已生效的回环端口。修改端口后先点击「应用端口」，再用工作台入口打开新地址。若浏览器无法打开，可检查系统默认浏览器或复制地址。如果剪贴板不可用，控制台会选中可手动复制的地址。主机操作由管理窗口提供。桌面版的 Docker 项目默认为 `finboard-research-desktop`，在线 ZIP 使用 `finboard-research`。
 
-应用内工作台使用 Windows 标题栏。窗口按钮横排在标题栏右侧，Web 工具栏紧接在下一行。可拖动标题栏留白，双击切换最大化和还原。Windows 11 下可悬停最大化按钮或按 Win+Z 使用系统贴靠布局。 [Microsoft Windows Snap 指南](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)
+应用内工作台共用一条顶栏，右侧依次是研究入口、主题切换、最小化、最大化和关闭。可拖动顶栏留白，双击切换最大化和还原。Windows 11 下可悬停最大化按钮或按 Win+Z 使用系统贴靠布局。旧版 WebView2 若缺少原生拖拽区域能力，会使用独立的 Windows 标题栏。 [Microsoft Windows Snap 指南](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)
 
 ## Tushare 数据源
 

@@ -7,7 +7,7 @@ test("the desktop workbench and browser keep the same Web toolbar", async ({ pag
   await preferences(page, "en", "dark");
   await mockApi(page);
   await page.goto("/research/strategy");
-  const header = page.getByRole("banner");
+  const header = page.locator("[data-finboard-workbench-header]");
   const tools = header.getByRole("button", { name: "Research tools" });
   await expect(tools).toBeVisible();
   await expect(header).toHaveCSS("padding-right", "16px");
@@ -22,6 +22,38 @@ test("the desktop workbench and browser keep the same Web toolbar", async ({ pag
   await expect(page.locator("finboard-window-frame")).toHaveCount(0);
   await tools.click();
   await expect(tools).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => {
+    const desktop = window as Window & { finboardPlaceCaption: (width: number, height: number) => void };
+    desktop.finboardPlaceCaption(142, 30);
+  });
+  for (const width of [1020, 800, 390, 330]) {
+    await page.setViewportSize({ width, height: 800 });
+    const theme = header.getByRole("button", { name: "Toggle theme" });
+    const [toolBox, themeBox] = await Promise.all([tools.boundingBox(), theme.boundingBox()]);
+    if (!toolBox || !themeBox) throw new Error("Missing embedded toolbar bounds");
+    expect(toolBox.x + toolBox.width).toBeLessThanOrEqual(themeBox.x);
+    expect(themeBox.x + themeBox.width).toBeLessThanOrEqual(width - 142);
+    expect(Math.abs(toolBox.y + toolBox.height / 2 - themeBox.y - themeBox.height / 2)).toBeLessThan(2);
+  }
+  await tools.click();
+  await expect(tools).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await header.getByRole("button", { name: "Toggle theme" }).click();
+  await expect(page.locator("html")).toHaveClass("light");
+
+  // An installed desktop may reconnect to the previous image's Web markup.
+  await header.evaluate((row) => {
+    row.removeAttribute("data-finboard-workbench-header");
+    const help = row.querySelector("[data-finboard-workbench-help]");
+    help?.removeAttribute("data-finboard-workbench-help");
+    help?.removeAttribute("aria-label");
+    const label = help?.querySelector("span");
+    if (label) label.replaceWith(document.createTextNode(label.textContent ?? ""));
+  });
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await expect(page.getByRole("dialog", { name: "Navigation menu" })).toBeVisible();
 });
 
 test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, info) => {
