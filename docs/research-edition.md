@@ -55,7 +55,7 @@ Web 默认入口为 `http://127.0.0.1:8176/`，MCP 为同端口的 `/mcp`。端�
 
 ### 桌面 Agent 接入
 
-Windows MSI 将 Codex CLI、DSH、OpenCode 的预设与凭据绑定到当前桌面实例。通用 Streamable HTTP 客户端可领取独立的只读配置。每个客户端的切换、撤销和停启验证见桌面指南。 [桌面接入操作](research-desktop.md#agent-接入)
+Windows MSI 在管理台检测本机客户端。Codex、DSH、OpenCode、Claude Code 和 Gemini CLI 可以一键接入，其余受支持的客户端通过管理台提供的本机 stdio 配置接入。各客户端的项目范围、启用和解除步骤见桌面指南。 [桌面接入操作](research-desktop.md#agent-接入)
 
 ### 自备数据源
 

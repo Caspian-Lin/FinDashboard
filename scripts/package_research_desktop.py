@@ -19,7 +19,7 @@ from typing import Any
 POSTGRES_IMAGE = "postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 _HOST_FILES = (
     "finboard.ps1", "finboard.cmd", "installer-clients.ps1", "mcp-bridge.ps1",
-    "desktop-host.ps1", "compose.yaml", "compose.desktop.yaml",
+    "desktop-host.ps1", "desktop-harnesses.ps1", "compose.yaml", "compose.desktop.yaml",
 )
 _VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")

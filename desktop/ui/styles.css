@@ -192,6 +192,9 @@ p { max-width: 65ch; color: hsl(var(--muted-foreground)); overflow-wrap: anywher
 .wrap-row { align-items: flex-start; flex-direction: column; }
 .generic-panel, .diagnostics, .maintenance { padding: 1rem 1.25rem; }
 .generic-content { display: grid; gap: .65rem; margin-block-start: .7rem; }
+#harness-detection { border-block-width: 0 1px; border-block-end-style: solid; border-block-end-color: hsl(var(--border)); }
+.harness-inventory { margin: 0; padding-inline-start: 1.25rem; }
+.harness-inventory li + li { margin-block-start: .25rem; }
 .actions { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .5rem; min-width: 0; }
 .actions > * { max-width: 100%; }
 .field { display: grid; gap: .23rem; max-width: 100%; min-width: 0; color: hsl(var(--muted-foreground)); font-size: .875rem; }

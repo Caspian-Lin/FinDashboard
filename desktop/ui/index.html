@@ -107,18 +107,26 @@
     <section class="section" id="agents" aria-labelledby="agents-title">
       <h2 id="agents-title" data-l10n="agents">Agent 接入</h2>
       <div class="section-body">
+        <details class="generic-panel" id="harness-detection">
+          <summary data-l10n="installedHarnesses">检测本机客户端</summary>
+          <div class="generic-content">
+            <p id="harness-inventory-state" role="status"></p>
+            <ul id="harness-inventory" class="harness-inventory" hidden></ul>
+            <div><button id="harness-refresh" type="button" data-l10n="refreshHarnesses">重新检测</button></div>
+          </div>
+        </details>
         <section class="setting-row wrap-row" aria-labelledby="harness-title">
-          <div><h3 id="harness-title" data-l10n="harnessTitle">研究客户端</h3>
+          <div><h3 id="harness-title" data-l10n="harnessTitle">一键接入</h3>
             <p id="harness-state" aria-live="polite" data-l10n="harnessWaiting">服务就绪后可接入客户端。</p>
-            <p id="scopes" class="scope" hidden></p>
           </div>
           <div class="actions">
-            <label class="field"><span data-l10n="client">客户端</span><select id="harness"><option value="codex">Codex CLI</option><option value="dsh">DeepSeek Harness</option><option value="opencode">OpenCode</option></select></label>
+            <label class="field"><span data-l10n="client">客户端</span><select id="harness"><option value="codex">Codex</option><option value="dsh">DeepSeek Harness</option><option value="opencode">OpenCode</option><option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option></select></label>
             <label class="field" id="harness-profile-field" hidden><span data-l10n="dshProfile">DSH 配置</span><select id="harness-profile"></select></label>
-            <label class="field"><span data-l10n="preset">授权预设</span><select id="preset"><option value="readonly" data-l10n="readonly">只读</option><option value="topic-writer" data-l10n="topicWriter">课题与研究运行</option></select></label>
             <button id="attach" type="button" data-l10n="attach">接入并验连</button>
-            <button id="detach" type="button" data-l10n="detach">撤销接入</button>
+            <button id="detach" type="button" data-l10n="detach">解除接入</button>
           </div>
+          <p id="harness-guide"></p>
+          <p id="harness-remove-guide" class="hint"></p>
           <div id="workspace-actions" class="actions" hidden>
             <button id="workspace-open" type="button" data-l10n="workspaceOpen">打开工作区</button>
             <button id="workspace-copy" type="button" data-l10n="workspaceCopy">复制工作区路径</button>
@@ -130,17 +138,19 @@
           <summary id="generic-title" data-l10n="generic">通用 MCP 客户端</summary>
           <div class="generic-content">
             <form id="generic-form" class="actions">
-              <label class="field"><span data-l10n="clientName">客户端名称</span><input id="generic-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="research-tool" required></label>
-              <label class="field"><span data-l10n="preset">授权预设</span><select id="generic-preset"><option value="readonly" data-l10n="readonly">只读</option><option value="topic-writer" data-l10n="topicWriter">课题与研究运行</option></select></label>
-              <button id="generic-issue" type="submit" data-l10n="genericIssue">签发接入配置</button>
+              <label class="field"><span data-l10n="client">客户端</span><select id="generic-harness"><option value="zcode">ZCode</option><option value="cursor">Cursor</option><option value="vscode">VS Code</option><option value="copilot">GitHub Copilot CLI</option><option value="claude-desktop">Claude Desktop</option><option value="other" data-l10n="otherMcpClient">其他本机客户端</option></select></label>
+              <label class="field" id="generic-name-field" hidden><span data-l10n="clientName">客户端名称</span><input id="generic-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="research-tool"></label>
+              <button id="generic-prepare" type="submit" data-l10n="genericPrepare">显示接入配置</button>
             </form>
-            <p id="generic-state" role="status" data-l10n="genericHint">签发后的配置可复制一次。同名重新签发会撤销旧凭据。</p>
+            <p id="generic-guide"></p>
+            <p id="generic-remove-guide" class="hint"></p>
+            <p id="generic-state" role="status" hidden></p>
             <div id="generic-current" class="actions" hidden>
-              <label class="field"><span data-l10n="genericList">已签发客户端</span><select id="generic-list"></select></label>
-              <button id="generic-revoke" type="button" data-l10n="genericRevoke">撤销所选凭据</button>
+              <label class="field"><span data-l10n="genericList">已准备配置的客户端</span><select id="generic-list"></select></label>
+              <button id="generic-revoke" type="button" data-l10n="genericRevoke">解除本机连接</button>
             </div>
             <div id="generic-connection" class="connection-result" hidden>
-              <label class="field"><span data-l10n="genericConfiguration">本次签发的接入配置</span><textarea id="generic-config" rows="4" readonly></textarea></label>
+              <label class="field"><span data-l10n="genericConfiguration">本机接入配置</span><textarea id="generic-config" rows="8" readonly></textarea></label>
               <div class="actions">
                 <button id="generic-copy" type="button" data-l10n="genericCopy">复制配置</button>
                 <button id="generic-close" type="button" data-l10n="done">完成</button>
@@ -164,6 +174,18 @@
             <button id="copy" type="button" data-l10n="commandCopy">复制命令</button>
           </div>
         </details>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="window-settings-title">
+      <h2 id="window-settings-title" data-l10n="windowSettings">窗口设置</h2>
+      <div class="section-body setting-row wrap-row">
+        <label class="field"><span data-l10n="closeBehavior">关闭按钮</span><select id="close-behavior" disabled>
+          <option value="tray" data-l10n="closeToTray">收进系统托盘</option>
+          <option value="quit" data-l10n="closeAndQuit">退出并停止研究服务</option>
+        </select></label>
+        <p class="hint" data-l10n="closeBehaviorHint">收进托盘时研究服务继续运行。右键托盘图标可彻底退出当前实例。</p>
+        <p id="close-behavior-state" role="status" hidden></p>
       </div>
     </section>
 

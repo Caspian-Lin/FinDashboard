@@ -7,7 +7,7 @@
 1. 从同一 Release 获取 MSI 与 `SHA256SUMS-desktop`，核对文件的 SHA-256 后安装并打开 FinDashboard Research。
 2. 启动 Docker Desktop。在管理窗口确认本机端口后点击「安装并启动」。默认端口为 `8276`。安装器核对归档校验和和已导入镜像身份，兼容 Docker 使用镜像配置摘要或 OCI 描述符摘要的两种存储方式。随后通过 Compose 的禁止拉取模式启动服务并迁移数据库。
 3. 点击「导入样例」，再打开「研究工作台」。在「数据基座」可查询 `synthetic-starter-v1` 及冻结发布校验和。在工作台使用合成候选 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，按研究版指南中的周频样例保存、发布无代码策略并发起研究。
-4. 在「Agent 接入」选择客户端和「只读」预设，再点击「接入并验连」。按提示重开客户端。需要创建课题或提交运行时，可为所选客户端切换到「课题与研究运行」。 [固定样例的输入与步骤](research-edition.md#离线入门包)
+4. 打开「Agent 接入」，展开「检测本机客户端」。在「一键接入」选择客户端，点击「接入并验连」，按客户端旁的步骤打开项目或启用插件。 [固定样例的输入与步骤](research-edition.md#离线入门包)
 
 「运行诊断」显示进度、退出码和耗时。展开「日志与命令」可查看脱敏输出并复制等价 PowerShell 命令。端口占用时填写其他本机端口。Docker 不可用时先恢复 Docker，再刷新状态并重试。归档校验失败时重新下载同一 Release 的 MSI。
 
@@ -25,12 +25,32 @@
 
 ## Agent 接入
 
-- Codex CLI 安装当前桌面实例的研究插件。OpenCode 使用本实例的项目配置，点击「打开工作区」，在该目录启动 OpenCode。OpenCode 的全局设置由用户继续管理。 [OpenCode 项目配置](https://opencode.ai/docs/config/)
-- 从已有 DeepSeek Harness profile 中选择目标项，再接入。用「打开工作区」或「复制工作区路径」在该 profile 中打开研究 Skill 目录。必要时在 DSH 打开 skill-filesystem。变更服务端口后重新接入 DSH，以更新配置里的本机端点。 [DeepSeek Harness 接入](agent-integration.md#5-deepseek-harness已验-2026-11-10)
-- 通用客户端可按名签发 Streamable HTTP 配置，默认使用「只读」。复制本次结果并粘贴到客户端。控制台不保留明文，复制后会收起配置。重新签发同名客户端会撤销旧凭据。选择「撤销所选凭据」可停用该连接。
-- 每个预设只作用于所选客户端。卸载按当前桌面实例清理接入配置和研究凭据。Docker 服务停启后可按原端口继续读取同一课题。
+展开「检测本机客户端」可查看桌面版、命令行和 Codex 编辑器扩展，以及 Microsoft Store、npm、WinGet、Scoop 等安装来源。
+
+| 一键客户端 | 接入后使用 | 解除接入 |
+|---|---|---|
+| Codex | 完全重开桌面版或 CLI。在桌面版的 Plugins 确认 FinDashboard Research 已启用，再打开本机项目。同一配置目录下的桌面版、CLI 和 IDE 扩展共用接入。 | 点击「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。 |
+| DeepSeek Harness | 使用所选 profile，打开管理台提供的工作区。需要时检查 FinDashboard MCP 和 skill-filesystem。 | 点击「解除接入」，或在所选 profile 的插件列表移除 FinDashboard MCP。 |
+| OpenCode | 用桌面版打开管理台提供的工作区，或在同一目录运行 OpenCode CLI。 | 点击「解除接入」，或在工作区的 opencode.jsonc 移除对应条目。 |
+| Claude Code | 重开 Claude Code，在本机项目用 /mcp 确认。 | 点击「解除接入」，或移除用户级配置中的该服务器。 |
+| Gemini CLI | 重开 Gemini CLI，在本机项目用 /mcp 确认。 | 点击「解除接入」，或从用户 settings.json 移除该服务器。 |
+
+在「通用 MCP 客户端」选择客户端，点击「显示接入配置」再复制。配置用本机 stdio 桥接。
+
+| 手动客户端 | 接入后使用 | 解除接入 |
+|---|---|---|
+| ZCode | 在「设置 → MCP 服务器 → 新建」选 JSON 和用户范围，粘贴后开新会话。当前会话可用 /reload。 | 打开该服务器的编辑页，点击删除。 |
+| Cursor | 在 Customize 的 MCP 管理打开用户配置，将条目合并到 ~/.cursor/mcp.json，随后启用。 | 在 Customize 移除服务器，或从同一文件删除该条目。 |
+| VS Code | 在本机 Copilot 会话打开 Chat: Open Customizations → MCP Servers，使用 Copilot Global，将条目合并到 ~/.copilot/mcp-config.json 后启动。 | 从 MCP Servers 卸载，或从 Copilot Global 移除该条目。 |
+| GitHub Copilot CLI | 合并 ~/.copilot/mcp-config.json 后重开 CLI。使用 Copilot Global 的 VS Code 可共用。 | 删除同一文件中的条目，再重开 CLI。 |
+| Claude Desktop | 在 Settings → Developer → Edit Config 合并 claude_desktop_config.json，完全退出后重开。 | 从该文件删除同名条目，再重开客户端。 |
+| 其他本机客户端 | 添加 stdio 服务器，填写命令和参数，保存并启用。 | 从客户端 MCP 列表删除同名服务器。 |
+
+移除客户端配置后，重开会话使其生效。也可在管理台「解除本机连接」，让旧配置失效。桌面接入默认可读取研究数据、保存课题和提交研究运行，凭据由本机桥接保管。 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [ZCode MCP](https://zcode.z.ai/cn/docs/mcp-services) · [Cursor MCP](https://cursor.com/docs/mcp) · [Copilot MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
 
 ## 重启、备份与卸载
+
+默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。Docker Desktop 与其他 Docker 项目继续运行。
 
 - 停止后重新启动，原课题、研究运行与冻结发布可继续读取。升级前备份桌面项目的 `finboard-research-desktop_postgres`、`finboard-research-desktop_research` 卷和 `%LOCALAPPDATA%\FinDashboard\Desktop`。其中数据库口令与卷配套，选用同一份备份。Codex 的 DPAPI 凭据只供原 Windows 用户使用，迁移后重新接入。
 - 在「安装维护与卸载」选择「卸载并保留研究数据」，以保留卷与恢复配置。随后可从 Windows「已安装的应用」卸载管理程序。重装同版或兼容新版本后点击「安装并启动」，接着恢复 Codex 接入。

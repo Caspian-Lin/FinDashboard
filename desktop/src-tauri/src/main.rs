@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod embedded_caption;
 mod operator;
+mod tray;
 mod window_frame;
 
 use std::sync::{
@@ -274,12 +275,14 @@ fn main() {
     tauri::Builder::default()
         .manage(Operations::default())
         .manage(WorkbenchPort::default())
+        .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             desktop_operation,
             desktop_open_workbench,
             window_frame::desktop_window_action
         ])
         .setup(|app| {
+            tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             with_local_webview_profile(builder)?
                 .initialization_script(window_frame::initialization(
