@@ -60,7 +60,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.action == 'labeled' &&
-       github.event.label.name == 'verify-native-msi' &&
+       contains(fromJSON('["verify-native-msi", "verify-native-upgrade"]'), github.event.label.name) &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
     timeout-minutes: 65
@@ -129,9 +129,11 @@ jobs:
           }
           # This source's reference candidate had this ProductVersion on 2026-11-30T11:04:12Z.
           & "$baseline/scripts/build_research_native_desktop.ps1" @options
-      - name: Verify the installed Tauri management window
+      - name: Verify the installed native desktop and upgrade
         if: ${{ !cancelled() && steps.build_msi.outcome == 'success' && (github.event_name == 'workflow_dispatch' || steps.build_baseline.outcome == 'success') }}
         shell: pwsh
+        env:
+          BACKEND_UPGRADE_ONLY: ${{ github.event.label.name == 'verify-native-upgrade' }}
         run: |
           $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
           if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
@@ -141,7 +143,9 @@ jobs:
             if ($previous.Count -ne 1) { throw 'Expected exactly one baseline native MSI.' }
             $options.PreviousMsi = $previous[0].FullName
           }
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -UseWindowsUia -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
+          if ($env:BACKEND_UPGRADE_ONLY -eq 'true') { $options.BackendOnly = $true }
+          else { $options.UseWindowsUia = $true }
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
       - uses: actions/upload-artifact@v4
         if: always()
         with:
