@@ -206,7 +206,10 @@ class NativeProbe:
         }
         subprocess.run([
             "uv", "run", "--no-sync", "pytest", "--no-cov",
-            "tests/integration/test_research_sandbox_docker_e2e.py", "-q",
+            "tests/integration/test_research_sandbox_docker_e2e.py",
+            "tests/integration/test_promotion_chain_closure.py::"
+            "TestFactorScreenPromotionChain::test_full_chain_submit_to_promotion[win_native]",
+            "-q",
         ], cwd=repo, env=test_env, check=True, timeout=600)
 
     def reclaim_profiles(self) -> None:
