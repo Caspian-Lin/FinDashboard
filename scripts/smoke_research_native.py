@@ -119,11 +119,12 @@ class NativeProbe:
                 "-o", f"-h 127.0.0.1 -p {self.db_port}", "-l", str(self.logs / "postgres.log"))
 
     def _start_app(self) -> None:
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         for role in ("gateway", "worker"):
             with (self.logs / f"{role}.log").open("ab") as log:
                 self.processes.append(subprocess.Popen(
                     self.python(role), env=self.env, cwd=self.state, stdout=log, stderr=subprocess.STDOUT,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    creationflags=flags,
                 ))
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:

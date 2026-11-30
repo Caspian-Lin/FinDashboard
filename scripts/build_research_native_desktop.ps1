@@ -81,7 +81,7 @@ try {
     if ($Preview) { $args += '--preview' }
     Invoke-Checked $PythonExe $args
 
-    $npm = (Get-Command npm.cmd -CommandType Application).Source
+    $npm = (Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
     Push-Location -LiteralPath $stage
     try {
         $npmArgs = @('ci', '--no-audit', '--no-fund')
