@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,7 +106,7 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     monkeypatch.setattr(win_native, "_IS_WINDOWS", True)
     monkeypatch.setenv("FINBOARD_DB_URL", "private-db-url")
     monkeypatch.setenv("FINBOARD_TUSHARE_TOKEN", "private-token")
-    monkeypatch.setattr(win_native.subprocess, "Popen", launch)
+    monkeypatch.setattr(subprocess, "Popen", launch)
     driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
     spec.out_dir.mkdir()
     (spec.out_dir / "factor_series.json").write_text("stale", encoding="utf-8")
@@ -140,7 +141,7 @@ async def test_native_cancellation_kills_launcher_and_waits_for_pipe_shutdown(
             return b"", None
 
     monkeypatch.setattr(win_native, "_IS_WINDOWS", True)
-    monkeypatch.setattr(win_native.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Process())
     driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
     spec = SandboxRunSpec(
         image="legacy", code_dir=tmp_path / "code", data_dir=tmp_path / "data",
