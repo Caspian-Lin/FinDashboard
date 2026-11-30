@@ -55,7 +55,7 @@ function Read-MsiIdentity([string]$Path) {
     $database = $installer.OpenDatabase($Path, 0)
     $view = $database.OpenView('SELECT Property, Value FROM Property')
     try {
-        $view.Execute()
+        [void]$view.Execute()
         $identity = @{}
         while ($record = $view.Fetch()) {
             $name = $record.StringData(1)
@@ -69,9 +69,9 @@ function Read-MsiIdentity([string]$Path) {
         }
         [void][guid]$identity.ProductCode
         [void][guid]$identity.UpgradeCode
-        $identity
+        return $identity
     } finally {
-        $view.Close()
+        [void]$view.Close()
         foreach ($entry in @($view, $database, $installer)) {
             [Runtime.InteropServices.Marshal]::FinalReleaseComObject($entry) | Out-Null
         }
