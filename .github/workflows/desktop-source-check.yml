@@ -5,6 +5,9 @@ on:
     branches: [dev, main, "m/**", "feat/docker-research-547"]
     paths:
       - desktop/**
+      - docker/research/*.ps1
+      - scripts/test_research_desktop_host.ps1
+      - scripts/test_research_installer.ps1
       - .github/workflows/desktop-source-check.yml
 
 permissions:
@@ -31,3 +34,8 @@ jobs:
           node --check desktop/ui/window-frame.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test desktop/tests/*.test.cjs
+      - name: Check Windows installer and Harness lifecycle without building images
+        shell: powershell
+        run: |
+          ./scripts/test_research_installer.ps1
+          ./scripts/test_research_desktop_host.ps1
