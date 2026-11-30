@@ -284,7 +284,7 @@ def smoke(
         raise RuntimeError(f"fixed starter execution exceeded the {budget}s budget: {worker_duration}")
     return {
         "environment": platform.platform(),
-        "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": len(raw_bundle),
+        "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": bundle.stat().st_size,
         "release_checksum": release["checksum"], "topic_id": topic_id, "run_id": run_id,
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         "ready_s": ready, "import_s": imported, "submit_s": queued, "readable_s": readable,
