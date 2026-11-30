@@ -88,12 +88,25 @@ jobs:
           $releasePython = (Resolve-Path .tmp/native-sandbox-runtime/python/python.exe).Path
           & dumpbin.exe /dependents (Join-Path (Split-Path -Parent $releasePython) 'python312.dll')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $traceName = "FinDashboard-NativeLoader-$PID"
-          $trace = Join-Path $workspaceScratch.FullName 'loader.etl'
-          & logman.exe create trace $traceName -p Microsoft-Windows-User-Loader 0x40 5 -o $trace -ets
-          $tracing = $LASTEXITCODE -eq 0
+          $toolsZip = Join-Path $workspaceScratch.FullName 'ProcessMonitor.zip'
+          Invoke-WebRequest 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $toolsZip
+          $tools = Join-Path $workspaceScratch.FullName 'procmon'
+          Expand-Archive -LiteralPath $toolsZip -DestinationPath $tools
+          $procmon = Join-Path $tools 'Procmon64.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $procmon
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
+            throw 'Process Monitor must be signed by Microsoft'
+          }
+          $trace = Join-Path $workspaceScratch.FullName 'loader.pml'
+          $csv = Join-Path $workspaceScratch.FullName 'loader.csv'
           $probeProcessIds = @()
+          $capture = Start-Process -FilePath $procmon -WindowStyle Hidden -PassThru -ArgumentList @(
+            '/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', ('"' + $trace + '"'))
           try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while (!(Test-Path -LiteralPath $trace) -and !$capture.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 150
+            }
             foreach ($scratch in $workspaceScratch,$profileScratch) {
               $reports = & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $releasePython --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
               if ($LASTEXITCODE -ne 0) { throw 'Failed to run the Windows startup probes' }
@@ -107,17 +120,20 @@ jobs:
               }
             }
           } finally {
-            if ($tracing) { & logman.exe stop $traceName -ets }
+            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList '/Terminate /Quiet'
           }
-          if ($tracing -and (Test-Path -LiteralPath $trace)) {
-            Get-WinEvent -Path $trace -Oldest -ErrorAction SilentlyContinue |
-              Where-Object { $_.Id -eq 3 -and $_.ProcessId -in $probeProcessIds -and $_.Properties.Count -ge 3 } |
+          if (Test-Path -LiteralPath $trace) {
+            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList @(
+              '/OpenLog', ('"' + $trace + '"'), '/SaveAs', ('"' + $csv + '"'), '/Quiet')
+            Import-Csv -LiteralPath $csv |
+              Where-Object { [int]$_.PID -in $probeProcessIds -and ($_.Result -match 'DENIED|INVALID IMAGE' -or $_.Path -match '\.dll$') } |
               ForEach-Object {
+                $resource = if ($_.Path -match '^HKLM\\|^[A-Z]:\\Windows\\') { $_.Path } else { [IO.Path]::GetFileName($_.Path) }
                 [pscustomobject]@{
-                  process = $_.ProcessId
-                  status = $_.Properties[0].Value
-                  dependency = [IO.Path]::GetFileName([string]$_.Properties[1].Value)
-                  requester = [IO.Path]::GetFileName([string]$_.Properties[2].Value)
+                  process = $_.PID
+                  operation = $_.Operation
+                  status = $_.Result
+                  resource = $resource
                 } | ConvertTo-Json -Compress
               }
           }
