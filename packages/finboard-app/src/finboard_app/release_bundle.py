@@ -20,6 +20,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
+from finboard_app.starter_data import convert_starter_bundle
 from finboard_data.release_bundle import (
     MAX_BUNDLE_BYTES,
     BundleCalendarDay,
@@ -106,6 +107,17 @@ async def _complete_file_io[T](func: Callable[[], T]) -> T:
     except asyncio.CancelledError:
         await asyncio.gather(task, return_exceptions=True)
         raise
+
+
+async def stage_starter_bundle(source: Path, destination: Path, *, budget: int) -> tuple[int, str]:
+    def write() -> tuple[int, str]:
+        convert_starter_bundle(source, destination)
+        count = destination.stat().st_size
+        if count > budget:
+            raise ReleaseBundleError("bundle_preview_capacity")
+        return count, bundle_file_checksum(destination)
+
+    return await _complete_file_io(write)
 
 
 async def _calendar(

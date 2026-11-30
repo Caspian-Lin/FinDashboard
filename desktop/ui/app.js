@@ -14,7 +14,6 @@ const labels = {
   status: copy('正在检查本机状态', 'Checking local status'),
   install: copy('正在启动研究服务', 'Starting the research service'),
   stop: copy('正在停止研究服务', 'Stopping the research service'),
-  import: copy('正在校验并导入合成样例', 'Verifying and importing the synthetic sample'),
   attach: copy('正在配置客户端并验连', 'Configuring the client and checking the connection'),
   detach: copy('正在撤销所选客户端的接入', 'Disconnecting the selected client'),
   workspace_save: copy('正在保存工作区位置', 'Saving the workspace location'),
@@ -31,7 +30,6 @@ const done = {
   status: copy('已刷新状态。', 'Status refreshed.'),
   install: copy('研究服务已就绪。', 'The research service is ready.'),
   stop: copy('研究服务已停止。', 'The research service has stopped.'),
-  import: copy('合成样例已登记。可以打开研究工作台。', 'The sample was imported. Open the research workspace to use it.'),
   attach: copy('接入已验证。请重开所选客户端，使新配置生效。', 'Connection verified. Reopen the client to use its new settings.'),
   detach: copy('所选客户端的接入已撤销。', 'The selected client was disconnected.'),
   workspace_save: copy('工作区位置已保存。', 'Workspace location saved.'),
@@ -522,7 +520,6 @@ function reconcile() {
   showCopy(ui.start, running && changedPort ? copy('应用端口', 'Apply port')
     : installed ? copy('启动服务', 'Start service') : copy('安装并启动', 'Install and start'));
   ui.stop.disabled = busy || !engine || !installed || cleaning;
-  ui.import.disabled = busy || !running;
   ui['source-token'].disabled = busy || !running;
   ui['source-save'].disabled = busy || !running || !ui['source-token'].value;
   ui['source-probe'].disabled = busy || !running;
@@ -555,7 +552,7 @@ function reconcile() {
   const nameAvailable = activeClient !== 'other' || (localName !== 'other' && !Object.hasOwn(installedNames, localName));
   ui['generic-prepare'].disabled = busy || !running || !nameAvailable || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(localName);
   ui['generic-revoke'].disabled = busy || !running;
-  for (const operation of ['open-workbench', 'open-workbench-alternate', 'copy-workbench-address', 'open-release-bundles']) {
+  for (const operation of ['open-workbench', 'open-workbench-alternate', 'copy-workbench-address']) {
     ui[operation].disabled = busy || !running;
   }
   ui['workbench-target'].disabled = busy;
@@ -770,7 +767,6 @@ ui['service-form'].addEventListener('submit', (event) => {
   perform({ kind: 'install', port: Number(ui.port.value) });
 });
 ui.stop.addEventListener('click', () => perform({ kind: 'stop' }));
-ui.import.addEventListener('click', () => perform({ kind: 'import' }));
 ui['source-token'].addEventListener('input', reconcile);
 ui['source-probe'].addEventListener('click', () => perform({ kind: 'source_status' }));
 ui['source-form'].addEventListener('submit', (event) => {
@@ -845,7 +841,7 @@ async function performWorkbench(action) {
     : copy('正在打开研究工作台…', 'Opening the research workspace…'));
   reconcile();
   try {
-    const appearance = action === 'in_app' || action === 'release_bundles' ? preferences.appearance() : undefined;
+    const appearance = action === 'in_app' ? preferences.appearance() : undefined;
     const address = await core.invoke('desktop_open_workbench', { action, appearance });
     if (action !== 'address') {
       setWorkbenchStatus(action === 'browser' ? copy('已在系统浏览器中打开工作台。', 'Opened the workspace in the system browser.')
@@ -873,7 +869,6 @@ async function performWorkbench(action) {
 ui['open-workbench'].addEventListener('click', () => performWorkbench(workbenchTarget()));
 ui['open-workbench-alternate'].addEventListener('click', () => performWorkbench(alternateWorkbenchTarget()));
 ui['copy-workbench-address'].addEventListener('click', () => performWorkbench('address'));
-ui['open-release-bundles'].addEventListener('click', () => performWorkbench('release_bundles'));
 ui.copy.addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(ui['command-text'].value);

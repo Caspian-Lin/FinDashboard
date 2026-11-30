@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -201,6 +202,27 @@ def _probe_run(probe: DesktopProbe, evidence: dict[str, Any]) -> str:
     return current
 
 
+def import_included_sample(base: str) -> dict[str, str]:
+    assert research.request(base, "/api/data/bundles/starter")["available"]
+    preview = research.request(base, "/api/data/bundles/starter/preview", {})
+    assert not preview["release_conflicts"], preview
+    assert not preview["calendar_conflict"], preview
+    release, = preview["releases"]
+    assert release["release_id"] == "synthetic-starter-v1", release
+    receipt = research.request(base, "/api/data/bundles/imports", {
+        "bundle_id": preview["bundle_id"], "checksum": preview["checksum"],
+    }, expected=202)
+    deadline = time.monotonic() + 120
+    while True:
+        job = research.request(base, f"/api/jobs/{receipt['job_id']}")
+        if job["status"] == "succeeded":
+            return {"release_id": release["release_id"], "checksum": release["release_checksum"]}
+        assert job["status"] not in {"failed", "cancelled", "interrupted"}, job
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Sample import did not finish: {job}")
+        time.sleep(0.5)
+
+
 def run(probe: DesktopProbe) -> dict[str, Any]:
     manifest = _json_file(probe.resources / "offline-manifest.json")
     evidence: dict[str, Any] = {
@@ -214,10 +236,16 @@ def run(probe: DesktopProbe) -> dict[str, Any]:
         assert probe.status()["running"], "首次安装后研究服务未就绪"
         evidence["first_ready_s"] = round(time.perf_counter() - started, 3)
         started = time.perf_counter()
-        probe.operator("desktop-import")
+        release = import_included_sample(probe.base)
         evidence["desktop_import_s"] = round(time.perf_counter() - started, 3)
+        with zipfile.ZipFile(probe.resources / "starter.zip") as starter:
+            assert release["checksum"] == json.loads(starter.read("starter.json"))["release_checksum"]
+        assert import_included_sample(probe.base) == release
         original_state = probe.configure_research_smoke()
-        evidence.update(research.smoke(probe.base, probe.resources / "starter.zip", restart=True))
+        evidence.update(research.smoke(
+            probe.base, probe.resources / "starter.zip", restart=True, preinstalled_release=release,
+        ))
+        evidence["import_s"] = evidence["desktop_import_s"]
         active_client = _probe_run(probe, evidence) if probe.codex else None
         probe.operator("desktop-stop")
         probe.operator("desktop-uninstall", "--mode", "preserve")

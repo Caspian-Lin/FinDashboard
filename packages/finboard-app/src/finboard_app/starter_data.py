@@ -17,9 +17,15 @@ from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
+from finboard_data.release_bundle import (
+    BundleCalendarDay,
+    ReleaseBundleError,
+    export_release_bundle,
+)
 from finboard_data.releases import verify_dataset_release
 from finboard_persistence import ResearchDatasetReleaseRepository, TradeCalRepository
 from finboard_persistence.models import InstrumentModel
+from finboard_persistence.trade_calendar_repo import DEFAULT_EXCHANGES
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -95,6 +101,24 @@ def _read_bundle(bundle: Path, staging: Path) -> tuple[ResearchDatasetRelease, s
         ] != calendar:
             raise ValueError("starter_bundle_calendar_mismatch")
     return release, days
+
+
+def convert_starter_bundle(bundle: Path, destination: Path) -> None:
+    """将已验证的旧版样例封装为冻结发布包, 保留原始发布校验和。"""
+    with tempfile.TemporaryDirectory(prefix=".starter-", dir=destination.parent) as directory:
+        staging = Path(directory)
+        try:
+            release, days = _read_bundle(bundle, staging)
+        except (
+            FileNotFoundError, KeyError, RuntimeError, TypeError, ValueError, zipfile.BadZipFile,
+        ) as exc:
+            raise ReleaseBundleError("starter_bundle_invalid") from exc
+        calendar = [
+            BundleCalendarDay(exchange, day, True, STARTER_SOURCE)
+            for exchange in DEFAULT_EXCHANGES
+            for day in sorted(days)
+        ]
+        export_release_bundle(destination, staging, [release], calendar)
 
 
 async def import_starter_bundle(
