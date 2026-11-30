@@ -144,7 +144,10 @@ jobs:
             $options.PreviousMsi = $previous[0].FullName
           }
           if ($env:BACKEND_UPGRADE_ONLY -eq 'true') { $options.BackendOnly = $true }
-          else { $options.UseWindowsUia = $true }
+          else {
+            $options.UseWindowsUia = $true
+            $options.DisconnectDuringClean = $true
+          }
           ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
       - uses: actions/upload-artifact@v4
         if: always()

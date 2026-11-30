@@ -18,6 +18,7 @@ param(
     [Parameter(ParameterSetName = 'Installed')][string]$PreviousMsi,
     [Parameter(ParameterSetName = 'Installed')][switch]$UseWindowsUia,
     [Parameter(ParameterSetName = 'Installed')][switch]$BackendOnly,
+    [Parameter(ParameterSetName = 'Installed')][switch]$DisconnectDuringClean,
     [switch]$IsolatedRunner
 )
 
@@ -30,6 +31,9 @@ if ($BackendOnly -and !$PreviousMsi) {
 }
 if ($BackendOnly -and $UseWindowsUia) {
     throw 'Choose either the installed backend or Windows UI Automation.'
+}
+if ($DisconnectDuringClean -and (!$UseWindowsUia -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted')) {
+    throw 'Network disconnection is only supported for the clean UI Automation test on a disposable GitHub-hosted runner.'
 }
 $researchNames = @('FinDashboard Research', 'FinDashboard Research Preview')
 $uninstallRoots = @(
@@ -352,6 +356,36 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     }
 }
 
+function Test-CleanInstall {
+    $disconnected = @()
+    try {
+        if ($DisconnectDuringClean) {
+            $dockerDesktop = Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
+                Where-Object DisplayName -EQ 'Docker Desktop'
+            if ($dockerDesktop -or (Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue)) {
+                throw 'The offline Windows runner has Docker Desktop installed.'
+            }
+            foreach ($adapter in @(Get-NetAdapter | Where-Object Status -EQ 'Up')) {
+                $disconnected += $adapter.InterfaceGuid
+                $adapter | Disable-NetAdapter -Confirm:$false
+            }
+            if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
+                throw 'A network adapter remained connected during the offline test.'
+            }
+        }
+        Install-Candidate $Msi $current 'current-clean'
+        $result = Test-Tauri 'current-clean' 'clean'
+        if ($DisconnectDuringClean -and (Get-NetAdapter | Where-Object Status -EQ 'Up')) {
+            throw 'A network adapter reconnected during the offline test.'
+        }
+        return $result
+    } finally {
+        if ($disconnected) {
+            Get-NetAdapter | Where-Object InterfaceGuid -In $disconnected | Enable-NetAdapter -Confirm:$false
+        }
+    }
+}
+
 $servicePort = if (!$UseWindowsUia) { Get-AvailablePort } elseif ($preview) { 8376 } else { 8276 }
 if ($ProbeExecutable) {
     Test-Tauri 'probe' 'probe'
@@ -360,9 +394,8 @@ if ($ProbeExecutable) {
 $ownedCodes = @($current.ProductCode)
 if ($previous) { $ownedCodes += $previous.ProductCode }
 try {
-    if ($previous -and !$BackendOnly) {
-        Install-Candidate $Msi $current 'current-clean'
-        $cold = Test-Tauri 'current-clean' 'clean'
+    if ($UseWindowsUia -or ($previous -and !$BackendOnly)) {
+        $cold = Test-CleanInstall
         # The normal purge command closes the manager before its helper removes the WebView profile.
         $purgeDeadline = [DateTime]::UtcNow.AddSeconds(35)
         while ((Test-Path -LiteralPath $instance) -and [DateTime]::UtcNow -lt $purgeDeadline) {
@@ -374,18 +407,33 @@ try {
     }
     if ($previous) {
         Install-Candidate $PreviousMsi $previous 'previous'
-        if ($BackendOnly) { $before = Test-InstalledBackend 'previous' }
-        else { [void](Test-Tauri 'previous' 'seed') }
+        # The original MSI can seed the same database and DPAPI store with its
+        # installed backend. Its manager predates the Windows startup fixes.
+        if ($BackendOnly -or $UseWindowsUia) {
+            $before = Test-InstalledBackend 'previous'
+            if ($UseWindowsUia) {
+                $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $acl = [Security.AccessControl.DirectorySecurity]::new()
+                $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$sid)",
+                    [Security.AccessControl.AccessControlSections]::Access)
+                Set-Acl -LiteralPath (Join-Path $instance 'state') -AclObject $acl
+            }
+        } else { [void](Test-Tauri 'previous' 'seed') }
         if (!(Test-Path -LiteralPath (Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf)) {
             throw 'The previous MSI did not create the expected native data directory.'
         }
     }
-    Install-Candidate $Msi $current 'current'
+    if ($previous -or !$UseWindowsUia) { Install-Candidate $Msi $current 'current' }
     if ($BackendOnly) {
         $after = Test-InstalledBackend 'current' (Join-Path $evidence 'previous-backend.json')
     } elseif ($previous) {
-        $after = Test-Tauri 'current' 'verify' (Join-Path $evidence 'previous-tauri.json')
-    } else { $after = Test-Tauri 'current' 'health' }
+        $previousEvidence = if ($UseWindowsUia) { 'previous-backend.json' } else { 'previous-tauri.json' }
+        $after = Test-Tauri 'current' 'verify' (Join-Path $evidence $previousEvidence)
+        if ($UseWindowsUia -and $after.dpapi_record_sha256 -cne $before.dpapi_record_sha256) {
+            throw 'The upgraded manager changed the original sealed MCP record.'
+        }
+    } elseif ($UseWindowsUia) { $after = $cold }
+    else { $after = Test-Tauri 'current' 'health' }
 } finally {
     foreach ($entry in @(Get-ResearchInstalls | Where-Object PSChildName -In $ownedCodes)) {
         Invoke-Installer @('/x', $entry.PSChildName) 'uninstall.log'
@@ -415,7 +463,9 @@ if ($BackendOnly) {
     msi_version = $current.ProductVersion
     previous_msi_version = if ($previous) { $previous.ProductVersion }
     upgrade_verified = [bool]$previous
-    cold_start_seconds = if ($previous) { $cold.start_seconds } else { $after.start_seconds }
+    cold_start_seconds = if ($cold) { $cold.start_seconds } else { $after.start_seconds }
+    cold_research = if ($cold) { $cold.research }
+    offline_clean_verified = [bool]$DisconnectDuringClean
     upgraded_start_seconds = if ($previous) { $after.start_seconds }
     research = $after.research
     stopped = $after.stopped

@@ -310,7 +310,7 @@ try {
     } 180)
     $startSeconds = $timer.Elapsed.TotalSeconds
 
-    if ($Mode -eq 'seed') {
+    if ($Mode -in @('clean', 'seed')) {
         $action = 'open the other local client connection dialog'
         $label = Wait-Uia 'other local client row' {
             Find-Control '' @('Other local clients', 'Other local client', '其他本机客户端')
@@ -336,7 +336,8 @@ try {
     }
 
     $research = $null
-    if ($Mode -in @('seed', 'verify')) {
+    $clientDigest = $null
+    if ($Mode -in @('clean', 'seed', 'verify')) {
         $action = 'verify research and MCP state'
         $arguments = @('-m', 'scripts.smoke_research_native_upgrade', '--port', $ServicePort, '--state', $StateDirectory)
         if ($Mode -eq 'verify') { $arguments += @('--previous-evidence', $PreviousEvidence) }
@@ -345,6 +346,8 @@ try {
             $smoke = & $PythonExe @arguments
             if ($LASTEXITCODE -ne 0) { throw "The installed research/MCP probe failed with code $LASTEXITCODE." }
             $research = $smoke | ConvertFrom-Json
+            $clientRecord = Join-Path $StateDirectory 'generic-clients/client-msi-upgrade-e2e.json'
+            $clientDigest = (Get-FileHash -LiteralPath $clientRecord -Algorithm SHA256).Hash.ToLowerInvariant()
         } finally { Pop-Location }
     }
 
@@ -381,7 +384,7 @@ try {
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
-    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
+    @{ technology='windows-uia'; research=$research; dpapi_record_sha256=$clientDigest; start_seconds=$startSeconds; stopped=$true;
         start_dispatch_hresult=$startDispatch } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
