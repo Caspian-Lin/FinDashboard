@@ -5,13 +5,11 @@ on:
     branches: [dev, main, "m/**", "feat/docker-research-547"]
     paths:
       - docker/research/**
-      - desktop/**
-      - scripts/*research*.py
-      - scripts/*research*.ps1
-      - packages/**
-      - migrations/**
-      - web/**
-      - uv.lock
+      - scripts/package_research_desktop.py
+      - scripts/package_research_edition.py
+      - scripts/smoke_research_distribution.py
+      - scripts/test_research_desktop_host.ps1
+      - scripts/test_research_installer.ps1
       - .github/workflows/research-distribution.yml
   push:
     tags: ["research-docker-v*"]
@@ -123,18 +121,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Verify the bounded host operations and WebView origins
-        working-directory: desktop/src-tauri
-        run: cargo test --locked --target x86_64-pc-windows-msvc
-      - name: Check the desktop UI scripts
-        run: |
-          node --check desktop/ui/app.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --check desktop/ui/preferences.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --check desktop/ui/window-frame.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test desktop/tests/*.test.cjs
       - name: Exercise the Windows desktop installer and recovery paths
         shell: powershell
         run: ./scripts/test_research_desktop_host.ps1

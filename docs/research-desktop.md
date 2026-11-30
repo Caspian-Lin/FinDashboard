@@ -113,8 +113,8 @@ PR 运行常规检查和独立的 Windows AppContainer 检查。完整构建与�
 
 Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归档为 989,140,992 字节，流式压缩后为 365,537,205 字节。冷载、空库迁移至 loopback 就绪共 147.832 秒，同机还有构建与基准任务。另一轮隔离测试的合成研究运行耗时 1.908 秒，提交至可读 2.142 秒，停启至就绪 13.878 秒。
 
-- Windows CI 运行原生 Tauri 测试和 `scripts/test_research_desktop_host.ps1`，覆盖操作参数、管理来源、归档损坏、Docker 不可用、端口冲突、跨项目归属及卸载恢复。
-- 本仓库桌面 PR 的 Actions 构建会产出 `research-desktop-pr-msi`，其中的安装包名为 `FinDashboard-Research-Preview-<版本>-windows-amd64.msi`。预览包用独立的 Windows 产品、Docker 项目、本机状态和 `8376` 端口，构建版本区分运行及重试。正式版的默认端口为 `8276`。
+- Windows 桌面源码变更运行 Tauri 与界面测试。Docker 兼容工作流由 Docker 部署文件、指定的打包或验收脚本、工作流本身的改动或 `research-docker-v*` 标签触发，并运行 `scripts/test_research_desktop_host.ps1` 验证归档、端口与卸载恢复。
+- 本仓库以 `feat/research-desktop-` 开头且命中 Docker 兼容工作流路径的 PR 会产出 `research-desktop-pr-msi`。预览包用独立的 Windows 产品、Docker 项目、本机状态和 `8376` 端口，构建版本区分运行及重试。正式版的默认端口为 `8276`。
 - 用已有的匹配资源调试桌面壳时，可单独下载同一次执行的 `research-desktop-pr-app`。产物包含程序和候选清单，在隔离目录中验证 `desktop_app.sha256` 后与本机 `edition` 资源配合使用。需要验证完整安装或升级时使用 MSI。
 - 本地端到端脚本在独立 Docker 项目中复测离线导入、真实研究、重装和 Codex CLI 权限切换。 [桌面端到端验收](research-desktop-e2e.md)
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
