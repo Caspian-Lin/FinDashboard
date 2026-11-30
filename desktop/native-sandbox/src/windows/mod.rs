@@ -242,11 +242,16 @@ fn environment(temp: &Path) -> io::Result<Vec<u16>> {
         return Err(invalid("Windows system directory is unavailable"));
     }
     let system_root = OsString::from_wide(&win[..length]);
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .filter(|path| Path::new(path).is_absolute())
+        .ok_or_else(|| invalid("Windows LOCALAPPDATA is required for the sandbox profile"))?;
     let one = OsStr::new("1");
-    // The child receives no caller environment, credentials, Python paths, or
-    // broker configuration. Entries are in Windows case-insensitive order.
+    // CreateProcess needs LOCALAPPDATA to locate the registered profile and
+    // redirects the child's value to that AppContainer's own directory.
+    // All other entries are synthesized in Windows case-insensitive order.
     let variables = [
         ("BLIS_NUM_THREADS", one),
+        ("LOCALAPPDATA", local_app_data.as_os_str()),
         ("MKL_NUM_THREADS", one),
         ("NUMEXPR_NUM_THREADS", one),
         ("OMP_NUM_THREADS", one),
