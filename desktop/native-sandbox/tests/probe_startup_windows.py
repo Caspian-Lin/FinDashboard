@@ -66,7 +66,7 @@ def compare_startup(
             report = run(launcher, request)
             lines = [
                 line for line in report["stdout"].splitlines()
-                if re.fullmatch(r"[a-z0-9_.]+ [a-z_]+=0x[0-9A-F]{8}", line)
+                if re.fullmatch(r"[a-z0-9_.-]+ [a-z_]+=0x[0-9A-F]{8}", line)
             ]
             print(json.dumps({
                 "drive": scratch.drive,
