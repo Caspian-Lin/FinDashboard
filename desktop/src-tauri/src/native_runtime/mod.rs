@@ -6,7 +6,7 @@ mod profile_cleanup;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     mem::size_of,
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     os::windows::fs::MetadataExt,
@@ -415,23 +415,20 @@ impl NativeRuntime {
         )?;
         let database =
             format!("postgresql+psycopg://finboard:{password}@127.0.0.1:{pg_port}/postgres");
+        let gateway_log = logs.join("gateway.log");
+        if gateway_log.exists() {
+            regular_file(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
+            fs::remove_file(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
+        }
+        File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         noteline(emit, "stdout", "Applying database migrations...");
-        let migrate = self.python("migrate", &database, port);
-        run_stage(&job, &migrate, &log, "desktop_native_migration_failed", 180)?;
-        noteline(
-            emit,
-            "stdout",
-            "Starting the research workbench and worker...",
-        );
         let gateway = job
-            .spawn(&self.python("gateway", &database, port), &log)
-            .map_err(|_| "desktop_native_gateway_start_failed")?;
-        await_ready(
-            &gateway,
-            90,
-            || owns_listener(gateway.id, port) && health(port),
-            "desktop_native_gateway_start_failed",
-        )?;
+            .spawn(
+                &self.python("migrate-gateway", &database, port),
+                &gateway_log,
+            )
+            .map_err(|_| "desktop_native_migration_failed")?;
+        await_migrating_gateway(&gateway, port, &gateway_log, emit)?;
         let worker = job
             .spawn(&self.python("worker", &database, port), &log)
             .map_err(|_| "desktop_native_worker_start_failed")?;
@@ -1113,6 +1110,89 @@ fn await_ready(
     Err(failure.into())
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum GatewayStartupEvent {
+    NativeMigrationsReady { elapsed_ms: f64 },
+}
+
+fn migrations_elapsed(log_prefix: &[u8]) -> Option<f64> {
+    // A concurrent writer may have written only part of its last line. Require the newline.
+    log_prefix
+        .split_inclusive(|byte| *byte == b'\n')
+        .find_map(|line| {
+            if !line.ends_with(b"\n") {
+                return None;
+            }
+            match serde_json::from_slice::<GatewayStartupEvent>(line) {
+                Ok(GatewayStartupEvent::NativeMigrationsReady { elapsed_ms })
+                    if elapsed_ms.is_finite() && elapsed_ms >= 0.0 =>
+                {
+                    Some(elapsed_ms)
+                }
+                _ => None,
+            }
+        })
+}
+
+fn await_migrating_gateway(
+    gateway: &Process,
+    port: u16,
+    log: &Path,
+    emit: &impl Fn(Progress),
+) -> HostResult<()> {
+    let mut log = File::open(log).map_err(|_| "desktop_native_gateway_log_unavailable")?;
+    let mut ready = false;
+    let mut deadline = Instant::now() + Duration::from_secs(180);
+    let mut prefix = Vec::new();
+    let mut scanned = 0;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(if ready {
+                "desktop_native_gateway_start_failed"
+            } else {
+                "desktop_native_migration_failed"
+            }
+            .into());
+        }
+        if !ready {
+            // The startup report must be among the first 256 KiB. Do not retain arbitrary service logs in memory.
+            let bytes = log
+                .metadata()
+                .map_err(|_| "desktop_native_gateway_log_unavailable")?
+                .len()
+                .min(256 * 1024);
+            if bytes != scanned {
+                prefix.clear();
+                log.rewind()
+                    .map_err(|_| "desktop_native_gateway_log_unavailable")?;
+                (&mut log)
+                    .take(bytes)
+                    .read_to_end(&mut prefix)
+                    .map_err(|_| "desktop_native_gateway_log_unavailable")?;
+                scanned = bytes;
+                if let Some(elapsed_ms) = migrations_elapsed(&prefix) {
+                    ready = true;
+                    deadline = Instant::now() + Duration::from_secs(90);
+                    noteline(emit, "stdout", &format!("Database migrations finished in {:.3}s. Starting the research workbench...", elapsed_ms / 1000.0));
+                }
+            }
+        }
+        if !matches!(gateway.wait(Duration::ZERO), Ok(None)) {
+            return Err(if ready {
+                "desktop_native_gateway_start_failed"
+            } else {
+                "desktop_native_migration_failed"
+            }
+            .into());
+        }
+        if ready && owns_listener(gateway.id, port) && health(port) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn run_stage(
     job: &Job,
     command: &Command,
@@ -1249,6 +1329,46 @@ mod tests {
     }
 
     #[test]
+    fn gateway_startup_requires_a_complete_explicit_migration_success_line() {
+        assert_eq!(
+            migrations_elapsed(br#"{"event":"native_migrations_ready","elapsed_ms":15.0}"#),
+            None
+        );
+        assert_eq!(migrations_elapsed(b"{\"error\":\"RuntimeError\",\"role\":\"migrate-gateway\",\"stage\":\"migrate\"}\n"), None);
+        assert_eq!(
+            migrations_elapsed(b"{\"event\":\"native_migrations_ready\",\"elapsed_ms\":15.0}\n"),
+            Some(15.0)
+        );
+    }
+
+    #[test]
+    fn gateway_startup_reports_which_stage_failed_when_a_child_exits() {
+        let fixture = Fixture::new();
+        let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
+        let script = fixture.0.join("gateway-fixture.ps1");
+        let mut command = Command::new(operator::powershell().unwrap());
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script);
+        for (contents, expected, file) in [
+            ("exit 1", "desktop_native_migration_failed", "migration-failure.log"),
+            ("[Console]::WriteLine('{\"event\":\"native_migrations_ready\",\"elapsed_ms\":15.0}'); exit 1", "desktop_native_gateway_start_failed", "gateway-failure.log"),
+        ] {
+            fs::write(&script, contents).unwrap();
+            let log = fixture.0.join(file);
+            let job = Job::new().unwrap();
+            let gateway = job.spawn(&command, &log).unwrap();
+            assert_eq!(await_migrating_gateway(&gateway, port, &log, &|_| {}).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
     #[ignore = "requires FINBOARD_NATIVE_TEST_EDITION containing the staged native Windows package"]
     fn native_package_starts_restarts_and_keeps_the_database() {
         let edition = PathBuf::from(std::env::var_os("FINBOARD_NATIVE_TEST_EDITION").unwrap());
@@ -1271,8 +1391,12 @@ mod tests {
         runtime
             .start_with_integrity_policy(port, &cold_log, emulate_protected_msi)
             .unwrap_or_else(|error| {
-                let lines = fs::read_to_string(runtime.state_directory().join("logs/runtime.log"))
-                    .unwrap_or_default();
+                let logs = runtime.state_directory().join("logs");
+                let lines = ["runtime.log", "gateway.log"]
+                    .into_iter()
+                    .filter_map(|name| fs::read_to_string(logs.join(name)).ok())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 panic!(
                     "{error}: {}",
                     lines
