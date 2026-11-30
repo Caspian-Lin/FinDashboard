@@ -18,8 +18,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $arch -cne 'AMD64') {
+$arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $arch -ne [Runtime.InteropServices.Architecture]::X64) {
     throw 'The native research desktop MSI must be built on Windows x64.'
 }
 if ($SkipSandbox -and $SandboxLauncher) { throw 'Choose a launcher or skip the sandbox.' }
