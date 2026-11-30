@@ -513,7 +513,6 @@ function Set-ClientCredential {
         Write-File $path ($old | ConvertTo-Json -Compress)
         Complete-ClientRotation $path $old
     }
-    if ($DesktopNative -and $Client -ceq "codex") { Remove-DesktopLegacyCodex }
     Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the connection."
 }
 

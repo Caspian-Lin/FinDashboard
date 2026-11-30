@@ -117,7 +117,7 @@ function Invoke-DesktopCodex {
     throw "Unexpected Codex command."
 }
 
-function Test-CodexDesktopMigration {
+function Test-CodexDesktopLifecycle {
     $previousLocalAppData = $env:LOCALAPPDATA
     $previousCodexHome = $env:CODEX_HOME
     $env:LOCALAPPDATA = Join-Path $fixtureRoot "local-app-data"
@@ -125,6 +125,9 @@ function Test-CodexDesktopMigration {
     try {
         $DesktopNative = $true
         $DesktopProject = "finboard-research-native-preview"
+        $Client = "codex"
+        $Options = @{"--preset" = "topic-writer"}
+        $Endpoint = "http://127.0.0.1:18198"
         $Root = Join-Path $env:LOCALAPPDATA "FinDashboard/ResearchDesktopPreview/state"
         $legacyProject = "finboard-research-desktop-preview"
         $legacyRoot = Join-Path $env:LOCALAPPDATA "FinDashboard/DesktopPreview"
@@ -141,7 +144,7 @@ function Test-CodexDesktopMigration {
             $legacyProject = $true; $DesktopProject = $true; "finboard-local" = $true
         }
         $operations = [System.Collections.Generic.List[string]]::new()
-        function Get-DesktopCodexMarketplaces([string]$Project) { return $markets[$Project] }
+        function Read-DesktopCodexMarketplaceRegistration { return $markets[$DesktopProject] }
         function Invoke-DesktopCodex {
             $identity = $args[2] -replace '^finboard-research@', ''
             if ($args[1] -ceq "add") { $installed[$identity] = $true; return "{}" }
@@ -163,26 +166,24 @@ function Test-CodexDesktopMigration {
             }
             throw "Unexpected Codex fixture command."
         }
-        Write-File (Join-Path $legacyRoot "state.json") "retained-data"
-        Install-Codex
-        Remove-DesktopLegacyCodex
-        Install-Codex
-        Remove-DesktopLegacyCodex
-        Require ($installed.Count -eq 2 -and $installed[$DesktopProject] -and $installed["finboard-local"]) "Migration must keep exactly one native plugin and retain ZIP."
-        Require (($operations -join ",") -ceq "plugin:$legacyProject,market:$legacyProject") "Legacy cleanup must remove the cached plugin before the marketplace."
-        Require ((Test-Path -LiteralPath (Join-Path $legacyRoot "state.json"))) "Codex migration must leave old backend state in place."
-
-        # A registration from another location must survive, even if it uses the historic name.
-        $markets[$legacyProject] = @{name = $legacyProject; root = $zipMarket}
-        $installed[$legacyProject] = $true
-        Remove-DesktopLegacyCodex
-        Require ($markets[$legacyProject] -and $installed[$legacyProject]) "Migration touched a marketplace from another location."
+        Set-ClientCredential
+        Set-ClientCredential
+        Require ($installed.Count -eq 3 -and $installed[$DesktopProject] -and $operations.Count -eq 0) "Reconnect must keep one native plugin and leave other installations registered."
 
         $manifestPath = Join-Path $currentMarket "plugins/finboard-research/.codex-plugin/plugin.json"
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         Require ($manifest.interface.displayName -ceq "FinDashboard Research Desktop (Preview)") "Codex must distinguish the native preview plugin in the UI."
+
+        # Codex cannot list a registered marketplace if its original manifest has been removed.
+        [IO.File]::Delete((Join-Path $currentMarket ".agents/plugins/marketplace.json"))
+        Unregister-DesktopCodex
+        Require (!$installed[$DesktopProject] -and !$markets[$DesktopProject] -and
+            ($operations -join ",") -ceq "plugin:$DesktopProject,market:$DesktopProject") "Detach must clean the current plugin before removing its marketplace."
+        Set-ClientCredential
+
         # A marketplace removed before its plugin may never appear in Codex's plugin list.
         $markets.Remove($DesktopProject)
+        [IO.File]::Delete((Join-Path $Root "codex.json"))
         $mcpPath = Join-Path $currentMarket "plugins/finboard-research/.mcp.json"
         $cachePath = Join-Path $env:CODEX_HOME "plugins/cache/$DesktopProject/finboard-research/1.0.0/.mcp.json"
         $cacheJson = Get-Content -LiteralPath $mcpPath -Raw
@@ -192,11 +193,14 @@ function Test-CodexDesktopMigration {
         Unregister-DesktopCodex
         Require ($installed[$DesktopProject] -and (Test-Path -LiteralPath $cachePath)) "Detach removed an orphan cache with a foreign bridge."
         Write-File $cachePath $cacheJson
+        $status = Get-DesktopHarnessStatus "codex" $false
+        Require ($status.configured -and $status.repair_required) "The management console must expose an owned orphan cache for cleanup."
         Unregister-DesktopCodex
         $count = $operations.Count
         Unregister-DesktopCodex
         Require (!$installed[$DesktopProject] -and !(Test-Path -LiteralPath $cachePath) -and $operations.Count -eq $count) "Detach must remove the owned orphan cache and be safe to retry."
-        Require ($installed["finboard-local"] -and $installed[$legacyProject]) "Detach touched a different connection."
+        Require ($installed["finboard-local"] -and $installed[$legacyProject] -and
+            $markets["finboard-local"].root -ceq $zipMarket -and $markets[$legacyProject].root -ceq ('\\?\' + $legacyMarket)) "Detach touched a different connection."
     } finally {
         $env:LOCALAPPDATA = $previousLocalAppData
         $env:CODEX_HOME = $previousCodexHome
@@ -513,6 +517,12 @@ try {
         ($dshConfig.dsh.profile.bundles -join ',') -ceq "other-bundle") "DSH Desktop cleanup must remove only the verified link even if DSH and its credential have already been removed."
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
     $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
+    $oldOpenCodePath = Join-Path $instanceRoot "opencode-workspace/opencode.jsonc"
+    $openCodeRecord = Join-Path $instanceRoot "opencode.json"
+    Write-File $oldOpenCodePath "{}"
+    Write-File $openCodeRecord "{}"
+    Require ((Get-DesktopClientWorkspace "opencode") -ceq $customWorkspace) "OpenCode must not discover an earlier workspace layout."
+    [IO.File]::Delete($openCodeRecord)
     $previousPath = $env:PATH
     $previousSelection = $DesktopSelectedInstallation
     $DesktopSelectedInstallation = @{name = "opencode"; surface = "cli"; path = $versionShim; program = $versionShim}
@@ -542,10 +552,12 @@ try {
 }
 "@
         Write-File $openCodePath $extended
+        Write-File $oldOpenCodePath $extended
         Revoke-DesktopHarness "opencode" -LocalOnly
         $remaining = Read-DesktopJsonc $openCodePath
         Require (!$remaining.config.mcp.servers.$fixtureProject -and $remaining.config.mcp.servers.other.command[0] -ceq "other.exe" -and
             $remaining.config.model -ceq "custom" -and $remaining.content.Contains("// Keep the model")) "OpenCode detach must preserve unrelated JSONC settings."
+        Require ([IO.File]::ReadAllText($oldOpenCodePath) -ceq $extended) "OpenCode detach must leave an earlier workspace layout for manual cleanup."
         Run-Desktop "workspace-set" @{"--path" = $customWorkspace}
         Install-OpenCode
         Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode must reconnect to a workspace that retained its other settings."
@@ -574,7 +586,7 @@ try {
     Run-Desktop "install"
     Require ($fixture.loads -eq 1) "The same archived image on another Docker storage engine should be reused."
 
-    Test-CodexDesktopMigration
+    Test-CodexDesktopLifecycle
     $receipt = Run-Desktop "import" | ConvertFrom-Json
     Require ($receipt.release_id -ceq "synthetic-starter-v1" -and $fixture.operator[-1] -ceq "synthetic-bundle") "The included starter was not imported."
     $fixture.port = 18199
@@ -636,8 +648,8 @@ try {
     $savedDatabase = $env:FINBOARD_DB_URL
     $env:FINBOARD_DB_URL = $null
     try { & {
-        function Get-DesktopCodexMarketplaces([string]$Project) {
-            if ($fixture.marketplace) { @{name = $Project; root = (Join-Path $Root 'codex-marketplace')} }
+        function Read-DesktopCodexMarketplaceRegistration {
+            if ($fixture.marketplace) { @{name = $DesktopProject; root = (Join-Path $Root 'codex-marketplace')} }
         }
         function Remove-DesktopKnownManualHarnesses { }
         Write-File $StatePath '{"schema_version":1,"port":18198,"phase":"retained"}'

@@ -402,10 +402,10 @@ function ConvertTo-DesktopCodexPath([string]$Path) {
     catch { return }
 }
 
-function Get-DesktopCodexMarketplaces([string]$Project) {
+function Read-DesktopCodexMarketplaceRegistration {
     if (!$DesktopNative) {
         $response = Invoke-DesktopCodex "plugin" "marketplace" "list" "--json" | ConvertFrom-Json
-        return ($response.marketplaces | Where-Object { $_.name -ceq $Project })
+        return ($response.marketplaces | Where-Object { $_.name -ceq $DesktopProject })
     }
     # Codex cannot list a marketplace once its original manifest is gone. Inspect only the
     # user's registration, using the native edition's bundled TOML parser. All writes go through Codex.
@@ -426,18 +426,16 @@ else:
     root = market.get('source') if market.get('source_type') == 'local' else None
     print(json.dumps({'name': sys.argv[2], 'root': root}))
 '@
-    $result = Invoke-DesktopNative $python @("-I", "-B", "-c", $reader, $config, $Project)
+    $result = Invoke-DesktopNative $python @("-I", "-B", "-c", $reader, $config, $DesktopProject)
     if ($result.exitCode -ne 0) {
         throw "desktop_codex_config: Codex configuration could not be read. Check the local config.toml and retry."
     }
     return ($result.stdout | ConvertFrom-Json)
 }
 
-function Get-DesktopCodexMarketplace(
-    [string]$Project = $DesktopProject, [string]$Market = (Join-Path $Root "codex-marketplace")
-) {
-    $matching = @(Get-DesktopCodexMarketplaces $Project | Where-Object { $_ })
-    $expected = ConvertTo-DesktopCodexPath $Market
+function Get-DesktopCodexMarketplace {
+    $matching = @(Read-DesktopCodexMarketplaceRegistration | Where-Object { $_ })
+    $expected = ConvertTo-DesktopCodexPath (Join-Path $Root "codex-marketplace")
     if ($matching.Count -gt 1 -or ($matching.Count -eq 1 -and
             (ConvertTo-DesktopCodexPath $matching[0].root) -ine $expected)) {
         throw "desktop_codex_conflict: This Desktop marketplace name is registered from another location."
@@ -445,20 +443,19 @@ function Get-DesktopCodexMarketplace(
     return ($matching | Select-Object -First 1)
 }
 
-function Test-DesktopCodexCacheOwned([string]$Project, [string]$Market) {
-    $cache = Join-Path (Get-DesktopCodexHome) "plugins/cache/$Project/finboard-research"
+function Test-DesktopCodexCacheOwned {
+    $cache = Join-Path (Get-DesktopCodexHome) "plugins/cache/$DesktopProject/finboard-research"
     Assert-DesktopPath $cache
     if (!(Test-Path -LiteralPath $cache -PathType Container)) { return $false }
     $versions = @(Get-ChildItem -Directory -LiteralPath $cache -Force)
     if (!$versions.Count) { return $false }
-    $state = Split-Path -Parent $Market
-    $expectedRoot = ConvertTo-DesktopCodexPath $state
-    $expectedBridge = ConvertTo-DesktopCodexPath (Join-Path $state "mcp-bridge.ps1")
+    $expectedRoot = ConvertTo-DesktopCodexPath $Root
+    $expectedBridge = ConvertTo-DesktopCodexPath (Join-Path $Root "mcp-bridge.ps1")
     foreach ($version in $versions) {
         $path = Join-Path $version.FullName ".mcp.json"
         Assert-DesktopPath $path
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
-        try { $server = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).mcpServers.$Project }
+        try { $server = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).mcpServers.$DesktopProject }
         catch { return $false }
         $tail = @($server.args | Select-Object -Last 6)
         if ($server.command -ine "powershell.exe" -or $tail.Count -ne 6 -or
@@ -469,35 +466,15 @@ function Test-DesktopCodexCacheOwned([string]$Project, [string]$Market) {
     return $true
 }
 
-function Remove-DesktopCodexRegistration([string]$Project, [string]$Market) {
-    $registered = Get-DesktopCodexMarketplace $Project $Market
-    if (!$registered -and !(Test-DesktopCodexCacheOwned $Project $Market)) { return }
-    Assert-DesktopPath (Join-Path (Get-DesktopCodexHome) "plugins/cache/$Project/finboard-research")
-    # Removing the marketplace first hides the plugin from `list` and leaves its cache behind.
-    [void](Invoke-DesktopCodex "plugin" "remove" "finboard-research@$Project" "--json")
-    if ($registered) {
-        [void](Invoke-DesktopCodex "plugin" "marketplace" "remove" $Project "--json")
-    }
-}
-
 function Unregister-DesktopCodex {
-    Remove-DesktopCodexRegistration $DesktopProject (Join-Path $Root "codex-marketplace")
-}
-
-function Remove-DesktopLegacyCodex {
-    if ($DesktopProject -ceq "finboard-research-native-preview") {
-        $legacy = "finboard-research-desktop-preview"
-        $directory = "DesktopPreview"
-    } elseif ($DesktopProject -ceq "finboard-research-native") {
-        $legacy = "finboard-research-desktop"
-        $directory = "Desktop"
-    } else { return }
-    $market = Join-Path $env:LOCALAPPDATA "FinDashboard/$directory/codex-marketplace"
-    try { Remove-DesktopCodexRegistration $legacy $market }
-    catch {
-        if ($_.Exception.Message -notmatch '^desktop_codex_conflict:') { throw }
-        # The name alone is not proof that a different location belongs to this edition.
-        Write-Warning "A Codex marketplace at a different location was left registered. Review it under Codex Plugins."
+    $registered = Get-DesktopCodexMarketplace
+    if ($registered) {
+        Assert-DesktopPath (Join-Path (Get-DesktopCodexHome) "plugins/cache/$DesktopProject/finboard-research")
+    } elseif (!(Test-DesktopCodexCacheOwned)) { return }
+    # Removing the marketplace first hides the plugin from `list` and leaves its cache behind.
+    [void](Invoke-DesktopCodex "plugin" "remove" "finboard-research@$DesktopProject" "--json")
+    if ($registered) {
+        [void](Invoke-DesktopCodex "plugin" "marketplace" "remove" $DesktopProject "--json")
     }
 }
 
@@ -662,23 +639,13 @@ function Get-DesktopWorkspaceRoot {
 }
 
 function Get-DesktopClientWorkspace([string]$ClientName) {
-    $directory = switch -CaseSensitive ($ClientName) {
-        "dsh" { "workspace" }
-        "opencode" { "opencode-workspace" }
-        "antigravity" { $null }
-        default { throw "desktop_invalid_arguments: Choose the DSH, OpenCode or Antigravity Desktop workspace." }
+    if ($ClientName -cnotin @("dsh", "opencode", "antigravity")) {
+        throw "desktop_invalid_arguments: Choose the DSH, OpenCode or Antigravity Desktop workspace."
     }
     $memory = Join-Path $Root "$ClientName-workspace.txt"
     Assert-DesktopPath $memory
     if (Test-Path -LiteralPath $memory -PathType Leaf) {
         return (Resolve-DesktopWorkspacePath ([IO.File]::ReadAllText($memory)))
-    }
-    if ($directory) {
-        $legacy = Join-Path $Root $directory
-        $record = Join-Path $Root "$ClientName.json"
-        if ((Test-Path -LiteralPath $record -PathType Leaf) -and (Test-Path -LiteralPath $legacy -PathType Container)) {
-            return (Resolve-DesktopWorkspacePath $legacy)
-        }
     }
     return (Resolve-DesktopWorkspacePath (Get-DesktopWorkspaceRoot))
 }
@@ -798,8 +765,7 @@ function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
             }
             if ($Running) { $entry.credential_active = Test-Credential (Get-Plaintext $credential.sealed) }
         } elseif ($DesktopNative -and $Name -ceq "codex") {
-            $entry.configured = [bool](Get-DesktopCodexMarketplace) -or
-                (Test-DesktopCodexCacheOwned $DesktopProject (Join-Path $Root "codex-marketplace"))
+            $entry.configured = [bool](Get-DesktopCodexMarketplace) -or (Test-DesktopCodexCacheOwned)
             $entry.repair_required = $entry.configured
         }
     } catch { $entry.repair_required = $true }
@@ -912,8 +878,6 @@ function Revoke-DesktopHarness([string]$Name, [switch]$LocalOnly) {
         "opencode" {
             $workspace = Get-DesktopClientWorkspace $Name
             Remove-DesktopOpenCodeConfiguration (Join-Path $workspace "opencode.jsonc")
-            $legacy = Join-Path $Root "opencode-workspace"
-            if ($legacy -ine $workspace) { Remove-DesktopOpenCodeConfiguration (Join-Path $legacy "opencode.jsonc") }
         }
         "claude" { Update-DesktopJsonHarness $Name -Remove }
         "gemini" { Update-DesktopJsonHarness $Name -Remove }
