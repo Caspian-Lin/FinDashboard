@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ _MARKER = "finboard startup reached"
 
 def compare_startup(
     launcher: Path, python: Path, console: Path, windows: Path, scratch: Path,
+    dll_probe: Path | None,
 ) -> None:
     with TemporaryDirectory(prefix="finboard-startup-", dir=scratch) as staging:
         base = Path(staging)
@@ -58,6 +60,20 @@ def compare_startup(
                         oom_killed=report["oom_killed"],
                     )
                 print(json.dumps(result), flush=True)
+        if dll_probe is not None:
+            shutil.copyfile(dll_probe, public_python / "python.exe")
+            _, request = prepare(base, public_python, "run-dll-probe")
+            report = run(launcher, request)
+            lines = [
+                line for line in report["stdout"].splitlines()
+                if re.fullmatch(r"[a-z0-9_.]+ [a-z_]+=0x[0-9A-F]{8}", line)
+            ]
+            print(json.dumps({
+                "drive": scratch.drive,
+                "runtime": "cpython_dependencies",
+                "exit_code": f"0x{report['exit_code'] & 0xffffffff:08X}",
+                "dll_probe": lines,
+            }), flush=True)
 
 
 def main() -> None:
@@ -68,12 +84,14 @@ def main() -> None:
     cli.add_argument("--python", required=True, type=Path)
     cli.add_argument("--console-probe", required=True, type=Path)
     cli.add_argument("--windows-probe", required=True, type=Path)
+    cli.add_argument("--dll-probe", type=Path)
     cli.add_argument("--scratch", action="append", required=True, type=Path)
     args = cli.parse_args()
     for scratch in args.scratch:
         compare_startup(
             args.launcher.resolve(), args.python.resolve(),
             args.console_probe.resolve(), args.windows_probe.resolve(), scratch.resolve(),
+            args.dll_probe.resolve() if args.dll_probe else None,
         )
 
 
