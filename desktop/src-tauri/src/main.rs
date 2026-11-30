@@ -12,9 +12,9 @@ use std::sync::{
 };
 
 use operator::{
-    execute, open_in_default_browser, Invocation, Operation, OperationResult, Progress,
+    execute, open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::Channel, webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder,
@@ -134,14 +134,27 @@ enum WorkbenchAction {
     ReleaseBundles,
 }
 
+#[derive(Serialize)]
+struct WorkbenchResult {
+    status: Option<Status>,
+    address: Option<String>,
+    error: Option<String>,
+}
+
 fn workbench_url(status: &OperationResult) -> Result<Url, String> {
-    let port = status
+    let state = status
         .status
         .as_ref()
-        .filter(|state| status.exit_code == 0 && state.running && state.port >= 1024)
-        .map(|state| state.port)
-        .ok_or_else(|| "研究服务尚未就绪，请启动后重试。".to_owned())?;
-    Url::parse(&format!("http://127.0.0.1:{port}/research")).map_err(|_| "端口无效。".into())
+        .filter(|_| status.exit_code == 0)
+        .ok_or_else(|| "无法确认研究服务状态。".to_owned())?;
+    if !state.running {
+        return Err("研究服务尚未就绪，请启动后重试。".into());
+    }
+    if state.port < 1024 {
+        return Err("端口无效。".into());
+    }
+    Url::parse(&format!("http://127.0.0.1:{}/research", state.port))
+        .map_err(|_| "端口无效。".into())
 }
 
 fn release_bundles_url(mut origin: Url) -> Url {
@@ -159,7 +172,7 @@ async fn desktop_open_workbench(
     workbench_port: State<'_, WorkbenchPort>,
     action: WorkbenchAction,
     appearance: Option<window_frame::DesktopAppearance>,
-) -> Result<Option<String>, String> {
+) -> Result<WorkbenchResult, String> {
     authorize(&window)?;
     let _permit = operations.acquire()?;
     let path = operator_path(&app)?;
@@ -167,28 +180,42 @@ async fn desktop_open_workbench(
         tauri::async_runtime::spawn_blocking(move || execute(&path, &Invocation::Status, |_| {}))
             .await
             .map_err(|_| "无法确认研究服务状态。")??;
-    let mut url = workbench_url(&status)?;
-    let navigate = matches!(&action, WorkbenchAction::ReleaseBundles);
-    match action {
-        WorkbenchAction::Address => return Ok(Some(url.into())),
-        WorkbenchAction::Browser => {
-            tauri::async_runtime::spawn_blocking(move || open_in_default_browser(&url))
-                .await
-                .map_err(|_| "浏览器未能打开，可复制地址后重试。")??;
-            return Ok(None);
+    let launch = async {
+        let mut url = workbench_url(&status)?;
+        let navigate = matches!(&action, WorkbenchAction::ReleaseBundles);
+        match action {
+            WorkbenchAction::Address => return Ok(Some(url.into())),
+            WorkbenchAction::Browser => {
+                tauri::async_runtime::spawn_blocking(move || open_in_default_browser(&url))
+                    .await
+                    .map_err(|_| "浏览器未能打开，可复制地址后重试。")??;
+                return Ok(None);
+            }
+            WorkbenchAction::InApp => {}
+            WorkbenchAction::ReleaseBundles => url = release_bundles_url(url),
         }
-        WorkbenchAction::InApp => {}
-        WorkbenchAction::ReleaseBundles => url = release_bundles_url(url),
+        show_workbench(
+            &app,
+            &workbench_port,
+            url,
+            navigate,
+            appearance.unwrap_or_default(),
+        )
+        .await?;
+        Ok(None)
     }
-    show_workbench(
-        &app,
-        &workbench_port,
-        url,
-        navigate,
-        appearance.unwrap_or_default(),
-    )
-    .await?;
-    Ok(None)
+    .await;
+    let (address, error) = match launch {
+        Ok(address) => (address, None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(WorkbenchResult {
+        status: status
+            .status
+            .filter(|state| status.exit_code == 0 && state.port >= 1024),
+        address,
+        error,
+    })
 }
 
 async fn show_workbench(
@@ -361,7 +388,10 @@ mod tests {
             "http://127.0.0.1:8376/research"
         );
         result.status.as_mut().unwrap().running = false;
-        assert!(workbench_url(&result).is_err());
+        assert_eq!(
+            workbench_url(&result).unwrap_err(),
+            "研究服务尚未就绪，请启动后重试。"
+        );
         let state = result.status.as_mut().unwrap();
         state.running = true;
         state.port = 9184;
@@ -370,10 +400,13 @@ mod tests {
             "http://127.0.0.1:9184/research"
         );
         result.status.as_mut().unwrap().port = 80;
-        assert!(workbench_url(&result).is_err());
+        assert_eq!(workbench_url(&result).unwrap_err(), "端口无效。");
         result.status.as_mut().unwrap().port = 9184;
         result.exit_code = 1;
-        assert!(workbench_url(&result).is_err());
+        assert_eq!(
+            workbench_url(&result).unwrap_err(),
+            "无法确认研究服务状态。"
+        );
         assert!(serde_json::from_str::<WorkbenchAction>(r#""https://example.test""#).is_err());
     }
 

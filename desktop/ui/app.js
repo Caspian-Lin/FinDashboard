@@ -573,12 +573,13 @@ function reconcile() {
   ui['running-progress'].hidden = !busy;
 }
 
-function renderStatus(next) {
+function renderStatus(next, { keepPortDraft = false } = {}) {
   if (!lastSourceChecks && (!currentCopy.has(ui['source-state']) || status?.running !== next.running)) {
     showCopy(ui['source-state'], next.running ? copy('凭据仅保存在当前实例。', 'Credentials are stored for this instance.')
       : copy('服务就绪后可检查权限。', 'Permission checks are available once the service is ready.'));
   }
-  if (status?.port !== next.port || status?.running !== next.running) {
+  const portChanged = status?.port !== next.port;
+  if (portChanged || status?.running !== next.running) {
     ui['workbench-address'].hidden = true;
     setWorkbenchStatus(next.running
       ? copy('可以打开工作台或复制本机地址。', 'Open the workspace or copy its address.') : workbenchStopped);
@@ -601,7 +602,7 @@ function renderStatus(next) {
     : localHint;
   showCopy(ui['service-detail'], serviceHints[next.docker] ?? phaseHints[next.phase] ?? repairHint);
   if (next.repair) addLog({ stream: 'stderr', line: next.repair });
-  ui.port.value = String(next.port);
+  if (portChanged || !keepPortDraft) ui.port.value = String(next.port);
   renderHarnessTable();
   renderHarnessDialog();
   ui['purge-scope'].textContent = [next.project, ...(next.volumes ?? [])].filter(Boolean).join(' · ');
@@ -846,7 +847,13 @@ async function performWorkbench(action) {
   reconcile();
   try {
     const appearance = action === 'in_app' || action === 'release_bundles' ? preferences.appearance() : undefined;
-    const address = await core.invoke('desktop_open_workbench', { action, appearance });
+    const { status: observed, address, error } = await core.invoke('desktop_open_workbench', { action, appearance });
+    if (observed) renderStatus(observed, { keepPortDraft: true });
+    else setStatusUnknown();
+    if (error) {
+      setWorkbenchStatus(reportHostError(error), true);
+      return;
+    }
     if (action !== 'address') {
       setWorkbenchStatus(action === 'browser' ? copy('已在系统浏览器中打开工作台。', 'Opened the workspace in the system browser.')
         : copy('已在应用内打开工作台。', 'Opened the workspace in the app.'));
@@ -863,6 +870,7 @@ async function performWorkbench(action) {
       setWorkbenchStatus(copy('剪贴板不可用。请按 Ctrl+C 复制已选中的地址。', 'Clipboard unavailable. Press Ctrl+C to copy the selected address.'), true);
     }
   } catch (error) {
+    setStatusUnknown();
     setWorkbenchStatus(reportHostError(error), true);
   } finally {
     busy = false;

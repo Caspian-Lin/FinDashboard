@@ -47,6 +47,11 @@ async function loadWorkbench({
   let language = 'zh';
   let onLanguageChange;
   let statusGate;
+  const snapshot = () => ({
+    running, installed: true, docker, repair, port, dsh_profiles: profiles, clients,
+    installed_harnesses: installations, manual_configured: manual, generic_clients: generic,
+    workspace_default: defaultWorkspace, workspace_root: workspace,
+  });
   vm.runInNewContext(source, {
     document: {
       querySelectorAll(selector) { return selector === '[id]' ? Array.from(nodes.values()) : []; },
@@ -68,8 +73,12 @@ async function loadWorkbench({
           }
           calls.push([command, args]);
           if (command === 'desktop_open_workbench') {
-            if (launchError) throw launchError;
-            return args.action === 'address' ? `http://127.0.0.1:${port}/research` : null;
+            const error = running ? launchError : '研究服务尚未就绪，请启动后重试。';
+            return {
+              status: snapshot(),
+              address: !error && args.action === 'address' ? `http://127.0.0.1:${port}/research` : null,
+              error,
+            };
           }
           if (args.operation.kind.startsWith('source_')) {
             return { exit_code: 0, elapsed_seconds: 0, command: 'source-operation', source: sourceDiagnostic };
@@ -81,10 +90,15 @@ async function loadWorkbench({
             workspace = args.operation.path ?? defaultWorkspace;
             return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-workspace-set' };
           }
+          if (args.operation.kind === 'stop') running = false;
+          if (args.operation.kind === 'install') {
+            running = true;
+            port = args.operation.port;
+          }
           await statusGate;
           return {
             exit_code: 0, elapsed_seconds: 0, command: 'status',
-            status: { running, installed: true, docker, repair, port, dsh_profiles: profiles, clients, installed_harnesses: installations, manual_configured: manual, generic_clients: generic, workspace_default: defaultWorkspace, workspace_root: workspace },
+            status: snapshot(),
           };
         },
       } },
@@ -105,6 +119,7 @@ async function loadWorkbench({
   return {
     calls, copies, nodes,
     setPort(value) { port = value; },
+    setRunning(value) { running = value; },
     setLanguage(value) { language = value; onLanguageChange(); },
     pauseStatus() {
       let release;
@@ -144,13 +159,20 @@ test('defaults to in-app opening and keeps the saved browser preference on reloa
 
 test('copies the fresh native address and offers a selected address on clipboard denial', async () => {
   const session = await loadWorkbench();
+  session.nodes.get('port').value = '9183';
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('port').value, '9183');
   session.setPort(9184);
   await session.click('copy-workbench-address');
-  assert.deepEqual(session.copies, ['http://127.0.0.1:9184/research']);
+  assert.deepEqual(session.copies, ['http://127.0.0.1:8376/research', 'http://127.0.0.1:9184/research']);
+  assert.equal(session.nodes.get('port').value, '9184');
+  assert.match(session.nodes.get('service-detail').textContent, /127\.0\.0\.1:9184/);
   const denied = await loadWorkbench({ clipboardDenied: true });
   await denied.click('copy-workbench-address');
   assert.equal(denied.nodes.get('workbench-address').value, 'http://127.0.0.1:8376/research');
   assert.equal(denied.nodes.get('workbench-address').selected, true);
+  assert.equal(denied.nodes.get('service-state').textContent, '服务就绪');
+  assert.match(denied.nodes.get('workbench-status').textContent, /剪贴板不可用/);
 });
 
 test('stopped services disable the workbench and native launch errors stay actionable', async () => {
@@ -162,6 +184,46 @@ test('stopped services disable the workbench and native launch errors stay actio
   await ready.click('open-workbench-alternate');
   assert.match(ready.nodes.get('workbench-status').textContent, /复制工作台地址/);
   assert.equal(ready.nodes.get('workbench-status').dataset.error, 'true');
+  assert.equal(ready.nodes.get('service-state').textContent, '服务就绪');
+});
+
+test('a failed live probe updates both panels and refresh clears the message on the same port', async () => {
+  const session = await loadWorkbench();
+  session.setRunning(false);
+  await session.click('copy-workbench-address');
+  assert.deepEqual(session.copies, []);
+  assert.equal(session.nodes.get('service-state').textContent, '已停止');
+  assert.match(session.nodes.get('workbench-status').textContent, /尚未就绪/);
+  assert.equal(session.nodes.get('open-workbench').disabled, true);
+  assert.equal(session.nodes.get('workbench-status').dataset.error, 'true');
+
+  await session.click('refresh');
+  assert.equal(session.nodes.get('open-workbench').disabled, true);
+  session.setRunning(true);
+  await session.click('refresh');
+  assert.equal(session.nodes.get('port').value, '8376');
+  assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
+  assert.match(session.nodes.get('workbench-status').textContent, /可以打开工作台/);
+  assert.equal(session.nodes.get('workbench-status').dataset.error, 'false');
+  await session.click('open-workbench');
+  assert.match(session.nodes.get('workbench-status').textContent, /已在应用内打开/);
+});
+
+test('stop and restart clear the old address and use the new service port', async () => {
+  const session = await loadWorkbench({ clipboardDenied: true });
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('workbench-address').hidden, false);
+  await session.click('stop');
+  assert.equal(session.nodes.get('service-state').textContent, '已停止');
+  assert.equal(session.nodes.get('workbench-address').hidden, true);
+  assert.equal(session.nodes.get('copy-workbench-address').disabled, true);
+
+  session.nodes.get('port').value = '9184';
+  session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/research');
 });
 
 test('a blocked engine keeps its specific hint after switching languages without refreshing the host', async () => {
