@@ -63,6 +63,7 @@ jobs:
             web/package-lock.json
             desktop/package-lock.json
       - name: Build native MSI
+        id: build_msi
         shell: pwsh
         env:
           CREATE_RELEASE_DRAFT: ${{ inputs.create_release_draft }}
@@ -90,6 +91,7 @@ jobs:
           if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
           ./scripts/test_research_native_msi.ps1 -Msi $msi[0].FullName -EvidenceDirectory $evidence.FullName
       - name: Verify the installed Tauri management window
+        if: ${{ !cancelled() && steps.build_msi.outcome == 'success' }}
         shell: pwsh
         run: |
           $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
