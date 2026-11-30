@@ -176,7 +176,8 @@ def smoke(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     compose("up", "-d", "--wait", "--wait-timeout", "120")
-    assert request(base, "/api/research-edition/health")["edition"] == "research"
+    health = request(base, "/api/research-edition/health")
+    assert health["edition"] == "research"
     expected_doc_revision = os.getenv("FINBOARD_EXPECT_DOC_REVISION")
     if expected_doc_revision:
         document = request(base, "/api/research/docs/README.md")
@@ -197,7 +198,10 @@ def smoke(
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "research-edition-smoke", "version": "1"},
     }
-    assert rpc(base, read_only, "initialize", init)["serverInfo"]["name"] == "finboard"
+    server_info = rpc(base, read_only, "initialize", init)["serverInfo"]
+    assert server_info["name"] == "finboard"
+    if runtime := health.get("runtime"):
+        assert server_info["version"] == runtime["version"]
     started = time.perf_counter()
     if preinstalled_release is None:
         raw_bundle = bundle.read_bytes()
