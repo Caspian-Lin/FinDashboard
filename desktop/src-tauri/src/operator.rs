@@ -44,7 +44,6 @@ pub enum Operation {
         port: u16,
     },
     Stop {},
-    Import {},
     Attach {
         #[serde(default)]
         client: Harness,
@@ -82,7 +81,6 @@ pub enum Invocation {
     Status,
     Install(u16),
     Stop,
-    Import,
     Attach(Harness, Option<String>, Option<String>),
     Detach(Harness),
     ClientWorkspace(Harness, bool),
@@ -126,7 +124,6 @@ impl TryFrom<Operation> for Invocation {
             Operation::Install { port } if port >= 1024 => Self::Install(port),
             Operation::Install { .. } => return Err("请输入 1024 至 65535 的端口。".into()),
             Operation::Stop {} => Self::Stop,
-            Operation::Import {} => Self::Import,
             Operation::Attach {
                 client,
                 profile,
@@ -208,7 +205,6 @@ impl Invocation {
             Self::Status => &["desktop-status"],
             Self::Install(_) => &["desktop-install", "--port"],
             Self::Stop => &["desktop-stop"],
-            Self::Import => &["desktop-import"],
             Self::Attach(..) => &["desktop-attach"],
             Self::Detach(_) => &["desktop-detach", "--client"],
             Self::ClientWorkspace(_, _) => &["desktop-client-workspace", "--client"],

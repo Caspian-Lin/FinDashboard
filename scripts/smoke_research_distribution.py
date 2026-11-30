@@ -141,7 +141,9 @@ def strategy(base: str) -> None:
     })
 
 
-def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
+def smoke(
+    base: str, bundle: Path, *, restart: bool, preinstalled_release: dict[str, str] | None = None,
+) -> dict[str, Any]:
     started = time.perf_counter()
     compose("up", "-d", "--wait", "--wait-timeout", "120")
     assert request(base, "/api/research-edition/health")["edition"] == "research"
@@ -167,17 +169,20 @@ def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
     }
     assert rpc(base, read_only, "initialize", init)["serverInfo"]["name"] == "finboard"
     started = time.perf_counter()
-    raw_bundle = bundle.read_bytes()
-    result = compose(*_OPERATOR, "import", data=raw_bundle)
+    if preinstalled_release is None:
+        raw_bundle = bundle.read_bytes()
+        result = compose(*_OPERATOR, "import", data=raw_bundle)
+        release = json.loads(result.stdout.splitlines()[-1])
+        assert release == json.loads(compose(*_OPERATOR, "import", data=raw_bundle).stdout.splitlines()[-1])
+        rejected = subprocess.run(
+            [*_COMPOSE, *_OPERATOR, "import"], input=raw_bundle[:100],
+            check=False, capture_output=True, timeout=30,
+        )
+        assert rejected.returncode != 0
+    else:
+        release = preinstalled_release
     imported = time.perf_counter() - started
-    release = json.loads(result.stdout.splitlines()[-1])
     assert release["release_id"] == _RELEASE
-    assert release == json.loads(compose(*_OPERATOR, "import", data=raw_bundle).stdout.splitlines()[-1])
-    rejected = subprocess.run(
-        [*_COMPOSE, *_OPERATOR, "import"], input=raw_bundle[:100],
-        check=False, capture_output=True, timeout=30,
-    )
-    assert rejected.returncode != 0
     strategy(base)
 
     topic = call(base, writer, "finboard_topic_write", {

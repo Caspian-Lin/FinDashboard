@@ -442,12 +442,11 @@ export default function Settings({ research = RESEARCH_EDITION }: { research?: b
               <>
                 <p className="text-sm text-muted-foreground">
                   {tl({
-                    zh: "当前没有可用发布。从在线 ZIP 安装目录导入合成入门包，再打开数据基座确认版本。",
-                    en: "There are no usable releases yet. Import the synthetic starter bundle from the online ZIP directory, then verify the release in Data.",
+                    zh: "当前没有可用发布。桌面研究版可在数据基座导入随包合成样例，或上传已有的冻结发布包。",
+                    en: "There are no usable releases yet. In Desktop Research, open Data to import the bundled synthetic sample or upload an existing frozen release bundle.",
                   })}
                 </p>
-                <code className="block break-all rounded bg-muted p-2 text-xs">{".\\finboard.cmd import --bundle .\\synthetic-starter-v1.zip"}</code>
-                <Button asChild variant="outline"><Link to="/data?tab=datasets">{tl({ zh: "查看数据集", en: "View Datasets" })}</Link></Button>
+                <Button asChild variant="outline"><Link to="/data?tab=sync#release-bundles">{tl({ zh: "导入研究数据", en: "Import Research Data" })}</Link></Button>
               </>
             )}
           </div>

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,6 +21,7 @@ from finboard_app.release_bundle import (
     new_bundle_id,
     preview_registered_bundle,
     release_root,
+    stage_starter_bundle,
 )
 from finboard_app.release_bundle_jobs import (
     bundle_receipt,
@@ -30,6 +31,10 @@ from finboard_app.release_bundle_jobs import (
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
 from finboard_app.research_operation import ResearchOperationContext
 from finboard_data.release_bundle import MAX_BUNDLE_BYTES, ReleaseBundleError
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
 router = APIRouter(prefix="/api/data/bundles", tags=["data-bundles"])
 
@@ -58,19 +63,14 @@ def _error(exc: ReleaseBundleError) -> HTTPException:
     return HTTPException(status_code=422, detail=message)
 
 
-@router.post("/preview")
-async def preview_upload(
+async def _stage_preview(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession,
+    write_bundle: Callable[[Path, int], Awaitable[tuple[int, str]]],
 ) -> dict[str, Any]:
-    mime = request.headers.get("content-type", "").split(";", 1)[0].lower()
-    if mime not in {"application/zip", "application/octet-stream"}:
-        raise HTTPException(status_code=415, detail="bundle_archive_required")
     bundle_id = new_bundle_id()
     local_path = managed_bundle_path(bundle_id, pending=True)
     path = anyio.Path(local_path)
-    checksum = hashlib.sha256()
-    count = 0
     retained = False
     context = ResearchOperationContext.for_web()
     recorder = ResearchAuditRecorder(session_maker=request.app.state.session_maker)
@@ -79,15 +79,7 @@ async def preview_upload(
         budget = await anyio.to_thread.run_sync(available_preview_bytes, local_path.parent)
         if not budget:
             raise ReleaseBundleError("bundle_preview_capacity")
-        async with await path.open("xb") as output:
-            async for chunk in request.stream():
-                count += len(chunk)
-                if count > MAX_BUNDLE_BYTES:
-                    raise ReleaseBundleError("bundle_quota_exceeded")
-                if count > budget:
-                    raise ReleaseBundleError("bundle_preview_capacity")
-                checksum.update(chunk)
-                await output.write(chunk)
+        count, checksum = await write_bundle(local_path, budget)
         preview = await preview_registered_bundle(
             session, local_path, root=release_root(),
         )
@@ -98,7 +90,7 @@ async def preview_upload(
         ))
         await session.commit()
         retained = True
-        return {**preview, "bundle_id": bundle_id, "checksum": checksum.hexdigest()}
+        return {**preview, "bundle_id": bundle_id, "checksum": checksum}
     except ReleaseBundleError as exc:
         await session.rollback()
         await recorder.record_detached(ResearchAuditEvent(
@@ -117,6 +109,59 @@ async def preview_upload(
         if not retained:
             with anyio.CancelScope(shield=True):
                 await path.unlink(missing_ok=True)
+
+
+@router.post("/preview")
+async def preview_upload(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    mime = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    if mime not in {"application/zip", "application/octet-stream"}:
+        raise HTTPException(status_code=415, detail="bundle_archive_required")
+
+    async def write_upload(path: Path, budget: int) -> tuple[int, str]:
+        checksum = hashlib.sha256()
+        count = 0
+        async with await anyio.Path(path).open("xb") as output:
+            async for chunk in request.stream():
+                count += len(chunk)
+                if count > MAX_BUNDLE_BYTES:
+                    raise ReleaseBundleError("bundle_quota_exceeded")
+                if count > budget:
+                    raise ReleaseBundleError("bundle_preview_capacity")
+                checksum.update(chunk)
+                await output.write(chunk)
+        return count, checksum.hexdigest()
+
+    return await _stage_preview(request, session, write_upload)
+
+
+async def _available_starter(request: Request) -> Path | None:
+    path: Path | None = getattr(request.app.state, "research_starter_bundle", None)
+    if path is not None and await anyio.Path(path).is_file():
+        return path
+    return None
+
+
+@router.get("/starter")
+async def starter_status(request: Request) -> dict[str, bool]:
+    return {"available": await _available_starter(request) is not None}
+
+
+@router.post("/starter/preview")
+async def preview_starter(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    source = await _available_starter(request)
+    if source is None:
+        raise HTTPException(status_code=404, detail="starter_bundle_unavailable")
+
+    async def write_starter(path: Path, budget: int) -> tuple[int, str]:
+        return await stage_starter_bundle(source, path, budget=budget)
+
+    return await _stage_preview(request, session, write_starter)
 
 
 @router.post("/imports", status_code=202, response_model=JobOut)
