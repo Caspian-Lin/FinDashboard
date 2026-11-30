@@ -229,15 +229,39 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the real management window with Windows UI Automation
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify the native management window and controls without building an MSI
         shell: pwsh
         run: |
+          $env:TAURI_CONFIG = '{"productName":"FinDashboard Research Preview","identifier":"com.findashboard.research.preview"}'
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $stage = (New-Item -Path (Join-Path $env:ProgramFiles ('FinDashboard-Window-Probe-' + [guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
-          $exe = Join-Path $stage 'finboard-research-desktop.exe'
+          $edition = '.tmp/native-window-stage/edition'
+          python scripts/package_research_native_runtime.py $edition --config .tmp/native-window-stage/tauri.json --version 250.0.0 --preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = (New-Item -Path (Join-Path $env:ProgramFiles ('FinDashboard-Tauri-E2E-' + [guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
+          Copy-Item -LiteralPath $edition -Destination (Join-Path $target 'edition') -Recurse
+          $exe = Join-Path $target 'finboard-research-desktop.exe'
           Copy-Item -LiteralPath 'desktop/src-tauri/target/release/finboard-research-desktop.exe' -Destination $exe
-          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          try {
+            $listener.Start()
+            $port = $listener.LocalEndpoint.Port
+          } finally { $listener.Stop() }
+          $python = (Get-Command python.exe).Source
+          $state = Join-Path $env:LOCALAPPDATA 'FinDashboard/ResearchDesktopPreview/state'
+          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe -Mode clean -ServicePort $port -StateDirectory $state -PythonExe $python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
