@@ -57,6 +57,12 @@ class Bridge:
     def credential_path(self) -> Path:
         return self.state / "generic-clients" / f"client-{_CLIENT}.json"
 
+    def prepare_client(self, edition: Path, env: dict[str, str]) -> None:
+        subprocess.run([
+            *self.shell, str(edition / "finboard.ps1"), "desktop-client-config", "--name", _CLIENT,
+        ], env={**env, "FINBOARD_DESKTOP_NATIVE_STATE": str(self.state)},
+            cwd=edition, capture_output=True, check=True, timeout=60)
+
 
 def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
     release = import_included_sample(base)
@@ -133,15 +139,36 @@ def research_evidence(base: str, bridge: Bridge, previous: dict[str, Any] | None
     return actual
 
 
-def installed_backend(
-    edition: Path, evidence: Path, state: Path, port: int, previous: dict[str, Any] | None,
-) -> dict[str, Any]:
+def validate_installed_instance(edition: Path, state: Path) -> Path:
     manifest = edition / "native-runtime.json"
     package = json.loads(manifest.read_text(encoding="utf-8"))
     instance = {"preview": "ResearchDesktopPreview", "release": "ResearchDesktop"}[package["channel"]]
     expected = Path(os.environ["LOCALAPPDATA"]) / "FinDashboard" / instance / "state"
     if state.resolve() != expected.absolute() or package["backend"] != "windows-native":
         raise ValueError("Expected the disposable user's default native instance")
+    return manifest
+
+
+def prepare_running_client(edition: Path, bridge: Bridge, port: int) -> None:
+    state = bridge.state
+    validate_installed_instance(edition, state)
+    if bridge.credential_path().exists():
+        raise ValueError("The clean install probe must create a new MCP client")
+    postgres = state / "postgres-data" / "postmaster.pid"
+    database_port = int(postgres.read_text(encoding="utf-8").splitlines()[3])
+    password = (state / "private" / "postgres-password").read_text(encoding="ascii").strip()
+    if not 1024 <= database_port <= 65535 or not re.fullmatch(r"[0-9a-f]{64}", password):
+        raise ValueError("The manager did not initialize its private PostgreSQL cluster")
+    bridge.prepare_client(edition, {
+        **os.environ, "FINBOARD_RESEARCH_STATE_DIR": str(state), "FINBOARD_PORT": str(port),
+        "FINBOARD_DB_URL": f"postgresql+psycopg://finboard:{password}@127.0.0.1:{database_port}/postgres",
+    })
+
+
+def installed_backend(
+    edition: Path, evidence: Path, state: Path, port: int, previous: dict[str, Any] | None,
+) -> dict[str, Any]:
+    manifest = validate_installed_instance(edition, state)
     bridge = Bridge(state)
     password_path = state / "private" / "postgres-password"
     database_version = state / "postgres-data" / "PG_VERSION"
@@ -168,11 +195,7 @@ def installed_backend(
             (state / "state.json").write_text(json.dumps({
                 "schema_version": 1, "port": port, "phase": "ready",
             }), encoding="ascii")
-            subprocess.run([
-                *bridge.shell, str(edition / "finboard.ps1"),
-                "desktop-client-config", "--name", _CLIENT,
-            ], env={**probe.env, "FINBOARD_DESKTOP_NATIVE_STATE": str(state)},
-                cwd=edition, capture_output=True, check=True, timeout=60)
+            bridge.prepare_client(edition, probe.env)
         else:
             probe.commands("up", "-d")
         snapshot = research_evidence(probe.base, bridge, previous["research"] if previous else None)
@@ -200,16 +223,22 @@ def main() -> None:
     parser.add_argument("--previous-evidence", type=Path)
     parser.add_argument("--installed-edition", type=Path)
     parser.add_argument("--evidence-directory", type=Path)
+    parser.add_argument("--prepare-client-edition", type=Path)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("expected the isolated desktop's loopback port")
     if bool(args.installed_edition) != bool(args.evidence_directory):
         parser.error("installed backend verification requires the edition and a new evidence directory")
+    if args.prepare_client_edition and (args.installed_edition or args.previous_evidence):
+        parser.error("preparing a running MCP client requires a clean install")
     previous = json.loads(args.previous_evidence.read_text(encoding="utf-8-sig")) if args.previous_evidence else None
     if args.installed_edition:
         result = installed_backend(args.installed_edition, args.evidence_directory, args.state, args.port, previous)
     else:
-        result = research_evidence(f"http://127.0.0.1:{args.port}", Bridge(args.state), previous["research"] if previous else None)
+        bridge = Bridge(args.state)
+        if args.prepare_client_edition:
+            prepare_running_client(args.prepare_client_edition, bridge, args.port)
+        result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, previous["research"] if previous else None)
     print(json.dumps(result))
 
 

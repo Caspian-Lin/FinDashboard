@@ -314,37 +314,17 @@ try {
     } 180)
     $startSeconds = $timer.Elapsed.TotalSeconds
 
-    if ($Mode -in @('clean', 'seed')) {
-        $action = 'open the other local client connection dialog'
-        $label = Wait-Uia 'other local client row' {
-            Find-Control '' @('Other local clients', 'Other local client', '其他本机客户端')
-        } 70
-        $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($label)
-        $setup = $null
-        for ($level = 0; $row -and !$setup -and $level -lt 4; $level++) {
-            $setup = Find-Control '' @('Setup instructions', '接入说明') $row -Button
-            $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($row)
-        }
-        if (!$setup) { throw 'The other local client row did not expose the setup action.' }
-        Invoke-Control $setup
-        $heading = Wait-Enabled 'harness-dialog-title' @('Other local clients', 'Other local client', '其他本机客户端')
-        if ($heading.Current.Name -notin @('Other local clients', 'Other local client', '其他本机客户端')) {
-            throw 'The manager opened a different connection dialog.'
-        }
-        $action = 'prepare the local MCP connection'
-        $nameField = Wait-Enabled 'generic-name' @('Client name', '客户端名称')
-        (Get-ControlPattern $nameField $valuePattern).SetValue('msi-upgrade-e2e')
-        Invoke-Control (Wait-Enabled 'generic-prepare' @('Show connection settings', '显示接入配置') -Button)
-        [void](Wait-Enabled 'generic-config' @('Local connection settings', '本机接入配置'))
-        Invoke-Control (Wait-Enabled 'harness-close' @('Done', '完成') -Button)
-    }
-
     $research = $null
     $clientDigest = $null
     if ($Mode -in @('clean', 'seed', 'verify')) {
         $action = 'verify research and MCP state'
         $arguments = @('-m', 'scripts.smoke_research_native_upgrade', '--port', $ServicePort, '--state', $StateDirectory)
-        if ($Mode -eq 'verify') { $arguments += @('--previous-evidence', $PreviousEvidence) }
+        if ($Mode -eq 'verify') {
+            $arguments += @('--previous-evidence', $PreviousEvidence)
+        } else {
+            $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
+            $arguments += @('--prepare-client-edition', $edition)
+        }
         Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
         try {
             $smoke = & $PythonExe @arguments
