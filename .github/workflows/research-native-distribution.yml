@@ -71,6 +71,12 @@ jobs:
           $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
           if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
           ./scripts/test_research_native_msi.ps1 -Msi $msi[0].FullName -EvidenceDirectory $evidence.FullName
+      - name: Verify the installed Tauri management window
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
+          if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri
       - uses: actions/upload-artifact@v4
         if: always()
         with:
