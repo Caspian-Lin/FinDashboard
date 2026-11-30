@@ -617,6 +617,7 @@ def test_ensure_sandbox_image_noop_when_image_present() -> None:
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = "finboard-research-sandbox:0.3.0"
     with patch(
@@ -634,6 +635,7 @@ def test_ensure_sandbox_image_does_not_build_digest_reference(capsys: pytest.Cap
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = f"finboard-research-sandbox@sha256:{'a' * 64}"
     missing = f"Error response from daemon: No such image: {settings.research_sandbox_image}\n"
@@ -653,6 +655,7 @@ def test_ensure_sandbox_image_builds_when_missing(error_prefix: str) -> None:
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = "finboard-research-sandbox:0.3.0"
     missing = f"{error_prefix} No such image: {settings.research_sandbox_image}\n"
@@ -684,6 +687,7 @@ def test_ensure_sandbox_image_skips_build_when_inspect_fails(
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = "finboard-research-sandbox:0.3.0"
     with patch(
@@ -705,6 +709,7 @@ def test_ensure_sandbox_image_build_failure_warns_not_raises() -> None:
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = "finboard-research-sandbox:0.3.0"
     missing = f"Error response from daemon: No such image: {settings.research_sandbox_image}\n"
@@ -721,6 +726,7 @@ def test_ensure_sandbox_image_docker_missing_warns_not_raises() -> None:
 
     settings = MagicMock()
     settings.research_sandbox_enabled = True
+    settings.research_sandbox_driver = "docker"
     settings.research_sandbox_docker_bin = "docker"
     settings.research_sandbox_image = "finboard-research-sandbox:0.3.0"
     with patch(
