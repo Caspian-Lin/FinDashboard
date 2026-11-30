@@ -264,7 +264,12 @@ def package(args: argparse.Namespace) -> None:
             git.extractall(runtime / "git")
         python = _stage_packages(runtime, workspace, offline=args.offline)
         shutil.copyfile(ROOT / "scripts" / "native_research_entrypoint.py", runtime / "app" / "native_entrypoint.py")
-        shutil.copyfile(ROOT / "alembic.ini", runtime / "alembic.ini")
+        # Alembic reads its INI using the Windows locale, including comment lines.
+        ini = (ROOT / "alembic.ini").read_text(encoding="utf-8").splitlines(keepends=True)
+        (runtime / "alembic.ini").write_text(
+            "".join(line for line in ini if not line.lstrip().startswith(("#", ";"))),
+            encoding="ascii",
+        )
         shutil.copytree(ROOT / "migrations", runtime / "migrations", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "docs" / "research", runtime / "docs" / "research")
         subprocess.run([
