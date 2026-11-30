@@ -251,7 +251,7 @@ def _write_native_acl(edition: Path, destination: Path) -> None:
 
     # Windows Installer can create nested resource directories before locking their parents.
     # Protect every installed directory so files inherit directly from a protected parent.
-    for name in ("python", "app", "postgres", "git"):
+    for name in ("python", "app", "postgres", "git", "migrations"):
         subtree = runtime / name
         installed_dirs = {
             parent for file in subtree.rglob("*") if file.is_file()

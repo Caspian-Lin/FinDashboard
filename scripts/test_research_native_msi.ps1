@@ -44,6 +44,7 @@ try {
     $privatePaths = @(
         (Join-Path $runtime 'app'), (Join-Path $runtime 'app/native_entrypoint.py'),
         (Join-Path $runtime 'app/finboard_app'), (Join-Path $runtime 'app/finboard_app/__init__.py'),
+        (Join-Path $runtime 'migrations'), (Join-Path $runtime 'migrations/env.py'),
         (Join-Path $runtime 'postgres'), (Join-Path $runtime 'postgres/bin'),
         (Join-Path $runtime 'postgres/bin/postgres.exe'),
         (Join-Path $runtime 'git'), (Join-Path $runtime 'git/cmd'), (Join-Path $runtime 'git/cmd/git.exe')

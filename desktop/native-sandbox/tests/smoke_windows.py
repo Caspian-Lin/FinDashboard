@@ -62,6 +62,7 @@ if action == "isolation":
 
     nested_code = code / "settings" / "research" / "note.txt"
     nested_data = data / "market" / "daily" / "bars.txt"
+    local_app_data = Path(os.environ.get("LOCALAPPDATA", ""))
     result = {
         "mode": args.mode,
         "read_data": nested_data.read_text() == "synthetic bars",
@@ -73,6 +74,7 @@ if action == "isolation":
         "private_reads_denied": all(blocked(lambda: Path(path).read_bytes()) for path in plan["private"]),
         "network_denied": all(blocked(lambda: connect(address)) for address in plan["addresses"]),
         "caller_environment_denied": "FINBOARD_SANDBOX_SMOKE_SECRET" not in os.environ,
+        "profile_isolated": local_app_data.is_absolute() and local_app_data != Path(plan["host_local_app_data"]),
     }
     with tempfile.TemporaryFile() as handle:
         handle.write(b"synthetic temporary output")
@@ -318,6 +320,7 @@ def main() -> None:
                 action="isolation",
                 private=[str(path) for path in private.iterdir()],
                 addresses=[listener.getsockname() for listener in listeners],
+                host_local_app_data=os.environ["LOCALAPPDATA"],
             )
             report = run(launcher, request)
         finally:
