@@ -159,6 +159,20 @@ class NativeProbe:
             client.settimeout(0.2)
             assert client.connect_ex(("127.0.0.1", port)) != 0
 
+    def verify_offline_client_revocation(self) -> None:
+        revoked, preserved = (research.credential("readonly") for _ in range(2))
+        self.stop()
+        pending = self.state / "pending-client-revokes"
+        pending.mkdir(exist_ok=True)
+        marker = pending / revoked.split("_", 2)[1]
+        marker.touch()
+        self._start_database()
+        self._start_app()
+        assert not marker.exists()
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+        research.request(self.base, "/mcp", payload, token=revoked, expected=401)
+        assert research.rpc(self.base, preserved, "tools/list", {})["tools"]
+
     def stop(self) -> None:
         for process in self.processes:
             if process.poll() is None:
@@ -255,6 +269,7 @@ def main() -> None:
                 probe.base, edition / "starter.zip", restart=True, preinstalled_release=release,
                 enforce_reference_worker_budget=False,
             )
+            probe.verify_offline_client_revocation()
         report.update(
             backend=manifest["backend"], revision=manifest["source_revision"],
             environment=platform.platform(), first_ready_s=round(ready, 3),
@@ -264,6 +279,7 @@ def main() -> None:
         )
         probe.verify_migration_failure()
         report["migration_failure_stays_offline"] = True
+        report["offline_client_revocation_verified"] = True
         (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if args.sandbox_tests:
             probe.sandbox_acceptance(edition)

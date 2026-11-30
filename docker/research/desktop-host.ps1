@@ -737,8 +737,31 @@ function Get-DesktopGenericConfig([string]$Name) {
         args = @(Get-DesktopBridgeArguments "generic-$Name")}}
 }
 
+function Remove-NativeDesktopCredential([string]$Path) {
+    Assert-DesktopPath $Path
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $record = Read-DesktopJson $Path "desktop_client_setup: The local client record could not be read."
+    foreach ($id in @($record.client_id, $record.pending_revoke_id) | Where-Object { $_ }) {
+        if ($id -cnotmatch '^MC-[0-9a-f]{12}$') {
+            throw "desktop_client_setup: The local client record has an invalid identifier."
+        }
+        if ($env:FINBOARD_DB_URL) {
+            [void](Invoke-Operator "client-revoke" (@{client_id = $id} | ConvertTo-Json -Compress))
+        } else {
+            $marker = Join-Path $Root "pending-client-revokes/$id"
+            Assert-DesktopPath $marker
+            Write-File $marker ""
+        }
+    }
+    [IO.File]::Delete($Path)
+}
+
 function Revoke-DesktopGenericClient([string]$Name) {
     $path = Get-DesktopGenericPath $Name
+    if ($DesktopNative) {
+        Remove-NativeDesktopCredential $path
+        return
+    }
     $state = Read-DesktopGenericRecord $Name
     if (!$state) { return }
     Complete-ClientRotation $path $state
@@ -769,7 +792,9 @@ function Revoke-DesktopHarness([string]$Name, [switch]$LocalOnly) {
         "antigravity" { Update-DesktopJsonHarness $Name -Remove }
     }
     if (Test-Path -LiteralPath $DesktopCredentialPath) {
-        if ($LocalOnly) { [IO.File]::Delete($DesktopCredentialPath) } else { Revoke-Client }
+        if ($LocalOnly) { [IO.File]::Delete($DesktopCredentialPath) }
+        elseif ($DesktopNative) { Remove-NativeDesktopCredential $DesktopCredentialPath }
+        else { Revoke-Client }
     }
     if ($Name -cin @("dsh", "opencode", "antigravity")) {
         $memory = Join-Path $Root "$Name-workspace.txt"
@@ -895,14 +920,21 @@ function Invoke-NativeDesktopClientAction {
         Get-DesktopRuntime $State "native" | ConvertTo-Json -Depth 5 -Compress
         return
     }
-    if ($Action -ceq "desktop-uninstall" -and $Options["--mode"] -ceq "purge" -and $State.lifecycle -ceq "purging") {
+    if ($Action -ceq "desktop-uninstall") {
+        $purge = $Options["--mode"] -ceq "purge"
+        if (($purge -and $State -and $State.lifecycle -cne "purging") -or (!$purge -and $State.lifecycle -ceq "purging")) {
+            throw "desktop_cleanup_pending: Complete the pending removal from the management console."
+        }
         foreach ($name in $DesktopManagedHarnesses) {
-            $credential = Join-Path $Root "$name.json"
-            Assert-DesktopPath $credential
-            if (Test-Path -LiteralPath $credential -PathType Leaf) { Revoke-DesktopHarness $name -LocalOnly }
+            Revoke-DesktopHarness $name -LocalOnly:$purge
+        }
+        if (!$purge) {
+            foreach ($record in @(Get-DesktopGenericRecords)) { Revoke-DesktopGenericClient $record.name }
         }
         return
     }
+    if ($Action -ceq "desktop-detach") { Revoke-DesktopHarness $Client; return }
+    if ($Action -ceq "desktop-client-revoke") { Revoke-DesktopGenericClient $Options["--name"]; return }
     if (!$State -or $State.lifecycle -cne "ready" -or !(Test-DesktopGateway $State.port)) {
         throw "desktop_gateway_unavailable: Start the native research service before continuing."
     }
@@ -921,13 +953,11 @@ function Invoke-NativeDesktopClientAction {
                 throw "desktop_client_setup: Setup did not complete. Check the client and its profile."
             }
         }
-        "desktop-detach" { Revoke-DesktopHarness $Client }
         "desktop-client-config" {
             [void](Get-DesktopGenericPath $Options["--name"])
             Update-DesktopClientBridge
             Get-DesktopGenericConfig $Options["--name"] | ConvertTo-Json -Depth 5 -Compress
         }
-        "desktop-client-revoke" { Revoke-DesktopGenericClient $Options["--name"] }
         default { throw "desktop_invalid_action: Manage native services from the Windows management console." }
     }
 }

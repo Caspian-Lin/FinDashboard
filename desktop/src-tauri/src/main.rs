@@ -370,6 +370,10 @@ async fn show_workbench(
 
 fn main() {
     #[cfg(windows)]
+    if let Some(exit_code) = native_runtime::detach_if_requested() {
+        std::process::exit(exit_code);
+    }
+    #[cfg(windows)]
     if let Some(exit_code) = native_runtime::run_if_requested() {
         std::process::exit(exit_code);
     }

@@ -190,7 +190,7 @@ test('stopped services disable the workbench and native launch errors stay actio
 test('native research can start without Docker and shows the native uninstall scope', async () => {
   const session = await loadWorkbench({ running: false, docker: 'native', runtime: 'windows-native' });
   assert.equal(session.nodes.get('start').disabled, false);
-  assert.match(session.nodes.get('preserve-hint').textContent, /保留.*客户端接入/);
+  assert.match(session.nodes.get('preserve-hint').textContent, /解除客户端接入，保留研究数据/);
   assert.match(session.nodes.get('purge-hint').textContent, /管理台会关闭/);
   session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
   await new Promise(setImmediate);

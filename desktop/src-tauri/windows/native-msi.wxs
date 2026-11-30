@@ -44,8 +44,13 @@
             <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" AllowSameVersionUpgrades="yes" />
         {{/if}}
 
+        <CustomAction Id="DetachResearchHarnesses" FileKey="Path" ExeCommand="--finboard-detach-on-uninstall"
+                      Execute="deferred" Impersonate="yes" Return="ignore" />
         <InstallExecuteSequence>
             <RemoveShortcuts>Installed AND NOT UPGRADINGPRODUCTCODE</RemoveShortcuts>
+            <Custom Action="DetachResearchHarnesses" Before="RemoveFiles">
+                (REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE
+            </Custom>
         </InstallExecuteSequence>
 
         <Media Id="1" Cabinet="app.cab" EmbedCab="yes" CompressionLevel="high" />

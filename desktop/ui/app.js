@@ -544,14 +544,15 @@ function reconcile() {
       : copy('一键接入并验连', 'Connect and verify'));
   }
   ui.attach.disabled = busy || !running || (activeClient === 'dsh' && !profile);
-  ui.detach.disabled = busy || !running;
+  const canDisconnect = running || status?.runtime === 'windows-native';
+  ui.detach.disabled = busy || !canDisconnect;
   ui['workspace-open'].disabled = busy || !status?.clients?.some((entry) => entry.name === activeClient && entry.configured);
   ui['workspace-copy'].disabled = busy;
   ui['generic-name'].disabled = busy;
   const localName = genericName();
   const nameAvailable = activeClient !== 'other' || (localName !== 'other' && !Object.hasOwn(installedNames, localName));
   ui['generic-prepare'].disabled = busy || !running || !nameAvailable || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(localName);
-  ui['generic-revoke'].disabled = busy || !running;
+  ui['generic-revoke'].disabled = busy || !canDisconnect;
   for (const operation of ['open-workbench', 'open-workbench-alternate', 'copy-workbench-address']) {
     ui[operation].disabled = busy || !running;
   }
@@ -593,7 +594,7 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
     : serviceLabels[next.docker] ?? phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
   badge.dataset.tone = next.running ? 'good' : native || next.docker === 'linux' ? 'neutral' : 'warning';
   showCopy(ui['preserve-hint'], native
-    ? copy('停止当前实例，保留研究数据、配置和客户端接入。重装后可恢复。', 'Stop this instance and keep its research data, settings, and client connections for reinstall.')
+    ? copy('停止当前实例并解除客户端接入，保留研究数据和设置。重装后可重新接入。', 'Stop this instance and disconnect its clients. Keep research data and settings for reinstall.')
     : copy('保留数据模式会移除本实例服务和客户端接入，保存数据库、研究文件及恢复配置。', 'Remove this instance’s services and client connections, and keep its database, research files, and recovery settings.'));
   showCopy(ui['purge-hint'], native
     ? copy('删除当前实例的数据库、研究文件、凭据、配置和缓存。清理结束时管理台会关闭。', 'Delete this instance’s database, research files, credentials, settings, and cache. The manager will close to finish cleanup.')

@@ -6,7 +6,9 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import site
+import stat
 import sys
 import time
 from pathlib import Path
@@ -76,6 +78,49 @@ def _migrate() -> None:
     command.upgrade(config, "head")
 
 
+def _revoke_detached_clients() -> None:
+    pending = Path("pending-client-revokes")
+    try:
+        directory = pending.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or getattr(directory, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ValueError("invalid_pending_client_revokes")
+    markers = sorted(pending.iterdir())
+    if not markers:
+        return
+    for marker in markers:
+        info = marker.lstat()
+        if (
+            not re.fullmatch(r"MC-[0-9a-f]{12}", marker.name)
+            or not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError("invalid_pending_client_revokes")
+
+    asyncio.run(_revoke_clients([marker.name for marker in markers]))
+    for marker in markers:
+        marker.unlink()
+
+
+async def _revoke_clients(client_ids: list[str]) -> None:
+    from finboard_persistence import create_async_engine, session_factory
+    from finboard_persistence.mcp_client_repo import McpClientRepository
+
+    engine = create_async_engine(os.environ["FINBOARD_DB_URL"])
+    sessions = session_factory(engine)
+    try:
+        async with sessions.begin() as session:
+            repository = McpClientRepository(session)
+            for client_id in client_ids:
+                await repository.revoke(client_id)
+    finally:
+        await engine.dispose()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("gateway", "worker", "migrate", "migrate-gateway", "operator"))
@@ -95,6 +140,7 @@ def main() -> None:
             case "migrate-gateway":
                 started = time.monotonic()
                 _migrate()
+                _revoke_detached_clients()
                 print(json.dumps({
                     "event": "native_migrations_ready",
                     "elapsed_ms": round((time.monotonic() - started) * 1000, 3),

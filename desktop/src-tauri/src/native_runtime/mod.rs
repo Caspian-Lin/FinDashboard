@@ -24,7 +24,12 @@ use windows_sys::Win32::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     },
     Networking::WinSock::AF_INET,
-    Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+    Security::{
+        Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
+    UI::Shell::FOLDERID_LocalAppData,
 };
 
 use crate::operator::{self, Invocation, OperationResult, Progress, SourceRestart, Status};
@@ -516,14 +521,15 @@ impl NativeRuntime {
         if purge {
             if self.state_directory().exists() {
                 self.save(port, Phase::Purging)?;
-                self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
             }
+            self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
             self.stop()?;
             self.reclaim_sandbox_profiles(true)?;
             remove_directory_if_present(&self.state_directory())?;
             profile_cleanup::schedule(&self.root, self.manifest.channel)
                 .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
         } else {
+            self.client_operation(&Invocation::UninstallPreserve, &mut empty_reply(), emit)?;
             self.stop()?;
             if saved.is_some() {
                 self.save(port, Phase::Retained)?;
@@ -588,6 +594,7 @@ impl NativeRuntime {
             .arg(dunce::simplified(&script))
             .args(invocation.args())
             .current_dir(&self.edition)
+            .env_remove("FINBOARD_DB_URL")
             .env("FINBOARD_DESKTOP_NATIVE_STATE", self.state_directory())
             .env("FINBOARD_RESEARCH_STATE_DIR", self.state_directory());
         if let Some(services) = self.services.as_ref().filter(|services| services.running()) {
@@ -686,6 +693,60 @@ impl NativeRuntime {
 }
 
 pub(crate) use profile_cleanup::run_if_requested;
+
+pub(crate) fn detach_if_requested() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--finboard-detach-on-uninstall")) {
+        return None;
+    }
+    let result = (|| -> HostResult<()> {
+        if args.next().is_some() {
+            return Err("desktop_native_invalid_uninstall_arguments".into());
+        }
+        // MSI can be called by SYSTEM or a high-integrity administrator. Never run a
+        // user-installed Harness CLI from an elevated token or target its profile.
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err("desktop_native_uninstall_user_unavailable".into());
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = 0;
+        let read = unsafe {
+            let result = GetTokenInformation(
+                token,
+                TokenElevation,
+                (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            );
+            windows_sys::Win32::Foundation::CloseHandle(token);
+            result
+        };
+        if read == 0 || elevation.TokenIsElevated != 0 {
+            return Err("desktop_native_uninstall_user_unavailable".into());
+        }
+        let program = std::env::current_exe().map_err(|_| "desktop_native_edition_unavailable")?;
+        let edition = program
+            .parent()
+            .ok_or("desktop_native_edition_unavailable")?
+            .join("edition");
+        let manifest = load_manifest(&edition)?.ok_or("desktop_native_manifest_missing")?;
+        let root = profile_cleanup::known_folder(&FOLDERID_LocalAppData)
+            .map_err(|_| "desktop_native_uninstall_user_unavailable")?
+            .join("FinDashboard")
+            .join(manifest.channel.directory());
+        let mut runtime = NativeRuntime {
+            edition,
+            root,
+            manifest,
+            services: None,
+            verified_files: BTreeMap::new(),
+            sandbox_recovery_pending: false,
+        };
+        runtime.client_operation(&Invocation::UninstallPreserve, &mut empty_reply(), &|_| {})
+    })();
+    Some(if result.is_ok() { 0 } else { 1 })
+}
 
 fn finish_ledger_cleanup(ledger: &Path, uninstalling: bool) -> HostResult<()> {
     if uninstalling {

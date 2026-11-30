@@ -50,7 +50,7 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 | 一键客户端 | 接入后使用 | 解除接入 |
 |---|---|---|
-| Codex | 完全重开桌面版或 CLI。在桌面版的 Plugins 确认 FinDashboard Research 已启用，再打开本机项目。同一配置目录下的桌面版、CLI 和 IDE 扩展共用接入。 | 点击「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。 |
+| Codex | 完全重开桌面版或 CLI。打开插件列表，启用当前渠道的桌面研究插件，再打开本机项目并新建会话。同一 Codex 配置目录下的桌面版、CLI 和 IDE 扩展共用接入。 | 点击「解除接入」，或在 Codex 的插件列表移除当前渠道的桌面研究插件，再重开会话。 |
 | DeepSeek Harness | 使用所选 profile，打开管理台提供的工作区。需要时检查 FinDashboard MCP 和 skill-filesystem。 | 点击「解除接入」，或在所选 profile 的插件列表移除 FinDashboard MCP。 |
 | OpenCode | 用桌面版打开管理台提供的工作区，或在同一目录运行 OpenCode CLI。 | 点击「解除接入」，或在工作区的 opencode.jsonc 移除对应条目。 |
 | Claude Code | 重开 Claude Code，在本机项目用 /mcp 确认。 | 点击「解除接入」，或移除用户级配置中的该服务器。 |
@@ -68,6 +68,8 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 | 其他本机客户端 | 添加 stdio 服务器，填写命令和参数，保存并启用。 | 从客户端 MCP 列表删除同名服务器。 |
 
 移除客户端配置后，重开会话使其生效。也可在管理台「解除本机连接」，让旧配置失效。桌面接入默认可读取研究数据、保存课题和提交研究运行，凭据由本机桥接保管。 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [ZCode MCP](https://zcode.z.ai/cn/docs/mcp-services) · [Cursor MCP](https://cursor.com/docs/mcp) · [Copilot MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
+
+原生版 Codex 验连成功后会替换同渠道的旧 Docker 桌面插件。独立 ZIP 接入使用自己的市场，若旧版仍显示同名，可在插件详情按市场辨认。新会话会加载重开 Codex 时启用的插件。
 
 ## 重启、备份与卸载
 
@@ -90,8 +92,9 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 ### 原生实例
 
 - 正式版数据位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`，预览版位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。退出管理台后备份完整实例目录，把数据库和实例私有配置保存在同一份备份。需要还原时先停止服务，使用原 Windows 用户恢复到对应渠道的目录，再核对原课题、运行和冻结发布校验和。更换 Windows 用户或电脑后重新接入 Harness，DPAPI 凭据依赖原 Windows 用户。
-- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。同渠道 MSI 重装或升级会打开同一份实例数据。旧 Docker 版数据保留在原状态目录与卷中，冻结发布包可由用户在原生工作台导入。
+- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。该操作会解除当前实例的 Harness 接入，重装后可重新接入并继续使用原研究数据。同渠道直接升级会保留接入。旧 Docker 版数据保留在原状态目录与卷中，冻结发布包可由用户在原生工作台导入。
 - 「彻底卸载」会先显示当前实例清理范围。确认后关闭研究服务，清理该实例的数据、接入与 WebView2 配置，再从 Windows 卸载管理程序。手动导出的包与其他文档由用户管理。
+- 直接从 Windows「已安装的应用」卸载时，安装程序会以当前普通用户身份尝试解除接入。使用管理员终端或系统账户静默卸载时，先在对应用户的管理台解除接入。
 
 ### Docker 兼容实例
 
@@ -113,7 +116,7 @@ PR 运行常规检查和独立的 Windows AppContainer 检查。完整构建与�
 
 Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归档为 989,140,992 字节，流式压缩后为 365,537,205 字节。冷载、空库迁移至 loopback 就绪共 147.832 秒，同机还有构建与基准任务。另一轮隔离测试的合成研究运行耗时 1.908 秒，提交至可读 2.142 秒，停启至就绪 13.878 秒。
 
-- Windows 桌面源码变更运行 Tauri 与界面测试。Docker 兼容工作流由 Docker 部署文件、指定的打包或验收脚本、工作流本身的改动或 `research-docker-v*` 标签触发，并运行 `scripts/test_research_desktop_host.ps1` 验证归档、端口与卸载恢复。
+- Windows 桌面和接入脚本的 PR 运行 Tauri、界面与宿主测试。旧版 Docker 研究镜像只在显式推送 `research-docker-v*` 标签时构建。宿主测试使用隔离配置验证归档、端口和卸载恢复。
 - 本仓库以 `feat/research-desktop-` 开头且命中 Docker 兼容工作流路径的 PR 会产出 `research-desktop-pr-msi`。预览包用独立的 Windows 产品、Docker 项目、本机状态和 `8376` 端口，构建版本区分运行及重试。正式版的默认端口为 `8276`。
 - 用已有的匹配资源调试桌面壳时，可单独下载同一次执行的 `research-desktop-pr-app`。产物包含程序和候选清单，在隔离目录中验证 `desktop_app.sha256` 后与本机 `edition` 资源配合使用。需要验证完整安装或升级时使用 MSI。
 - 本地端到端脚本在独立 Docker 项目中复测离线导入、真实研究、重装和 Codex CLI 权限切换。 [桌面端到端验收](research-desktop-e2e.md)
