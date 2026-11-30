@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 import uuid
@@ -73,12 +74,14 @@ def _verified_runtime(root: Path) -> str:
         raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱运行时缺失或校验失败") from exc
 
 
-async def _stop_launcher(process: asyncio.subprocess.Process) -> None:
+async def _stop_launcher(
+    process: subprocess.Popen[bytes], communication: asyncio.Task[tuple[bytes, bytes | None]],
+) -> None:
     # 关闭进程会释放它持有的 Job, Job 中的研究子进程一并结束。
     with suppress(ProcessLookupError):
-        if process.returncode is None:
+        if process.poll() is None:
             process.kill()
-    await process.communicate()
+    await asyncio.gather(communication, return_exceptions=True)
 
 
 def _publish_outputs(staging: Path, destination: Path) -> None:
@@ -151,29 +154,36 @@ class WinNativeSandboxDriver:
                 "pids_limit": spec.pids_limit,
             }).encode()
             started = time.monotonic()
-            process = await asyncio.create_subprocess_exec(
-                launcher,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+            # The Windows selector loop has no subprocess transport. Create the launcher
+            # before yielding so a cancelled task always owns a handle it can close.
+            process = subprocess.Popen(  # noqa: ASYNC220
+                [launcher],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 env={key: os.environ[key] for key in _WINDOWS_ENVIRONMENT if key in os.environ},
             )
-        except (NotImplementedError, OSError) as exc:
+        except OSError as exc:
             raise SandboxError(SANDBOX_UNAVAILABLE, "无法启动 Windows 原生研究沙箱") from exc
 
+        communication = asyncio.create_task(asyncio.to_thread(process.communicate, payload))
         try:
             async with asyncio.timeout(spec.timeout_seconds + _LAUNCHER_GRACE_SECONDS):
-                response, _ = await process.communicate(payload)
+                response, _ = await asyncio.shield(communication)
         except TimeoutError:
-            await _stop_launcher(process)
+            await _stop_launcher(process, communication)
             return SandboxRunResult(
                 container_id=run_id, image_digest=digest, exit_code=None, stdout="", stderr="",
                 timed_out=True, oom_killed=False,
                 duration_seconds=round(time.monotonic() - started, 3), command=[launcher],
             )
         except asyncio.CancelledError:
-            await _stop_launcher(process)
+            await _stop_launcher(process, communication)
             raise
+        except OSError as exc:
+            await _stop_launcher(process, communication)
+            raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱未能完成通信") from exc
         if process.returncode != 0 or len(response) > _REPORT_LIMIT:
             raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱未能建立隔离")
         try:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -72,11 +73,11 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     class Process:
         returncode = 0
 
-        async def communicate(self, body: bytes) -> tuple[bytes, bytes]:
+        def communicate(self, body: bytes) -> tuple[bytes, bytes]:
             request = json.loads(body)
             output = Path(request.pop("out_dir"))
             assert output.parent == spec.out_dir.parent.resolve()
-            assert not any(await asyncio.to_thread(lambda: list(output.iterdir())))
+            assert not any(output.iterdir())
             (output / "metrics.json").write_text("{}", encoding="utf-8")
             assert request == {
                 "python": str(root / "runtime/python/python.exe"),
@@ -95,8 +96,8 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
                 "timed_out": False, "oom_killed": False, "usage": {"max_mem_mb": 64},
             }).encode(), b""
 
-    async def launch(executable: str, **kwargs: Any) -> Process:
-        assert executable == str(root / "runtime/finboard-research-sandbox.exe")
+    def launch(argv: list[str], **kwargs: Any) -> Process:
+        assert argv == [str(root / "runtime/finboard-research-sandbox.exe")]
         assert "FINBOARD_DB_URL" not in kwargs["env"]
         assert "FINBOARD_TUSHARE_TOKEN" not in kwargs["env"]
         return Process()
@@ -104,7 +105,7 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     monkeypatch.setattr(win_native, "_IS_WINDOWS", True)
     monkeypatch.setenv("FINBOARD_DB_URL", "private-db-url")
     monkeypatch.setenv("FINBOARD_TUSHARE_TOKEN", "private-token")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(win_native.subprocess, "Popen", launch)
     driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
     spec.out_dir.mkdir()
     (spec.out_dir / "factor_series.json").write_text("stale", encoding="utf-8")
@@ -114,3 +115,41 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     assert result.image_digest == await driver.image_digest(spec.image)
     assert (spec.out_dir / "metrics.json").read_text(encoding="utf-8") == "{}"
     assert not (spec.out_dir / "factor_series.json").exists()
+
+
+async def test_native_cancellation_kills_launcher_and_waits_for_pipe_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "edition"
+    _runtime(root)
+    started = threading.Event()
+    killed = threading.Event()
+    communication_closed = threading.Event()
+
+    class Process:
+        def poll(self) -> int | None:
+            return 1 if killed.is_set() else None
+
+        def kill(self) -> None:
+            killed.set()
+
+        def communicate(self, _body: bytes) -> tuple[bytes, None]:
+            started.set()
+            assert killed.wait(10)
+            communication_closed.set()
+            return b"", None
+
+    monkeypatch.setattr(win_native, "_IS_WINDOWS", True)
+    monkeypatch.setattr(win_native.subprocess, "Popen", lambda *args, **kwargs: Process())
+    driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
+    spec = SandboxRunSpec(
+        image="legacy", code_dir=tmp_path / "code", data_dir=tmp_path / "data",
+        out_dir=tmp_path / "out", mode="factor_series",
+    )
+    running = asyncio.create_task(driver.run(spec))
+    assert await asyncio.to_thread(started.wait, 5)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert communication_closed.is_set()
+    assert not await asyncio.to_thread(lambda: list(tmp_path.glob(".win-native-*")))
