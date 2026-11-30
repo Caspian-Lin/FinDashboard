@@ -46,22 +46,28 @@ $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $rangePattern = [System.Windows.Automation.RangeValuePattern]::Pattern
 
-function Find-Control([string]$Id, [string[]]$Names, $Scope = $window, [switch]$Button) {
+function Find-Control([string]$Id, [string[]]$Names, $Scope = $window, [switch]$Button, $Patterns) {
+    $conditions = @()
     if ($Id) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
-        $target = $Scope.FindFirst($descendants, $condition)
-        if ($target) { return $target }
+        $conditions += [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
     }
     foreach ($name in $Names) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+        $conditions += [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+    }
+    foreach ($condition in $conditions) {
         if ($Button) {
             $type = [System.Windows.Automation.PropertyCondition]::new(
                 $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
             $condition = [System.Windows.Automation.AndCondition]::new(
                 [System.Windows.Automation.Condition[]]@($condition, $type))
         }
-        $target = $Scope.FindFirst($descendants, $condition)
-        if ($target) { return $target }
+        foreach ($target in $Scope.FindAll($descendants, $condition)) {
+            if (!$Patterns) { return $target }
+            foreach ($required in $Patterns) {
+                $supported = $null
+                if ($target.TryGetCurrentPattern($required, [ref]$supported)) { return $target }
+            }
+        }
     }
 }
 
@@ -73,7 +79,16 @@ function Wait-Enabled([string]$Id, [string[]]$Names, [switch]$Button) {
 }
 
 function Invoke-Control($Control) {
-    $Control.GetCurrentPattern($invokePattern).Invoke()
+    (Get-ControlPattern $Control $invokePattern).Invoke()
+}
+
+function Get-ControlPattern($Control, $Pattern) {
+    $supported = $null
+    if ($Control.TryGetCurrentPattern($Pattern, [ref]$supported)) { return $supported }
+    $available = ($Control.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) -join ', '
+    $type = $Control.Current.ControlType.ProgrammaticName
+    $id = $Control.Current.AutomationId
+    throw "UI Automation expected $($Pattern.ProgrammaticName) on $type id '$id'. Available patterns: [$available]."
 }
 
 function Expand-Control($Control) {
@@ -91,16 +106,18 @@ $handler.AllowAutoRedirect = $false
 $http = [Net.Http.HttpClient]::new($handler)
 $http.Timeout = [TimeSpan]::FromSeconds(2)
 $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
+$action = 'set the local port'
 try {
     $port = Wait-Enabled 'port' @('Local port', '本机端口')
     $portPattern = $null
     if ($port.TryGetCurrentPattern($rangePattern, [ref]$portPattern)) {
         $portPattern.SetValue([double]$ServicePort)
     } else {
-        $portPattern = $port.GetCurrentPattern($valuePattern)
+        $portPattern = Get-ControlPattern $port $valuePattern
         $portPattern.SetValue([string]$ServicePort)
     }
     if ([int]$portPattern.Current.Value -ne $ServicePort) { throw 'The port control did not accept the test port.' }
+    $action = 'start the gateway and check readiness'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Control (Wait-Enabled 'start' @('Install and start', 'Start service', '安装并启动', '启动服务') -Button)
     [void](Wait-Uia 'the actual research HTTP gateway' {
@@ -121,6 +138,7 @@ try {
     $startSeconds = $timer.Elapsed.TotalSeconds
 
     if ($Mode -eq 'seed') {
+        $action = 'open the other local client connection dialog'
         $label = Wait-Uia 'other local client row' {
             Find-Control '' @('Other local clients', 'Other local client', '其他本机客户端')
         }
@@ -136,7 +154,9 @@ try {
         if ($heading.Current.Name -notin @('Other local clients', 'Other local client', '其他本机客户端')) {
             throw 'The manager opened a different connection dialog.'
         }
-        (Wait-Enabled 'generic-name' @('Client name', '客户端名称')).GetCurrentPattern($valuePattern).SetValue('msi-upgrade-e2e')
+        $action = 'prepare the local MCP connection'
+        $nameField = Wait-Enabled 'generic-name' @('Client name', '客户端名称')
+        (Get-ControlPattern $nameField $valuePattern).SetValue('msi-upgrade-e2e')
         Invoke-Control (Wait-Enabled 'generic-prepare' @('Show connection settings', '显示接入配置') -Button)
         [void](Wait-Enabled 'generic-config' @('Local connection settings', '本机接入配置'))
         Invoke-Control (Wait-Enabled 'harness-close' @('Done', '完成') -Button)
@@ -144,6 +164,7 @@ try {
 
     $research = $null
     if ($Mode -in @('seed', 'verify')) {
+        $action = 'verify research and MCP state'
         $arguments = @('-m', 'scripts.smoke_research_native_upgrade', '--port', $ServicePort, '--state', $StateDirectory)
         if ($Mode -eq 'verify') { $arguments += @('--previous-evidence', $PreviousEvidence) }
         Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
@@ -154,33 +175,43 @@ try {
         } finally { Pop-Location }
     }
 
+    $action = 'stop the gateway and check the listener'
     Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button)
     [void](Wait-Uia 'the research listener to stop' {
         !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
     } 60)
 
     if ($Mode -eq 'clean') {
+        $action = 'open the maintenance section'
         if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
-            Expand-Control (Wait-Enabled '' @('Installation and removal', '安装维护与卸载'))
+            $maintenance = Wait-Uia 'the maintenance disclosure control' {
+                Find-Control '' @('Installation and removal', '安装维护与卸载') -Patterns @($expandPattern, $invokePattern)
+            }
+            Expand-Control $maintenance
         }
+        $action = 'open the removal prompt and enter its confirmation'
         Invoke-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
         $confirmation = Wait-Enabled 'confirmation' @(
             'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
-        $confirmation.GetCurrentPattern($valuePattern).SetValue('DELETE-THIS-INSTANCE')
+        (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
         $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
     } else {
+        $action = 'choose quit in the window close setting'
         Expand-Control (Wait-Enabled 'close-behavior' @('Close button', '关闭按钮'))
         $quitChoice = Wait-Enabled '' @('Quit and stop research services', '退出并停止研究服务')
         $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
-        $quitChoice.GetCurrentPattern($select).Select()
+        (Get-ControlPattern $quitChoice $select).Select()
         $exitControl = Wait-Enabled '' @('Close', '关闭') -Button
     }
+    $action = 'exit the manager normally'
     try { Invoke-Control $exitControl }
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
     @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true } |
         ConvertTo-Json -Depth 6 -Compress
+} catch {
+    throw "UI Automation failed while attempting to ${action}. $($_.Exception.Message)"
 } finally {
     $http.Dispose()
     $manager.Dispose()
