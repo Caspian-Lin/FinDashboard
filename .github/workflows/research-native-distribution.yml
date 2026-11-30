@@ -43,7 +43,7 @@ jobs:
           exit $LASTEXITCODE
 
   native-msi:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/desktop-native-') || startsWith(github.head_ref, 'feat/research-desktop-')
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
