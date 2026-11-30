@@ -19,15 +19,15 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::Security::Isolation::CreateAppContainerProfile;
 use windows_sys::Win32::Security::{
-    AccessCheck, DuplicateToken, EqualSid, FreeSid, GetAce, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSecurityDescriptorSacl,
-    GetTokenInformation, IsValidSid, SecurityImpersonation, TokenAppContainerSid,
-    TokenCapabilities, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER,
-    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
+    AccessCheck, DeriveCapabilitySidsFromName, DuplicateToken, EqualSid, FreeSid, GetAce,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetSecurityDescriptorSacl, GetTokenInformation, IsValidSid, SecurityImpersonation,
+    TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE,
+    ACE_HEADER, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
     LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
     PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
-    SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS,
-    TOKEN_QUERY, TOKEN_USER,
+    SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
@@ -37,11 +37,94 @@ use windows_sys::Win32::Storage::FileSystem::{
     WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
-use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, SE_GROUP_ENABLED, SE_GROUP_USE_FOR_DENY_ONLY,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::paths::ReadOnlyMountEntry;
 use super::{checked, error_code, invalid, ledger, new_handle, operation, wide};
+
+struct CapabilitySids {
+    sids: *mut PSID,
+    count: u32,
+}
+
+impl Drop for CapabilitySids {
+    fn drop(&mut self) {
+        if !self.sids.is_null() {
+            for index in 0..self.count as usize {
+                unsafe { LocalFree(*self.sids.add(index)) };
+            }
+            unsafe { LocalFree(self.sids.cast()) };
+        }
+    }
+}
+
+pub(super) struct RegistryReadCapability(CapabilitySids);
+
+impl RegistryReadCapability {
+    pub(super) fn derive() -> io::Result<Self> {
+        let name = wide(OsStr::new("registryRead"))?;
+        let mut groups = CapabilitySids {
+            sids: null_mut(),
+            count: 0,
+        };
+        let mut capabilities = CapabilitySids {
+            sids: null_mut(),
+            count: 0,
+        };
+        checked(
+            unsafe {
+                DeriveCapabilitySidsFromName(
+                    name.as_ptr(),
+                    &mut groups.sids,
+                    &mut groups.count,
+                    &mut capabilities.sids,
+                    &mut capabilities.count,
+                )
+            },
+            "derive the sandbox registryRead capability",
+        )?;
+        if capabilities.count != 1 || capabilities.sids.is_null() {
+            return Err(invalid("expected one Windows registryRead capability SID"));
+        }
+        let result = Self(capabilities);
+        let sid = result.sid();
+        if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+            return Err(invalid("invalid Windows registryRead capability SID"));
+        }
+        Ok(result)
+    }
+
+    fn sid(&self) -> PSID {
+        unsafe { *self.0.sids }
+    }
+
+    pub(super) fn attributes(&self) -> SID_AND_ATTRIBUTES {
+        SID_AND_ATTRIBUTES {
+            Sid: self.sid(),
+            Attributes: SE_GROUP_ENABLED as u32,
+        }
+    }
+
+    fn is_only_enabled_capability(&self, token: &OwnedHandle) -> io::Result<bool> {
+        let buffer = token_data(
+            token,
+            TokenCapabilities,
+            size_of::<TOKEN_GROUPS>(),
+            "read sandbox registryRead capability",
+        )?;
+        let groups = unsafe { &*buffer.as_ptr().cast::<TOKEN_GROUPS>() };
+        let capability = &groups.Groups[0];
+        Ok(groups.GroupCount == 1
+            && !capability.Sid.is_null()
+            && capability.Attributes & SE_GROUP_ENABLED as u32 != 0
+            && capability.Attributes & SE_GROUP_USE_FOR_DENY_ONLY as u32 == 0
+            && unsafe { IsValidSid(capability.Sid) } != 0
+            && unsafe { EqualSid(self.sid(), capability.Sid) } != 0)
+    }
+}
 
 pub(super) struct Profile {
     pub sid: PSID,
@@ -165,6 +248,7 @@ impl Profile {
         runtime_root: &Path,
         python: &Path,
         profile_ledger: &Path,
+        registry_read: &RegistryReadCapability,
     ) -> io::Result<()> {
         let token = token(process, TOKEN_QUERY | TOKEN_DUPLICATE)?;
         if token_first_dword(
@@ -191,8 +275,7 @@ impl Profile {
         {
             return Err(invalid("unexpected child AppContainer identity"));
         }
-        // TOKEN_GROUPS is a variable-length array. The leading DWORD is GroupCount.
-        if token_first_dword(&token, TokenCapabilities, "read sandbox capability groups")? != 0 {
+        if !registry_read.is_only_enabled_capability(&token)? {
             return Err(invalid("unexpected child AppContainer capabilities"));
         }
 
@@ -635,6 +718,17 @@ fn can_access(token: &OwnedHandle, descriptor: &Descriptor, right: u32) -> io::R
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::TokenGroups;
+
+    #[test]
+    fn registry_read_derives_the_expected_windows_capability() {
+        let registry_read = RegistryReadCapability::derive().unwrap();
+        let attributes = registry_read.attributes();
+        assert_eq!(attributes.Attributes, SE_GROUP_ENABLED as u32);
+        assert_eq!(
+            sid_string(attributes.Sid).unwrap(),
+            "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681",
+        );
+    }
 
     #[test]
     fn queries_actual_windows_token_with_trailing_sid_and_group_data() {

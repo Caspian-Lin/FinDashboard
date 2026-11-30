@@ -37,6 +37,7 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
     let timeout = request.validate_limits()?;
     let parent = job::caller()?;
     let readonly = paths::prepare(&mut request)?;
+    let registry_read = security::RegistryReadCapability::derive()?;
     let ledger = ledger::ProfileLedger::open(&request.profile_ledger)?;
     let profile = security::Profile::create(ledger.reserve()?)?;
     profile.verify_no_loopback()?;
@@ -46,7 +47,7 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
         .map_err(|error| operation("create sandbox temporary directory", error))?;
 
     let job = job::Job::create(&request)?;
-    let (child, primary, stdout, stderr) = launch(&request, &temp, &profile, &job)?;
+    let (child, primary, stdout, stderr) = launch(&request, &temp, &profile, &registry_read, &job)?;
     let mut in_job = 0;
     let checked_job = unsafe { IsProcessInJob(child.as_raw_handle(), job.raw(), &mut in_job) };
     if checked_job == 0 || in_job == 0 {
@@ -65,6 +66,7 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
         &request.runtime_root,
         &request.python,
         &request.profile_ledger,
+        &registry_read,
     )?;
     profile.verify_no_loopback()?;
     let stdout = capture(stdout)?;
@@ -113,6 +115,7 @@ fn launch(
     request: &Request,
     temp: &Path,
     profile: &security::Profile,
+    registry_read: &security::RegistryReadCapability,
     job: &job::Job,
 ) -> io::Result<(OwnedHandle, OwnedHandle, OwnedHandle, OwnedHandle)> {
     let (input, input_writer) = pipe()?;
@@ -131,10 +134,13 @@ fn launch(
         stderr_writer.as_raw_handle(),
     ];
     let jobs = [job.raw()];
+    // The fixed capability is necessary for Windows Side-by-Side activation of
+    // the bundled Python binaries. It grants no network access.
+    let mut registry_read = registry_read.attributes();
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid,
-        Capabilities: null_mut(),
-        CapabilityCount: 0,
+        Capabilities: &mut registry_read,
+        CapabilityCount: 1,
         Reserved: 0,
     };
     let policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;

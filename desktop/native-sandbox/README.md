@@ -12,7 +12,7 @@ Windows 安装器须只给公共 Python 树授予 `ALL RESTRICTED APPLICATION PA
 
 ## 隔离与验证
 
-Windows 为每次运行生成零 capability 的 LPAC 身份。启动器只读检查回环豁免，验证暂停进程的 LPAC 访问行为，再放行 Python。Job Object 在进程创建时纳入整个进程树，约束 CPU、提交内存与活动进程数。超时、调用者退出或启动器进程终止均会结束 Job 的进程。隔离边界基于本机操作系统内核。 [Microsoft AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+Windows 为每次运行生成 LPAC 身份。Python 的 Windows Side-by-Side 加载需要 `registryRead`，该 capability 对 Windows 允许的 HKLM 注册表项提供只读权限。启动器检查回环豁免，并在恢复线程前校验暂停进程的 LPAC 权限和唯一的 `registryRead` SID。Job Object 在进程创建时纳入整个进程树，约束 CPU、提交内存与活动进程数。超时、调用者退出或启动器终止均会结束 Job 的进程。 [Microsoft AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) · [Windows 沙箱 capability](https://learn.microsoft.com/en-us/windows/win32/secauthz/createprocessinsandbox) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 
 `profile_ledger` 指向实例私有数据目录下的持久子目录。父目录由主机创建，启动器负责初始化账本的私有 ACL。启动器在注册 AppContainer 前持久化记录，并用账本目录身份、运行随机标识、PID 和进程创建时间核对归属。需要回收时以 `--reclaim-profiles` 运行启动器，stdin 传 `{"profile_ledger":"<绝对路径>"}`。成功返回 `removed` 和 `active` 两项计数。彻底卸载应先停服务，再回收 profile。回收失败或仍有活动记录时，保留账本以供重试。
 
