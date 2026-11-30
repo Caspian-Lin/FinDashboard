@@ -131,10 +131,50 @@ function Get-AvailablePort {
 
 function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     do { $cdpPort = Get-AvailablePort } while ($cdpPort -eq $servicePort)
-    $manager = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru -Environment @{
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$cdpPort"
-    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $needsLimitedTask = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $nonce = [guid]::NewGuid().ToString('N')
+    $taskName = "FinDashboard-Native-GUI-$nonce"
+    $launchRecord = Join-Path $evidence "$Stage-launch-$nonce.json"
+    $command = Join-Path $PSHOME 'pwsh.exe'
+    $launchScript = Join-Path $PSScriptRoot 'launch_research_native_tauri_session.ps1'
+    $arguments = @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-File', ('"' + $launchScript + '"'),
+        '-Executable', ('"' + $exe + '"'), '-LaunchRecord', ('"' + $launchRecord + '"'),
+        '-ExpectedSid', $identity.User.Value, '-DebugPort', $cdpPort
+    )
+    $taskRegistered = $false
+    $launcher = $null
+    $manager = $null
+    $debug = [ordered]@{ limited_scheduled_task = $needsLimitedTask; listener_found = $false; target_found = $false }
     try {
+        if ($needsLimitedTask) {
+            # WebView2 >= 150 ignores debugger environment overrides in elevated hosts.
+            # Use the same test account without elevation and never alter WebView policy.
+            $action = New-ScheduledTaskAction -Execute $command -Argument ($arguments -join ' ') -WorkingDirectory $target
+            $taskUser = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType Interactive -RunLevel Limited
+            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 8)
+            Register-ScheduledTask -TaskName $taskName -Action $action -Principal $taskUser -Settings $settings | Out-Null
+            $taskRegistered = $true
+            Start-ScheduledTask -TaskName $taskName
+        } else {
+            $launcher = Start-Process -FilePath $command -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(35)
+        while (!(Test-Path -LiteralPath $launchRecord) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+        }
+        if (!(Test-Path -LiteralPath $launchRecord)) {
+            throw 'The test account did not start the launcher in an interactive session.'
+        }
+        $launch = Get-Content -LiteralPath $launchRecord -Raw | ConvertFrom-Json
+        if (!$launch.pid) { throw "The test session could not start the manager: $($launch.error)" }
+        $process = Get-Process -Id $launch.pid -ErrorAction SilentlyContinue
+        if (!$process -or $process.Path -ne $exe -or $process.SessionId -ne $launch.session_id) {
+            throw 'The manager process identity or session did not match the recorded launch.'
+        }
+        $manager = $process
         $deadline = [DateTime]::UtcNow.AddSeconds(35)
         $connected = $false
         while ([DateTime]::UtcNow -lt $deadline -and !$manager.HasExited) {
@@ -142,11 +182,15 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
             if ($listeners | Where-Object LocalAddress -NotIn @('127.0.0.1', '::1')) {
                 throw 'WebView2 debugging must listen on loopback only.'
             }
+            if ($listeners) { $debug.listener_found = $true }
             $owner = if ($listeners) { Get-Process -Id $listeners[0].OwningProcess -ErrorAction SilentlyContinue }
-            if ($owner.ProcessName -eq 'msedgewebview2') {
+            if ($owner.ProcessName -eq 'msedgewebview2' -and $owner.SessionId -eq $manager.SessionId) {
                 try {
                     $targets = Invoke-RestMethod "http://127.0.0.1:$cdpPort/json/list" -TimeoutSec 2 -NoProxy
+                    $debug.devtools_http_ok = $true
+                    $debug.target_types = @($targets | ForEach-Object type | Sort-Object -Unique)
                     $connected = [bool]($targets | Where-Object url -In @('https://tauri.localhost/', 'https://tauri.localhost/index.html'))
+                    $debug.target_found = $connected
                     if ($connected) { break }
                 } catch { Write-Verbose 'WebView2 DevTools is still initializing.' }
             }
@@ -167,8 +211,35 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
         $result | Set-Content -LiteralPath (Join-Path $evidence "$Stage-tauri.json") -Encoding utf8
         $result | ConvertFrom-Json
     } finally {
-        if (!$manager.HasExited) { $manager.Kill(); [void]$manager.WaitForExit(10000) }
-        $manager.Dispose()
+        try {
+            $webviewId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            $debug.webview_versions = @(
+                (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$webviewId" -ErrorAction SilentlyContinue).pv
+                (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$webviewId" -ErrorAction SilentlyContinue).pv
+            ) | Where-Object { $_ }
+            $debug.enable_lua = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).EnableLUA
+            if ($manager -and !$manager.HasExited) {
+                $debug.webview_child_with_debug_port = [bool](
+                    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$($manager.Id)" -ErrorAction SilentlyContinue |
+                        Where-Object CommandLine -Match "(?:^|\s)--remote-debugging-port=$cdpPort(?:\s|$)"
+                )
+            }
+            if ($taskRegistered) { $debug.task_result = (Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue).LastTaskResult }
+            $debug | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "$Stage-webview.json") -Encoding utf8
+        } finally {
+            if ($manager) {
+                if (!$manager.HasExited) { $manager.Kill(); [void]$manager.WaitForExit(10000) }
+                $manager.Dispose()
+            }
+            if ($launcher) {
+                if (!$launcher.WaitForExit(10000)) { $launcher.Kill() }
+                $launcher.Dispose()
+            }
+            if ($taskRegistered) {
+                Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+            }
+        }
     }
 }
 
