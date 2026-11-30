@@ -8,11 +8,12 @@ npm ci --prefix web
 .EXAMPLE
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreviousMsi .tmp/previous.msi -Msi .tmp/current.msi -EvidenceDirectory .tmp/upgrade-evidence
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Installed')]
 param(
-    [Parameter(Mandatory = $true)][string]$Msi,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Installed')][string]$Msi,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Probe')][string]$ProbeExecutable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
-    [string]$PreviousMsi,
+    [Parameter(ParameterSetName = 'Installed')][string]$PreviousMsi,
     [switch]$IsolatedRunner
 )
 
@@ -46,9 +47,13 @@ if ($existingInstancePaths | Where-Object { Test-Path -LiteralPath $_ }) {
 if ($env:FINBOARD_DESKTOP_TEST_ROOT -or $env:FINBOARD_DESKTOP_TEST_PROJECT) {
     throw 'Unset Desktop test-instance overrides before testing the installed application.'
 }
-$webDirectory = Join-Path $PSScriptRoot '../web'
-& node -e "require.resolve('playwright', { paths: [process.argv[1]] })" $webDirectory
-if ($LASTEXITCODE -ne 0) { throw 'Install the pinned Web test dependencies with npm ci --prefix web.' }
+if (!$ProbeExecutable) {
+    $webDirectory = Join-Path $PSScriptRoot '../web'
+    & node -e "require.resolve('playwright', { paths: [process.argv[1]] })" $webDirectory
+    if ($LASTEXITCODE -ne 0) { throw 'Install the pinned Web test dependencies with npm ci --prefix web.' }
+}
+$tokenSource = Join-Path $PSScriptRoot 'native_tauri_test_tokens.cs'
+if (!('FinboardTauriTestTokens' -as [type])) { Add-Type -Path $tokenSource }
 
 function Read-MsiIdentity([string]$Path) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -78,22 +83,29 @@ function Read-MsiIdentity([string]$Path) {
     }
 }
 
-$Msi = (Resolve-Path -LiteralPath $Msi).Path
-$current = Read-MsiIdentity $Msi
+$current = $null
 $previous = $null
-if ($PreviousMsi) {
-    $PreviousMsi = (Resolve-Path -LiteralPath $PreviousMsi).Path
-    $previous = Read-MsiIdentity $PreviousMsi
-    if ($previous.UpgradeCode -ne $current.UpgradeCode -or $previous.ProductName -ne $current.ProductName -or
-        $previous.ProductCode -eq $current.ProductCode -or
-        [version]$previous.ProductVersion -ge [version]$current.ProductVersion) {
-        throw 'The upgrade requires older and newer products with the same channel and UpgradeCode.'
+if (!$ProbeExecutable) {
+    $Msi = (Resolve-Path -LiteralPath $Msi).Path
+    $current = Read-MsiIdentity $Msi
+    if ($PreviousMsi) {
+        $PreviousMsi = (Resolve-Path -LiteralPath $PreviousMsi).Path
+        $previous = Read-MsiIdentity $PreviousMsi
+        if ($previous.UpgradeCode -ne $current.UpgradeCode -or $previous.ProductName -ne $current.ProductName -or
+            $previous.ProductCode -eq $current.ProductCode -or
+            [version]$previous.ProductVersion -ge [version]$current.ProductVersion) {
+            throw 'The upgrade requires older and newer products with the same channel and UpgradeCode.'
+        }
     }
 }
 
 $evidence = (New-Item -Path $EvidenceDirectory -ItemType Directory -Force).FullName
 $target = Join-Path $env:ProgramFiles ('FinDashboard-Tauri-E2E-' + [guid]::NewGuid().ToString('N'))
 $exe = Join-Path $target 'finboard-research-desktop.exe'
+if ($ProbeExecutable) {
+    $exe = (Resolve-Path -LiteralPath $ProbeExecutable).ProviderPath
+    $target = Split-Path -Parent $exe
+}
 $engine = Join-Path $env:WINDIR 'System32/msiexec.exe'
 $preview = $current.ProductName -eq 'FinDashboard Research Preview'
 $channel = if ($preview) { 'preview' } else { 'release' }
@@ -141,6 +153,7 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     $launchRecord = Join-Path $launchDirectory "$Stage-launch-$nonce.json"
     $command = Join-Path $PSHOME 'pwsh.exe'
     $launchScript = Join-Path $launchDirectory 'launch.ps1'
+    $launchTokens = Join-Path $launchDirectory (Split-Path -Leaf $tokenSource)
     $arguments = @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-File', ('"' + $launchScript + '"'),
         '-Executable', ('"' + $exe + '"'), '-LaunchRecord', ('"' + $launchRecord + '"'),
@@ -169,6 +182,7 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
             if ($LASTEXITCODE -ne 0) { throw 'Could not set medium integrity on the one-use launcher directory.' }
         }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch_research_native_tauri_session.ps1') -Destination $launchScript
+        Copy-Item -LiteralPath $tokenSource -Destination $launchTokens
         if ($needsLimitedTask) {
             # WebView2 >= 150 ignores debugger environment overrides in elevated hosts.
             # Use the same test account without elevation and never alter WebView policy.
@@ -195,6 +209,8 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
         if (!$manager -or $manager.SessionId -ne $launch.session_id) {
             throw 'The manager process identity or session did not match the recorded launch.'
         }
+        $debug.manager_integrity_rid = [FinboardTauriTestTokens]::IntegrityOfProcess($manager.Id)
+        if ($debug.manager_integrity_rid -ne 8192) { throw 'The installed manager needs a Medium token for WebView2 debugging.' }
         $deadline = [DateTime]::UtcNow.AddSeconds(35)
         $connected = $false
         while ([DateTime]::UtcNow -lt $deadline -and !$manager.HasExited) {
@@ -205,6 +221,8 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
             if ($listeners) { $debug.listener_found = $true }
             $owner = if ($listeners) { Get-Process -Id $listeners[0].OwningProcess -ErrorAction SilentlyContinue }
             if ($owner.ProcessName -eq 'msedgewebview2' -and $owner.SessionId -eq $manager.SessionId) {
+                $debug.webview_integrity_rid = [FinboardTauriTestTokens]::IntegrityOfProcess($owner.Id)
+                if ($debug.webview_integrity_rid -ne 8192) { throw 'The WebView2 debugger owner did not have Medium integrity.' }
                 try {
                     $targets = Invoke-RestMethod "http://127.0.0.1:$cdpPort/json/list" -TimeoutSec 2 -NoProxy
                     $debug.devtools_http_ok = $true
@@ -217,6 +235,7 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
             Start-Sleep -Milliseconds 250
         }
         if (!$connected) { throw 'The installed Tauri process did not expose its management WebView2 target.' }
+        if ($Mode -eq 'probe') { return }
         $arguments = @(
             (Join-Path $PSScriptRoot 'test_research_native_tauri.cjs'),
             $cdpPort, $servicePort, $Mode, (Join-Path $instance 'state')
@@ -273,7 +292,7 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
                     }
                     Copy-Item -LiteralPath $file -Destination $evidence
                 }
-                foreach ($file in @($launchScript, $launchRecord, "$launchRecord.part", "$launchRecord.stdout.log", "$launchRecord.stderr.log")) {
+                foreach ($file in @($launchScript, $launchTokens, $launchRecord, "$launchRecord.part", "$launchRecord.stdout.log", "$launchRecord.stderr.log")) {
                     if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
                 }
                 if (!(Get-ChildItem -LiteralPath $resolved -Force)) { Remove-Item -LiteralPath $resolved -Force }
@@ -283,6 +302,10 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
 }
 
 $servicePort = Get-AvailablePort
+if ($ProbeExecutable) {
+    Test-Tauri 'probe' 'probe'
+    return
+}
 $ownedCodes = @($current.ProductCode)
 if ($previous) { $ownedCodes += $previous.ProductCode }
 try {
