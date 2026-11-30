@@ -44,8 +44,6 @@ $descendants = [System.Windows.Automation.TreeScope]::Descendants
 $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
-$rangePattern = [System.Windows.Automation.RangeValuePattern]::Pattern
-
 function Find-Control([string]$Id, [string[]]$Names, $Scope = $window, [switch]$Button, $Patterns) {
     $conditions = @()
     if ($Id) {
@@ -61,8 +59,12 @@ function Find-Control([string]$Id, [string[]]$Names, $Scope = $window, [switch]$
             $condition = [System.Windows.Automation.AndCondition]::new(
                 [System.Windows.Automation.Condition[]]@($condition, $type))
         }
+        if (!$Patterns) {
+            $target = $Scope.FindFirst($descendants, $condition)
+            if ($target) { return $target }
+            continue
+        }
         foreach ($target in $Scope.FindAll($descendants, $condition)) {
-            if (!$Patterns) { return $target }
             foreach ($required in $Patterns) {
                 $supported = $null
                 if ($target.TryGetCurrentPattern($required, [ref]$supported)) { return $target }
@@ -100,24 +102,38 @@ function Expand-Control($Control) {
     } else { Invoke-Control $Control }
 }
 
+function Get-StartupDiagnostic {
+    $start = Find-Control 'start' @('Install and start', 'Start service', '安装并启动', '启动服务') -Button
+    $known = @{
+        'service-state' = @('Installation pending', '等待完成安装', 'Service ready', '服务就绪',
+            'Stopped', '已停止', 'Not installed', '待安装', 'Unconfirmed', '未确认',
+            'Docker Desktop is missing', '未安装 Docker Desktop', 'Docker Desktop unavailable', 'Docker Desktop 不可用',
+            'Linux containers required', '需要 Linux 容器模式')
+        'service-detail' = @('Refresh local status.', '请刷新本机状态。',
+            'The first start verifies the local runtime and creates the private database.',
+            '首次启动会校验本机组件并创建专用数据库。',
+            'Local setup needs attention. Open Diagnostics for details.', '本机配置需要检查。请打开运行诊断查看详情。')
+        'result-status' = @('Open this screen in the installed FinDashboard desktop app.',
+            '请在已安装的 FinDashboard 桌面应用内打开此界面。',
+            'The operation did not finish. Review Diagnostics and try again.', '操作未完成。请查看诊断，处理后可以重试。')
+    }
+    $status = [ordered]@{ start_found = [bool]$start; start_enabled = [bool]($start -and $start.Current.IsEnabled) }
+    foreach ($id in $known.Keys) {
+        # Match only known application strings. The manager's configuration and logs may contain secrets.
+        $element = Find-Control '' $known[$id]
+        $status[$id] = if ($element -and $element.Current.Name -in $known[$id]) { $element.Current.Name }
+    }
+    return ($status | ConvertTo-Json -Compress)
+}
+
 $handler = [Net.Http.HttpClientHandler]::new()
 $handler.UseProxy = $false
 $handler.AllowAutoRedirect = $false
 $http = [Net.Http.HttpClient]::new($handler)
 $http.Timeout = [TimeSpan]::FromSeconds(2)
 $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
-$action = 'set the local port'
+$action = 'start the gateway and check readiness'
 try {
-    $port = Wait-Enabled 'port' @('Local port', '本机端口')
-    $portPattern = $null
-    if ($port.TryGetCurrentPattern($rangePattern, [ref]$portPattern)) {
-        $portPattern.SetValue([double]$ServicePort)
-    } else {
-        $portPattern = Get-ControlPattern $port $valuePattern
-        $portPattern.SetValue([string]$ServicePort)
-    }
-    if ([int]$portPattern.Current.Value -ne $ServicePort) { throw 'The port control did not accept the test port.' }
-    $action = 'start the gateway and check readiness'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Control (Wait-Enabled 'start' @('Install and start', 'Start service', '安装并启动', '启动服务') -Button)
     [void](Wait-Uia 'the actual research HTTP gateway' {
@@ -211,7 +227,12 @@ try {
     @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
-    throw "UI Automation failed while attempting to ${action}. $($_.Exception.Message)"
+    $failure = $_.Exception.Message
+    if ($action -eq 'start the gateway and check readiness' -and !$manager.HasExited) {
+        try { $failure += ' ' + (Get-StartupDiagnostic) }
+        catch { $failure += ' Startup UI state was unavailable.' }
+    }
+    throw "UI Automation failed while attempting to ${action}. $failure"
 } finally {
     $http.Dispose()
     $manager.Dispose()

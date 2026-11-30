@@ -327,7 +327,7 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     }
 }
 
-$servicePort = Get-AvailablePort
+$servicePort = if (!$UseWindowsUia) { Get-AvailablePort } elseif ($preview) { 8376 } else { 8276 }
 if ($ProbeExecutable) {
     Test-Tauri 'probe' 'probe'
     return

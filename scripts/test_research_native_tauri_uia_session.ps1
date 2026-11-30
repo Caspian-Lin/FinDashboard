@@ -27,14 +27,21 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $appRoot = Join-Path $env:LOCALAPPDATA 'FinDashboard'
 $candidateDirectory = Split-Path -Parent $exe
 if ($Mode -ne 'probe') {
-    $allowedState = @('ResearchDesktop', 'ResearchDesktopPreview') | ForEach-Object {
-        Join-Path (Join-Path $appRoot $_) 'state'
-    }
     if ((Split-Path -Parent $candidateDirectory) -ine $env:ProgramFiles -or
         (Split-Path -Leaf $candidateDirectory) -notmatch '^FinDashboard-Tauri-E2E-[a-f0-9]{32}$' -or
-        $StateDirectory -notin $allowedState -or $ServicePort -lt 1024 -or $ServicePort -gt 65535 -or
         !$PythonExe -or ($Mode -eq 'verify' -and !$PreviousEvidence)) {
         throw 'Full UI Automation requires the isolated installed candidate and its own instance.'
+    }
+    $manifest = Get-Content -LiteralPath (Join-Path $candidateDirectory 'edition/native-runtime.json') -Raw |
+        ConvertFrom-Json
+    $channel = switch -CaseSensitive ($manifest.channel) {
+        'release' { @{ port = 8276; state = 'ResearchDesktop/state' } }
+        'preview' { @{ port = 8376; state = 'ResearchDesktopPreview/state' } }
+        default { throw 'Expected a known native edition channel.' }
+    }
+    if ($manifest.backend -cne 'windows-native' -or $ServicePort -ne $channel.port -or
+        [IO.Path]::GetFullPath($StateDirectory) -ine [IO.Path]::GetFullPath((Join-Path $appRoot $channel.state))) {
+        throw 'Expected the native edition default port and instance directory.'
     }
     $fullProbe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'invoke_research_native_tauri_uia.ps1')).ProviderPath
 }
@@ -103,6 +110,12 @@ if ($RunTask) {
 
 if (Get-Process -Name 'finboard-research-desktop' -ErrorAction SilentlyContinue) {
     throw 'The runner already has a FinDashboard manager process.'
+}
+if ($Mode -ne 'probe') {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $ServicePort)
+    try { $listener.Start() }
+    catch { throw "The native edition default loopback port $ServicePort is already in use." }
+    finally { $listener.Stop() }
 }
 if ($Mode -eq 'probe') {
     foreach ($instance in @('Desktop', 'DesktopPreview', 'ResearchDesktop', 'ResearchDesktopPreview')) {
