@@ -226,7 +226,7 @@ def _build_starter(python: Path, runtime: Path, destination: Path) -> None:
     ], check=True)
 
 
-def _write_manifest(edition: Path, *, preview: bool, revision: str) -> dict[str, object]:
+def _write_manifest(edition: Path, *, preview: bool, revision: str, version: str) -> dict[str, object]:
     paths = sorted(path for path in edition.rglob("*") if path.is_file())
     with ThreadPoolExecutor(max_workers=8) as workers:
         files = {
@@ -237,6 +237,7 @@ def _write_manifest(edition: Path, *, preview: bool, revision: str) -> dict[str,
         "schema_version": 1,
         "backend": "windows-native",
         "channel": "preview" if preview else "release",
+        "version": version,
         "source_revision": revision,
         "sources": {"python": asdict(PYTHON), "postgres": asdict(POSTGRES), "git": asdict(MINGIT)},
         "lock_sha256": _digest(ROOT / "uv.lock"),
@@ -336,7 +337,7 @@ def package(args: argparse.Namespace) -> None:
             shutil.copyfile(args.starter, edition / "starter.zip")
         else:
             _build_starter(python, runtime, edition / "starter.zip")
-        manifest = _write_manifest(edition, preview=args.preview, revision=revision)
+        manifest = _write_manifest(edition, preview=args.preview, revision=revision, version=args.version)
         edition.rename(output)
 
     wix: dict[str, object] = {"template": "windows/native-msi.wxs"}

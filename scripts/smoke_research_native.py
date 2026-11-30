@@ -259,6 +259,16 @@ def main() -> None:
     try:
         probe.init()
         ready = time.monotonic() - start
+        health = research.request(probe.base, "/api/research-edition/health")
+        runtime = {key: manifest[key] for key in ("backend", "channel", "version", "source_revision")}
+        assert health["runtime"] == runtime
+        worker_deadline = time.monotonic() + 15
+        worker_build = json.dumps({"event": "native_worker_build", **runtime})
+        worker_log = evidence / "worker.log"
+        while worker_build not in worker_log.read_text(encoding="utf-8").splitlines():
+            if time.monotonic() >= worker_deadline:
+                raise AssertionError("Native worker did not report the same build as the gateway")
+            time.sleep(0.1)
         start = time.monotonic()
         release = import_included_sample(probe.base)
         import_s = time.monotonic() - start
@@ -271,7 +281,7 @@ def main() -> None:
             )
             probe.verify_offline_client_revocation()
         report.update(
-            backend=manifest["backend"], revision=manifest["source_revision"],
+            backend=manifest["backend"], revision=manifest["source_revision"], version=manifest["version"],
             environment=platform.platform(), first_ready_s=round(ready, 3),
             resource_verify_s=round(verify_s, 3), cold_with_verify_s=round(verify_s + ready, 3),
             import_s=round(import_s, 3), repeat_import_verified=True,

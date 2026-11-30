@@ -1,4 +1,4 @@
-"""本机 Docker 研究版的 Web、REST 和 HTTP MCP 入口。"""
+"""本机研究版的 Web、REST 和 HTTP MCP 入口。"""
 
 from __future__ import annotations
 
@@ -53,13 +53,14 @@ from finboard_persistence import PgTradingCalendarStore, create_async_engine, se
 from finboard_shared.exceptions import FinboardError
 
 
-def create_app() -> FastAPI:
+def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
     settings = load_settings()
     web = Path(os.environ["FINBOARD_RESEARCH_WEB_ROOT"]).resolve(strict=True)
     engine = create_async_engine(settings.db_url)
     sessions = session_factory(engine)
-    # 单机分发通过 Compose 的 loopback 端口进入。独立 MCP 入口仍走原远程门禁。
-    mcp = build_mcp_server().streamable_http_app(json_response=True, stateless_http=True)
+    # 单机分发只通过 loopback 端口进入。独立 MCP 入口仍走原远程门禁。
+    server_version = runtime_identity["version"] if runtime_identity else ""
+    mcp = build_mcp_server(version=server_version).streamable_http_app(json_response=True, stateless_http=True)
     resolve_identity = DatabaseIdentityResolver(sessions)
     authenticated_mcp = wrap_with_bearer_auth(mcp, resolver=resolve_identity, public_paths=())
 
@@ -128,16 +129,20 @@ def create_app() -> FastAPI:
     app.router.routes.append(Route("/mcp", endpoint=authenticated_mcp))
 
     @app.get("/api/research-edition/health")
-    async def health() -> dict[str, str | bool]:
+    async def health(response: Response) -> dict[str, str | bool | dict[str, str]]:
         async with sessions() as session:
             await session.execute(text("SELECT 1"))
-        return {
+        response.headers["Cache-Control"] = "no-store"
+        payload: dict[str, str | bool | dict[str, str]] = {
             "status": "ready",
             "edition": "research",
             "sandbox_enabled": settings.research_sandbox_enabled,
             "sandbox_driver": settings.research_sandbox_driver,
             "tushare_configured": bool(settings.tushare_token),
         }
+        if runtime_identity is not None:
+            payload["runtime"] = runtime_identity
+        return payload
 
     @app.get("/{resource:path}", include_in_schema=False)
     async def frontend(resource: str) -> FileResponse:

@@ -46,12 +46,13 @@ const INITDB: &str = "runtime/postgres/bin/initdb.exe";
 const PG_CTL: &str = "runtime/postgres/bin/pg_ctl.exe";
 const PG_ISREADY: &str = "runtime/postgres/bin/pg_isready.exe";
 const SANDBOX_LAUNCHER: &str = "runtime/finboard-research-sandbox.exe";
+const CLIENT_BRIDGE: &str = "mcp-bridge.ps1";
 const CLIENT_FILES: [&str; 5] = [
     "finboard.ps1",
     "desktop-host.ps1",
     "desktop-harnesses.ps1",
     "installer-clients.ps1",
-    "mcp-bridge.ps1",
+    CLIENT_BRIDGE,
 ];
 
 type HostResult<T> = Result<T, String>;
@@ -61,10 +62,12 @@ struct Manifest {
     schema_version: u32,
     backend: String,
     channel: Channel,
+    version: String,
+    source_revision: String,
     files: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Channel {
     Release,
@@ -105,7 +108,7 @@ impl Phase {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct SavedState {
     schema_version: u32,
     port: u16,
@@ -196,11 +199,17 @@ impl NativeRuntime {
     }
 
     fn save(&self, port: u16, phase: Phase) -> HostResult<()> {
-        let state = SavedState {
-            schema_version: 1,
-            port,
-            phase,
-        };
+        let state = serde_json::json!({
+            "schema_version": 1,
+            "port": port,
+            "phase": phase,
+            "runtime": {
+                "backend": BACKEND,
+                "channel": self.manifest.channel,
+                "version": self.manifest.version,
+                "source_revision": self.manifest.source_revision,
+            },
+        });
         let dir = self.state_directory();
         let staging = dir.join("state.json.part");
         let bytes = serde_json::to_vec(&state).map_err(|_| "desktop_native_state_write_failed")?;
@@ -306,6 +315,7 @@ impl NativeRuntime {
             self.verified_files =
                 verify_payload(&self.edition, &self.manifest, &self.verified_files)?;
         }
+        self.refresh_client_bridge()?;
         self.stop()?;
         self.sandbox_recovery_pending = match self.reclaim_sandbox_profiles(false) {
             Ok(()) => false,
@@ -330,6 +340,25 @@ impl NativeRuntime {
                 Err(code)
             }
         }
+    }
+
+    fn refresh_client_bridge(&self) -> HostResult<()> {
+        let state = self.state_directory();
+        let bridge = state.join(CLIENT_BRIDGE);
+        match regular_file(&bridge) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("desktop_native_client_bridge_unavailable".into()),
+            Ok(()) => {}
+        }
+        verify_file(&self.edition, &self.manifest, CLIENT_BRIDGE)?;
+        let installed = fs::read(self.edition.join(CLIENT_BRIDGE))
+            .map_err(|_| "desktop_native_client_bridge_unavailable")?;
+        let existing = fs::read(&bridge).map_err(|_| "desktop_native_client_bridge_unavailable")?;
+        if existing != installed {
+            write_atomic(&state.join("mcp-bridge.ps1.part"), &bridge, &installed)
+                .map_err(|_| "desktop_native_client_bridge_unavailable")?;
+        }
+        Ok(())
     }
 
     fn start_services(&self, port: u16, emit: &impl Fn(Progress)) -> HostResult<Services> {
@@ -1166,7 +1195,8 @@ fn health(port: u16) -> bool {
         let payload: serde_json::Value = serde_json::from_str(body).map_err(io::Error::other)?;
         Ok(headers.starts_with("HTTP/1.1 200 ")
             && payload["status"] == "ready"
-            && payload["edition"] == "research")
+            && payload["edition"] == "research"
+            && payload["runtime"]["backend"] == BACKEND)
     }
     request(port).unwrap_or(false)
 }

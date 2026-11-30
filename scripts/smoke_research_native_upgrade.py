@@ -129,6 +129,9 @@ def research_evidence(base: str, bridge: Bridge, previous: dict[str, Any] | None
         "clientInfo": {"name": "native-upgrade-e2e", "version": "1"},
     })
     assert hello["serverInfo"]["name"] == "finboard"
+    if runtime := research.request(base, "/api/research-edition/health").get("runtime"):
+        assert runtime["backend"] == "windows-native"
+        assert hello["serverInfo"]["version"] == runtime["version"]
     topic_id, run_id = (
         (previous["topic_id"], previous["run_id"]) if previous else complete_sample(base, bridge)
     )
@@ -192,12 +195,15 @@ def installed_backend(
             password_path.parent.mkdir()
             password_path.write_text(probe.password, encoding="ascii")
             probe.init()
-            (state / "state.json").write_text(json.dumps({
-                "schema_version": 1, "port": port, "phase": "ready",
-            }), encoding="ascii")
-            bridge.prepare_client(edition, probe.env)
         else:
             probe.commands("up", "-d")
+        runtime = research.request(probe.base, "/api/research-edition/health").get("runtime")
+        state_record = {"schema_version": 1, "port": port, "phase": "ready"}
+        if runtime is not None:
+            state_record["runtime"] = runtime
+        (state / "state.json").write_text(json.dumps(state_record), encoding="ascii")
+        if previous is None:
+            bridge.prepare_client(edition, probe.env)
         snapshot = research_evidence(probe.base, bridge, previous["research"] if previous else None)
         dpapi_record_sha256 = hashlib.sha256(bridge.credential_path().read_bytes()).hexdigest()
         if previous and dpapi_record_sha256 != previous["dpapi_record_sha256"]:

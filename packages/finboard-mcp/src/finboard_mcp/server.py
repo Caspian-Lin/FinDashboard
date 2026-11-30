@@ -630,10 +630,11 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 """
 
 
-def build_mcp_server() -> MCPServer:
+def build_mcp_server(*, version: str = "") -> MCPServer:
     """组装 FinBoard MCP server(注册工具集 + 研究域 lifespan)。"""
     mcp = MCPServer(
         "finboard",
+        version=version,
         instructions=_INSTRUCTIONS,
         lifespan=app_lifespan,
     )

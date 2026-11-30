@@ -15,9 +15,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-def _configure_runtime() -> None:
+def _configure_runtime() -> dict[str, str]:
     app = Path(__file__).resolve().parent
     runtime = app.parent
+    manifest = json.loads((runtime.parent / "native-runtime.json").read_text(encoding="utf-8"))
+    identity: dict[str, str] = {
+        key: manifest[key] for key in ("backend", "channel", "version", "source_revision")
+    }
     sys.path.insert(0, str(app))
     site.addsitedir(str(app))
     sys.dont_write_bytecode = True
@@ -28,6 +32,7 @@ def _configure_runtime() -> None:
         raise ValueError("native_database_must_use_loopback")
 
     os.environ["FINBOARD_ENV"] = "prod"
+    os.environ["FINBOARD_CODE_VERSION"] = identity["source_revision"]
     os.environ["FINBOARD_MCP_TRANSPORT"] = "streamable-http"
     os.environ.setdefault("FINBOARD_WORKER_POLL_INTERVAL_SECONDS", "0.5")
     os.environ.setdefault("FINBOARD_RESEARCH_WEB_ROOT", str(runtime / "web"))
@@ -50,16 +55,19 @@ def _configure_runtime() -> None:
     if sys.platform == "win32":
         # psycopg 的异步连接依赖 Windows SelectorEventLoop。
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    return identity
 
 
-def _gateway() -> None:
+def _gateway(identity: dict[str, str]) -> None:
     import uvicorn
+
+    from finboard_api.research_distribution import create_app
 
     port = int(os.environ["FINBOARD_PORT"])
     if not 1024 <= port <= 65535:
         raise ValueError("native_gateway_invalid_port")
     server = uvicorn.Server(uvicorn.Config(
-        "finboard_api.research_distribution:create_app",
+        lambda: create_app(runtime_identity=identity),
         factory=True, host="127.0.0.1", port=port, proxy_headers=False,
     ))
     # Server.run() 会在 Windows 上选择 Proactor, 此处沿用 psycopg 所需的事件循环。
@@ -131,10 +139,10 @@ def main() -> None:
 
     stage = "migrate" if args.role == "migrate-gateway" else None
     try:
-        _configure_runtime()
+        identity = _configure_runtime()
         match args.role:
             case "gateway":
-                _gateway()
+                _gateway(identity)
             case "migrate":
                 _migrate()
             case "migrate-gateway":
@@ -146,10 +154,12 @@ def main() -> None:
                     "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
                 }), flush=True)
                 stage = "gateway"
-                _gateway()
+                _gateway(identity)
             case "worker" | "operator":
                 from finboard_app import research_distribution
 
+                if args.role == "worker":
+                    print(json.dumps({"event": "native_worker_build", **identity}), flush=True)
                 sys.argv[1:] = ["worker" if args.role == "worker" else args.operator_command]
                 research_distribution.main()
     except (Exception, SystemExit) as exc:
