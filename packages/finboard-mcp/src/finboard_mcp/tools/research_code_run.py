@@ -1,10 +1,10 @@
 """``finboard.research_code_run.*`` 工具 —— 沙箱执行入队与查询(issue #216)。
 
-L3 沙箱路线第二环:把已提交的因子代码提交到一次性 Docker 容器执行
+L3 沙箱路线第二环:把已提交的因子代码提交到一次性研究沙箱执行
 (``kind=research_code_run`` 后台任务,worker 单并发)。入队工具在 MCP 层做
 同步预检(#186 秒级失败风格):
 
-* ``research_sandbox_enabled`` 必须开启(需 Docker Desktop + 已构建镜像);
+* ``research_sandbox_enabled`` 必须开启并配置可用的隔离后端;
 * v1 仅 ``kind=factor``(策略代码 kind=strategy 经 ``strategy_spec``
   ``code_artifact`` 引用 + ``finboard_run_queue`` 逐决策日执行 decide,
   issue #218,不走独立沙箱 run);
@@ -97,9 +97,7 @@ async def run_enqueue(
             raise McpToolError(
                 "invalid_argument",
                 "研究沙箱未启用(research_sandbox_enabled=false);"
-                "启用前置:Docker Desktop 运行 + 构建镜像 "
-                "docker/research-sandbox(docker build -t "
-                f"{settings.research_sandbox_image} docker/research-sandbox)",
+                "请在研究宿主上配置可用的 Windows 原生或 Docker 沙箱",
             )
         if kind != "factor":
             raise McpToolError(

@@ -345,7 +345,7 @@ def _ensure_sandbox_image(settings: Settings) -> bool:
     提前到启动期(与 CI 同源 Dockerfile,layer 缓存命中时秒级);docker
     不可用或构建失败仅警告,不阻断 dev 启动。返回是否执行了构建。
     """
-    if not settings.research_sandbox_enabled:
+    if not settings.research_sandbox_enabled or settings.research_sandbox_driver != "docker":
         return False
     docker_bin = settings.research_sandbox_docker_bin
     image = settings.research_sandbox_image

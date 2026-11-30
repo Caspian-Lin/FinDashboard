@@ -1747,13 +1747,12 @@ artifact/name/kind/commit。
 - 错误:`invalid_argument`(证据缺失/门失败)、`not_found`(artifact 或实验
   不存在)、`conflict`(非 draft)、`denied`(只读模式)
 
-## 研究代码沙箱执行(#216,一次性 Docker 容器)
+## 研究代码沙箱执行(#216、#597)
 
-通过晋级门的 active 因子代码在一次性 Docker 容器内执行 `factor.compute(ctx) -> scores`
-(协议 v1 纯截面函数)。**前置条件**:`research_sandbox_enabled=true` +
-Docker Desktop + 已构建镜像 `docker/research-sandbox`(tag 与
-finboard-research-kit 版本绑定,默认 `finboard-research-sandbox:0.2.0`;
-仓库根 `docker build -f docker/research-sandbox/Dockerfile -t <tag> .`)。
+通过晋级门的 active 因子代码在一次性沙箱内执行 `factor.compute(ctx) -> scores`
+(协议 v1 纯截面函数)。执行需要 `research_sandbox_enabled=true` 和可用的隔离后端。
+Windows 原生研究版使用受限的 AppContainer，开发或服务端可选择 Docker 镜像。
+两种后端都提供断网、只读代码与 PIT 数据、资源限额和墙钟超时。
 
 ### 执行协议 v1(ctx / 输出)
 
@@ -1866,7 +1865,7 @@ research_factor_series 落库,引用名 = `p_<name>`(与 u_ 对称)。
 missing 具名拒绝 + 重建命令)。
 
 ### finboard_factor_series_build(写,入队)
-入队 `kind=factor_series_build` 后台任务(worker 并发 2;沙箱内存默认 4096MB,并发 x 4096MB 不得超 Docker Desktop 可用内存)。
+入队 `kind=factor_series_build` 后台任务(worker 并发 2;沙箱内存默认 4096MB,并发 x 4096MB 不得超当前沙箱宿主可用内存)。
 - 参数:`name: str`(因子产物名 / 预置因子目录裸名)、
   `release_id: str`(bars 主发布锚定,**自动进挂载**且必须为 bars 类发布,
   非 bars 秒拒 #371)、`window_start/window_end: ISO 日期`、

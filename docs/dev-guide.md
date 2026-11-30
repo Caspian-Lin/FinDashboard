@@ -281,7 +281,8 @@ docker build -f docker/research-sandbox/Dockerfile -t finboard-research-sandbox:
 # .env: FINBOARD_RESEARCH_SANDBOX_ENABLED=true
 ```
 
-启用研究沙箱后，`make dev` 在 Docker 确认镜像缺失时自动构建。若镜像检查因
+开发环境默认使用 `FINBOARD_RESEARCH_SANDBOX_DRIVER=docker`。启用研究沙箱后，
+`make dev` 在 Docker 确认镜像缺失时自动构建。若镜像检查因
 Docker 未启动或访问受限而失败，启动器会显示 Docker 返回的错误并跳过构建，
 开发服务继续启动。Windows 上，若终端可以访问 Docker，但 `uv run` 报命名管道
 或 Buildx 锁文件权限错误，请检查工作区的 Python 执行环境是否继承了低完整性标签。
@@ -291,6 +292,17 @@ Docker 未启动或访问受限而失败，启动器会显示 Docker 返回的�
 ```bash
 FINBOARD_SANDBOX_E2E=1 uv run pytest tests/integration/test_research_sandbox_docker_e2e.py -v
 ```
+
+Windows 原生研究版由宿主设置 `FINBOARD_RESEARCH_SANDBOX_DRIVER=win_native`，并传入
+`FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT` 指向已安装的 `edition` 目录。它与开发版各用
+自己的数据库、端口和工作目录。原生路径使用同一份 `SandboxRunSpec` 和冻结输出契约。
+代码和数据在低权限 AppContainer 内读取，运行限额由 Windows Job Object 施加。
+公共 Python 运行时共享只读，应用代码、凭据和数据库保持私有。
+
+后续 macOS 和 Linux 适配见 #561。分别通过同一驱动接口评估系统原生隔离。
+Linux 需验证命名空间、只读挂载、网络和资源上限。macOS 需验证受支持的沙箱
+或虚拟化边界。选择尚未实现或当前宿主不可用的驱动时，研究代码执行返回
+`sandbox_unavailable`。历史运行保留原校验和。
 
 ### 研究代码验证门与晋级链路(issue #219)
 

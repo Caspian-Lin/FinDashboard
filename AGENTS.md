@@ -54,7 +54,7 @@
 - **正式组合入口（#91）**：long-only `ResearchRun` 必须由 `PortfolioPipelineAdapter` 从冻结输入生成目标 / 硬约束 / 风险退出 / 三档资金可行性 / 研究订单与账本；风险贡献上限启用后缺少协方差、数学不可行或不收敛必须在生成研究订单前失败关闭。
 - **产品模拟盘（#83）**：只接受已发布策略与 completed `ResearchRun` 的结构化目标仓位；禁止导入 Broker/QMT、直接创建订单或修改持仓、自动晋级影子盘/实盘；订单/成交/持仓/资金/审计全部写独立模拟表。
 - **web 通道无代码**：允许版本化无代码规格组合白名单候选池/因子/信号/风控；禁止网页提交 Python、模块路径或可执行表达式；保存/发布配置不得自动启动任何运行。
-- **MCP 代码通道（#215/#216）**：agent 经 `finboard_research_code_submit` 受控提交策略/因子 Python 代码（manifest/入口签名/import 白名单/禁 subprocess·socket·文件写·eval/文件数与大小上限/拒二进制），只存储与版本化；执行只经一次性 Docker 沙箱（`--network none` / 只读根 / cap-drop ALL / 非 root / 资源与墙钟限额；PIT = 物理隔离 + 挂载生成端 fail-closed）。
+- **MCP 代码通道（#215/#216/#597）**：agent 经 `finboard_research_code_submit` 受控提交策略/因子 Python 代码（manifest/入口签名/import 白名单/禁 subprocess·socket·文件写·eval/文件数与大小上限/拒二进制），只存储与版本化。执行只经配置的一次性隔离后端，Windows 原生研究版用 AppContainer + Job Object，开发或服务端可用 Docker。各后端须断网、只读代码与数据、限制资源与墙钟，隔离不可用时具名拒绝执行。PIT = 物理隔离 + 挂载生成端 fail-closed。
 - **沙箱产物消费（#217/#218）**：输出过质量门（NaN 比例、覆盖率阈值）才落 `factor_feature_snapshots`，因子名 `u_<artifact>` 与内置目录隔离；user_code 策略逐决策容器执行、只出目标权重不触任何订单语义。
 - **晋级生命周期（#219/#233/#234）**：
   ```text

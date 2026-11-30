@@ -110,6 +110,14 @@ class SandboxRunResult:
     command: list[str] = field(default_factory=list)
 
 
+class SandboxDriver(Protocol):
+    """隔离后端消费同一份冻结输入, 并返回统一的运行证据。"""
+
+    async def image_digest(self, image: str) -> str: ...
+
+    async def run(self, spec: SandboxRunSpec) -> SandboxRunResult: ...
+
+
 class DockerDriver(Protocol):
     """docker CLI 的最小面(生产 SubprocessDockerDriver;测试可替换)。"""
 
@@ -225,8 +233,11 @@ class ResearchSandboxRunner:
     def __init__(self, driver: DockerDriver) -> None:
         self._driver = driver
 
+    async def image_digest(self, image: str) -> str:
+        return await self._driver.image_digest(image)
+
     async def run(self, spec: SandboxRunSpec) -> SandboxRunResult:
-        digest = await self._driver.image_digest(spec.image)
+        digest = await self.image_digest(spec.image)
         name = f"finboard-sandbox-{uuid.uuid4().hex[:12]}"
         await asyncio.to_thread(spec.out_dir.mkdir, parents=True, exist_ok=True)
         # 非 root uid 在 Linux 宿主机上无法写 root 拥有的目录;输出目录放开
@@ -327,6 +338,19 @@ class ResearchSandboxRunner:
             "--mode",
             spec.mode,
         ]
+
+
+def build_sandbox_driver(settings: Any) -> SandboxDriver:
+    backend = getattr(settings, "research_sandbox_driver", "docker")
+    if backend == "docker":
+        return ResearchSandboxRunner(
+            SubprocessDockerDriver(getattr(settings, "research_sandbox_docker_bin", "docker")),
+        )
+    if backend == "win_native":
+        from finboard_backtest.research_sandbox.win_native import WinNativeSandboxDriver
+
+        return WinNativeSandboxDriver(getattr(settings, "research_sandbox_native_root", None))
+    raise SandboxError(SANDBOX_UNAVAILABLE, f"研究沙箱驱动尚不可用: {backend}")
 
 
 def _mem_usage_mb(raw: Any) -> float:
@@ -474,14 +498,11 @@ async def run_factor_series_container(
     if not getattr(settings, "research_sandbox_enabled", False):
         raise SandboxError(
             "sandbox_disabled",
-            "研究沙箱未启用(research_sandbox_enabled=false);区间因子执行"
-            "需要本机 Docker Desktop 与已构建镜像 docker/research-sandbox",
+            "研究沙箱未启用(research_sandbox_enabled=false);请检查当前研究宿主的沙箱配置",
         )
-    driver = driver or SubprocessDockerDriver(
-        getattr(settings, "research_sandbox_docker_bin", "docker")
-    )
+    backend = ResearchSandboxRunner(driver) if driver is not None else build_sandbox_driver(settings)
     image = settings.research_sandbox_image
-    digest = await driver.image_digest(image)
+    digest = await backend.image_digest(image)
 
     code = await _resolve_series_code(settings, spec)
     workspace = workspace_root or Path(settings.research_sandbox_workspace_root)
@@ -510,7 +531,7 @@ async def run_factor_series_container(
                 on_batch=mount_on_batch,
             )
 
-        result = await ResearchSandboxRunner(driver).run(
+        result = await backend.run(
             SandboxRunSpec(
                 image=image,
                 code_dir=run_dir / "code",
@@ -917,8 +938,10 @@ __all__ = [
     "FactorSeriesOutput",
     "FactorSeriesRunSpec",
     "ResearchSandboxRunner",
+    "SandboxDriver",
     "SandboxRunResult",
     "SandboxRunSpec",
     "SubprocessDockerDriver",
+    "build_sandbox_driver",
     "run_factor_series_container",
 ]

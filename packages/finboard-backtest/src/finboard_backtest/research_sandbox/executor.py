@@ -96,18 +96,18 @@ from finboard_backtest.research_sandbox.factor_publish import (
 from finboard_backtest.research_sandbox.mount_retention import use_mount
 from finboard_backtest.research_sandbox.runner import (
     FactorSeriesRunSpec,
-    ResearchSandboxRunner,
+    SandboxDriver,
     SandboxRunResult,
     SandboxRunSpec,
-    SubprocessDockerDriver,
     _parse_series_payload,
+    build_sandbox_driver,
 )
 from finboard_persistence import ResearchCodeRunRepository
 from finboard_persistence.research_code_run_repo import generate_run_id
 
 SettingsFactory = Callable[[], Any]
 ServiceFactory = Callable[[Any], ResearchCodeService]
-RunnerFactory = Callable[[Any], ResearchSandboxRunner]
+RunnerFactory = Callable[[Any], SandboxDriver]
 
 _TOTAL_STAGES = 6
 
@@ -201,7 +201,7 @@ class ResearchCodeRunExecutor:
         self._session_maker = session_maker
         self._settings_factory = settings_factory
         self._service_factory = service_factory or _default_service_factory
-        self._runner_factory = runner_factory or _default_runner_factory
+        self._runner_factory = runner_factory or build_sandbox_driver
 
     async def execute(
         self,
@@ -223,8 +223,7 @@ class ResearchCodeRunExecutor:
                 code=SANDBOX_DISABLED,
                 summary=(
                     "研究沙箱未启用(research_sandbox_enabled=false);"
-                    "启用需本机 Docker Desktop 与已构建镜像 "
-                    "docker/research-sandbox"
+                    "请检查当前研究宿主的沙箱配置"
                 ),
                 retryable=False,
                 context={"job_id": job.job_id},
@@ -245,13 +244,10 @@ class ResearchCodeRunExecutor:
                 retryable=False,
             )
 
-        runner = self._runner_factory(settings)
         image = settings.research_sandbox_image
         try:
-            driver = SubprocessDockerDriver(
-                getattr(settings, "research_sandbox_docker_bin", "docker")
-            )
-            digest = await driver.image_digest(image)
+            runner = self._runner_factory(settings)
+            digest = await runner.image_digest(image)
         except SandboxError as exc:
             raise ExecutorError(
                 code=SANDBOX_UNAVAILABLE,
@@ -341,19 +337,25 @@ class ResearchCodeRunExecutor:
             _stage_write_code(run_dir, code, payload.params)
             await progress(3, _TOTAL_STAGES, "research_code_run:execute")
 
-            result = await runner.run(
-                SandboxRunSpec(
-                    image=image,
-                    code_dir=run_dir / "code",
-                    data_dir=run_dir / "data",
-                    out_dir=run_dir / "out",
-                    timeout_seconds=settings.research_sandbox_timeout_seconds,
-                    memory_mb=settings.research_sandbox_memory_mb,
-                    cpus=settings.research_sandbox_cpus,
-                    pids_limit=settings.research_sandbox_pids_limit,
-                    user=settings.research_sandbox_user,
+            try:
+                result = await runner.run(
+                    SandboxRunSpec(
+                        image=image,
+                        code_dir=run_dir / "code",
+                        data_dir=run_dir / "data",
+                        out_dir=run_dir / "out",
+                        timeout_seconds=settings.research_sandbox_timeout_seconds,
+                        memory_mb=settings.research_sandbox_memory_mb,
+                        cpus=settings.research_sandbox_cpus,
+                        pids_limit=settings.research_sandbox_pids_limit,
+                        user=settings.research_sandbox_user,
+                    )
                 )
-            )
+            except SandboxError as exc:
+                return await self._fail(
+                    run_id, exc.code, exc.summary,
+                    progress=progress, mount_checksum=mount.manifest_checksum,
+                )
             await progress(4, _TOTAL_STAGES, "research_code_run:archive")
 
             outputs = _read_outputs(run_dir / "out")
@@ -470,7 +472,7 @@ class ResearchCodeRunExecutor:
         job: JobRecord,
         payload: ResearchCodeRunPayload,
         settings: Any,
-        runner: ResearchSandboxRunner,
+        runner: SandboxDriver,
         image: str,
         run_id: str,
         run_dir: Path,
@@ -502,20 +504,26 @@ class ResearchCodeRunExecutor:
         _stage_write_code(run_dir, code, payload.params)
         await progress(3, _TOTAL_STAGES, "research_code_run:execute")
 
-        result = await runner.run(
-            SandboxRunSpec(
-                image=image,
-                code_dir=run_dir / "code",
-                data_dir=run_dir / "data",
-                out_dir=run_dir / "out",
-                timeout_seconds=settings.research_sandbox_timeout_seconds,
-                memory_mb=settings.research_sandbox_memory_mb,
-                cpus=settings.research_sandbox_cpus,
-                pids_limit=settings.research_sandbox_pids_limit,
-                user=settings.research_sandbox_user,
-                mode=MODE_FACTOR_SERIES,
+        try:
+            result = await runner.run(
+                SandboxRunSpec(
+                    image=image,
+                    code_dir=run_dir / "code",
+                    data_dir=run_dir / "data",
+                    out_dir=run_dir / "out",
+                    timeout_seconds=settings.research_sandbox_timeout_seconds,
+                    memory_mb=settings.research_sandbox_memory_mb,
+                    cpus=settings.research_sandbox_cpus,
+                    pids_limit=settings.research_sandbox_pids_limit,
+                    user=settings.research_sandbox_user,
+                    mode=MODE_FACTOR_SERIES,
+                )
             )
-        )
+        except SandboxError as exc:
+            return await self._fail(
+                run_id, exc.code, exc.summary,
+                progress=progress, mount_checksum=mount.manifest_checksum,
+            )
         await progress(4, _TOTAL_STAGES, "research_code_run:archive")
 
         series_path = run_dir / "out" / "factor_series.json"
@@ -1122,12 +1130,6 @@ def _failed_result(run_id: str, error_code: str, summary: str) -> JobResult:
 
 def _default_service_factory(settings: Any) -> ResearchCodeService:
     return ResearchCodeService.from_path(settings.research_code_repo_path)
-
-
-def _default_runner_factory(settings: Any) -> ResearchSandboxRunner:
-    return ResearchSandboxRunner(
-        SubprocessDockerDriver(getattr(settings, "research_sandbox_docker_bin", "docker"))
-    )
 
 
 _: type[JobExecutor] = ResearchCodeRunExecutor

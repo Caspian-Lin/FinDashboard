@@ -167,10 +167,11 @@ class Settings(BaseSettings):
     factor_series_artifact_root: str = "data_cache/factor_series"
 
     # ---- 研究代码沙箱(issue #216)----
-    # 一次性 Docker 容器执行 agent 因子代码(单形态:开发/生产统一 Docker,
-    # 本机前置要求 Docker Desktop)。默认关闭 —— 回滚 = 关闭入口,已归档的
-    # run 记录与 workspace 文件不受影响。容器无网络无凭证,纯离线研究域。
+    # 一次性隔离进程执行 agent 因子代码。开发环境默认选择 Docker,
+    # Windows 原生研究版由宿主指定 win_native。关闭入口保留已归档运行。
     research_sandbox_enabled: bool = False
+    research_sandbox_driver: Literal["docker", "win_native", "linux_native", "macos_native"] = "docker"
+    research_sandbox_native_root: str | None = None
     # 沙箱镜像(tag 与 finboard-research-kit 版本绑定,构建见
     # docker/research-sandbox/;run 记录同时归档镜像 digest)。
     research_sandbox_image: str = "finboard-research-sandbox:0.3.2"

@@ -768,3 +768,9 @@ agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
 ### 冻结发布包（#559）
 
 `finboard_data_bundle_export` 需 `data.write`，返回专用目录文件的标识、checksum 和大小。`finboard_data_bundle_status` 对 `research.read` 开放脱敏索引及相关作业进度。导入由 CLI 或 Web 确认提交。
+
+### 研究沙箱驱动（#597）
+
+研究代码工具继续使用同一套作用域、静态校验、PIT 输入与产物契约。Windows 原生研究
+版通过 AppContainer 和 Job Object 执行一次性沙箱。开发和服务端可继续使用 Docker。
+Linux 与 macOS 的原生驱动由 #561 验收。驱动不可用时报告 `sandbox_unavailable`。

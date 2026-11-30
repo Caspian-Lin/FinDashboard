@@ -135,6 +135,7 @@ def create_app() -> FastAPI:
             "status": "ready",
             "edition": "research",
             "sandbox_enabled": settings.research_sandbox_enabled,
+            "sandbox_driver": settings.research_sandbox_driver,
             "tushare_configured": bool(settings.tushare_token),
         }
 

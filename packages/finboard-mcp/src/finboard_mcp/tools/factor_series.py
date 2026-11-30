@@ -182,7 +182,7 @@ async def build_enqueue(
             raise McpToolError(
                 "invalid_argument",
                 "研究沙箱未启用(research_sandbox_enabled=false);"
-                "启用前置:Docker Desktop 运行 + 构建镜像 docker/research-sandbox",
+                "请在研究宿主上配置可用的 Windows 原生或 Docker 沙箱",
             )
         if kind == PREDEFINED_FACTOR_KIND and (
             commit is not None or artifact_id is not None or params

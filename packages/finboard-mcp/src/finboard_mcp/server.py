@@ -538,11 +538,11 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   pass|fail|not_evaluated)随 evidence.gates.screen_checks 归档并进
   promote 失败信息。
 - 研究代码沙箱执行(2,✅ #216+#217):research_code_run(写,入队)/
-  research_code_run_get(只读)。通过晋级门的 active 因子代码在一次性 Docker 容器内执行
-  factor.compute(ctx) -> scores + metrics(协议 v1 纯截面函数)。容器
-  --network none / --read-only / cap-drop ALL / 非 root / CPU 与内存限额 /
-  墙钟超时 kill;数据面为按 decision_at 物化的只读挂载(**PIT 物理隔离**:
-  容器内不存在未来数据文件)。run 记录(research_code_runs,RCR-)持有
+  research_code_run_get(只读)。通过晋级门的 active 因子代码在一次性沙箱内执行
+  factor.compute(ctx) -> scores + metrics(协议 v1 纯截面函数)。Windows 原生研究版
+  使用 AppContainer 和 Job Object,开发和服务端可选择 Docker。隔离后端均要求断网、
+  只读代码和数据、CPU/内存/进程数限制及墙钟超时。数据按 decision_at 物化,
+  沙箱内不存在未来数据文件。run 记录(research_code_runs,RCR-)持有
   code commit x 数据 release x 输出 checksum 三向引用;失败分类
   static_validation_failed / runtime_error / timeout / oom_killed /
   output_contract_violation / sandbox_unavailable / quality_gate_failed。
@@ -551,8 +551,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   run_get 可见 output_snapshot_id),可被 research run 的
   factor_snapshot_ids 引用、规格按 u_<name> 引用(仅 active+passed;入队期
   retired 拦截,multi_period 引用用户因子走 series 覆盖检查 #361)。需
-  research_sandbox_enabled=true + Docker Desktop + docker/research-sandbox
-  镜像;纯离线研究域,不连 broker 不下单。
+  research_sandbox_enabled=true 且配置可用的隔离后端;纯离线研究域,不连 broker 不下单。
 - 因子序列工件(2,✅ #360):factor_series_build(写,入队)/
   factor_series_get(只读)。内容寻址派生工件(research_factor_series,FS-
   前缀):series_key = sha256(代码 commit x bars 主发布 x 研究发布联合集 x
