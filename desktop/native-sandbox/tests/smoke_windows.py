@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import ipaddress
 import json
 import os
 import re
@@ -12,6 +13,21 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+PARENT_PROBE = r"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+request = sys.stdin.buffer.read()
+out = Path(json.loads(request)["out_dir"])
+with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE) as launcher:
+    (out.parent / "launcher-pid.txt").write_text(str(launcher.pid))
+    launcher.stdin.write(request)
+    launcher.stdin.close()
+    raise SystemExit(launcher.wait())
+"""
 
 PROBE = r"""
 import argparse
@@ -108,7 +124,7 @@ def clone_python(source: Path, public: Path) -> None:
 
 
 def grant_read_execute(folder: Path, sid: str) -> None:
-    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+    icacls = Path(os.environ["SYSTEMROOT"]) / "System32" / "icacls.exe"
     subprocess.run(
         [str(icacls), str(folder), "/grant:r", f"*{sid}:(OI)(CI)(RX)"],
         check=True, capture_output=True,
@@ -155,9 +171,13 @@ def launcher_environment() -> dict[str, str]:
     return {key: os.environ[key] for key in keys if key in os.environ}
 
 
-def kill_launcher(launcher: Path, out: Path, request: dict) -> None:
-    process = subprocess.Popen([str(launcher)], stdin=subprocess.PIPE, env=launcher_environment())
+def check_cancellation(launcher: Path, out: Path, request: dict, *, caller_exit: bool) -> None:
+    command = [str(launcher)]
+    if caller_exit:
+        command = [sys.executable, "-I", "-B", "-c", PARENT_PROBE, str(launcher)]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, env=launcher_environment())
     child = None
+    native = None
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
     kernel.OpenProcess.restype = ctypes.c_void_p
@@ -176,12 +196,21 @@ def kill_launcher(launcher: Path, out: Path, request: dict) -> None:
         child = kernel.OpenProcess(0x00100000, False, int((out / "pid.txt").read_text()))
         if not child:
             raise ctypes.WinError(ctypes.get_last_error())
+        if caller_exit:
+            native_pid = int((out.parent / "launcher-pid.txt").read_text())
+            native = kernel.OpenProcess(0x00100000, False, native_pid)
+            if not native:
+                raise ctypes.WinError(ctypes.get_last_error())
         process.kill()
         process.wait(timeout=5)
-        assert kernel.WaitForSingleObject(child, 5000) == 0, "sandbox child survived launcher exit"
+        assert kernel.WaitForSingleObject(child, 5000) == 0, "sandbox child survived cancellation"
+        if native:
+            assert kernel.WaitForSingleObject(native, 5000) == 0, "launcher survived caller exit"
     finally:
         if child:
             kernel.CloseHandle(child)
+        if native:
+            kernel.CloseHandle(native)
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
@@ -202,6 +231,7 @@ def main() -> None:
     cli.add_argument("--launcher", required=True, type=Path)
     cli.add_argument("--scratch", required=True, type=Path, help="existing writable NTFS directory")
     cli.add_argument("--python", type=Path, default=Path(sys.base_prefix) / "python.exe")
+    cli.add_argument("--local-address", type=ipaddress.IPv4Address, help="optional host IPv4 interface")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(prefix="finboard-native-smoke-", dir=args.scratch.resolve()) as staging:
         base = Path(staging)
@@ -214,17 +244,24 @@ def main() -> None:
         # A regular AppContainer can read an AAP grant. LPAC must exclude it.
         grant_read_execute(private, "S-1-15-2-1")
         launcher = args.launcher.resolve()
-        listener = socket.socket()
-        with listener:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen()
+        host_ipv4s = ["127.0.0.1"]
+        if args.local_address and not args.local_address.is_loopback:
+            host_ipv4s.append(str(args.local_address))
+        listeners = [socket.socket() for _ in host_ipv4s]
+        try:
+            for address, listener in zip(host_ipv4s, listeners, strict=True):
+                listener.bind((address, 0))
+                listener.listen()
             out, request = prepare(
                 base, public, "isolation",
                 action="isolation",
                 private=[str(path) for path in private.iterdir()],
-                addresses=[listener.getsockname()],
+                addresses=[listener.getsockname() for listener in listeners],
             )
             report = run(launcher, request)
+        finally:
+            for listener in listeners:
+                listener.close()
         assert report["exit_code"] == 0, report
         evidence = json.loads((out / "proof.json").read_text(encoding="utf-8"))
         assert evidence.pop("mode") == "factor_series"
@@ -233,18 +270,21 @@ def main() -> None:
         out, request = prepare(base, public, "oom", action="oom")
         request["memory_mb"] = 64
         report = run(launcher, request)
-        assert report["oom_killed"] and report["exit_code"] == 137, report
+        assert report["oom_killed"], report
+        assert report["exit_code"] == 137, report
         assert not (out / "unexpected.txt").exists()
 
         _, request = prepare(base, public, "timeout", action="burn")
         request.update(timeout_seconds=2.0, cpus=0.5)
         report = run(launcher, request)
-        assert report["timed_out"] and report["exit_code"] == 124, report
+        assert report["timed_out"], report
+        assert report["exit_code"] == 124, report
         assert 0.05 < report["usage"]["cpu_seconds"] <= 1.5, report
 
         _, request = prepare(base, public, "pids", action="pids")
         report = run(launcher, request)
-        assert report["stdout"].strip() == "blocked" and report["usage"]["processes"] == 1, report
+        assert report["stdout"].strip() == "blocked", report
+        assert report["usage"]["processes"] == 1, report
 
         _, request = prepare(base, public, "logs", action="logs")
         report = run(launcher, request)
@@ -253,9 +293,10 @@ def main() -> None:
             assert len(report[stream]) <= 64 * 1024
             assert report["usage"][stream + "_truncated"]
 
-        out, request = prepare(base, public, "cancel", action="burn")
-        request["timeout_seconds"] = 30
-        kill_launcher(launcher, out, request)
+        for caller_exit in (False, True):
+            out, request = prepare(base, public, f"cancel-{caller_exit}", action="burn")
+            request["timeout_seconds"] = 30
+            check_cancellation(launcher, out, request, caller_exit=caller_exit)
     print("Windows LPAC permissions, loopback, resource limits, logs, and cancellation passed")
 
 
