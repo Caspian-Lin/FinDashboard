@@ -102,7 +102,7 @@ pub(crate) fn window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-fn show_manager(app: &AppHandle) {
+pub(crate) fn show_manager(app: &AppHandle) {
     if let Some(manager) = app.get_webview_window("management") {
         let _ = manager.show();
         let _ = manager.unminimize();
