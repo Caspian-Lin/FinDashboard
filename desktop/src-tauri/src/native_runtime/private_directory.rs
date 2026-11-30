@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     io,
     mem::size_of,
@@ -11,12 +12,12 @@ use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
         Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-            SDDL_REVISION_1, SE_FILE_OBJECT,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
         },
-        GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
-        TOKEN_QUERY, TOKEN_USER,
+        GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
+        TokenUser, ACE_HEADER, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::CreateDirectoryW,
     System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -120,28 +121,84 @@ pub(super) fn create(path: &Path) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(result as i32));
     }
     let _descriptor = LocalAllocation(actual);
-    let mut text = null_mut();
-    if unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            actual,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut text,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let _text = LocalAllocation(text.cast());
-    let actual =
-        String::from_utf16(unsafe { std::slice::from_raw_parts(text, string_length(text)) })
-            .map_err(io::Error::other)?;
-    if actual != access {
+    if protected_entries(actual)? != protected_entries(descriptor)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Unexpected native state DACL",
         ));
     }
     Ok(())
+}
+
+fn protected_entries(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<BTreeSet<Vec<u8>>> {
+    let mut control = 0;
+    let mut revision = 0;
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut present = 0;
+    let mut acl = null_mut();
+    let mut defaulted = 0;
+    if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if control & SE_DACL_PROTECTED == 0 || present == 0 || acl.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Native state DACL is not protected",
+        ));
+    }
+    // Windows canonicalizes ACL order, control flags and built-in account spellings.
+    // Compare grants as immutable binary ACEs so aliases and order do not affect the result.
+    let mut entries = BTreeSet::new();
+    for index in 0..u32::from(unsafe { (*acl).AceCount }) {
+        let mut ace = null_mut();
+        if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let size = usize::from(unsafe { (*ace.cast::<ACE_HEADER>()).AceSize });
+        let bytes = unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), size) };
+        entries.insert(bytes.to_vec());
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(text: &str) -> LocalAllocation {
+        let wide_text = wide(OsStr::new(text)).unwrap();
+        let mut decoded = null_mut();
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide_text.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut decoded,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        LocalAllocation(decoded)
+    }
+
+    #[test]
+    fn accepts_canonical_dacl_flags_and_sid_aliases_but_rejects_broader_access() {
+        let expected = decode("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        let canonical = decode("D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;S-1-5-18)");
+        let broader = decode("D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FR;;;WD)");
+        let inherited = decode("D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        assert_eq!(
+            protected_entries(expected.0).unwrap(),
+            protected_entries(canonical.0).unwrap()
+        );
+        assert_ne!(
+            protected_entries(expected.0).unwrap(),
+            protected_entries(broader.0).unwrap()
+        );
+        assert!(protected_entries(inherited.0).is_err());
+    }
 }
