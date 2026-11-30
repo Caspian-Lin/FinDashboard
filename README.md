@@ -115,7 +115,7 @@ The MCP registry has no order placement, cancellation, position mutation, broker
 
 - Audited MCP tools for research, data, factors, strategies, runs, jobs, reports, and memory
 - Versioned Python submission with import and filesystem restrictions
-- One-shot Docker execution with no network, read-only root, dropped capabilities, and resource limits
+- One-shot sandboxes with no network, read-only inputs, and resource limits. Windows uses AppContainer and Job Objects. Development and server deployments can use Docker.
 - Promotion lifecycle from draft and screen through OOS validation to active artifacts
 - External agent harnesses drive it over loopback MCP with a revocable per-client Bearer
   credential and a scope preset; **tested end to end with Codex CLI and external OpenCode**,
@@ -127,7 +127,9 @@ The MCP registry has no order placement, cancellation, position mutation, broker
 
 ## Quick start
 
-On Windows, the offline Research Edition MSI provides a desktop manager, Codex setup, the research workbench, and a synthetic starter bundle. The online ZIP supports command-line setup for Codex, DSH, or OpenCode. See the [Windows desktop guide](docs/research-desktop.md), [Docker Research Edition guide](docs/research-edition.md), and [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases).
+For Windows 11 x64, download the native Research Edition MSI and its SHA-256 checksums from the same `research-vX.Y.Z` release. The MSI includes a private PostgreSQL database, the desktop manager, the research workbench, Agent setup, and a synthetic starter dataset. Installation and local research work offline using the system WebView2 runtime. [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases) · [Windows desktop guide](docs/research-desktop.md)
+
+The source checkout below runs the development stack. For a standalone Docker research server, use the versioned image and Compose configuration. [Docker research server guide](docs/research-edition.md)
 
 Prerequisites: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node.js 18+, and PostgreSQL 16.
 

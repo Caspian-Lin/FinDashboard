@@ -14,7 +14,7 @@ finboard data bundle preview export.zip
 finboard data bundle import export.zip
 ```
 
-在线 ZIP 的合成样例仍可通过该安装包的 CLI 导入。通用包预览支持 `finboard-release-bundle-v1`。
+独立 Docker 服务也可导入合成入门包。通用包预览支持 `finboard-release-bundle-v1`。 [Docker 入门包导入](../research-edition.md#离线入门包)
 
 ## 格式与一致性
 
