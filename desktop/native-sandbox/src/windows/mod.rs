@@ -24,8 +24,8 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
@@ -159,6 +159,9 @@ fn launch(
     let cwd = wide(request.code_dir.as_os_str())?;
     let mut command = command(request)?;
     let environment = environment(temp)?;
+    // CREATE_NO_WINDOW still starts a console host for console executables on
+    // Windows. Detach from the console and use only the explicit stdio pipes,
+    // keeping the job's process slots available for the isolated workload.
     checked(
         unsafe {
             CreateProcessW(
@@ -167,7 +170,7 @@ fn launch(
                 null(),
                 null(),
                 1,
-                CREATE_NO_WINDOW
+                DETACHED_PROCESS
                     | CREATE_SUSPENDED
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT,
