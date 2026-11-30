@@ -255,7 +255,7 @@ USER $runtimeUser
         try {
             Invoke-Checked $npm @('ci', '--offline', '--no-audit', '--no-fund')
             $builtAfter = [DateTime]::UtcNow
-            Invoke-Checked $npm @('run', 'build', '--', '--ci', '--locked', '--offline')
+            Invoke-Checked $npm @('run', 'build', '--', '--ci', '--', '--locked', '--offline')
         } finally { Pop-Location }
 
         $bundleDir = Join-Path $cargoTarget 'x86_64-pc-windows-msvc/release/bundle/msi'
