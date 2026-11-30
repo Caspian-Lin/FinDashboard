@@ -8,6 +8,7 @@ import json
 import os
 import site
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -77,12 +78,13 @@ def _migrate() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=("gateway", "worker", "migrate", "operator"))
+    parser.add_argument("role", choices=("gateway", "worker", "migrate", "migrate-gateway", "operator"))
     parser.add_argument("operator_command", nargs="?")
     args = parser.parse_args()
     if (args.role == "operator") != (args.operator_command is not None):
         parser.error("operator requires exactly one command")
 
+    stage = "migrate" if args.role == "migrate-gateway" else None
     try:
         _configure_runtime()
         match args.role:
@@ -90,13 +92,27 @@ def main() -> None:
                 _gateway()
             case "migrate":
                 _migrate()
+            case "migrate-gateway":
+                started = time.monotonic()
+                _migrate()
+                print(json.dumps({
+                    "event": "native_migrations_ready",
+                    "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                }), flush=True)
+                stage = "gateway"
+                _gateway()
             case "worker" | "operator":
                 from finboard_app import research_distribution
 
                 sys.argv[1:] = ["worker" if args.role == "worker" else args.operator_command]
                 research_distribution.main()
-    except Exception as exc:
-        print(json.dumps({"error": type(exc).__name__, "role": args.role}), file=sys.stderr)
+    except (Exception, SystemExit) as exc:
+        if stage is None and isinstance(exc, SystemExit):
+            raise
+        error = {"error": type(exc).__name__, "role": args.role}
+        if stage is not None:
+            error["stage"] = stage
+        print(json.dumps(error), file=sys.stderr)
         raise SystemExit(1) from None
 
 

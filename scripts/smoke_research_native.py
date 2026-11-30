@@ -101,9 +101,6 @@ class NativeProbe:
         self._start_database()
         self.pg("createdb", "-h", "127.0.0.1", "-p", str(self.db_port), "-U", "findashboard",
                 "findashboard", auth=True)
-        with (self.logs / "migration.log").open("wb") as log:
-            subprocess.run(self.python("migrate"), env=self.env, cwd=self.state, check=True,
-                           stdout=log, stderr=subprocess.STDOUT, timeout=90)
         self._start_app()
 
     def _start_database(self) -> None:
@@ -118,25 +115,46 @@ class NativeProbe:
         self.pg("pg_ctl", "start", "-D", str(self.database), "-w", "-t", "30",
                 "-o", f"-h 127.0.0.1 -p {self.db_port}", "-l", str(self.logs / "postgres.log"))
 
-    def _start_app(self) -> None:
+    def _launch(self, command: str, log_name: str) -> None:
         flags: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        for role in ("gateway", "worker"):
-            with (self.logs / f"{role}.log").open("ab") as log:
-                self.processes.append(subprocess.Popen(
-                    self.python(role), env=self.env, cwd=self.state, stdout=log, stderr=subprocess.STDOUT,
-                    creationflags=flags,
-                ))
-        deadline = time.monotonic() + 30
+        with (self.logs / log_name).open("ab") as log:
+            self.processes.append(subprocess.Popen(
+                self.python(command), env=self.env, cwd=self.state, stdout=log, stderr=subprocess.STDOUT,
+                creationflags=flags,
+            ))
+
+    def _start_app(self) -> None:
+        self._launch("migrate-gateway", "gateway.log")
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            if any(process.poll() is not None for process in self.processes):
-                raise RuntimeError("Native gateway or worker exited. See the corresponding evidence log.")
+            if self.processes[0].poll() is not None:
+                raise RuntimeError("Native migration/gateway exited. See the gateway evidence log.")
             try:
                 if research.request(self.base, "/api/research-edition/health")["status"] == "ready":
+                    self._launch("worker", "worker.log")
                     return
             except (URLError, RuntimeError):
                 pass
             time.sleep(0.2)
         raise TimeoutError("Native gateway did not become healthy")
+
+    def verify_migration_failure(self) -> None:
+        port = _port()
+        env = {
+            **self.env, "FINBOARD_PORT": str(port),
+            "FINBOARD_RESEARCH_ALEMBIC_ROOT": str(self.state / "missing-migration-root"),
+        }
+        result = subprocess.run(
+            self.python("migrate-gateway"), env=env, cwd=self.state, capture_output=True, timeout=15,
+        )
+        assert result.returncode == 1
+        assert b"native_migrations_ready" not in result.stdout
+        assert json.loads(result.stderr.splitlines()[-1]) == {
+            "error": "FileNotFoundError", "role": "migrate-gateway", "stage": "migrate",
+        }
+        with socket.socket() as client:
+            client.settimeout(0.2)
+            assert client.connect_ex(("127.0.0.1", port)) != 0
 
     def stop(self) -> None:
         for process in self.processes:
@@ -238,6 +256,8 @@ def main() -> None:
             import_s=round(import_s, 3), repeat_import_verified=True,
             postgres=probe.pg("postgres", "--version").stdout.decode().strip(),
         )
+        probe.verify_migration_failure()
+        report["migration_failure_stays_offline"] = True
         (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if args.sandbox_tests:
             probe.sandbox_acceptance(edition)
