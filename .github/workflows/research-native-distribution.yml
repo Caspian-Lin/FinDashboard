@@ -188,19 +188,40 @@ jobs:
           $edition = '.tmp/native-runtime-verification/edition'
           python scripts/package_research_native_runtime.py $edition --config .tmp/native-runtime-verification/tauri.json --version 250.0.0 --preview --sandbox-launcher $launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & icacls.exe (Resolve-Path (Join-Path $edition 'runtime/python')).Path /grant:r '*S-1-15-2-2:(OI)(CI)(RX)'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv sync --locked --all-packages --no-install-workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m scripts.smoke_research_native --resources $edition --evidence-dir .tmp/native-runtime-evidence --sandbox-tests
-          exit $LASTEXITCODE
+          # PostgreSQL initdb relaunches itself after disabling the administrator SID.
+          # Give the staged binaries the same standard-user access as an installed MSI.
+          $root = (Resolve-Path -LiteralPath $env:ProgramFiles).ProviderPath
+          $target = Join-Path $root ('FinDashboard-Native-Stage-' + [guid]::NewGuid().ToString('N'))
+          [void](New-Item -Path $target -ItemType Directory)
+          try {
+            & icacls.exe $target /grant:r '*S-1-5-32-545:(OI)(CI)(RX)'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $staged = Join-Path $target 'edition'
+            Copy-Item -LiteralPath $edition -Destination $staged -Recurse
+            & icacls.exe (Join-Path $staged 'runtime/python') /grant:r '*S-1-15-2-2:(OI)(CI)(RX)'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            uv sync --locked --all-packages --no-install-workspace
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -m scripts.smoke_research_native --resources $staged --evidence-dir .tmp/native-runtime-evidence --sandbox-tests
+            exit $LASTEXITCODE
+          } finally {
+            $resolved = (Resolve-Path -LiteralPath $target).ProviderPath
+            if ($resolved -cne $target -or (Split-Path -Parent $resolved) -cne $root -or
+                ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Unexpected native runtime staging path.'
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+          }
       - name: Locate a missing PostgreSQL startup DLL on the isolated runner
         if: failure()
         shell: pwsh
         run: |
           $bin = '.tmp/native-runtime-verification/edition/runtime/postgres/bin'
           if (!(Test-Path -LiteralPath (Join-Path $bin 'initdb.exe'))) { exit 0 }
-          $initdb = (Resolve-Path (Join-Path $bin 'initdb.exe')).Path
+          $programFilesProbe = Join-Path $env:ProgramFiles ('FinDashboard-Native-Probe-' + [guid]::NewGuid().ToString('N'))
+          [void](New-Item -Path (Join-Path $programFilesProbe 'runtime') -ItemType Directory)
+          Copy-Item -LiteralPath '.tmp/native-runtime-verification/edition/runtime/postgres' -Destination (Join-Path $programFilesProbe 'runtime') -Recurse
+          $env:FINBOARD_DIAGNOSTIC_PROGRAM_FILES = $programFilesProbe
           $location = New-Item -Path .tmp/native-runtime-dll-probe -ItemType Directory -Force
           $archive = Join-Path $location.FullName 'ProcessMonitor.zip'
           Invoke-WebRequest 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $archive
@@ -219,20 +240,64 @@ jobs:
             while (!(Test-Path -LiteralPath $trace) -and !$capture.HasExited -and [DateTime]::UtcNow -lt $deadline) {
               Start-Sleep -Milliseconds 150
             }
-            $probe = Start-Process -FilePath $initdb -ArgumentList '--version' -WindowStyle Hidden -Wait -PassThru
-            Write-Host "Packaged initdb --version exit code: $($probe.ExitCode)"
+            Start-Sleep -Milliseconds 750
+            $probeResults = @'
+          from pathlib import Path
+          import subprocess
+          from tempfile import TemporaryDirectory
+          from unittest.mock import patch
+
+          from scripts.smoke_research_native import NativeProbe
+
+          original_popen = subprocess.Popen
+
+          def tracked_popen(*args, **kwargs):
+              process = original_popen(*args, **kwargs)
+              if str(args[0][0]).endswith('initdb.exe'):
+                  print(f'initdb-pid={process.pid}', flush=True)
+              return process
+
+          with TemporaryDirectory(dir=Path('.tmp/native-runtime-evidence').resolve()) as scratch:
+              edition = Path('.tmp/native-runtime-verification/edition').resolve()
+              import os
+
+              with patch.object(subprocess, 'Popen', tracked_popen):
+                  for place, root in (('checkout', edition), ('program-files', Path(os.environ['FINBOARD_DIAGNOSTIC_PROGRAM_FILES']))):
+                      owned_scratch = Path(scratch) / place
+                      owned_scratch.mkdir()
+                      probe = NativeProbe(root, owned_scratch)
+                      executable = str(probe.runtime / 'postgres/bin/initdb.exe')
+                      result = subprocess.run([executable, '--version'], capture_output=True, timeout=15, cwd=probe.state, env=probe.env)
+                      print(f'{place} --version: 0x{result.returncode:08x}, stdout={len(result.stdout)}, stderr={len(result.stderr)}')
+                      pg = probe.pg
+
+                      def init_only(program, *args, **kwargs):
+                          return pg(program, *args, **kwargs) if program == 'initdb' else None
+
+                      with patch.object(probe, '_start_database'), patch.object(probe, '_start_app'), patch.object(probe, 'pg', init_only):
+                          try:
+                              probe.init()
+                          except subprocess.CalledProcessError as error:
+                              print(f'{place} exact probe: 0x{error.returncode:08x}, stdout={len(error.stdout or b"")}, stderr={len(error.stderr or b"")}')
+                          else:
+                              print(f'{place} exact probe succeeded')
+          '@ | python -
+            $probeResults | Write-Host
+            $probeIds = @($probeResults | ForEach-Object { if ($_ -match '^initdb-pid=(\d+)$') { [int]$Matches[1] } })
           } finally {
             Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList '/Terminate /Quiet'
           }
           if (Test-Path -LiteralPath $trace) {
             Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList @(
               '/OpenLog', ('"' + $trace + '"'), '/SaveAs', ('"' + $csv + '"'), '/Quiet')
-            Import-Csv -LiteralPath $csv |
-              Where-Object { $_.PID -eq $probe.Id -and $_.Path -match '\.dll$' } |
-              Group-Object -Property { [IO.Path]::GetFileName($_.Path).ToLowerInvariant() } |
+            $events = @(Import-Csv -LiteralPath $csv | Where-Object { [int]$_.PID -in $probeIds -or $_.'Process Name' -in @('initdb.exe', 'postgres.exe') })
+            $events | Where-Object Operation -In @('Process Create', 'Process Exit') |
+              ForEach-Object { Write-Host "$($_.PID) $($_.'Process Name') $($_.Operation) $($_.Result)" }
+            $events | Where-Object { $_.Path -match '\.dll$' } |
+              Group-Object -Property { "$($_.PID) $([IO.Path]::GetFileName($_.Path).ToLowerInvariant())" } |
               ForEach-Object {
                 [pscustomobject]@{
-                  dll = $_.Name
+                  process_and_dll = $_.Name
                   results = @($_.Group.Result | Sort-Object -Unique)
                   loaded = [bool]($_.Group | Where-Object Operation -eq 'Load Image')
                 } | ConvertTo-Json -Compress
