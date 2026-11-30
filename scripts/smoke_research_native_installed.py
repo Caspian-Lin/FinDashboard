@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, cast
 
 from scripts import smoke_research_distribution as research
-from scripts.smoke_research_desktop import import_included_sample
 
 _CLIENT = "msi-clean-e2e"
 _TOPIC = "Native MSI clean installation verification"
@@ -63,7 +62,7 @@ class Bridge:
 
 
 def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
-    release = import_included_sample(base)
+    release = research.import_included_sample(base)
     research.strategy(base)
     topic = bridge.tool("finboard_topic_write", {
         "operation": "create",
@@ -92,10 +91,11 @@ def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
     raise TimeoutError("Frozen research job did not finish")
 
 
-def snapshot(base: str, bridge: Bridge, topic_id: str, run_id: str) -> dict[str, Any]:
+def snapshot(bridge: Bridge, topic_id: str, run_id: str) -> dict[str, Any]:
     assert re.fullmatch(r"RT-[0-9a-f]+", topic_id)
     assert re.fullmatch(r"RR-[0-9a-f]+", run_id)
-    topic = research.request(base, f"/api/research/topics/{topic_id}")
+    topic = bridge.tool("finboard_topic_read", {"topic_id": topic_id})
+    assert topic["topic_id"] == topic_id
     assert topic["title"] == _TOPIC
     link = bridge.tool("finboard_topic_run_get", {"topic_id": topic_id, "run_id": run_id})
     assert run_id in json.dumps(link)
@@ -121,7 +121,9 @@ def snapshot(base: str, bridge: Bridge, topic_id: str, run_id: str) -> dict[str,
     }
 
 
-def research_evidence(base: str, bridge: Bridge, version: str) -> dict[str, Any]:
+def research_evidence(
+    base: str, bridge: Bridge, version: str, before_restart: dict[str, Any] | None,
+) -> dict[str, Any]:
     hello = bridge.request("initialize", {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "native-clean-e2e", "version": "1"},
@@ -130,8 +132,16 @@ def research_evidence(base: str, bridge: Bridge, version: str) -> dict[str, Any]
     assert runtime["backend"] == "windows-native"
     assert hello["serverInfo"]["name"] == "finboard"
     assert hello["serverInfo"]["version"] == runtime["version"] == version
-    topic_id, run_id = complete_sample(base, bridge)
-    return snapshot(base, bridge, topic_id, run_id)
+    if before_restart is None:
+        topic_id, run_id = complete_sample(base, bridge)
+        return snapshot(bridge, topic_id, run_id)
+    after = snapshot(bridge, before_restart["topic_id"], before_restart["run_id"])
+    if after != before_restart:
+        mismatched = sorted(
+            key for key in after.keys() | before_restart.keys() if after.get(key) != before_restart.get(key)
+        )
+        raise RuntimeError(f"Research evidence changed across the restart: {', '.join(mismatched)}")
+    return after
 
 
 def validate_installed_instance(edition: Path, state: Path) -> str:
@@ -164,13 +174,18 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--edition", type=Path, required=True)
+    parser.add_argument("--before-restart", type=Path)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("expected the isolated desktop's loopback port")
     version = validate_installed_instance(args.edition, args.state)
     bridge = Bridge(args.state)
-    prepare_running_client(args.edition, bridge, args.port)
-    result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, version)
+    before_restart = None
+    if args.before_restart:
+        before_restart = json.loads(args.before_restart.read_text(encoding="utf-8-sig"))["research"]
+    else:
+        prepare_running_client(args.edition, bridge, args.port)
+    result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, version, before_restart)
     print(json.dumps(result))
 
 

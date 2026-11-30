@@ -136,7 +136,7 @@ $timeoutSeconds = 60
 if ($Mode -ne 'probe') {
     $arguments += @('-ServicePort', $ServicePort, '-StateDirectory', ('"' + $StateDirectory + '"'),
         '-PythonExe', ('"' + $PythonExe + '"'))
-    $timeoutSeconds = 480
+    $timeoutSeconds = 660
 }
 $action = New-ScheduledTaskAction -Execute $taskShell -Argument ($arguments -join ' ') -WorkingDirectory $PSScriptRoot
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType Interactive -RunLevel Highest

@@ -19,7 +19,6 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from scripts import smoke_research_distribution as research
-from scripts.smoke_research_desktop import import_included_sample
 
 
 def _port() -> int:
@@ -260,9 +259,9 @@ def main() -> None:
         runtime = {key: manifest[key] for key in ("backend", "channel", "version", "source_revision")}
         assert health["runtime"] == runtime
         start = time.monotonic()
-        release = import_included_sample(probe.base)
+        release = research.import_included_sample(probe.base)
         import_s = time.monotonic() - start
-        assert import_included_sample(probe.base) == release
+        assert research.import_included_sample(probe.base) == release
         os.environ["FINBOARD_EXPECT_DOC_REVISION"] = str(manifest["source_revision"])
         with patch.object(research, "compose", probe.commands):
             report = research.smoke(

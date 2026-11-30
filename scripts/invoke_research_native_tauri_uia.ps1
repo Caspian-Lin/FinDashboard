@@ -259,15 +259,9 @@ $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
 $action = 'find the management page'
 $startDispatch = $null
 $startSeconds = $null
-try {
-    $management = Wait-Uia 'the candidate window that exposes the management theme control' {
-        foreach ($candidate in Get-CandidateWindows) {
-            $theme = Find-Control 'desktop-theme' $themeNames $candidate
-            if ($theme -and $theme.Current.IsEnabled) { return $candidate }
-        }
-    }
-    $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
-    $action = 'start the gateway and check readiness'
+
+function Start-ResearchGateway {
+    $script:startDispatch = $null
     $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
         'Stopped', '已停止', 'Research data kept', '研究数据已保留')
     $observed = @{ control = $null }
@@ -288,7 +282,7 @@ try {
         if ($provider -isnot [Runtime.InteropServices.COMException] -and
             $provider -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
         # The provider may invalidate the element after dispatching the click. Never send it twice.
-        $startDispatch = '0x{0:X8}' -f $provider.HResult
+        $script:startDispatch = '0x{0:X8}' -f $provider.HResult
     }
     [void](Wait-Uia 'the actual research HTTP gateway' {
         try {
@@ -311,9 +305,8 @@ try {
             throw 'The manager reported that the native start operation failed.'
         }
     } 180)
-    $startSeconds = $timer.Elapsed.TotalSeconds
+    $seconds = $timer.Elapsed.TotalSeconds
 
-    $action = 'verify research and MCP state'
     # The manager publishes its instance state after the gateway answers.
     [void](Wait-Uia 'the saved ready state for the research gateway' {
         $stateRecord = Join-Path $StateDirectory 'state.json'
@@ -322,6 +315,30 @@ try {
             $state.phase -eq 'ready' -and $state.port -eq $ServicePort
         }
     })
+    return $seconds
+}
+
+function Stop-ResearchGateway {
+    # The gateway can answer before the manager finishes the operation and its
+    # client inventory refresh. The stop control is disabled until both return.
+    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70)
+    [void](Wait-Uia 'the research listener to stop' {
+        !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
+    } 60)
+}
+
+try {
+    $management = Wait-Uia 'the candidate window that exposes the management theme control' {
+        foreach ($candidate in Get-CandidateWindows) {
+            $theme = Find-Control 'desktop-theme' $themeNames $candidate
+            if ($theme -and $theme.Current.IsEnabled) { return $candidate }
+        }
+    }
+    $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
+    $action = 'start the gateway and check readiness'
+    $startSeconds = Start-ResearchGateway
+
+    $action = 'verify research and MCP state'
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
@@ -334,13 +351,22 @@ try {
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
     } finally { Pop-Location }
 
-    $action = 'stop the gateway and check the listener'
-    # The gateway can answer before the manager finishes the operation and its
-    # client inventory refresh. The stop control is disabled until both return.
-    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70)
-    [void](Wait-Uia 'the research listener to stop' {
-        !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
-    } 60)
+    $action = 'stop the gateway before restarting'
+    Stop-ResearchGateway
+    $action = 'restart the gateway and check readiness'
+    $restartSeconds = Start-ResearchGateway
+    $action = 'read the frozen research evidence through the same MCP client after restarting'
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+    try {
+        $afterRestart = & $PythonExe @arguments --before-restart $ResearchEvidence
+        if ($LASTEXITCODE -ne 0) { throw "The MCP restart verification failed with code $LASTEXITCODE." }
+        $research = $afterRestart | ConvertFrom-Json
+        @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
+            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
+    } finally { Pop-Location }
+
+    $action = 'stop the restarted gateway and check the listener'
+    Stop-ResearchGateway
 
     $action = 'open the maintenance section'
     if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
@@ -361,7 +387,7 @@ try {
         if (!$manager.WaitForExit(3000)) { throw }
     }
     @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
-        start_dispatch_hresult=$startDispatch } |
+        restart_seconds=$restartSeconds; restart_verified=$true; start_dispatch_hresult=$startDispatch } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
     $failure = $_.Exception.Message

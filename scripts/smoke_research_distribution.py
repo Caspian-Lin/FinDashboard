@@ -84,6 +84,27 @@ def request(
     return cast(dict[str, Any], json.loads(output))
 
 
+def import_included_sample(base: str) -> dict[str, str]:
+    assert request(base, "/api/data/bundles/starter")["available"]
+    preview = request(base, "/api/data/bundles/starter/preview", {})
+    assert not preview["release_conflicts"], preview
+    assert not preview["calendar_conflict"], preview
+    release, = preview["releases"]
+    assert release["release_id"] == _RELEASE, release
+    receipt = request(base, "/api/data/bundles/imports", {
+        "bundle_id": preview["bundle_id"], "checksum": preview["checksum"],
+    }, expected=202)
+    deadline = time.monotonic() + 120
+    while True:
+        job = request(base, f"/api/jobs/{receipt['job_id']}")
+        if job["status"] == "succeeded":
+            return {"release_id": release["release_id"], "checksum": release["release_checksum"]}
+        assert job["status"] not in {"failed", "cancelled", "interrupted"}, job
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Sample import did not finish: {job}")
+        time.sleep(0.5)
+
+
 def credential(preset: str) -> str:
     client_id = f"MC-{secrets.token_hex(6)}"
     secret = secrets.token_urlsafe(32)

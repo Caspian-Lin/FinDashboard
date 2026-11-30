@@ -118,7 +118,8 @@ function Test-Tauri {
         PythonExe = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
     }
     $witness = & (Join-Path $PSScriptRoot 'test_research_native_tauri_uia_session.ps1') @options | ConvertFrom-Json
-    if (!$witness.ok -or !$witness.candidate_exited -or !$witness.interaction.stopped) {
+    if (!$witness.ok -or !$witness.candidate_exited -or !$witness.interaction.stopped -or
+        !$witness.interaction.restart_verified) {
         throw 'The interactive manager did not complete the UI Automation stage.'
     }
     if (Get-NetTCPConnection -State Listen -LocalPort $servicePort -ErrorAction SilentlyContinue) {
@@ -144,18 +145,36 @@ function Test-CleanInstall {
                 throw 'A network adapter remained connected during the offline test.'
             }
         }
-        Install-Candidate $Msi $current 'current-clean'
         try {
-            return Test-Tauri
+            Install-Candidate $Msi $current 'current-clean'
+            $cold = Test-Tauri
+            # The purge command closes the manager before its helper removes the WebView profile.
+            $purgeDeadline = [DateTime]::UtcNow.AddSeconds(35)
+            while ((Test-Path -LiteralPath $instance) -and [DateTime]::UtcNow -lt $purgeDeadline) {
+                Start-Sleep -Milliseconds 250
+            }
+            if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
+            $runtimeEvidence = Join-Path $evidence 'installed-runtime'
+            & (Join-Path $PSScriptRoot 'test_installed_research_native_runtime.ps1') `
+                -Executable $exe -EvidenceDirectory $runtimeEvidence | Out-Host
         } finally {
-            if ($DisconnectDuringClean) {
-                if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
-                    throw 'A network adapter reconnected during the offline test.'
-                }
-                @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false } |
-                    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
+            if (Get-ResearchInstalls | Where-Object PSChildName -EQ $current.ProductCode) {
+                Invoke-Installer @('/x', $current.ProductCode) 'uninstall.log'
             }
         }
+        if ((Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) {
+            throw 'MSI uninstall left a registered product or desktop executable.'
+        }
+        if (Test-Path -LiteralPath $instance) { throw 'MSI uninstall left a local Research instance.' }
+        if ($DisconnectDuringClean) {
+            if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
+                throw 'A network adapter reconnected during the offline test.'
+            }
+            @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false;
+                restart_verified=$cold.restart_verified; uninstalled=$true } |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
+        }
+        return $cold
     } finally {
         if ($disconnected) {
             Get-NetAdapter | Where-Object InterfaceGuid -In $disconnected | Enable-NetAdapter -Confirm:$false
@@ -164,28 +183,12 @@ function Test-CleanInstall {
 }
 
 $servicePort = if ($preview) { 8376 } else { 8276 }
-try {
-    $cold = Test-CleanInstall
-    # The purge command closes the manager before its helper removes the WebView profile.
-    $purgeDeadline = [DateTime]::UtcNow.AddSeconds(35)
-    while ((Test-Path -LiteralPath $instance) -and [DateTime]::UtcNow -lt $purgeDeadline) {
-        Start-Sleep -Milliseconds 250
-    }
-    if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
-    $runtimeEvidence = Join-Path $evidence 'installed-runtime'
-    & (Join-Path $PSScriptRoot 'test_installed_research_native_runtime.ps1') -Executable $exe -EvidenceDirectory $runtimeEvidence
-} finally {
-    if (Get-ResearchInstalls | Where-Object PSChildName -EQ $current.ProductCode) {
-        Invoke-Installer @('/x', $current.ProductCode) 'uninstall.log'
-    }
-}
-if ((Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) {
-    throw 'MSI uninstall left a registered product or desktop executable.'
-}
-if (Test-Path -LiteralPath $instance) { throw 'MSI uninstall left a local Research instance.' }
+$cold = Test-CleanInstall
 @{
     msi_version = $current.ProductVersion
     cold_start_seconds = $cold.start_seconds
+    restart_seconds = $cold.restart_seconds
+    restart_verified = $cold.restart_verified
     offline_clean_verified = [bool]$DisconnectDuringClean
     research = $cold.research
     stopped = $cold.stopped
