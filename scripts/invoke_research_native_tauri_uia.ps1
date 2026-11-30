@@ -131,6 +131,10 @@ function Get-PostgresErrorLines([string]$LogPath) {
         Get-Content -LiteralPath $LogPath -Tail 70
     )
     $errors = foreach ($line in $lines) {
+        if ($line -cmatch '^native-stage desktop_[a-z0-9_]{1,64} (?:spawn|exit|wait|timeout) -?\d{1,10}$') {
+            $line
+            continue
+        }
         if ($line -notmatch '(?i)(?:\b(?:FATAL|PANIC):|^\s*initdb:\s*error:)\s*(?<reason>.+)') { continue }
         $reason = $Matches.reason
         if ($reason -match '(?i)\brestricted (?:token|process)\b.*\berror code (?<code>\d{1,10})\b') {

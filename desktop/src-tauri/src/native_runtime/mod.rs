@@ -1200,9 +1200,21 @@ fn run_stage(
     failure: &str,
     seconds: u64,
 ) -> HostResult<()> {
-    let process = job.spawn(command, log).map_err(|_| failure)?;
-    if matches!(process.wait(Duration::from_secs(seconds)), Ok(Some(0))) {
-        return Ok(());
+    let (phase, code) = match job.spawn(command, log) {
+        Ok(process) => match process.wait(Duration::from_secs(seconds)) {
+            Ok(Some(0)) => return Ok(()),
+            Ok(Some(code)) => ("exit", Some(i64::from(code))),
+            Ok(None) => ("timeout", None),
+            Err(error) => ("wait", error.raw_os_error().map(i64::from)),
+        },
+        Err(error) => ("spawn", error.raw_os_error().map(i64::from)),
+    };
+    if let Ok(mut output) = fs::OpenOptions::new().append(true).open(log) {
+        let _ = writeln!(
+            output,
+            "native-stage {failure} {phase} {}",
+            code.unwrap_or(-1)
+        );
     }
     Err(failure.into())
 }
