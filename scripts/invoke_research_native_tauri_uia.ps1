@@ -178,6 +178,7 @@ $http = [Net.Http.HttpClient]::new($handler)
 $http.Timeout = [TimeSpan]::FromSeconds(2)
 $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
 $action = 'find the management page'
+$startDispatch = $null
 try {
     $management = Wait-Uia 'the candidate window that exposes the management theme control' {
         foreach ($candidate in Get-CandidateWindows) {
@@ -187,8 +188,28 @@ try {
     }
     $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
     $action = 'start the gateway and check readiness'
+    $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
+        'Stopped', '已停止', 'Research data kept', '研究数据已保留')
+    $observed = @{ control = $null }
+    $start = Wait-Uia 'the enabled start control after native status initialization' {
+        $control = Find-Control 'start' $startNames -Button
+        if (!$control -or !$control.Current.IsEnabled -or !(Find-Control '' $knownStartStates)) {
+            $observed.control = $null
+            return
+        }
+        $stamp = ($control.GetRuntimeId() -join '.') + ' ' + $control.Current.Name
+        if ($observed.control -eq $stamp) { return $control }
+        $observed.control = $stamp
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    Invoke-Control (Wait-Enabled 'start' $startNames -Button)
+    try { Invoke-Control $start }
+    catch {
+        $provider = $_.Exception.GetBaseException()
+        if ($provider -isnot [Runtime.InteropServices.COMException] -and
+            $provider -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
+        # The provider may invalidate the element after dispatching the click. Never send it twice.
+        $startDispatch = '0x{0:X8}' -f $provider.HResult
+    }
     [void](Wait-Uia 'the actual research HTTP gateway' {
         try {
             $response = $http.GetAsync($endpoint).GetAwaiter().GetResult()
@@ -280,10 +301,12 @@ try {
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
-    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true } |
+    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
+        start_dispatch_hresult=$startDispatch } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
     $failure = $_.Exception.Message
+    if ($startDispatch) { $failure += " The start control's Invoke returned $startDispatch." }
     if ($action -in @('find the management page', 'start the gateway and check readiness') -and !$manager.HasExited) {
         try { $failure += ' ' + (Get-StartupDiagnostic) }
         catch { $failure += ' Startup UI state was unavailable.' }
