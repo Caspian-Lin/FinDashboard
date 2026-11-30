@@ -1,0 +1,221 @@
+"""在独立 Windows 数据目录复测原生研究版运行时。"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import cast
+from unittest.mock import patch
+from urllib.error import URLError
+
+from scripts import smoke_research_distribution as research
+from scripts.smoke_research_desktop import import_included_sample
+
+
+def _port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return cast(int, listener.getsockname()[1])
+
+
+def _verify_resources(edition: Path) -> dict[str, object]:
+    manifest = json.loads((edition / "native-runtime.json").read_text(encoding="utf-8"))
+    assert manifest["backend"] == "windows-native"
+    assert manifest["schema_version"] == 1
+    def verify(item: tuple[str, str]) -> None:
+        relative, checksum = item
+        file = (edition / relative).resolve(strict=True)
+        assert file.is_relative_to(edition), relative
+        with file.open("rb") as stream:
+            assert hashlib.file_digest(stream, "sha256").hexdigest() == checksum, relative
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        for _ in workers.map(verify, manifest["files"].items()):
+            pass
+    return cast(dict[str, object], manifest)
+
+
+class NativeProbe:
+    def __init__(self, edition: Path, evidence: Path) -> None:
+        self.runtime = edition / "runtime"
+        self.logs = evidence
+        self.state = evidence / "state"
+        self.state.mkdir()
+        self.database = self.state / "postgres"
+        self.password = secrets.token_hex(32)
+        self.db_port, self.port = _port(), _port()
+        while self.db_port == self.port:
+            self.port = _port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.env = {
+            **{key: value for key, value in os.environ.items() if not key.upper().startswith("FINBOARD_")},
+            "FINBOARD_DB_URL": f"postgresql+psycopg://findashboard:{self.password}@127.0.0.1:{self.db_port}/findashboard",
+            "FINBOARD_RESEARCH_STATE_DIR": str(self.state),
+            "FINBOARD_PORT": str(self.port),
+        }
+        self.processes: list[subprocess.Popen[bytes]] = []
+
+    def pg(self, program: str, *args: str, auth: bool = False) -> subprocess.CompletedProcess[bytes]:
+        env = {**self.env, "PGPASSWORD": self.password} if auth else self.env
+        command = [str(self.runtime / "postgres" / "bin" / f"{program}.exe"), *args]
+        if program == "pg_ctl":
+            # Windows 启动的 postmaster 可能保留 pg_ctl 的管道句柄。
+            with (self.logs / "pg-control.log").open("ab") as log:
+                return subprocess.run(
+                    command, env=env, cwd=self.state, stdout=log, stderr=subprocess.STDOUT,
+                    check=True, timeout=80,
+                )
+        return subprocess.run(
+            command, env=env, cwd=self.state, capture_output=True, check=True, timeout=80,
+        )
+
+    def python(self, *arguments: str) -> list[str]:
+        return [
+            str(self.runtime / "python" / "python.exe"), "-I", "-B", "-u",
+            str(self.runtime / "app" / "native_entrypoint.py"), *arguments,
+        ]
+
+    def init(self) -> None:
+        secret = self.state / "test-password"
+        secret.write_text(self.password + "\n", encoding="ascii")
+        try:
+            self.pg("initdb", "-D", str(self.database), "-U", "findashboard", "-E", "UTF8",
+                    "--locale=C", "--auth=scram-sha-256", "--pwfile", str(secret))
+        finally:
+            secret.unlink()
+        self._start_database()
+        self.pg("createdb", "-h", "127.0.0.1", "-p", str(self.db_port), "-U", "findashboard",
+                "findashboard", auth=True)
+        with (self.logs / "migration.log").open("wb") as log:
+            subprocess.run(self.python("migrate"), env=self.env, cwd=self.state, check=True,
+                           stdout=log, stderr=subprocess.STDOUT, timeout=90)
+        self._start_app()
+
+    def _start_database(self) -> None:
+        self.pg("pg_ctl", "start", "-D", str(self.database), "-w", "-t", "30",
+                "-o", f"-h 127.0.0.1 -p {self.db_port}", "-l", str(self.logs / "postgres.log"))
+
+    def _start_app(self) -> None:
+        for role in ("gateway", "worker"):
+            with (self.logs / f"{role}.log").open("ab") as log:
+                self.processes.append(subprocess.Popen(
+                    self.python(role), env=self.env, cwd=self.state, stdout=log, stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                ))
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if any(process.poll() is not None for process in self.processes):
+                raise RuntimeError("Native gateway or worker exited. See the corresponding evidence log.")
+            try:
+                if research.request(self.base, "/api/research-edition/health")["status"] == "ready":
+                    return
+            except (URLError, RuntimeError):
+                pass
+            time.sleep(0.2)
+        raise TimeoutError("Native gateway did not become healthy")
+
+    def stop(self) -> None:
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+        self.processes.clear()
+        if (self.database / "postmaster.pid").exists():
+            self.pg("pg_ctl", "stop", "-D", str(self.database), "-w", "-t", "30", "-m", "fast")
+
+    def commands(self, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        # 复用既有分发验收的 HTTP、权限和 ResearchRun 断言, 替换宿主操作。
+        if args == ("stop",):
+            self.stop()
+        elif args[:2] == ("up", "-d"):
+            self._start_database()
+            self._start_app()
+        elif args[:3] == ("exec", "-T", "gateway") and args[5:6] == ("operator",):
+            return subprocess.run(
+                self.python("operator", *args[6:]), cwd=self.state, env=self.env,
+                input=data, capture_output=True, check=True, timeout=40,
+            )
+        elif args[:4] == ("exec", "-T", "postgres", "psql"):
+            return self.pg("psql", "-h", "127.0.0.1", "-p", str(self.db_port), *args[4:], auth=True)
+        else:
+            raise ValueError("Unexpected distribution smoke operation")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+
+    def sandbox_acceptance(self, edition: Path) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        scratch = self.logs / "sandbox"
+        scratch.mkdir()
+        subprocess.run([
+            sys.executable, str(repo / "desktop" / "native-sandbox" / "tests" / "smoke_windows.py"),
+            "--launcher", str(self.runtime / "finboard-research-sandbox.exe"),
+            "--scratch", str(scratch),
+            "--python", str(self.runtime / "python" / "python.exe"),
+        ], cwd=repo, check=True, timeout=240)
+        # 使用本次私有 PostgreSQL 上的另一份库, 保留刚完成的样例运行证据。
+        test_db = self.env["FINBOARD_DB_URL"].removesuffix("/findashboard") + "/findashboard_sandbox_test"
+        test_env = {
+            **self.env,
+            "FINBOARD_DB_URL": test_db,
+            "FINBOARD_TEST_DB_URL": test_db,
+            "FINBOARD_SANDBOX_NATIVE_E2E_ROOT": str(edition),
+            "PYTHONPATH": os.pathsep.join(str(path) for path in sorted((repo / "packages").glob("*/src"))),
+        }
+        subprocess.run([
+            "uv", "run", "--no-sync", "pytest", "--no-cov",
+            "tests/integration/test_research_sandbox_docker_e2e.py", "-q",
+        ], cwd=repo, env=test_env, check=True, timeout=600)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resources", type=Path, required=True)
+    parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--sandbox-tests", action="store_true")
+    args = parser.parse_args()
+    if sys.platform != "win32" or not __debug__:
+        parser.error("Native research smoke requires Windows and enabled assertions")
+    edition = args.resources.resolve(strict=True)
+    manifest = _verify_resources(edition)
+    evidence = (args.evidence_dir / f"native-{secrets.token_hex(6)}").resolve()
+    evidence.mkdir(parents=True)
+    print(f"Native evidence: {evidence}", flush=True)
+    probe = NativeProbe(edition, evidence)
+    start = time.monotonic()
+    try:
+        probe.init()
+        ready = time.monotonic() - start
+        start = time.monotonic()
+        release = import_included_sample(probe.base)
+        import_s = time.monotonic() - start
+        assert import_included_sample(probe.base) == release
+        os.environ["FINBOARD_EXPECT_DOC_REVISION"] = str(manifest["source_revision"])
+        with patch.object(research, "compose", probe.commands):
+            report = research.smoke(probe.base, edition / "starter.zip", restart=True, preinstalled_release=release)
+        report.update(
+            backend=manifest["backend"], revision=manifest["source_revision"],
+            environment=platform.platform(), first_ready_s=round(ready, 3),
+            import_s=round(import_s, 3), repeat_import_verified=True,
+            postgres=probe.pg("postgres", "--version").stdout.decode().strip(),
+        )
+        (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if args.sandbox_tests:
+            probe.sandbox_acceptance(edition)
+            report["sandbox_acceptance"] = True
+            (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False))
+    finally:
+        probe.stop()
+
+
+if __name__ == "__main__":
+    main()

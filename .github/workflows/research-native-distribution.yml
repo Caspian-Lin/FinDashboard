@@ -1,0 +1,73 @@
+name: Windows native research edition
+
+on:
+  pull_request:
+    branches: [dev, main, "m/**"]
+    paths:
+      - desktop/**
+      - docker/research/mcp-bridge.ps1
+      - packages/**
+      - migrations/**
+      - web/**
+      - scripts/*research*.py
+      - scripts/*research*.ps1
+      - uv.lock
+      - .github/workflows/research-native-distribution.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-msi:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: Build native preview MSI
+        shell: pwsh
+        run: |
+          $build = [int]$env:GITHUB_RUN_NUMBER % 256
+          $minor = [math]::Floor([int]$env:GITHUB_RUN_NUMBER / 256)
+          $attempt = [int]$env:GITHUB_RUN_ATTEMPT
+          if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSI version.' }
+          $version = "250.$minor.$($build * 256 + $attempt - 1)"
+          ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
+      - name: Verify installed runtime files, isolation ACL and offline research
+        shell: pwsh
+        run: |
+          uv sync --locked --all-packages --no-install-workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $evidence = New-Item -Path .tmp/native-evidence -ItemType Directory -Force
+          $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
+          if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
+          ./scripts/test_research_native_msi.ps1 -Msi $msi[0].FullName -EvidenceDirectory $evidence.FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-research-evidence
+          path: |
+            .tmp/native-evidence
+            !.tmp/native-evidence/**/state/**
+          include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: windows-native-research-msi
+          path: .tmp/native-artifacts/**/FinDashboard-Research-Native-Preview-*-artifacts.zip
+          include-hidden-files: true
+          compression-level: 0

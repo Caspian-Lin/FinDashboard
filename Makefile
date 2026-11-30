@@ -6,7 +6,7 @@
 # =============================================================================
 .PHONY: help install sync lint format typecheck test test-unit test-integration \
         db-up db-down db-logs migrate migrate-new run serve \
-        web-install web-dev web-build web-lint research-desktop \
+        web-install web-dev web-build web-lint research-desktop research-desktop-native research-desktop-native-runtime \
         mcp-serve mcp-serve-http mcp-serve-http-remote \
         mcp-client-create mcp-client-list mcp-client-revoke \
         worker dev clean
@@ -29,6 +29,15 @@ help: ## 显示所有可用目标
 
 research-desktop: ## Windows 本地打包 MSI、入门数据、完整产物 ZIP 和运行模式 ZIP
 	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/build_research_desktop_local.ps1 -Products "$(PRODUCTS)" $(if $(strip $(VERSION)),-Version "$(VERSION)") $(if $(strip $(APP_IMAGE)),-AppImage "$(APP_IMAGE)") $(if $(strip $(DESKTOP_PYTHON)),-PythonExe "$(DESKTOP_PYTHON)") $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)") $(if $(strip $(DESKTOP_CACHE)),-CacheDirectory "$(DESKTOP_CACHE)")
+
+NATIVE_EDITION ?= .tmp/desktop-native-resources/edition
+NATIVE_CONFIG ?= .tmp/desktop-native-resources/tauri.native.conf.json
+
+research-desktop-native-runtime: ## 构建 Windows 原生 MSI 的 edition 资源，指定 VERSION
+	$(if $(strip $(DESKTOP_PYTHON)),"$(DESKTOP_PYTHON)","$(UV)" run --no-project --python 3.12) scripts/package_research_native_runtime.py "$(NATIVE_EDITION)" --config "$(NATIVE_CONFIG)" --version "$(VERSION)" --preview $(if $(strip $(DESKTOP_CACHE)),--cache "$(DESKTOP_CACHE)") $(if $(strip $(WEB_DIST)),--web-dist "$(WEB_DIST)") $(if $(strip $(STARTER_ZIP)),--starter "$(STARTER_ZIP)") $(if $(strip $(SANDBOX_LAUNCHER)),--sandbox-launcher "$(SANDBOX_LAUNCHER)") $(if $(filter 1,$(OFFLINE)),--offline)
+
+research-desktop-native: ## Windows 本地打包原生 MSI、入门数据和完整产物 ZIP，指定 VERSION
+	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/build_research_native_desktop.ps1 -Version "$(VERSION)" -Preview $(if $(strip $(DESKTOP_PYTHON)),-PythonExe "$(DESKTOP_PYTHON)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)") $(if $(strip $(DESKTOP_CACHE)),-CacheDirectory "$(DESKTOP_CACHE)") $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(SANDBOX_LAUNCHER)),-SandboxLauncher "$(SANDBOX_LAUNCHER)") $(if $(filter 1,$(OFFLINE)),-Offline)
 
 
 install: sync ## 安装/同步依赖(等同于 sync)
