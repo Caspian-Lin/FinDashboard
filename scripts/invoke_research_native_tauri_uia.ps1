@@ -41,6 +41,8 @@ $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
 $startNames = @('Install and start', 'Start service', '安装并启动', '启动服务')
+$serviceFailureMessages = @('The operation did not finish. Review Diagnostics and try again.',
+    '操作未完成。请查看诊断，处理后可以重试。')
 $managementHwnd = [IntPtr]::Zero
 
 function Get-CandidateWindows {
@@ -123,6 +125,32 @@ function Expand-Control($Control) {
     } else { Invoke-Control $Control }
 }
 
+function Get-StartupLogEvidence {
+    $log = Find-Control 'log' @()
+    $lines = @()
+    if ($log) {
+        $lines += $log.Current.Name
+        foreach ($node in $log.FindAll($descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+            $lines += $node.Current.Name
+        }
+    }
+    $codes = @([regex]::Matches(($lines -join "`n"), '\bdesktop_(?:native_)?[a-z][a-z0-9_]{1,64}\b') |
+        ForEach-Object { $_.Value } | Select-Object -Unique -First 8)
+    $runtime = Join-Path $StateDirectory 'logs/runtime.log'
+    $gateway = Join-Path $StateDirectory 'logs/gateway.log'
+    $runtimeExists = Test-Path -LiteralPath $runtime -PathType Leaf
+    $gatewayExists = Test-Path -LiteralPath $gateway -PathType Leaf
+    return @{
+        codes = $codes
+        database_created = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-data/PG_VERSION') -PathType Leaf
+        database_staging = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-initializing/PG_VERSION') -PathType Leaf
+        runtime_log = $runtimeExists
+        pg_ready = [bool]($runtimeExists -and (Select-String -LiteralPath $runtime -Pattern 'database system is ready to accept connections' -SimpleMatch -Quiet))
+        gateway_log = $gatewayExists
+        migrations_ready = [bool]($gatewayExists -and (Select-String -LiteralPath $gateway -Pattern 'native_migrations_ready' -SimpleMatch -Quiet))
+    }
+}
+
 function Get-StartupDiagnostic {
     $start = Find-Control 'start' $startNames -Button
     $documentType = [System.Windows.Automation.PropertyCondition]::new(
@@ -155,13 +183,14 @@ function Get-StartupDiagnostic {
             'Local setup needs attention. Open Diagnostics for details.', '本机配置需要检查。请打开运行诊断查看详情。')
         'result-status' = @('Open this screen in the installed FinDashboard desktop app.',
             '请在已安装的 FinDashboard 桌面应用内打开此界面。',
-            'The operation did not finish. Review Diagnostics and try again.', '操作未完成。请查看诊断，处理后可以重试。')
+            'Starting the research service…', '正在启动研究服务…') + $serviceFailureMessages
     }
     $status = [ordered]@{
         management_hwnd = $managementHwnd.ToInt64()
         candidate_windows = $windows
         start_found = [bool]$start
         start_enabled = [bool]($start -and $start.Current.IsEnabled)
+        startup = Get-StartupLogEvidence
     }
     foreach ($id in $known.Keys) {
         # Match only known application strings. The manager's configuration and logs may contain secrets.
@@ -226,6 +255,9 @@ try {
                 $cause = $cause.InnerException
             }
             if (!$cause) { throw }
+        }
+        if (Find-Control '' $serviceFailureMessages) {
+            throw 'The manager reported that the native start operation failed.'
         }
     } 180)
     $startSeconds = $timer.Elapsed.TotalSeconds
