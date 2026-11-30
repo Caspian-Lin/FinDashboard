@@ -33,26 +33,47 @@ function Wait-Uia([string]$What, [scriptblock]$Find, [int]$Seconds = 40) {
     throw "UI Automation timed out waiting for $What."
 }
 
-$window = Wait-Uia 'manager window' {
-    $manager.Refresh()
-    if ($manager.MainWindowHandle -ne [IntPtr]::Zero) {
-        [System.Windows.Automation.AutomationElement]::FromHandle($manager.MainWindowHandle)
-    }
-}
 $elementType = [System.Windows.Automation.AutomationElement]
+$children = [System.Windows.Automation.TreeScope]::Children
 $descendants = [System.Windows.Automation.TreeScope]::Descendants
 $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
-function Find-Control([string]$Id, [string[]]$Names, $Scope = $window, [switch]$Button, $Patterns) {
-    $conditions = @()
+$themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
+$startNames = @('Install and start', 'Start service', '安装并启动', '启动服务')
+$managementHwnd = [IntPtr]::Zero
+
+function Get-CandidateWindows {
+    $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::ProcessIdProperty, $ManagerPid)
+    $manager.Refresh()
+    $handles = @($manager.MainWindowHandle)
+    foreach ($element in $elementType::RootElement.FindAll($children, $condition)) {
+        $handles += [IntPtr]$element.Current.NativeWindowHandle
+    }
+    foreach ($handle in ($handles | Select-Object -Unique)) {
+        if ($handle -eq [IntPtr]::Zero) { continue }
+        $candidate = $elementType::FromHandle($handle)
+        if ($candidate.Current.ProcessId -eq $ManagerPid -and !$candidate.Current.IsOffscreen) { $candidate }
+    }
+}
+
+function Get-ManagerWindow {
+    if ($managementHwnd -ne [IntPtr]::Zero) {
+        $candidate = $elementType::FromHandle($managementHwnd)
+        if ($candidate.Current.ProcessId -eq $ManagerPid) { $candidate }
+    }
+}
+
+function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $Patterns) {
+    if (!$Scope) { $Scope = Get-ManagerWindow }
+    if (!$Scope) { return }
     if ($Id) {
-        $conditions += [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
+        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
+        $target = $Scope.FindFirst($descendants, $condition)
+        if ($target) { return $target }
     }
     foreach ($name in $Names) {
-        $conditions += [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
-    }
-    foreach ($condition in $conditions) {
+        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
         if ($Button) {
             $type = [System.Windows.Automation.PropertyCondition]::new(
                 $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
@@ -103,7 +124,26 @@ function Expand-Control($Control) {
 }
 
 function Get-StartupDiagnostic {
-    $start = Find-Control 'start' @('Install and start', 'Start service', '安装并启动', '启动服务') -Button
+    $start = Find-Control 'start' $startNames -Button
+    $documentType = [System.Windows.Automation.PropertyCondition]::new(
+        $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+    $windows = @(foreach ($candidate in Get-CandidateWindows) {
+        $nodes = $candidate.FindAll($descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $summary = for ($index = 0; $index -lt [Math]::Min($nodes.Count, 30); $index++) {
+            $node = $nodes[$index].Current
+            @{
+                id = if ($node.AutomationId -match '^[a-zA-Z0-9_-]{1,64}$') { $node.AutomationId } else { $null }
+                type = $node.ControlType.ProgrammaticName
+            }
+        }
+        @{
+            hwnd = $candidate.Current.NativeWindowHandle
+            class = $candidate.Current.ClassName
+            document = [bool]$candidate.FindFirst($descendants, $documentType)
+            theme = [bool](Find-Control 'desktop-theme' $themeNames $candidate)
+            nodes = @($summary)
+        }
+    })
     $known = @{
         'service-state' = @('Installation pending', '等待完成安装', 'Service ready', '服务就绪',
             'Stopped', '已停止', 'Not installed', '待安装', 'Unconfirmed', '未确认',
@@ -117,13 +157,18 @@ function Get-StartupDiagnostic {
             '请在已安装的 FinDashboard 桌面应用内打开此界面。',
             'The operation did not finish. Review Diagnostics and try again.', '操作未完成。请查看诊断，处理后可以重试。')
     }
-    $status = [ordered]@{ start_found = [bool]$start; start_enabled = [bool]($start -and $start.Current.IsEnabled) }
+    $status = [ordered]@{
+        management_hwnd = $managementHwnd.ToInt64()
+        candidate_windows = $windows
+        start_found = [bool]$start
+        start_enabled = [bool]($start -and $start.Current.IsEnabled)
+    }
     foreach ($id in $known.Keys) {
         # Match only known application strings. The manager's configuration and logs may contain secrets.
         $element = Find-Control '' $known[$id]
-        $status[$id] = if ($element -and $element.Current.Name -in $known[$id]) { $element.Current.Name }
+        $status[$id] = if ($element -and $element.Current.Name -in $known[$id]) { $element.Current.Name } else { $null }
     }
-    return ($status | ConvertTo-Json -Compress)
+    return ($status | ConvertTo-Json -Depth 5 -Compress)
 }
 
 $handler = [Net.Http.HttpClientHandler]::new()
@@ -132,10 +177,18 @@ $handler.AllowAutoRedirect = $false
 $http = [Net.Http.HttpClient]::new($handler)
 $http.Timeout = [TimeSpan]::FromSeconds(2)
 $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
-$action = 'start the gateway and check readiness'
+$action = 'find the management page'
 try {
+    $management = Wait-Uia 'the candidate window that exposes the management theme control' {
+        foreach ($candidate in Get-CandidateWindows) {
+            $theme = Find-Control 'desktop-theme' $themeNames $candidate
+            if ($theme -and $theme.Current.IsEnabled) { return $candidate }
+        }
+    }
+    $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
+    $action = 'start the gateway and check readiness'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    Invoke-Control (Wait-Enabled 'start' @('Install and start', 'Start service', '安装并启动', '启动服务') -Button)
+    Invoke-Control (Wait-Enabled 'start' $startNames -Button)
     [void](Wait-Uia 'the actual research HTTP gateway' {
         try {
             $response = $http.GetAsync($endpoint).GetAwaiter().GetResult()
@@ -228,7 +281,7 @@ try {
         ConvertTo-Json -Depth 6 -Compress
 } catch {
     $failure = $_.Exception.Message
-    if ($action -eq 'start the gateway and check readiness' -and !$manager.HasExited) {
+    if ($action -in @('find the management page', 'start the gateway and check readiness') -and !$manager.HasExited) {
         try { $failure += ' ' + (Get-StartupDiagnostic) }
         catch { $failure += ' Startup UI state was unavailable.' }
     }
