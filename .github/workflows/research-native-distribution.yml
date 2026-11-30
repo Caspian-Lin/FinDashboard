@@ -141,7 +141,7 @@ jobs:
             if ($previous.Count -ne 1) { throw 'Expected exactly one baseline native MSI.' }
             $options.PreviousMsi = $previous[0].FullName
           }
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -UseWindowsUia -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
       - uses: actions/upload-artifact@v4
         if: always()
         with:
