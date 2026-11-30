@@ -20,6 +20,7 @@ pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<PathBuf>> {
     request.code_dir = local_path(&request.code_dir, true)?;
     request.data_dir = local_path(&request.data_dir, true)?;
     request.out_dir = local_path(&request.out_dir, true)?;
+    request.profile_ledger = ledger_candidate(&request.profile_ledger)?;
 
     if !contains(&request.runtime_root, &request.python)
         || !equal_name(
@@ -34,6 +35,7 @@ pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<PathBuf>> {
         &request.code_dir,
         &request.data_dir,
         &request.out_dir,
+        &request.profile_ledger,
     ];
     for (i, left) in directories.iter().enumerate() {
         for right in &directories[i + 1..] {
@@ -68,7 +70,18 @@ pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<PathBuf>> {
     Ok(readonly)
 }
 
-fn local_path(path: &Path, directory: bool) -> io::Result<PathBuf> {
+pub(super) fn ledger_candidate(path: &Path) -> io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("profile ledger needs a parent directory"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("profile ledger needs a directory name"))?;
+    validate_component(name)?;
+    Ok(local_path(parent, true)?.join(name))
+}
+
+pub(super) fn local_path(path: &Path, directory: bool) -> io::Result<PathBuf> {
     let mut components = path.components();
     let Some(Component::Prefix(kind)) = components.next() else {
         return Err(invalid("sandbox paths must be local absolute paths"));
@@ -109,13 +122,7 @@ fn local_path(path: &Path, directory: bool) -> io::Result<PathBuf> {
         let Component::Normal(name) = part else {
             return Err(invalid("sandbox path traversal is unsupported"));
         };
-        let name_wide = wide(name)?;
-        if name_wide.contains(&58)
-            || name_wide[..name_wide.len() - 1].ends_with(&[32])
-            || name_wide[..name_wide.len() - 1].ends_with(&[46])
-        {
-            return Err(invalid("sandbox path component is not literal"));
-        }
+        validate_component(name)?;
         current.push(name);
         final_metadata = Some(ordinary_metadata(&current)?);
     }
@@ -124,6 +131,15 @@ fn local_path(path: &Path, directory: bool) -> io::Result<PathBuf> {
         return Err(invalid("sandbox path has the wrong object type"));
     }
     fs::canonicalize(current)
+}
+
+fn validate_component(name: &std::ffi::OsStr) -> io::Result<()> {
+    let name_wide = wide(name)?;
+    let last = name_wide.get(name_wide.len().saturating_sub(2)).copied();
+    if name_wide.contains(&58) || matches!(last, Some(32 | 46)) || name_wide.len() <= 1 {
+        return Err(invalid("sandbox path component is not literal"));
+    }
+    Ok(())
 }
 
 fn ordinary_metadata(path: &Path) -> io::Result<fs::Metadata> {

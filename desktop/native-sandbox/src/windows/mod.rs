@@ -1,4 +1,5 @@
 mod job;
+mod ledger;
 mod paths;
 mod security;
 
@@ -36,7 +37,8 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
     let timeout = request.validate_limits()?;
     let parent = job::caller()?;
     let readonly = paths::prepare(&mut request)?;
-    let profile = security::Profile::create()?;
+    let ledger = ledger::ProfileLedger::open(&request.profile_ledger)?;
+    let profile = security::Profile::create(ledger.reserve()?)?;
     profile.verify_no_loopback()?;
     profile.grant_mounts(&readonly, &request.out_dir)?;
     let temp = request.out_dir.join(&profile.stem);
@@ -62,6 +64,7 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
         child.as_raw_handle(),
         &request.runtime_root,
         &request.python,
+        &request.profile_ledger,
     )?;
     profile.verify_no_loopback()?;
     let stdout = capture(stdout)?;
@@ -100,6 +103,10 @@ pub(super) fn run(mut request: Request) -> io::Result<ResultReport> {
         duration_seconds: elapsed.as_secs_f64(),
         usage,
     })
+}
+
+pub(super) fn reclaim_profiles(root: &Path) -> io::Result<ledger::ReclaimReport> {
+    ledger::reclaim_profiles(root)
 }
 
 fn launch(

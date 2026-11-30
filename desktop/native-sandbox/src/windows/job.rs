@@ -351,7 +351,7 @@ pub(super) fn caller() -> io::Result<OwnedHandle> {
     Ok(parent)
 }
 
-fn birth_time(process: HANDLE) -> io::Result<u64> {
+pub(super) fn birth_time(process: HANDLE) -> io::Result<u64> {
     let mut create = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();

@@ -6,7 +6,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{LocalFree, E_ACCESSDENIED, HANDLE};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, E_ACCESSDENIED, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::NetworkIsolationGetAppContainerConfig;
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -15,51 +15,40 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
-use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile,
-};
+use windows_sys::Win32::Security::Isolation::CreateAppContainerProfile;
 use windows_sys::Win32::Security::{
-    AccessCheck, DuplicateToken, EqualSid, FreeSid, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorSacl, GetTokenInformation, SecurityImpersonation, TokenAppContainerSid,
-    TokenCapabilities, TokenIsAppContainer, TokenUser, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
-    GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PRIVILEGE_SET, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES,
-    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
-    TOKEN_USER,
+    AccessCheck, DuplicateToken, EqualSid, FreeSid, GetAce, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSecurityDescriptorSacl,
+    GetTokenInformation, IsValidSid, SecurityImpersonation, TokenAppContainerSid,
+    TokenCapabilities, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER,
+    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
+    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
+    SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
+    CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+    FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_EXECUTE,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{checked, error_code, invalid, new_handle, operation, wide};
+use super::{checked, error_code, invalid, ledger, new_handle, operation, wide};
 
 pub(super) struct Profile {
     pub sid: PSID,
     name: Vec<u16>,
     pub stem: String,
+    reservation: ledger::Reservation,
 }
 
 impl Profile {
-    pub(super) fn create() -> io::Result<Self> {
-        let mut nonce = [0u8; 16];
-        let status = unsafe {
-            BCryptGenRandom(
-                null_mut(),
-                nonce.as_mut_ptr(),
-                nonce.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        };
-        if status < 0 {
-            return Err(invalid("generate sandbox profile identity"));
-        }
-        let suffix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-        let stem = format!("finboard-sandbox-{suffix}");
+    pub(super) fn create(reservation: ledger::Reservation) -> io::Result<Self> {
+        let stem = reservation.profile.clone();
         let name = wide(OsStr::new(&stem))?;
         let mut sid = null_mut();
         let hr = unsafe {
@@ -73,6 +62,10 @@ impl Profile {
             )
         };
         if hr != 0 {
+            if hr as u32 == (0x8007_0000 | ERROR_ALREADY_EXISTS) {
+                // The existing OS profile was never created by this launcher.
+                reservation.clear()?;
+            }
             let kind = if hr == E_ACCESSDENIED {
                 io::ErrorKind::PermissionDenied
             } else {
@@ -87,10 +80,17 @@ impl Profile {
             ));
         }
         if sid.is_null() {
-            unsafe { DeleteAppContainerProfile(name.as_ptr()) };
+            if ledger::delete_profile(&name).is_ok() {
+                reservation.clear()?;
+            }
             return Err(invalid("Windows did not return a sandbox identity"));
         }
-        Ok(Self { name, sid, stem })
+        Ok(Self {
+            name,
+            sid,
+            stem,
+            reservation,
+        })
     }
 
     pub(super) fn verify_no_loopback(&self) -> io::Result<()> {
@@ -155,6 +155,7 @@ impl Profile {
         process: HANDLE,
         runtime_root: &Path,
         python: &Path,
+        profile_ledger: &Path,
     ) -> io::Result<()> {
         let token = token(process, TOKEN_QUERY | TOKEN_DUPLICATE)?;
         let mut is_app_container = 0u32;
@@ -215,17 +216,134 @@ impl Profile {
                 }
             }
         }
+        let private = Descriptor::for_path(profile_ledger)?;
+        for right in [
+            FILE_READ_DATA,
+            FILE_WRITE_DATA,
+            FILE_APPEND_DATA,
+            FILE_DELETE_CHILD,
+            WRITE_DAC,
+            WRITE_OWNER,
+            DELETE,
+        ] {
+            if can_access(&clone, &private, right)? {
+                return Err(invalid("sandbox can access the private profile ledger"));
+            }
+        }
         Ok(())
     }
 }
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        unsafe {
-            DeleteAppContainerProfile(self.name.as_ptr());
-            FreeSid(self.sid);
+        if ledger::delete_profile(&self.name).is_ok() {
+            let _ = self.reservation.clear();
+        }
+        unsafe { FreeSid(self.sid) };
+    }
+}
+
+pub(super) fn random_hex() -> io::Result<String> {
+    let mut nonce = [0u8; 16];
+    let status = unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            nonce.as_mut_ptr(),
+            nonce.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(invalid("generate sandbox profile identity"));
+    }
+    Ok(nonce.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub(super) fn create_private_ledger(path: &Path) -> io::Result<()> {
+    let caller = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
+    let user = token_user_sid(&caller)?;
+    let descriptor = Descriptor::new(&format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})(A;;RC;;;OW)"
+    ))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.raw(),
+        bInheritHandle: 0,
+    };
+    let name = wide(path.as_os_str())?;
+    if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+            return Err(operation(
+                "initialize private sandbox profile ledger",
+                error,
+            ));
         }
     }
+    Ok(())
+}
+
+pub(super) fn verify_private_ledger(path: &Path) -> io::Result<()> {
+    let descriptor = Descriptor::for_path(path)?;
+    let caller = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
+    let user = token_user_sid(&caller)?;
+    let permitted = |sid: &str| sid == user || matches!(sid, "S-1-5-18" | "S-1-5-32-544");
+    let mut owner = null_mut();
+    let mut defaulted = 0;
+    checked(
+        unsafe { GetSecurityDescriptorOwner(descriptor.raw(), &mut owner, &mut defaulted) },
+        "verify private sandbox ledger owner",
+    )?;
+    if owner.is_null() || !permitted(&sid_string(owner)?) {
+        return Err(invalid(
+            "the profile ledger is not owned by the current Windows instance user",
+        ));
+    }
+    let mut control = 0;
+    let mut revision = 0;
+    checked(
+        unsafe { GetSecurityDescriptorControl(descriptor.raw(), &mut control, &mut revision) },
+        "verify private sandbox ledger inheritance",
+    )?;
+    let mut present = 0;
+    let mut acl = null_mut();
+    checked(
+        unsafe {
+            GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut acl, &mut defaulted)
+        },
+        "verify private sandbox ledger ACL",
+    )?;
+    if control & SE_DACL_PROTECTED == 0 || present == 0 || acl.is_null() {
+        return Err(invalid("the profile ledger needs a protected private ACL"));
+    }
+    for index in 0..u32::from(unsafe { (*acl).AceCount }) {
+        let mut raw = null_mut();
+        checked(
+            unsafe { GetAce(acl, index, &mut raw) },
+            "inspect sandbox ledger ACL entry",
+        )?;
+        if raw.is_null() {
+            return Err(invalid("missing profile ledger ACL entry"));
+        }
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
+            || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
+        {
+            return Err(invalid("unexpected profile ledger ACL entry"));
+        }
+        let ace = raw.cast::<ACCESS_ALLOWED_ACE>();
+        let sid = unsafe { std::ptr::addr_of_mut!((*ace).SidStart) }.cast();
+        if unsafe { IsValidSid(sid) } == 0 {
+            return Err(invalid("invalid profile ledger ACL identity"));
+        }
+        let name = sid_string(sid)?;
+        if !permitted(&name) && name != "S-1-3-4" {
+            return Err(invalid(
+                "the profile ledger ACL is shared with an unexpected identity",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn token(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
@@ -325,7 +443,7 @@ impl Descriptor {
             )
         };
         if code != 0 {
-            return Err(error_code("read public runtime ACL", code));
+            return Err(error_code("read sandbox path ACL", code));
         }
         Ok(Self(LocalAlloc(raw)))
     }

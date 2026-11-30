@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -36,6 +36,7 @@ struct Request {
     code_dir: PathBuf,
     data_dir: PathBuf,
     out_dir: PathBuf,
+    profile_ledger: PathBuf,
     mode: Mode,
     timeout_seconds: f64,
     memory_mb: usize,
@@ -88,7 +89,13 @@ impl Request {
     }
 }
 
-fn parse_request(input: impl Read) -> io::Result<Request> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReclaimRequest {
+    profile_ledger: PathBuf,
+}
+
+fn parse_request<T: DeserializeOwned>(input: impl Read) -> io::Result<T> {
     let mut content = Vec::new();
     input
         .take(MAX_REQUEST_BYTES + 1)
@@ -112,17 +119,39 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     {
-        match parse_request(io::stdin().lock()).and_then(windows::run) {
-            Ok(report) => match serde_json::to_writer(io::stdout().lock(), &report) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::FAILURE,
-            },
+        match invoke() {
+            Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("windows_native_sandbox_unavailable: {error}");
                 ExitCode::FAILURE
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn invoke() -> io::Result<()> {
+    let mut arguments = std::env::args_os().skip(1);
+    let stdin = io::stdin().lock();
+    let stdout = io::stdout().lock();
+    match (arguments.next().as_deref(), arguments.next()) {
+        (None, None) => {
+            let result = windows::run(parse_request(stdin)?)?;
+            serde_json::to_writer(stdout, &result)?;
+        }
+        (Some(flag), None) if flag == "--reclaim-profiles" => {
+            let request: ReclaimRequest = parse_request(stdin)?;
+            let result = windows::reclaim_profiles(&request.profile_ledger)?;
+            serde_json::to_writer(stdout, &result)?;
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unknown sandbox operation",
+            ))
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -133,22 +162,22 @@ mod tests {
     fn request_uses_only_fixed_modes_and_bounded_limits() {
         let valid = r#"{
             "python":"python.exe", "runtime_root":"runtime", "code_dir":"code",
-            "data_dir":"data", "out_dir":"out", "mode":"factor_series",
+            "data_dir":"data", "out_dir":"out", "profile_ledger":"state", "mode":"factor_series",
             "timeout_seconds":1.25, "memory_mb":256, "cpus":0.5, "pids_limit":1
         }"#;
-        let request = parse_request(valid.as_bytes()).unwrap();
+        let request: Request = parse_request(valid.as_bytes()).unwrap();
         assert_eq!(request.mode.as_str(), "factor_series");
         assert_eq!(request.validate_limits().unwrap().as_millis(), 1250);
         let invalid_mode = valid.replace("factor_series", "arbitrary_module");
-        assert!(parse_request(invalid_mode.as_bytes()).is_err());
+        assert!(parse_request::<Request>(invalid_mode.as_bytes()).is_err());
         let invalid = valid.replace(r#""memory_mb":256"#, r#""memory_mb":0"#);
-        assert!(parse_request(invalid.as_bytes())
+        assert!(parse_request::<Request>(invalid.as_bytes())
             .unwrap()
             .validate_limits()
             .is_err());
         let too_large = vec![b' '; MAX_REQUEST_BYTES as usize + 1];
-        assert!(parse_request(too_large.as_slice()).is_err());
+        assert!(parse_request::<Request>(too_large.as_slice()).is_err());
         let unexpected = valid.replace(r#""mode":"factor_series""#, r#""mode":"factor","env":{}"#);
-        assert!(parse_request(unexpected.as_bytes()).is_err());
+        assert!(parse_request::<Request>(unexpected.as_bytes()).is_err());
     }
 }

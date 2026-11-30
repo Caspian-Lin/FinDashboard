@@ -5,7 +5,6 @@ import ctypes
 import ipaddress
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -110,6 +109,7 @@ class SandboxRequest(TypedDict):
     code_dir: str
     data_dir: str
     out_dir: str
+    profile_ledger: str
     mode: str
     timeout_seconds: float
     memory_mb: int
@@ -131,6 +131,11 @@ class SandboxReport(TypedDict):
     timed_out: bool
     oom_killed: bool
     usage: SandboxUsage
+
+
+class ReclaimReport(TypedDict):
+    removed: int
+    active: int
 
 
 def clone_python(source: Path, public: Path) -> None:
@@ -173,6 +178,7 @@ def prepare(base: Path, public: Path, name: str, **plan: object) -> tuple[Path, 
         "code_dir": str(stage / "code"),
         "data_dir": str(stage / "data"),
         "out_dir": str(stage / "out"),
+        "profile_ledger": str(base / "sandbox-profiles"),
         "mode": "factor_series",
         "timeout_seconds": 10,
         "memory_mb": 128,
@@ -199,6 +205,18 @@ def launcher_environment() -> dict[str, str]:
     keys = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "APPDATA", "LOCALAPPDATA",
             "USERPROFILE", "TEMP", "TMP", "COMSPEC")
     return {key: os.environ[key] for key in keys if key in os.environ}
+
+
+def reclaim(launcher: Path, profile_ledger: str) -> ReclaimReport:
+    result = subprocess.run(
+        [str(launcher), "--reclaim-profiles"],
+        input=json.dumps({"profile_ledger": profile_ledger}).encode("ascii"),
+        capture_output=True,
+        timeout=10,
+        check=True,
+        env=launcher_environment(),
+    )
+    return cast(ReclaimReport, json.loads(result.stdout))
 
 
 def check_cancellation(
@@ -239,6 +257,8 @@ def check_cancellation(
             native = kernel.OpenProcess(0x00100000, False, native_pid)
             if not native:
                 raise ctypes.WinError(ctypes.get_last_error())
+        alive = reclaim(launcher, request["profile_ledger"])
+        assert alive["active"] == 1, alive
         process.kill()
         process.wait(timeout=5)
         assert kernel.WaitForSingleObject(child, 5000) == 0, "sandbox child survived cancellation"
@@ -252,14 +272,10 @@ def check_cancellation(
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
-        # A forced kill intentionally bypasses normal profile teardown. Remove
-        # only the unique profile names recorded in this synthetic output.
-        delete_profile = ctypes.WinDLL("userenv").DeleteAppContainerProfile
-        delete_profile.argtypes = (ctypes.c_wchar_p,)
-        delete_profile.restype = ctypes.c_long
-        for entry in out.iterdir():
-            if re.fullmatch(r"finboard-sandbox-[a-f0-9]{32}", entry.name):
-                assert delete_profile(entry.name) == 0, "test AppContainer profile remained"
+        recovered = reclaim(launcher, request["profile_ledger"])
+        assert recovered["active"] == 0, recovered
+    if not caller_exit:
+        assert recovered["removed"] == 1, recovered
 
 
 def main() -> None:
@@ -337,6 +353,11 @@ def main() -> None:
             out, request = prepare(base, public, f"cancel-{caller_exit}", action="burn")
             request["timeout_seconds"] = 30
             check_cancellation(launcher, out, request, caller_exit=caller_exit)
+        profile_ledger = Path(request["profile_ledger"])
+        unrelated = profile_ledger / ("fb-rs-" + "f" * 24 + "-" + "f" * 32 + ".json")
+        unrelated.write_text("synthetic foreign record", encoding="utf-8")
+        assert reclaim(launcher, str(profile_ledger)) == {"active": 0, "removed": 0}
+        assert unrelated.exists()
     print("Windows LPAC permissions, loopback, resource limits, logs, and cancellation passed")
 
 
