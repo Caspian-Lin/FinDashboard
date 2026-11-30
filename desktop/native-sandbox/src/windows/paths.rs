@@ -14,7 +14,12 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::{checked, invalid, wide};
 
-pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<PathBuf>> {
+pub(super) struct ReadOnlyMountEntry {
+    pub path: PathBuf,
+    pub directory: bool,
+}
+
+pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<ReadOnlyMountEntry>> {
     request.runtime_root = local_path(&request.runtime_root, true)?;
     request.python = local_path(&request.python, false)?;
     request.code_dir = local_path(&request.code_dir, true)?;
@@ -58,15 +63,19 @@ pub(super) fn prepare(request: &mut Request) -> io::Result<Vec<PathBuf>> {
     let mut pending = vec![request.code_dir.clone(), request.data_dir.clone()];
     while let Some(path) = pending.pop() {
         let metadata = ordinary_metadata(&path)?;
-        if metadata.is_dir() {
+        let directory = metadata.is_dir();
+        if directory {
             for entry in fs::read_dir(&path)? {
                 pending.push(entry?.path());
             }
         } else {
             check_not_hardlinked(&path)?;
         }
-        readonly.push(path);
+        readonly.push(ReadOnlyMountEntry { path, directory });
     }
+    // Process every child before its parent. SetSecurityInfo can otherwise strip
+    // the host's inherited permissions on unprotected children.
+    readonly.reverse();
     Ok(readonly)
 }
 

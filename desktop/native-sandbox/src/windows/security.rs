@@ -29,8 +29,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_EXECUTE,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
+    FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA, READ_CONTROL,
     WRITE_DAC, WRITE_OWNER,
 };
@@ -38,6 +38,7 @@ use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use super::paths::ReadOnlyMountEntry;
 use super::{checked, error_code, invalid, ledger, new_handle, operation, wide};
 
 pub(super) struct Profile {
@@ -132,7 +133,7 @@ impl Profile {
 
     pub(super) fn grant_mounts(
         &self,
-        readonly: &[std::path::PathBuf],
+        readonly: &[ReadOnlyMountEntry],
         out: &Path,
     ) -> io::Result<()> {
         let caller = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
@@ -140,15 +141,20 @@ impl Profile {
         let sandbox_sid = sid_string(self.sid)?;
         let existing_access = format!("(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{caller_sid})(A;;RC;;;OW)");
         let input = Descriptor::new(&format!("D:P{existing_access}(A;;FRFX;;;{sandbox_sid})"))?;
-        for path in readonly {
-            apply_acl(path, &input, false)?;
+        for entry in readonly {
+            let acl = if entry.directory {
+                MountAcl::InputDirectory
+            } else {
+                MountAcl::InputFile
+            };
+            apply_acl(&entry.path, &input, acl)?;
         }
         let output = Descriptor::new(&format!(
             "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{caller_sid})\
              (A;CI;0x001301ff;;;{sandbox_sid})(A;OIIO;0x0013019f;;;{sandbox_sid})\
              S:(ML;OICI;NW;;;LW)"
         ))?;
-        apply_acl(out, &output, true)
+        apply_acl(out, &output, MountAcl::OutputDirectory)
     }
 
     pub(super) fn verify_token(
@@ -454,7 +460,29 @@ impl Descriptor {
     }
 }
 
-fn apply_acl(path: &Path, descriptor: &Descriptor, output: bool) -> io::Result<()> {
+enum MountAcl {
+    InputFile,
+    InputDirectory,
+    OutputDirectory,
+}
+
+fn apply_acl(path: &Path, descriptor: &Descriptor, target: MountAcl) -> io::Result<()> {
+    let (open_step, update_step) = match target {
+        MountAcl::InputFile => (
+            "open sandbox input file ACL",
+            "apply sandbox input file ACL",
+        ),
+        MountAcl::InputDirectory => (
+            "open sandbox input directory ACL",
+            "apply sandbox input directory ACL",
+        ),
+        MountAcl::OutputDirectory => (
+            "open sandbox output directory ACL",
+            "apply sandbox output directory ACL and integrity label",
+        ),
+    };
+    let output = matches!(target, MountAcl::OutputDirectory);
+    let expected_directory = !matches!(target, MountAcl::InputFile);
     // SetSecurityInfo on NTFS also reads the descriptor when applying a protected
     // DACL. A handle opened with WRITE_DAC (and WRITE_OWNER for the label) alone
     // opens successfully but fails at SetSecurityInfo with ERROR_ACCESS_DENIED.
@@ -462,17 +490,16 @@ fn apply_acl(path: &Path, descriptor: &Descriptor, output: bool) -> io::Result<(
         .access_mode(READ_CONTROL | WRITE_DAC | if output { WRITE_OWNER } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(|error| operation("open sandbox ACL target", error))?;
+        .map_err(|error| operation(open_step, error))?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     checked(
         unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) },
         "inspect sandbox ACL target",
     )?;
+    let is_directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (info.nNumberOfLinks != 1
-            && info.dwFileAttributes
-                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
-                == 0)
+        || is_directory != expected_directory
+        || (!is_directory && info.nNumberOfLinks != 1)
     {
         return Err(invalid("unsafe sandbox ACL target"));
     }
@@ -525,14 +552,7 @@ fn apply_acl(path: &Path, descriptor: &Descriptor, output: bool) -> io::Result<(
     if status == 0 {
         Ok(())
     } else {
-        Err(error_code(
-            if output {
-                "apply sandbox output ACL and integrity label"
-            } else {
-                "apply sandbox read-only mount ACL"
-            },
-            status,
-        ))
+        Err(error_code(update_step, status))
     }
 }
 
