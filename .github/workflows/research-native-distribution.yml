@@ -24,6 +24,24 @@ permissions:
   contents: read
 
 jobs:
+  native-sandbox:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/desktop-native-') || startsWith(github.head_ref, 'feat/research-desktop-')
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and verify the Windows AppContainer launcher
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scratch = New-Item -Path .tmp/native-sandbox -ItemType Directory -Force
+          python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName
+          exit $LASTEXITCODE
+
   native-msi:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/desktop-native-') || startsWith(github.head_ref, 'feat/research-desktop-')
     runs-on: windows-latest
