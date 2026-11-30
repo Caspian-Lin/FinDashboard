@@ -99,11 +99,11 @@ describe("设置与首次研究", () => {
     expect(await screen.findByText("调度偏好已保存到本机")).toBeInTheDocument();
   });
 
-  it("空研究实例按 CLI 方式导入，刷新后从 Web 进入首轮研究", async () => {
+  it("空研究实例从数据基座导入，刷新后进入首轮研究", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Settings research />);
     expect(await screen.findByText(/当前没有可用发布/)).toBeInTheDocument();
-    expect(screen.getByText(/import --bundle/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "导入研究数据" })).toHaveAttribute("href", "/data?tab=sync#release-bundles");
     expect(screen.getByText(/source-configure/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看连接与权限" })).toHaveAttribute("href", "/research/agent-connect");
 

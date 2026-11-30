@@ -10,6 +10,7 @@ import { useT } from "@/i18n";
 
 interface BundleRelease {
   release_id: string;
+  release_checksum: string;
   dataset_name: string;
   version: string;
   source: string;
@@ -128,6 +129,11 @@ export function ReleaseBundlePanel({
     queryFn: () => catalogApi.dataset(dataset),
     enabled: !!dataset,
   });
+  const starter = useQuery({
+    queryKey: ["data-bundles", "starter"],
+    queryFn: () => fetchJSON<{ available: boolean }>("/data/bundles/starter"),
+    retry: false,
+  });
   const exportJob = useBundleJob(exportId);
   const importJob = useBundleJob(importId);
   React.useEffect(() => {
@@ -138,8 +144,10 @@ export function ReleaseBundlePanel({
   }, [importJob.data, onImported]);
 
   const inspect = useMutation({
-    mutationFn: (value: File) => uploadForPreview(value, setPercent),
-    onMutate: () => { setPreview(undefined); setPercent(0); },
+    mutationFn: (value: File | "starter") => value === "starter"
+      ? fetchJSON<BundlePreview>("/data/bundles/starter/preview", { method: "POST" })
+      : uploadForPreview(value, setPercent),
+    onMutate: () => { setPreview(undefined); setImportId(undefined); setPercent(0); },
     onSuccess: (result) => setPreview(result),
   });
   const submitImport = useMutation({
@@ -218,20 +226,31 @@ export function ReleaseBundlePanel({
         </div>
         <div className="space-y-3">
           <h3 className="text-sm font-semibold">{tl({ zh: "导入发布", en: "Import releases" })}</h3>
+          {starter.data?.available && (
+            <div className="space-y-2 rounded-md border p-3">
+              <p className="text-sm text-muted-foreground">
+                {tl({ zh: "随安装包附带合成样例，可离线完成首次研究。", en: "The bundled synthetic sample supports a first research run offline." })}
+              </p>
+              <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={inspect.isPending || submitImport.isPending || busyImport}
+                onClick={() => inspect.mutate("starter")}>
+                {tl({ zh: "预览随包合成样例", en: "Preview bundled synthetic sample" })}
+              </Button>
+            </div>
+          )}
           <Label htmlFor="bundle-import-file">{tl({ zh: "本机 ZIP 发布包", en: "Local ZIP bundle" })}</Label>
-          <Input id="bundle-import-file" type="file" className="h-11 sm:h-9" accept=".zip,application/zip" disabled={inspect.isPending || busyImport} onChange={(event) => {
+          <Input id="bundle-import-file" type="file" className="h-11 sm:h-9" accept=".zip,application/zip" disabled={inspect.isPending || submitImport.isPending || busyImport} onChange={(event) => {
             setFile(event.target.files?.[0]);
             setPreview(undefined);
             setImportId(undefined);
             inspect.reset();
           }} />
-          <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={!file || inspect.isPending || busyImport} onClick={() => file && inspect.mutate(file)}>
+          <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={!file || inspect.isPending || submitImport.isPending || busyImport} onClick={() => file && inspect.mutate(file)}>
             {tl({ zh: "上传并预览", en: "Upload and preview" })}
           </Button>
           {inspect.isPending && (
             <div role="status" className="space-y-1 text-sm">
-              <span>{percent === 100 ? tl({ zh: "正在核对清单", en: "Checking manifests" }) : `${percent}%`}</span>
-              <progress aria-label={tl({ zh: "上传进度", en: "Upload progress" })} value={percent} max={100} className="block w-full" />
+              <span>{inspect.variables === "starter" || percent === 100 ? tl({ zh: "正在核对清单", en: "Checking manifests" }) : `${percent}%`}</span>
+              {inspect.variables !== "starter" && <progress aria-label={tl({ zh: "上传进度", en: "Upload progress" })} value={percent} max={100} className="block w-full" />}
             </div>
           )}
           {inspect.isError && (
@@ -252,6 +271,7 @@ export function ReleaseBundlePanel({
                     <div className="break-all font-medium">{item.release_id}</div>
                     <div className="break-words text-muted-foreground">{item.dataset_name} · {item.version}</div>
                     <div className="text-muted-foreground">{item.source} · {item.adjustment} · {item.start_date} – {item.end_date} · {item.symbol_count} {tl({ zh: "标的", en: "instruments" })}</div>
+                    <div className="break-all font-mono text-xs text-muted-foreground">SHA-256 {item.release_checksum}</div>
                   </li>
                 ))}
               </ul>

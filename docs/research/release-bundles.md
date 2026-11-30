@@ -6,7 +6,7 @@
 
 - Web 数据基座打开「同步与发布」中的「冻结发布包」。选择数据集和对应版本，可跨数据集选多份发布。提交导出后从任务结果下载 ZIP。
 - 导入时选择本机 ZIP，上传并查看预览。预览给出版号、数据覆盖、体积、复权、来源及冲突。确认后由数据队列完成校验和登记。任务中心显示校验、导入或导出及终态。源文件可用于同身份重试。
-- 桌面控制台在「研究工作台」提供「冻结发布包」按钮，打开本机当前实例的数据基座，支持同样的预览、提交和进度。
+- 离线 MSI 随包提供合成入门样例。同一页选择「预览随包合成样例」，核对 `synthetic-starter-v1` 和发布校验和后确认导入。样例使用通用队列和幂等规则。
 
 ```text
 finboard data bundle export export.zip --release bars-release --release metrics-release
@@ -14,7 +14,7 @@ finboard data bundle preview export.zip
 finboard data bundle import export.zip
 ```
 
-旧合成样例仍可通过桌面控制台的样例导入入口或 CLI 导入。通用包预览支持 `finboard-release-bundle-v1`。
+在线 ZIP 的合成样例仍可通过该安装包的 CLI 导入。通用包预览支持 `finboard-release-bundle-v1`。
 
 ## 格式与一致性
 
@@ -30,6 +30,7 @@ finboard data bundle import export.zip
 | 操作 | 接口 |
 | --- | --- |
 | 上传并预览 | `POST /api/data/bundles/preview`，请求体为 ZIP 字节 |
+| 随包合成样例 | `GET /api/data/bundles/starter` 查询可用性，`POST /api/data/bundles/starter/preview` 预览后确认导入 |
 | 提交导入 | `POST /api/data/bundles/imports`，回填 `bundle_id` 和预览提供的 `checksum` |
 | 提交导出 | `POST /api/data/bundles/exports`，传 `release_ids`，返回任务及文件标识 |
 | Web 查询、下载 | `GET /api/data/bundles/{bundle_id}` 和 `GET /api/data/bundles/{bundle_id}/download` |

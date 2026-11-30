@@ -311,14 +311,9 @@ test('the close preference is read from the host and saved independently of serv
   assert.equal(reopened.nodes.get('close-behavior').value, 'quit');
 });
 
-test('bundle control opens the native fixed destination only when ready', async () => {
+test('data imports are accessed from the research workspace', async () => {
   const running = await loadWorkbench();
-  await running.click('open-release-bundles');
-  assert.equal(running.calls.at(-1)[0], 'desktop_open_workbench');
-  assert.equal(running.calls.at(-1)[1].action, 'release_bundles');
-  assert.deepEqual(Object.keys(running.calls.at(-1)[1]), ['action', 'appearance']);
-
-  const stopped = await loadWorkbench({ running: false });
-  await stopped.click('open-release-bundles');
-  assert.equal(stopped.calls.length, 1);
+  assert.equal(running.nodes.has('open-release-bundles'), false);
+  assert.equal(running.nodes.has('import'), false);
+  assert.ok(running.nodes.has('open-workbench'));
 });
