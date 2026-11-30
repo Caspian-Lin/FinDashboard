@@ -85,7 +85,7 @@ try {
     Push-Location -LiteralPath $stage
     try {
         $npmArgs = @('ci', '--no-audit', '--no-fund')
-        $buildArgs = @('run', 'build', '--', '--ci', '--locked')
+        $buildArgs = @('run', 'build', '--', '--ci', '--', '--locked')
         if ($Offline) {
             $npmArgs += '--offline'
             $buildArgs += '--offline'
