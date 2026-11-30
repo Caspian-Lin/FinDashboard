@@ -128,24 +128,48 @@ function Test-Tauri {
     $witness.interaction
 }
 
-function Test-CleanInstall {
+function Invoke-OfflinePhase([scriptblock]$Check) {
+    if (!$DisconnectDuringClean) { return & $Check }
     $disconnected = @()
     try {
-        if ($DisconnectDuringClean) {
-            $dockerDesktop = Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
-                Where-Object DisplayName -EQ 'Docker Desktop'
-            if ($dockerDesktop -or (Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue)) {
-                throw 'The offline Windows runner has Docker Desktop installed.'
-            }
-            foreach ($adapter in @(Get-NetAdapter | Where-Object Status -EQ 'Up')) {
-                $disconnected += $adapter.InterfaceGuid
-                $adapter | Disable-NetAdapter -Confirm:$false
-            }
-            if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
-                throw 'A network adapter remained connected during the offline test.'
-            }
+        foreach ($adapter in @(Get-NetAdapter | Where-Object Status -EQ 'Up')) {
+            $disconnected += $adapter.InterfaceGuid
+            $adapter | Disable-NetAdapter -Confirm:$false
         }
-        try {
+        if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
+            throw 'A network adapter remained connected during the offline test.'
+        }
+        $result = & $Check
+        if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
+            throw 'A network adapter reconnected during the offline test.'
+        }
+        return $result
+    } finally {
+        if ($disconnected) {
+            Get-NetAdapter | Where-Object InterfaceGuid -In $disconnected | Enable-NetAdapter -Confirm:$false
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+                $available = Get-NetAdapter | Where-Object { $_.InterfaceGuid -in $disconnected -and $_.Status -eq 'Up' }
+                if ($available) { break }
+                Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (!$available) { throw 'The runner network adapter did not recover after the offline test.' }
+        }
+    }
+}
+
+function Test-CleanInstall {
+    if ($DisconnectDuringClean) {
+        $dockerDesktop = Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
+            Where-Object DisplayName -EQ 'Docker Desktop'
+        if ($dockerDesktop -or (Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue)) {
+            throw 'The offline Windows runner has Docker Desktop installed.'
+        }
+    }
+    $uninstalled = $false
+    try {
+        Write-Host 'Verifying clean install, research and restart.'
+        $cold = Invoke-OfflinePhase {
             Install-Candidate $Msi $current 'current-clean'
             $cold = Test-Tauri
             # The purge command closes the manager before its helper removes the WebView profile.
@@ -154,32 +178,33 @@ function Test-CleanInstall {
                 Start-Sleep -Milliseconds 250
             }
             if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
-            $runtimeEvidence = Join-Path $evidence 'installed-runtime'
-            & (Join-Path $PSScriptRoot 'test_installed_research_native_runtime.ps1') `
-                -Executable $exe -EvidenceDirectory $runtimeEvidence | Out-Host
-        } finally {
-            if (Get-ResearchInstalls | Where-Object PSChildName -EQ $current.ProductCode) {
-                Invoke-Installer @('/x', $current.ProductCode) 'uninstall.log'
-            }
+            return $cold
         }
-        if ((Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) {
-            throw 'MSI uninstall left a registered product or desktop executable.'
-        }
-        if (Test-Path -LiteralPath $instance) { throw 'MSI uninstall left a local Research instance.' }
-        if ($DisconnectDuringClean) {
-            if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
-                throw 'A network adapter reconnected during the offline test.'
-            }
-            @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false;
-                restart_verified=$cold.restart_verified; uninstalled=$true } |
-                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
-        }
-        return $cold
+        # The native fault and sandbox probes can run with the runner connected.
+        # Keep this long step outside the adapter outage so evidence reaches GitHub Actions.
+        Write-Host 'Verifying the installed runtime and sandbox with the runner connected.'
+        $runtimeEvidence = Join-Path $evidence 'installed-runtime'
+        & (Join-Path $PSScriptRoot 'test_installed_research_native_runtime.ps1') `
+            -Executable $exe -EvidenceDirectory $runtimeEvidence | Out-Host
     } finally {
-        if ($disconnected) {
-            Get-NetAdapter | Where-Object InterfaceGuid -In $disconnected | Enable-NetAdapter -Confirm:$false
+        if (Get-ResearchInstalls | Where-Object PSChildName -EQ $current.ProductCode) {
+            Write-Host 'Verifying uninstall.'
+            $uninstalled = Invoke-OfflinePhase {
+                Invoke-Installer @('/x', $current.ProductCode) 'uninstall.log'
+                $true
+            }
         }
     }
+    if (!$uninstalled -or (Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) {
+        throw 'Expected Windows Installer to remove the registered product and desktop executable.'
+    }
+    if (Test-Path -LiteralPath $instance) { throw 'MSI uninstall left a local Research instance.' }
+    if ($DisconnectDuringClean) {
+        @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false;
+            restart_verified=$cold.restart_verified; uninstalled=$true } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
+    }
+    return $cold
 }
 
 $servicePort = if ($preview) { 8376 } else { 8276 }
