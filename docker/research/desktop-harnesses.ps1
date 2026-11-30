@@ -172,7 +172,8 @@ function Get-DesktopHarnessCandidates([string]$Name) {
 function Find-DesktopHarnessProgram([string]$Name) {
     foreach ($candidate in (Get-DesktopHarnessCandidates $Name)) {
         try {
-            $arguments = if ($Name -ceq "codex") { @("plugin", "marketplace", "list", "--json") } else { @("--version") }
+            # A missing marketplace manifest makes `list` fail even on a supported Codex.
+            $arguments = if ($Name -ceq "codex") { @("plugin", "marketplace", "remove", "--help") } else { @("--version") }
             $probe = Invoke-DesktopHarnessProgram $candidate.program $arguments 7
             if ($probe.exitCode -eq 0) { return $candidate.program }
         } catch { continue }

@@ -117,6 +117,92 @@ function Invoke-DesktopCodex {
     throw "Unexpected Codex command."
 }
 
+function Test-CodexDesktopMigration {
+    $previousLocalAppData = $env:LOCALAPPDATA
+    $previousCodexHome = $env:CODEX_HOME
+    $env:LOCALAPPDATA = Join-Path $fixtureRoot "local-app-data"
+    $env:CODEX_HOME = Join-Path $fixtureRoot "codex-home"
+    try {
+        $DesktopNative = $true
+        $DesktopProject = "finboard-research-native-preview"
+        $Root = Join-Path $env:LOCALAPPDATA "FinDashboard/ResearchDesktopPreview/state"
+        $legacyProject = "finboard-research-desktop-preview"
+        $legacyRoot = Join-Path $env:LOCALAPPDATA "FinDashboard/DesktopPreview"
+        $currentMarket = Join-Path $Root "codex-marketplace"
+        $legacyMarket = Join-Path $legacyRoot "codex-marketplace"
+        $zipMarket = Join-Path $fixtureRoot "zip-install/state/codex-marketplace"
+        $BridgeArgs = @("-NoProfile", "-File", (Join-Path $Root "mcp-bridge.ps1"), "-InstallRoot", $Root, "-Client", "codex")
+        $markets = @{
+            $legacyProject = @{name = $legacyProject; root = '\\?\' + $legacyMarket}
+            $DesktopProject = @{name = $DesktopProject; root = '\\?\' + $currentMarket}
+            "finboard-local" = @{name = "finboard-local"; root = $zipMarket}
+        }
+        $installed = @{
+            $legacyProject = $true; $DesktopProject = $true; "finboard-local" = $true
+        }
+        $operations = [System.Collections.Generic.List[string]]::new()
+        function Get-DesktopCodexMarketplaces([string]$Project) { return $markets[$Project] }
+        function Invoke-DesktopCodex {
+            $identity = $args[2] -replace '^finboard-research@', ''
+            if ($args[1] -ceq "add") { $installed[$identity] = $true; return "{}" }
+            if ($args[1] -ceq "remove") {
+                $operations.Add("plugin:$identity")
+                $installed.Remove($identity)
+                $cache = Join-Path $env:CODEX_HOME "plugins/cache/$identity/finboard-research/1.0.0/.mcp.json"
+                if (Test-Path -LiteralPath $cache -PathType Leaf) { [IO.File]::Delete($cache) }
+                return "{}"
+            }
+            if ($args[1] -ceq "marketplace" -and $args[2] -ceq "add") {
+                $markets[$DesktopProject] = @{name = $DesktopProject; root = $args[3]}
+                return "{}"
+            }
+            if ($args[1] -ceq "marketplace" -and $args[2] -ceq "remove") {
+                $operations.Add("market:$($args[3])")
+                $markets.Remove($args[3])
+                return "{}"
+            }
+            throw "Unexpected Codex fixture command."
+        }
+        Write-File (Join-Path $legacyRoot "state.json") "retained-data"
+        Install-Codex
+        Remove-DesktopLegacyCodex
+        Install-Codex
+        Remove-DesktopLegacyCodex
+        Require ($installed.Count -eq 2 -and $installed[$DesktopProject] -and $installed["finboard-local"]) "Migration must keep exactly one native plugin and retain ZIP."
+        Require (($operations -join ",") -ceq "plugin:$legacyProject,market:$legacyProject") "Legacy cleanup must remove the cached plugin before the marketplace."
+        Require ((Test-Path -LiteralPath (Join-Path $legacyRoot "state.json"))) "Codex migration must leave old backend state in place."
+
+        # A registration from another location must survive, even if it uses the historic name.
+        $markets[$legacyProject] = @{name = $legacyProject; root = $zipMarket}
+        $installed[$legacyProject] = $true
+        Remove-DesktopLegacyCodex
+        Require ($markets[$legacyProject] -and $installed[$legacyProject]) "Migration touched a marketplace from another location."
+
+        $manifestPath = Join-Path $currentMarket "plugins/finboard-research/.codex-plugin/plugin.json"
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        Require ($manifest.interface.displayName -ceq "FinDashboard Research Desktop (Preview)") "Codex must distinguish the native preview plugin in the UI."
+        # A marketplace removed before its plugin may never appear in Codex's plugin list.
+        $markets.Remove($DesktopProject)
+        $mcpPath = Join-Path $currentMarket "plugins/finboard-research/.mcp.json"
+        $cachePath = Join-Path $env:CODEX_HOME "plugins/cache/$DesktopProject/finboard-research/1.0.0/.mcp.json"
+        $cacheJson = Get-Content -LiteralPath $mcpPath -Raw
+        $foreignCache = $cacheJson | ConvertFrom-Json
+        $foreignCache.mcpServers.$DesktopProject.args[-3] = $legacyRoot
+        Write-File $cachePath ($foreignCache | ConvertTo-Json -Depth 8)
+        Unregister-DesktopCodex
+        Require ($installed[$DesktopProject] -and (Test-Path -LiteralPath $cachePath)) "Detach removed an orphan cache with a foreign bridge."
+        Write-File $cachePath $cacheJson
+        Unregister-DesktopCodex
+        $count = $operations.Count
+        Unregister-DesktopCodex
+        Require (!$installed[$DesktopProject] -and !(Test-Path -LiteralPath $cachePath) -and $operations.Count -eq $count) "Detach must remove the owned orphan cache and be safe to retry."
+        Require ($installed["finboard-local"] -and $installed[$legacyProject]) "Detach touched a different connection."
+    } finally {
+        $env:LOCALAPPDATA = $previousLocalAppData
+        $env:CODEX_HOME = $previousCodexHome
+    }
+}
+
 function Result([string]$Stdout = "", [int]$ExitCode = 0, [string]$Stderr = "") {
     return [PSCustomObject]@{exitCode = $ExitCode; stdout = $Stdout; stderr = $Stderr}
 }
@@ -438,6 +524,7 @@ try {
     Run-Desktop "install"
     Require ($fixture.loads -eq 1) "The same archived image on another Docker storage engine should be reused."
 
+    Test-CodexDesktopMigration
     $receipt = Run-Desktop "import" | ConvertFrom-Json
     Require ($receipt.release_id -ceq "synthetic-starter-v1" -and $fixture.operator[-1] -ceq "synthetic-bundle") "The included starter was not imported."
     $fixture.port = 18199

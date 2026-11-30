@@ -50,6 +50,14 @@ function Install-Codex {
     $plugin = Join-Path $market "plugins/finboard-research"
     $marketplaceName = if ($DesktopAction) { $DesktopProject } else { "finboard-local" }
     $serverName = if ($DesktopAction) { $DesktopProject } else { "finboard" }
+    $label = switch -CaseSensitive ($marketplaceName) {
+        "finboard-research-native" { "FinDashboard Research Desktop" }
+        "finboard-research-native-preview" { "FinDashboard Research Desktop (Preview)" }
+        "finboard-research-desktop" { "FinDashboard Research Desktop (Docker)" }
+        "finboard-research-desktop-preview" { "FinDashboard Research Desktop (Docker Preview)" }
+        "finboard-local" { "FinDashboard Research (ZIP)" }
+        default { "FinDashboard Research Desktop" }
+    }
     if ($DesktopAction) {
         Assert-DesktopPath (Join-Path $plugin ".codex-plugin/plugin.json")
         Assert-DesktopPath (Join-Path $plugin ".mcp.json")
@@ -64,10 +72,11 @@ function Install-Codex {
         category = "Productivity"
     }
     Write-File (Join-Path $market ".agents/plugins/marketplace.json") (@{
-        name = $marketplaceName; interface = @{displayName = "FinDashboard"}; plugins = @($entry)
+        name = $marketplaceName; interface = @{displayName = $label}; plugins = @($entry)
     } | ConvertTo-Json -Depth 8)
     Write-File (Join-Path $plugin ".codex-plugin/plugin.json") (@{
-        name = "finboard-research"; version = "1.0.0"; description = "FinDashboard Research"
+        name = "finboard-research"; version = "1.0.0"; description = $label
+        interface = @{displayName = $label}
         skills = "./skills/"; mcpServers = "./.mcp.json"
     } | ConvertTo-Json)
     Write-File (Join-Path $plugin ".mcp.json") (@{mcpServers = @{$serverName = @{
@@ -395,6 +404,7 @@ function Set-ClientCredential {
         Write-File $path ($old | ConvertTo-Json -Compress)
         Complete-ClientRotation $path $old
     }
+    if ($DesktopNative -and $Client -ceq "codex") { Remove-DesktopLegacyCodex }
     Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the connection."
 }
 

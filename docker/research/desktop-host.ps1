@@ -386,28 +386,119 @@ function Invoke-DesktopCodex {
     return $result.stdout
 }
 
-function Get-DesktopCodexMarketplace {
-    $response = Invoke-DesktopCodex "plugin" "marketplace" "list" "--json" | ConvertFrom-Json
-    $matching = @($response.marketplaces | Where-Object { $_.name -ceq $DesktopProject })
-    $expected = Join-Path $Root "codex-marketplace"
+function Get-DesktopCodexHome {
+    if ($env:CODEX_HOME) { return [IO.Path]::GetFullPath($env:CODEX_HOME) }
+    return (Join-Path $HOME ".codex")
+}
+
+function ConvertTo-DesktopCodexPath([string]$Path) {
+    if ($Path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $Path = '\\' + $Path.Substring(8)
+    } elseif ($Path.StartsWith('\\?\', [StringComparison]::Ordinal)) {
+        $Path = $Path.Substring(4)
+    }
+    if ($Path -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)') { return }
+    try { return [IO.Path]::GetFullPath($Path).TrimEnd('\') }
+    catch { return }
+}
+
+function Get-DesktopCodexMarketplaces([string]$Project) {
+    if (!$DesktopNative) {
+        $response = Invoke-DesktopCodex "plugin" "marketplace" "list" "--json" | ConvertFrom-Json
+        return ($response.marketplaces | Where-Object { $_.name -ceq $Project })
+    }
+    # Codex cannot list a marketplace once its original manifest is gone. Inspect only the
+    # user's registration, using the native edition's bundled TOML parser. All writes go through Codex.
+    $config = Join-Path (Get-DesktopCodexHome) "config.toml"
+    Assert-DesktopPath $config
+    if (!(Test-Path -LiteralPath $config -PathType Leaf)) { return }
+    $python = Join-Path $DesktopResourceRoot "runtime/python/python.exe"
+    $reader = @'
+import json
+import sys
+import tomllib
+
+with open(sys.argv[1], 'rb') as config:
+    market = tomllib.load(config).get('marketplaces', {}).get(sys.argv[2])
+if market is None:
+    print('null')
+else:
+    root = market.get('source') if market.get('source_type') == 'local' else None
+    print(json.dumps({'name': sys.argv[2], 'root': root}))
+'@
+    $result = Invoke-DesktopNative $python @("-I", "-B", "-c", $reader, $config, $Project)
+    if ($result.exitCode -ne 0) {
+        throw "desktop_codex_config: Codex configuration could not be read. Check the local config.toml and retry."
+    }
+    return ($result.stdout | ConvertFrom-Json)
+}
+
+function Get-DesktopCodexMarketplace(
+    [string]$Project = $DesktopProject, [string]$Market = (Join-Path $Root "codex-marketplace")
+) {
+    $matching = @(Get-DesktopCodexMarketplaces $Project | Where-Object { $_ })
+    $expected = ConvertTo-DesktopCodexPath $Market
     if ($matching.Count -gt 1 -or ($matching.Count -eq 1 -and
-            [IO.Path]::GetFullPath($matching[0].root) -ne $expected)) {
+            (ConvertTo-DesktopCodexPath $matching[0].root) -ine $expected)) {
         throw "desktop_codex_conflict: This Desktop marketplace name is registered from another location."
     }
     return ($matching | Select-Object -First 1)
 }
 
+function Test-DesktopCodexCacheOwned([string]$Project, [string]$Market) {
+    $cache = Join-Path (Get-DesktopCodexHome) "plugins/cache/$Project/finboard-research"
+    Assert-DesktopPath $cache
+    if (!(Test-Path -LiteralPath $cache -PathType Container)) { return $false }
+    $versions = @(Get-ChildItem -Directory -LiteralPath $cache -Force)
+    if (!$versions.Count) { return $false }
+    $state = Split-Path -Parent $Market
+    $expectedRoot = ConvertTo-DesktopCodexPath $state
+    $expectedBridge = ConvertTo-DesktopCodexPath (Join-Path $state "mcp-bridge.ps1")
+    foreach ($version in $versions) {
+        $path = Join-Path $version.FullName ".mcp.json"
+        Assert-DesktopPath $path
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        try { $server = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).mcpServers.$Project }
+        catch { return $false }
+        $tail = @($server.args | Select-Object -Last 6)
+        if ($server.command -ine "powershell.exe" -or $tail.Count -ne 6 -or
+            $tail[0] -cne "-File" -or (ConvertTo-DesktopCodexPath $tail[1]) -ine $expectedBridge -or
+            $tail[2] -cne "-InstallRoot" -or (ConvertTo-DesktopCodexPath $tail[3]) -ine $expectedRoot -or
+            $tail[4] -cne "-Client" -or $tail[5] -cne "codex") { return $false }
+    }
+    return $true
+}
+
+function Remove-DesktopCodexRegistration([string]$Project, [string]$Market) {
+    $registered = Get-DesktopCodexMarketplace $Project $Market
+    if (!$registered -and !(Test-DesktopCodexCacheOwned $Project $Market)) { return }
+    Assert-DesktopPath (Join-Path (Get-DesktopCodexHome) "plugins/cache/$Project/finboard-research")
+    # Removing the marketplace first hides the plugin from `list` and leaves its cache behind.
+    [void](Invoke-DesktopCodex "plugin" "remove" "finboard-research@$Project" "--json")
+    if ($registered) {
+        [void](Invoke-DesktopCodex "plugin" "marketplace" "remove" $Project "--json")
+    }
+}
+
 function Unregister-DesktopCodex {
-    if (!(Test-Path -LiteralPath $DesktopCredentialPath) -and
-        !(Test-Path -LiteralPath (Join-Path $Root "codex-marketplace/.agents/plugins/marketplace.json"))) {
-        return
+    Remove-DesktopCodexRegistration $DesktopProject (Join-Path $Root "codex-marketplace")
+}
+
+function Remove-DesktopLegacyCodex {
+    if ($DesktopProject -ceq "finboard-research-native-preview") {
+        $legacy = "finboard-research-desktop-preview"
+        $directory = "DesktopPreview"
+    } elseif ($DesktopProject -ceq "finboard-research-native") {
+        $legacy = "finboard-research-desktop"
+        $directory = "Desktop"
+    } else { return }
+    $market = Join-Path $env:LOCALAPPDATA "FinDashboard/$directory/codex-marketplace"
+    try { Remove-DesktopCodexRegistration $legacy $market }
+    catch {
+        if ($_.Exception.Message -notmatch '^desktop_codex_conflict:') { throw }
+        # The name alone is not proof that a different location belongs to this edition.
+        Write-Warning "A Codex marketplace at a different location was left registered. Review it under Codex Plugins."
     }
-    if (!(Get-DesktopCodexMarketplace)) { return }
-    $plugins = Invoke-DesktopCodex "plugin" "list" "--marketplace" $DesktopProject "--json" | ConvertFrom-Json
-    if ($plugins.installed | Where-Object { $_.name -ceq "finboard-research" -and $_.marketplaceName -ceq $DesktopProject }) {
-        [void](Invoke-DesktopCodex "plugin" "remove" "finboard-research@$DesktopProject" "--json")
-    }
-    [void](Invoke-DesktopCodex "plugin" "marketplace" "remove" $DesktopProject "--json")
 }
 
 function Test-DesktopCodexConfigured {
