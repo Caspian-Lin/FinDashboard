@@ -37,6 +37,7 @@ from finboard_persistence.research_audit_repo import ResearchAuditRepository
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from httpx import Response
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 
@@ -149,11 +150,13 @@ async def test_bundle_recovers_if_interrupted_after_file_activation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("use_starter", [False, True], ids=["upload", "installed-starter"])
 async def test_web_preview_then_explicit_import_runs_data_worker(
     _engine: AsyncEngine,  # noqa: PT019
     db_session: AsyncSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    use_starter: bool,
 ) -> None:
     archive = tmp_path / "transferred.zip"
     old_zip = tmp_path / "legacy.zip"
@@ -176,31 +179,49 @@ async def test_web_preview_then_explicit_import_runs_data_worker(
 
     api.dependency_overrides[get_db_session] = database_session
     async with AsyncClient(transport=ASGITransport(app=api), base_url="http://localhost") as client:
+        starter_url = "/api/data/bundles/starter"
+        assert (await client.get(starter_url)).json() == {"available": False}
+        missing = await client.post(f"{starter_url}/preview")
+        assert missing.status_code == 404
+        if use_starter:
+            corrupt = tmp_path / "corrupt.zip"
+            corrupt.write_bytes(b"not a ZIP")
+            api.state.research_starter_bundle = corrupt
+            invalid = await client.post(f"{starter_url}/preview")
+            assert invalid.status_code == 422
+            assert invalid.json()["detail"] == "starter_bundle_invalid"
+            api.state.research_starter_bundle = old_zip
+            assert (await client.get(starter_url)).json() == {"available": True}
+
+        async def preview_bundle() -> Response:
+            if use_starter:
+                return await client.post(f"{starter_url}/preview")
+            return await client.post(
+                "/api/data/bundles/preview",
+                content=archive.read_bytes(),
+                headers={"Content-Type": "application/zip"},
+            )
+
         pending_root = tmp_path / "managed-archives" / "pending"
-        pending_root.mkdir(parents=True)
+        pending_root.mkdir(parents=True, exist_ok=True)
         expired = pending_root / ("RB-" + "1" * 32 + ".zip")
         expired.write_bytes(b"expired")
         past = time() - 48 * 60 * 60
         os.utime(expired, (past, past))
         with monkeypatch.context() as quota:
             quota.setattr(bundle_service, "_PREVIEW_BUDGET_BYTES", 4)
-            over_budget = await client.post(
-                "/api/data/bundles/preview",
-                content=archive.read_bytes(),
-                headers={"Content-Type": "application/zip"},
-            )
+            over_budget = await preview_bundle()
         assert over_budget.status_code == 507
         assert over_budget.json()["detail"] == "bundle_preview_capacity"
         assert not list(pending_root.iterdir())
-        response = await client.post(
-            "/api/data/bundles/preview",
-            content=archive.read_bytes(),
-            headers={"Content-Type": "application/zip"},
-        )
+        response = await preview_bundle()
         assert response.status_code == 200, response.text
         preview = response.json()
         assert preview["release_conflicts"] == []
         assert preview["releases"][0]["release_id"] == release.release_id
+        assert preview["releases"][0]["release_checksum"] == release.release_checksum
+        if use_starter:
+            assert preview["calendar_days"] == 2 * len(dates)
         assert (pending_root / f"{preview['bundle_id']}.zip").is_file()
         assert await ResearchDatasetReleaseRepository(db_session).get(release.release_id) is None
 
@@ -233,7 +254,19 @@ async def test_web_preview_then_explicit_import_runs_data_worker(
     )
     assert result.status == "succeeded"
     assert reported[-1] == (2, 2, "bundle_complete")
-    assert await ResearchDatasetReleaseRepository(db_session).get(release.release_id) is not None
+    registered = await ResearchDatasetReleaseRepository(db_session).get(release.release_id)
+    assert registered is not None
+    assert registered.release_checksum == release.release_checksum
+    if use_starter:
+        calendar_row = await db_session.get(TradeCalModel, ("SZSE", min(dates)))
+        assert calendar_row is not None
+        assert calendar_row.source == release.source
+        assert calendar_row.is_open
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://localhost") as client:
+            retry = await client.post("/api/data/bundles/starter/preview")
+            assert retry.status_code == 200
+            assert retry.json()["release_conflicts"] == []
+            assert retry.json()["releases"][0]["release_checksum"] == release.release_checksum
     recorded = await ResearchAuditRepository(db_session).list_events(entity_id=preview["bundle_id"])
     assert {(row.operation, row.outcome) for row in recorded} >= {
         ("bundle.preview", "succeeded"), ("bundle.import", "rejected"), ("bundle.import", "succeeded"),

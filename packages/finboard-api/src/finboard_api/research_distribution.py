@@ -80,6 +80,8 @@ def create_app() -> FastAPI:
     app = FastAPI(title="FinDashboard Research", lifespan=lifespan)
     app.state.settings = settings
     app.state.session_maker = sessions
+    if starter := os.getenv("FINBOARD_RESEARCH_STARTER_BUNDLE"):
+        app.state.research_starter_bundle = Path(starter).resolve()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.add_exception_handler(FinboardError, finboard_error_handler)  # type: ignore[arg-type]
 
