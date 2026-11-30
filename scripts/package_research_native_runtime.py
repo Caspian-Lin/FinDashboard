@@ -340,7 +340,9 @@ def package(args: argparse.Namespace) -> None:
         manifest = _write_manifest(edition, preview=args.preview, revision=revision, version=args.version)
         edition.rename(output)
 
-    wix: dict[str, object] = {"template": "windows/native-msi.wxs"}
+    # Each native channel has its own Windows Installer identity, independent of the pre-release Docker packages.
+    upgrade_code = "2a3fcfdb-4d6a-446a-91a8-5032848c691d" if args.preview else "c5e348c3-3925-4833-9d49-93700464841b"
+    wix: dict[str, object] = {"template": "windows/native-msi.wxs", "upgradeCode": upgrade_code}
     bundle: dict[str, object] = {
         "resources": {Path(os.path.relpath(output, config.parent)).as_posix(): "edition/"},
         "windows": {"wix": wix},

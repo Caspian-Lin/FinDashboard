@@ -13,9 +13,7 @@ use std::sync::{
     Arc,
 };
 
-use operator::{
-    execute, open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status,
-};
+use operator::{open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status};
 use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::Channel, webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewUrl,
@@ -61,35 +59,11 @@ fn authorize(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-fn operator_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let path = app
-        .path()
-        .resource_dir()
-        .map_err(|_| "无法定位安装资源。")?
-        .join("edition/finboard.ps1");
-    if path.is_file() {
-        return Ok(path);
-    }
-    #[cfg(debug_assertions)]
-    {
-        let development =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition/finboard.ps1");
-        if development.is_file() {
-            return Ok(development);
-        }
-    }
-    Err("研究版安装资源缺失，请重新安装 MSI。".into())
-}
+#[cfg(windows)]
+struct DesktopRuntime(Result<std::sync::Mutex<native_runtime::NativeRuntime>, String>);
 
 #[cfg(windows)]
-enum DesktopBackend {
-    Docker,
-    Native(std::sync::Mutex<native_runtime::NativeRuntime>),
-    Invalid(String),
-}
-
-#[cfg(windows)]
-impl DesktopBackend {
+impl DesktopRuntime {
     fn discover(app: &AppHandle) -> Self {
         let discover = || {
             let edition = app
@@ -101,55 +75,59 @@ impl DesktopBackend {
                 .path()
                 .local_data_dir()
                 .map_err(|_| "desktop_native_state_unavailable")?;
-            let backend = native_runtime::NativeRuntime::discover(&edition, &local_data)?;
             #[cfg(debug_assertions)]
-            if backend.is_none() {
-                let source =
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition");
-                return native_runtime::NativeRuntime::discover(&source, &local_data);
-            }
-            Ok(backend)
+            let edition = if edition.join("native-runtime.json").is_file() {
+                edition
+            } else {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition")
+            };
+            native_runtime::NativeRuntime::discover(&edition, &local_data)
+                .map(std::sync::Mutex::new)
         };
-        match discover() {
-            Ok(Some(runtime)) => Self::Native(std::sync::Mutex::new(runtime)),
-            Ok(None) => Self::Docker,
-            Err(error) => Self::Invalid(error),
-        }
+        Self(discover())
     }
 
     fn root(&self) -> Option<std::path::PathBuf> {
-        match self {
-            Self::Native(runtime) => runtime
-                .lock()
-                .ok()
-                .map(|runtime| runtime.root().to_path_buf()),
-            _ => None,
-        }
+        self.0
+            .as_ref()
+            .ok()?
+            .lock()
+            .ok()
+            .map(|runtime| runtime.root().to_path_buf())
     }
 }
 
+#[cfg(windows)]
 fn execute_desktop(
     app: &AppHandle,
     invocation: &Invocation,
     emit: impl Fn(Progress) + Sync,
 ) -> Result<OperationResult, String> {
-    #[cfg(windows)]
-    match app.state::<DesktopBackend>().inner() {
-        DesktopBackend::Native(runtime) => {
-            return runtime
-                .lock()
-                .map_err(|_| "desktop_native_host_unavailable".to_owned())?
-                .execute(invocation, emit);
-        }
-        DesktopBackend::Invalid(error) => return Err(error.clone()),
-        DesktopBackend::Docker => {}
-    }
-    execute(&operator_path(app)?, invocation, emit)
+    let state = app.state::<DesktopRuntime>();
+    let runtime = state.0.as_ref().map_err(|error| match error.as_str() {
+        "desktop_native_manifest_missing" => "研究版安装资源缺失，请重新安装原生 MSI。".into(),
+        "desktop_native_manifest_invalid" => "研究版安装资源损坏，请重新安装原生 MSI。".into(),
+        _ => error.clone(),
+    })?;
+    let result = runtime
+        .lock()
+        .map_err(|_| "desktop_native_host_unavailable".to_owned())?
+        .execute(invocation, emit);
+    result
+}
+
+#[cfg(not(windows))]
+fn execute_desktop(
+    _app: &AppHandle,
+    _invocation: &Invocation,
+    _emit: impl Fn(Progress) + Sync,
+) -> Result<OperationResult, String> {
+    Err("当前研究桌面版需要 Windows。".into())
 }
 
 fn desktop_native_root(app: &AppHandle) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
-    return app.state::<DesktopBackend>().root();
+    return app.state::<DesktopRuntime>().root();
     #[cfg(not(windows))]
     {
         let _ = app;
@@ -163,10 +141,6 @@ fn with_local_webview_profile<'a, M: Manager<tauri::Wry>>(
 ) -> std::io::Result<WebviewWindowBuilder<'a, tauri::Wry, M>> {
     if let Some(root) = desktop_native_root(app) {
         return Ok(builder.data_directory(root.join("WebView2")));
-    }
-    if cfg!(feature = "standalone") {
-        let profile = std::env::current_exe()?.with_file_name("webview2-profile");
-        return Ok(builder.data_directory(dunce::simplified(&profile).to_owned()));
     }
     Ok(builder)
 }
@@ -398,7 +372,7 @@ fn main() {
         ])
         .setup(|app| {
             #[cfg(windows)]
-            app.manage(DesktopBackend::discover(app.handle()));
+            app.manage(DesktopRuntime::discover(app.handle()));
             tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             with_local_webview_profile(builder, app.handle())?
@@ -457,7 +431,7 @@ mod tests {
             workspace: None,
             status: Some(
                 serde_json::from_value(serde_json::json!({
-                    "docker": "linux", "installed": true, "has_instance": true,
+                    "runtime": "windows-native", "installed": true, "has_instance": true,
                     "phase": "ready", "running": true, "port": 8376
                 }))
                 .unwrap(),

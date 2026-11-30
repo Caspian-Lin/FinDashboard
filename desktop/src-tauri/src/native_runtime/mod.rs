@@ -144,10 +144,8 @@ pub(crate) struct NativeRuntime {
 }
 
 impl NativeRuntime {
-    pub(crate) fn discover(edition: &Path, local_data: &Path) -> HostResult<Option<Self>> {
-        let Some(manifest) = load_manifest(edition)? else {
-            return Ok(None);
-        };
+    pub(crate) fn discover(edition: &Path, local_data: &Path) -> HostResult<Self> {
+        let manifest = load_manifest(edition)?;
         let parent = dunce::simplified(local_data).join("FinDashboard");
         let root = parent.join(manifest.channel.directory());
         profile_cleanup::recover_pending(&root)
@@ -156,7 +154,7 @@ impl NativeRuntime {
             .and_then(|_| ensure_directory(&root))
             .and_then(|_| ensure_directory(&root.join("WebView2")))
             .map_err(|_| "desktop_native_state_unavailable".to_owned())?;
-        Ok(Some(Self {
+        Ok(Self {
             // Tauri canonicalizes the executable path. PostgreSQL's Windows
             // tools rewrite verbatim DOS paths into invalid //?/ paths when
             // finding and launching their sibling executables.
@@ -166,7 +164,7 @@ impl NativeRuntime {
             services: None,
             verified_files: BTreeMap::new(),
             sandbox_recovery_pending: false,
-        }))
+        })
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -262,7 +260,6 @@ impl NativeRuntime {
     fn status(&self) -> HostResult<Status> {
         let state = self.load()?;
         Ok(Status {
-            docker: "native".into(),
             runtime: Some(BACKEND.into()),
             installed: state.is_some_and(|state| state.phase == Phase::Ready),
             has_instance: state.is_some()
@@ -759,7 +756,7 @@ pub(crate) fn detach_if_requested() -> Option<i32> {
             .parent()
             .ok_or("desktop_native_edition_unavailable")?
             .join("edition");
-        let manifest = load_manifest(&edition)?.ok_or("desktop_native_manifest_missing")?;
+        let manifest = load_manifest(&edition)?;
         let root = profile_cleanup::known_folder(&FOLDERID_LocalAppData)
             .map_err(|_| "desktop_native_uninstall_user_unavailable")?
             .join("FinDashboard")
@@ -800,7 +797,7 @@ pub(crate) fn verify_if_requested() -> Option<i32> {
             .parent()
             .ok_or("desktop_native_edition_unavailable")?
             .join("edition");
-        let manifest = load_manifest(&edition)?.ok_or("desktop_native_manifest_missing")?;
+        let manifest = load_manifest(&edition)?;
         verify_payload(&edition, &manifest, &BTreeMap::new())?;
         Ok(manifest.files.len())
     })();
@@ -816,10 +813,12 @@ pub(crate) fn verify_if_requested() -> Option<i32> {
     })
 }
 
-fn load_manifest(edition: &Path) -> HostResult<Option<Manifest>> {
+fn load_manifest(edition: &Path) -> HostResult<Manifest> {
     let manifest_path = edition.join(MANIFEST);
     match fs::symlink_metadata(&manifest_path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err("desktop_native_manifest_missing".into());
+        }
         Err(_) => return Err("desktop_native_manifest_unreadable".into()),
         Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {}
         Ok(_) => return Err("desktop_native_manifest_invalid".into()),
@@ -830,7 +829,7 @@ fn load_manifest(edition: &Path) -> HostResult<Option<Manifest>> {
     if manifest.schema_version != 1 || manifest.backend != BACKEND {
         return Err("desktop_native_manifest_invalid".into());
     }
-    Ok(Some(manifest))
+    Ok(manifest)
 }
 
 fn verify_installed_entry_points(edition: &Path, manifest: &Manifest) -> HostResult<()> {
@@ -1370,6 +1369,19 @@ mod tests {
     }
 
     #[test]
+    fn desktop_start_requires_a_native_manifest() {
+        let fixture = Fixture::new();
+        let edition = fixture.0.join("edition");
+        fs::create_dir(&edition).unwrap();
+        fs::write(edition.join("offline-manifest.json"), "{}").unwrap();
+        assert!(matches!(
+            NativeRuntime::discover(&edition, &fixture.0),
+            Err(error) if error == "desktop_native_manifest_missing"
+        ));
+        assert!(!fixture.0.join("FinDashboard").exists());
+    }
+
+    #[test]
     fn listener_probe_checks_the_owner_and_only_loopback() {
         let listener = loopback_listener(0).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1502,9 +1514,7 @@ mod tests {
         let edition = PathBuf::from(std::env::var_os("FINBOARD_NATIVE_TEST_EDITION").unwrap());
         let edition = fs::canonicalize(edition).unwrap();
         let fixture = Fixture::new();
-        let mut runtime = NativeRuntime::discover(&edition, &fixture.0)
-            .unwrap()
-            .unwrap();
+        let mut runtime = NativeRuntime::discover(&edition, &fixture.0).unwrap();
         let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
         let emulate_protected_msi = std::env::var_os("FINBOARD_NATIVE_TEST_PROTECTED").is_some();
         eprintln!("test_emulates_protected_msi={emulate_protected_msi}");

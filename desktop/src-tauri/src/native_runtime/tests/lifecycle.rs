@@ -199,9 +199,7 @@ fn native_package_purge_reaps_job_and_removes_only_own_state() {
 #[ignore = "requires FINBOARD_NATIVE_TEST_EDITION with the staged native Windows package"]
 fn native_package_rejects_inherited_database_state_acl() {
     let fixture = Fixture::new();
-    let mut runtime = NativeRuntime::discover(&staged_edition(), &fixture.0)
-        .unwrap()
-        .unwrap();
+    let mut runtime = NativeRuntime::discover(&staged_edition(), &fixture.0).unwrap();
     let state = runtime.state_directory();
     fs::create_dir(&state).unwrap();
     let sentinel = state.join("existing-state");
@@ -229,7 +227,7 @@ fn native_package_rejects_corrupted_python_entrypoint() {
     let mut directories = BTreeSet::new();
     fs::create_dir(&edition).unwrap();
     fs::copy(source.join(MANIFEST), edition.join(MANIFEST)).unwrap();
-    let manifest = load_manifest(&source).unwrap().unwrap();
+    let manifest = load_manifest(&source).unwrap();
     for name in manifest.files.keys() {
         let (file, _) = locate_file(&source, name, &mut directories).unwrap();
         let staged = edition.join(name);
@@ -244,9 +242,7 @@ fn native_package_rejects_corrupted_python_entrypoint() {
         }
     }
 
-    let mut runtime = NativeRuntime::discover(&edition, &fixture.0)
-        .unwrap()
-        .unwrap();
+    let mut runtime = NativeRuntime::discover(&edition, &fixture.0).unwrap();
     let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
     assert_eq!(
         runtime.start(port, &progress).unwrap_err(),
@@ -271,7 +267,7 @@ fn staged_edition() -> PathBuf {
 
 fn start_fixture(home: &Path, port: u16) -> NativeRuntime {
     let edition = staged_edition();
-    let mut runtime = NativeRuntime::discover(&edition, home).unwrap().unwrap();
+    let mut runtime = NativeRuntime::discover(&edition, home).unwrap();
     runtime.start(port, &progress).unwrap();
     runtime
 }

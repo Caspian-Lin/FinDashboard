@@ -295,9 +295,13 @@ jobs:
           manifest=release/desktop-local-candidate.json
           test "$(jq -r .backend "$manifest")" = windows-native
           test "$(jq -r .channel "$manifest")" = release
+          test "$(jq -r .sandbox_launcher_included "$manifest")" = true
           test "$(jq -r .checkout_commit "$manifest")" = "$(git rev-parse HEAD)"
           test "$(jq -r .msi.version "$manifest")" = "${GITHUB_REF_NAME#research-v}"
+          msi=(release/*.msi)
+          test "${#msi[@]}" -eq 1
+          test "${msi[0]##*/}" = "$(jq -r .msi.file "$manifest")"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
             --title "FinDashboard Research ${GITHUB_REF_NAME#research-v}" \
             --notes-file docs/research-desktop.md \
-            release/*.msi release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"
+            "${msi[0]}" release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"

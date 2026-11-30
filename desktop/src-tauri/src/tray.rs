@@ -150,12 +150,6 @@ fn stop_instance(app: &AppHandle) -> Result<(), String> {
     if !state.installed {
         return Ok(());
     }
-    if state.docker == "missing" || state.docker == "wrong_engine" {
-        return Ok(());
-    }
-    if state.docker != "linux" && state.runtime.as_deref() != Some("windows-native") {
-        return Err("无法确认本机研究服务是否已停止。".into());
-    }
     let result = execute_desktop(app, &Invocation::Stop, |_| {})?;
     if result.exit_code == 0 {
         Ok(())

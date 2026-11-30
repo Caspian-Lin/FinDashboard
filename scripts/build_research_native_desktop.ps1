@@ -1,9 +1,9 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
+    [string]$Products = 'msi,starter,bundle',
     [string]$PythonExe,
     [string]$OutputDirectory,
     [string]$CacheDirectory,
@@ -23,6 +23,12 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $arch -ne [R
     throw 'The native research desktop MSI must be built on Windows x64.'
 }
 if ($SkipSandbox -and $SandboxLauncher) { throw 'Choose a launcher or skip the sandbox.' }
+if (!$Preview -and !$Version) { throw 'A release build requires an explicit -Version.' }
+$selected = @($Products -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
+if (!$selected.Count -or ($selected | Where-Object { $_ -cnotin @('msi', 'starter', 'bundle') })) {
+    throw 'PRODUCTS must contain one or more of msi,starter,bundle.'
+}
+$needsMsi = 'msi' -in $selected -or 'bundle' -in $selected
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
@@ -34,14 +40,70 @@ function Resolve-BuildPath([string]$Path) {
 }
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-if (!$PythonExe) {
-    $PythonExe = Invoke-Checked 'uv' @('python', 'find', '3.12')
-}
+
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo '.tmp/desktop-native-msi' }
 if (!$CacheDirectory) { $CacheDirectory = Join-Path $repo '.tmp/desktop-native-cache' }
 $cache = Resolve-BuildPath $CacheDirectory
-$artifactDir = Join-Path (Resolve-BuildPath $OutputDirectory) $Version
+$output = Resolve-BuildPath $OutputDirectory
+$null = New-Item -ItemType Directory -Path $output -Force
+
+function Get-BuildVersion {
+    $lock = [IO.File]::Open((Join-Path $output '.preview-version.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $counter = Join-Path $output '.last-preview-version'
+        $versions = @([version]'250.0.0')
+        if (Test-Path -LiteralPath $counter -PathType Leaf) {
+            $versions += [version]([IO.File]::ReadAllText($counter).Trim())
+        }
+        $versions += @(Get-ChildItem -LiteralPath $output -Directory |
+            Where-Object Name -Match '^250\.\d{1,3}\.\d{1,5}$' | ForEach-Object { [version]$_.Name })
+        $last = $versions | Sort-Object -Descending | Select-Object -First 1
+        $next = if ($last.Build -eq 65535) { [version]::new(250, $last.Minor + 1, 0) }
+            else { [version]::new(250, $last.Minor, $last.Build + 1) }
+        if ($next.Minor -gt 255) { throw 'The preview version range is exhausted.' }
+        $stageCounter = "$counter.$PID.tmp"
+        [IO.File]::WriteAllText($stageCounter, "$next")
+        try {
+            if ([IO.File]::Exists($counter)) {
+                [IO.File]::Replace($stageCounter, $counter, [NullString]::Value)
+            } else {
+                [IO.File]::Move($stageCounter, $counter)
+            }
+        } finally { [IO.File]::Delete($stageCounter) }
+        return "$next"
+    } finally { $lock.Dispose() }
+}
+
+if (!$Version) { $Version = Get-BuildVersion }
+$parts = [version]$Version
+if ($parts.Major -gt 255 -or $parts.Minor -gt 255 -or $parts.Build -gt 65535) {
+    throw 'The MSI version must fit [0-255].[0-255].[0-65535].'
+}
+$artifactDir = Join-Path $output $Version
 if (Test-Path -LiteralPath $artifactDir) { throw "Choose an unused output version: $artifactDir" }
+
+# Reserve an output version across builds even when they use different Cargo directories.
+$null = New-Item -ItemType Directory -Path $artifactDir
+if (!$needsMsi) {
+    $starter = Join-Path $artifactDir 'synthetic-starter-v1.zip'
+    if ($StarterZip) {
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $StarterZip).Path -Destination $starter
+    } else {
+        Push-Location -LiteralPath $repo
+        try {
+            if ($PythonExe) {
+                Invoke-Checked $PythonExe @('-m', 'scripts.build_research_starter', $starter)
+            } else {
+                $uvArgs = @('run', '--locked', '--all-packages', 'python', '-m', 'scripts.build_research_starter', $starter)
+                if ($Offline) { $uvArgs = @('run', '--offline') + $uvArgs[1..($uvArgs.Count - 1)] }
+                Invoke-Checked 'uv' $uvArgs
+            }
+        } finally { Pop-Location }
+    }
+    Get-Item -LiteralPath $starter
+    return
+}
+if (!$PythonExe) { $PythonExe = Invoke-Checked 'uv' @('python', 'find', '3.12') }
 if (!$CargoTargetDirectory) { $CargoTargetDirectory = $env:CARGO_TARGET_DIR }
 if (!$CargoTargetDirectory) { $CargoTargetDirectory = Join-Path $cache 'target' }
 $cargoTarget = Resolve-BuildPath $CargoTargetDirectory
@@ -111,15 +173,14 @@ try {
         }
     }
 
-    $null = New-Item -ItemType Directory -Path $artifactDir
     $stem = if ($Preview) { "FinDashboard-Research-Native-Preview-$Version" } else { "FinDashboard-Research-Native-$Version" }
-    $msi = Join-Path $artifactDir "$stem-windows-amd64.msi"
-    Copy-Item -LiteralPath $built[0].FullName -Destination $msi
-    $starter = Join-Path $artifactDir 'synthetic-starter-v1.zip'
+    $msi = Join-Path $scratch "$stem-windows-amd64.msi"
+    Move-Item -LiteralPath $built[0].FullName -Destination $msi
+    $starter = Join-Path $scratch 'synthetic-starter-v1.zip'
     Copy-Item -LiteralPath (Join-Path $edition 'starter.zip') -Destination $starter
     $manifestPath = Join-Path $edition 'native-runtime.json'
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    $receipt = Join-Path $artifactDir 'desktop-native-candidate.json'
+    $receipt = Join-Path $scratch 'desktop-native-candidate.json'
     @{
         schema_version = 1; channel = $manifest.channel; backend = $manifest.backend
         checkout_commit = $manifest.source_revision; msi_version = $Version
@@ -127,8 +188,16 @@ try {
         sources = $manifest.sources; lock_sha256 = $manifest.lock_sha256
         sandbox_launcher_included = [bool]$SandboxLauncher
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receipt -Encoding utf8
-    Invoke-Checked $PythonExe @((Join-Path $repo 'scripts/package_research_desktop_candidate.py'),
-        (Join-Path $artifactDir "$stem-artifacts.zip"), $msi, $starter, $receipt)
+    if ('bundle' -in $selected) {
+        $bundle = Join-Path $scratch "$stem-artifacts.zip"
+        Invoke-Checked $PythonExe @((Join-Path $repo 'scripts/package_research_desktop_candidate.py'),
+            $bundle, $msi, $starter, $receipt)
+        Copy-Item -LiteralPath $bundle -Destination $artifactDir
+    }
+    if ('msi' -in $selected) {
+        Copy-Item -LiteralPath $msi, $receipt -Destination $artifactDir
+    }
+    if ('starter' -in $selected) { Copy-Item -LiteralPath $starter -Destination $artifactDir }
     Get-ChildItem -LiteralPath $artifactDir -File
     if ($KeepResources) { Write-Host "Native edition resources: $edition" }
 } finally {
