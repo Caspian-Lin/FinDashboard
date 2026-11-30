@@ -89,7 +89,7 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 
 正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
 
-在 Windows x64 的汇总工作树运行即可。PowerShell 会加载 Visual Studio x64 C++ 编译环境，并使用主工作树的 Python 环境、本机最新缓存的研究镜像和 `%LOCALAPPDATA%\FinDashboard\DesktopBuild` 下的构建缓存。需要 PowerShell 7、Node.js、Rust MSVC、npm/Cargo 依赖缓存和 WiX。Docker Desktop 使用 Linux 容器模式。需要固定版本的 PostgreSQL 镜像时，使用打包脚本对应的本机缓存。
+在 Windows x64 的仓库工作树运行。`make research-desktop` 默认使用 Windows 自带的 Windows PowerShell 5.1，也可以用 `DESKTOP_POWERSHELL=pwsh` 选择已安装的 PowerShell 7。脚本使用主工作树的 Python 环境、本机已有研究镜像和 `%LOCALAPPDATA%\FinDashboard\DesktopBuild` 下的构建缓存。构建 MSI 时还需要 Visual Studio x64 C++ 编译环境、Node.js、Rust MSVC、npm/Cargo 依赖缓存和 WiX。需要 Docker 时请使用 Linux 容器模式。
 
 ```powershell
 make research-desktop
@@ -109,7 +109,7 @@ make research-desktop PRODUCTS=starter,zip
 
 默认生成全部四种。只选 `bundle` 仍会构建 MSI 和样例，外层只输出完整产物 ZIP。缓存、版本记录和中间文件放在产物目录之外，失败时会保留已经生成的产物。
 
-可用 `STARTER_ZIP` 复用已有样例、`DESKTOP_PYTHON` 指定 Python、`CARGO_TARGET_DIR` 指定带 `.tauri/WixTools314` 的 Cargo 目标目录、`DESKTOP_CACHE` 指定缓存、`DESKTOP_OUTPUT` 指定产物目录。没有 GNU Make 时也可以直接运行 `pwsh -File .\scripts\build_research_desktop_local.ps1`。
+可用 `STARTER_ZIP` 复用已有样例、`DESKTOP_PYTHON` 指定 Python、`CARGO_TARGET_DIR` 指定带 `.tauri/WixTools314` 的 Cargo 目标目录、`DESKTOP_CACHE` 指定缓存、`DESKTOP_OUTPUT` 指定产物目录。没有 GNU Make 时，可直接运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_research_desktop_local.ps1`。
 
 只改 Web 时，可在 `web` 中用缓存依赖构建研究版，再用 `WEB_DIST` 覆盖镜像里的静态文件。后端、迁移或镜像依赖有变化时，先构建对应的研究镜像，再传入 `APP_IMAGE`。
 

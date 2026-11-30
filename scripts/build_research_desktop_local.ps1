@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidatePattern('^250\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,4})$')]
@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows) { throw 'Local desktop packaging requires Windows x64.' }
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Local desktop packaging requires Windows x64.' }
 $selected = @($Products -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
 if (!$selected.Count -or ($selected | Where-Object { $_ -cnotin @('msi', 'starter', 'bundle', 'zip') })) {
     throw 'PRODUCTS must contain one or more of msi,starter,bundle,zip.'
@@ -71,10 +71,21 @@ function Reserve-BuildVersion {
         if ($next -le $last) { throw "Use a version greater than $last. Each build reserves its own version." }
         $stagedCounter = "$counter.$PID.tmp"
         [IO.File]::WriteAllText($stagedCounter, "$next")
-        [IO.File]::Move($stagedCounter, $counter, $true)
+        if ([IO.File]::Exists($counter)) {
+            [IO.File]::Replace($stagedCounter, $counter, [NullString]::Value)
+        } else {
+            [IO.File]::Move($stagedCounter, $counter)
+        }
         $null = New-Item -ItemType Directory -Path (Join-Path $output "$next")
         return "$next"
     } finally { $lock.Dispose() }
+}
+
+function Find-LocalImageId([string]$Image) {
+    # Windows PowerShell can report redirected native stderr as PowerShell errors.
+    $ErrorActionPreference = 'Continue'
+    $imageId = & docker image inspect --format '{{.Id}}' -- $Image 2>$null
+    if ($LASTEXITCODE -eq 0) { $imageId }
 }
 
 function Get-LocalResearchImage {
@@ -85,8 +96,7 @@ function Get-LocalResearchImage {
     }
     $latest = $previews | Sort-Object version -Descending | Select-Object -First 1
     if ($latest) { return $latest.reference }
-    & docker image inspect --format '{{.Id}}' -- 'finboard-research:local' 2>$null | Out-Null
-    if (!$LASTEXITCODE) { return 'finboard-research:local' }
+    if (Find-LocalImageId 'finboard-research:local') { return 'finboard-research:local' }
     throw 'No local research image found. Supply APP_IMAGE=<locally available image>.'
 }
 
@@ -157,7 +167,7 @@ try {
         if (!(Test-Path -LiteralPath $PythonExe -PathType Leaf)) { $PythonExe = 'python' }
     }
     $python = (Get-Command $PythonExe -CommandType Application | Select-Object -First 1).Source
-    Invoke-Checked $python @('-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "Python 3.11 or later is required.")')
+    Invoke-Checked $python @('-c', "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 'Python 3.11 or later is required.')")
     if ($needsStarter) {
         if ($StarterZip) { Copy-Item -LiteralPath (Resolve-Path -LiteralPath $StarterZip).Path -Destination $starter }
         else {
@@ -210,8 +220,8 @@ USER $runtimeUser
     if ('zip' -in $selected) {
         $zip = Join-Path $work "$stem-windows-amd64.zip"
         Invoke-Checked $python @((Join-Path $repo 'scripts/package_research_edition.py'), $zip, $zipTag, '--local-image')
-        $existing = & docker image inspect --format '{{.Id}}' -- $zipTag 2>$null
-        if ($LASTEXITCODE -ne 0) {
+        $existing = Find-LocalImageId $zipTag
+        if (!$existing) {
             Invoke-Checked 'docker' @('image', 'tag', '--', $packageImage, $zipTag)
             $temporaryImages += $zipTag
         } elseif ($existing -cne $packageImage) {
@@ -271,13 +281,14 @@ USER $runtimeUser
         if ('bundle' -in $selected) {
             $manifest = Get-Content -LiteralPath (Join-Path $resources 'offline-manifest.json') -Raw | ConvertFrom-Json
             $candidate = Join-Path $work 'desktop-local-candidate.json'
-            @{
+            $candidateJson = @{
                 schema_version = 1; channel = $manifest.channel
                 checkout_commit = $checkoutCommit; checkout_dirty = $checkoutDirty
                 input_app_image = $AppImage; input_app_image_id = $appId; web_rebuilt = [bool]$WebDist
                 images = $manifest.images; archive_sha256 = $manifest.archive_sha256
                 msi_version = $Version
-            } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $candidate -Encoding utf8
+            } | ConvertTo-Json -Depth 8
+            [IO.File]::WriteAllText($candidate, $candidateJson)
             $archive = Join-Path $work "$stem-artifacts.zip"
             Invoke-Checked $python @((Join-Path $repo 'scripts/package_research_desktop_candidate.py'),
                 $archive, $msi, $starter, $candidate)
