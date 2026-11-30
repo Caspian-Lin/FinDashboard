@@ -35,6 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build and verify the Windows AppContainer launcher
+        id: sandbox_smoke
         shell: pwsh
         run: |
           cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
@@ -42,6 +43,33 @@ jobs:
           $scratch = New-Item -Path .tmp/native-sandbox -ItemType Directory -Force
           python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName
           exit $LASTEXITCODE
+      - name: Diagnose AppContainer startup on the disposable runner
+        if: failure() && steps.sandbox_smoke.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $launcher = (Resolve-Path desktop/native-sandbox/target/release/finboard-research-sandbox.exe).Path
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing Visual Studio C++ Build Tools' }
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $workspaceScratch = New-Item -Path .tmp/native-startup-probe -ItemType Directory -Force
+          $profileScratch = New-Item -Path (Join-Path $env:LOCALAPPDATA 'Temp/finboard-native-startup-probe') -ItemType Directory -Force
+          $source = (Resolve-Path desktop/native-sandbox/tests/startup_probe.c).Path
+          $object = Join-Path $workspaceScratch.FullName 'startup-probe.obj'
+          & cl.exe /nologo /O2 /GS- /Zl /c $source "/Fo$object"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($subsystem in 'console','windows') {
+            $binary = Join-Path $workspaceScratch.FullName "$subsystem.exe"
+            & link.exe /nologo /nodefaultlib /machine:x64 /entry:mainCRTStartup "/subsystem:$subsystem" "/out:$binary" $object kernel32.lib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $console = Join-Path $workspaceScratch.FullName 'console.exe'
+          $windows = Join-Path $workspaceScratch.FullName 'windows.exe'
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          foreach ($scratch in $workspaceScratch,$profileScratch) {
+            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $python --console-probe $console --windows-probe $windows --scratch $scratch.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   native-msi:
     if: >-
