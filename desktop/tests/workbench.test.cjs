@@ -313,7 +313,7 @@ test('the client table groups installation methods and opens the matching one-cl
   assert.match(row.children[2].textContent, /已接入/);
   assert.equal(row.children[1].children[0].children[1].children[0].textContent, 'D:/npm/codex.cmd');
   session.openClient('codex', 'disconnect');
-  assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
+  assert.match(session.nodes.get('harness-guide').textContent, /插件列表移除当前渠道/);
   assert.equal(session.nodes.get('detach').hidden, false);
   session.click('harness-close');
   session.openClient('dsh', 'connect');

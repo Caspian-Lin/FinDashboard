@@ -65,8 +65,8 @@ const installedNames = { ...harnesses, zcode: 'ZCode', cursor: 'Cursor', vscode:
   copilot: 'GitHub Copilot CLI', 'claude-desktop': 'Claude Desktop' };
 const harnessGuides = {
   codex: [
-    copy('完全退出并重开 Codex。桌面版打开 Plugins，确认 FinDashboard Research 已启用，再把默认工作区作为项目打开并开启新会话。CLI 重新运行 codex 后使用同一配置。', 'Quit and reopen Codex. In Desktop, check that FinDashboard Research is enabled under Plugins, then open the default workspace as a project and start a new chat. Restart the CLI to use the same setup.'),
-    copy('点「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。变更会反映到同一配置下的 CLI。', 'Use Disconnect, or remove FinDashboard Research under Codex Plugins. The change applies to the CLI using the same configuration.'),
+    copy('完全退出并重开 Codex。在插件列表确认当前渠道的 FinDashboard Research Desktop 已启用，再打开默认工作区并开启新会话。CLI 重开后读取同一配置。', 'Quit and reopen Codex. In Plugins, check that FinDashboard Research Desktop for this channel is enabled, then open the default workspace and start a new chat. Restart the CLI to load the same configuration.'),
+    copy('点「解除接入」，或在 Codex 的插件列表移除当前渠道的 FinDashboard Research Desktop，再重开会话。同一配置下的 CLI 会读取变更。', 'Select Disconnect or remove FinDashboard Research Desktop for this channel in Codex Plugins, then start a new chat. The CLI using the same configuration picks up the change.'),
   ],
   dsh: [
     copy('接入 Desktop 前先完全退出 DeepSeek Harness。接入后重新打开，在「插件 → 已安装」查看 finboard-research-desktop（预览版带 -preview 后缀），然后把下方工作区作为项目打开并新建会话。', 'Fully quit DeepSeek Harness before connecting Desktop. Reopen it, check finboard-research-desktop (with a -preview suffix in preview builds) in Plugins → Installed, then open the workspace below as a project and start a session.'),
@@ -223,7 +223,7 @@ function connectionStatus(client) {
   if (Object.hasOwn(harnesses, client)) {
     if (!entry) return { label: copy('未确认', 'Unconfirmed') };
     const repair = entry.repair_required || entry.pending_revocation || entry.credential_active === false;
-    if (repair) return { label: copy('需要修复', 'Needs repair'), removable: !!entry.preset, repair };
+    if (repair) return { label: copy('需要修复', 'Needs repair'), removable: entry.configured || !!entry.preset, repair };
     if (entry.configured) return {
       label: entry.credential_active ? copy('已接入 · 网关验连通过', 'Connected · gateway verified')
         : copy('已接入 · 未验连', 'Connected · unverified'),
@@ -402,7 +402,10 @@ function renderHarnessDialog() {
   ui.attach.hidden = disconnect || !managed;
   ui.detach.hidden = !disconnect || !managed || !state.removable;
   ui['generic-prepare'].hidden = disconnect || managed;
-  ui['generic-revoke'].hidden = !disconnect || managed || !status?.generic_clients?.some(({ name }) => name === genericName());
+  const localName = genericName();
+  ui['generic-revoke'].hidden = !disconnect || managed || (
+    status?.manual_configured?.[localName] !== true && !status?.generic_clients?.some(({ name }) => name === localName)
+  );
 }
 
 function setHarnessActionState(message, error = false) {

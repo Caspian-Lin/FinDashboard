@@ -797,6 +797,10 @@ function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
                 default { Update-DesktopJsonHarness $Name -Check }
             }
             if ($Running) { $entry.credential_active = Test-Credential (Get-Plaintext $credential.sealed) }
+        } elseif ($DesktopNative -and $Name -ceq "codex") {
+            $entry.configured = [bool](Get-DesktopCodexMarketplace) -or
+                (Test-DesktopCodexCacheOwned $DesktopProject (Join-Path $Root "codex-marketplace"))
+            $entry.repair_required = $entry.configured
         }
     } catch { $entry.repair_required = $true }
     return $entry
@@ -886,12 +890,12 @@ function Remove-NativeDesktopCredential([string]$Path) {
 
 function Revoke-DesktopGenericClient([string]$Name) {
     $path = Get-DesktopGenericPath $Name
+    Remove-DesktopKnownManualHarnesses @($Name)
     if ($DesktopNative) {
         Remove-NativeDesktopCredential $path
         return
     }
     $state = Read-DesktopGenericRecord $Name
-    Remove-DesktopKnownManualHarnesses @($Name)
     if (!$state) { return }
     Complete-ClientRotation $path $state
     [void](Invoke-Operator "client-revoke" (@{client_id = $state.client_id} | ConvertTo-Json -Compress))
@@ -1052,8 +1056,11 @@ function Invoke-NativeDesktopClientAction {
         foreach ($name in $DesktopManagedHarnesses) {
             Revoke-DesktopHarness $name -LocalOnly:$purge
         }
+        Remove-DesktopKnownManualHarnesses
         if (!$purge) {
-            foreach ($record in @(Get-DesktopGenericRecords)) { Revoke-DesktopGenericClient $record.name }
+            foreach ($record in @(Get-DesktopGenericRecords)) {
+                Remove-NativeDesktopCredential (Get-DesktopGenericPath $record.name)
+            }
         }
         return
     }

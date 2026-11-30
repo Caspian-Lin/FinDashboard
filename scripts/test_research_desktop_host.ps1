@@ -626,6 +626,35 @@ try {
     Require (!(Test-Path -LiteralPath $stateFile) -and !$fixture.volume.ContainsKey("$($fixtureProject)_research") -and
         $fixture.volume.ContainsKey("$($secondProject)_research")) "Purge did not obey instance ownership."
     Require ($fixture.images.ContainsKey($legacy.tag)) "An old tag with unverified identity was removed."
+
+    $Root = $instanceRoot
+    $Script:DesktopProject = $fixtureProject
+    $StatePath = $stateFile
+    $Client = "codex"
+    $DesktopNative = $true
+    $DesktopDefaultPort = 18198
+    $savedDatabase = $env:FINBOARD_DB_URL
+    $env:FINBOARD_DB_URL = $null
+    try { & {
+        function Get-DesktopCodexMarketplaces([string]$Project) {
+            if ($fixture.marketplace) { @{name = $Project; root = (Join-Path $Root 'codex-marketplace')} }
+        }
+        function Remove-DesktopKnownManualHarnesses { }
+        Write-File $StatePath '{"schema_version":1,"port":18198,"phase":"retained"}'
+        Write-File $credentialFile '{"client_id":"MC-123456789abc","pending_revoke_id":"MC-0123456789ab","sealed":"fixture"}'
+        $Action = "desktop-detach"
+        Invoke-NativeDesktopClientAction
+        $pending = Join-Path $Root 'pending-client-revokes'
+        Require (!(Test-Path -LiteralPath $credentialFile)) "Offline native detach left its local credential."
+        Require (@(Get-ChildItem -LiteralPath $pending -File).Count -eq 2) "Offline native detach lost a pending revocation."
+        $fixture.marketplace = $true
+        $fixture.installedPlugin = $true
+        $Action = "desktop-uninstall"
+        $Options = @{"--mode" = "preserve"}
+        Invoke-NativeDesktopClientAction
+        Require (!$fixture.marketplace -and !$fixture.installedPlugin -and (Test-Path -LiteralPath $StatePath)) `
+            "Native preserve left an orphaned Codex registration or deleted its saved state."
+    } } finally { $env:FINBOARD_DB_URL = $savedDatabase }
     Write-Host "Desktop host faults, offline installation and ownership checks passed."
 } finally {
     $env:DSH_HOME = $previousDshHome
