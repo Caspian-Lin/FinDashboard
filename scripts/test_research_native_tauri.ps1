@@ -136,19 +136,39 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     $needsLimitedTask = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $nonce = [guid]::NewGuid().ToString('N')
     $taskName = "FinDashboard-Native-GUI-$nonce"
-    $launchRecord = Join-Path $evidence "$Stage-launch-$nonce.json"
+    $localProfile = (Resolve-Path -LiteralPath ([Environment]::GetFolderPath('LocalApplicationData'))).ProviderPath
+    $launchDirectory = Join-Path $localProfile $taskName
+    $launchRecord = Join-Path $launchDirectory "$Stage-launch-$nonce.json"
     $command = Join-Path $PSHOME 'pwsh.exe'
-    $launchScript = Join-Path $PSScriptRoot 'launch_research_native_tauri_session.ps1'
+    $launchScript = Join-Path $launchDirectory 'launch.ps1'
     $arguments = @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-File', ('"' + $launchScript + '"'),
         '-Executable', ('"' + $exe + '"'), '-LaunchRecord', ('"' + $launchRecord + '"'),
         '-ExpectedSid', $identity.User.Value, '-DebugPort', $cdpPort
     )
     $taskRegistered = $false
+    $directoryCreated = $false
     $launcher = $null
     $manager = $null
     $debug = [ordered]@{ limited_scheduled_task = $needsLimitedTask; listener_found = $false; target_found = $false }
     try {
+        [void](New-Item -Path $launchDirectory -ItemType Directory)
+        $directoryCreated = $true
+        # A medium token may not be able to write an administrator-owned checkout.
+        # Only the test account and SYSTEM can access this single-use handoff directory.
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner($identity.User)
+        foreach ($sid in @($identity.User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        }
+        Set-Acl -LiteralPath $launchDirectory -AclObject $acl
+        if ($needsLimitedTask) {
+            & "$env:WINDIR/System32/icacls.exe" $launchDirectory /setintegritylevel '(OI)(CI)M' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not set medium integrity on the one-use launcher directory.' }
+        }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch_research_native_tauri_session.ps1') -Destination $launchScript
         if ($needsLimitedTask) {
             # WebView2 >= 150 ignores debugger environment overrides in elevated hosts.
             # Use the same test account without elevation and never alter WebView policy.
@@ -171,10 +191,10 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
         $launch = Get-Content -LiteralPath $launchRecord -Raw | ConvertFrom-Json
         if (!$launch.pid) { throw "The test session could not start the manager: $($launch.error)" }
         $process = Get-Process -Id $launch.pid -ErrorAction SilentlyContinue
-        if (!$process -or $process.Path -ne $exe -or $process.SessionId -ne $launch.session_id) {
+        if ($process -and $process.Path -eq $exe) { $manager = $process }
+        if (!$manager -or $manager.SessionId -ne $launch.session_id) {
             throw 'The manager process identity or session did not match the recorded launch.'
         }
-        $manager = $process
         $deadline = [DateTime]::UtcNow.AddSeconds(35)
         $connected = $false
         while ([DateTime]::UtcNow -lt $deadline -and !$manager.HasExited) {
@@ -238,6 +258,25 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
             if ($taskRegistered) {
                 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
                 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+            }
+            if ($directoryCreated) {
+                $resolved = (Resolve-Path -LiteralPath $launchDirectory).ProviderPath
+                $attributes = (Get-Item -LiteralPath $resolved -Force).Attributes
+                if ($resolved -ne $launchDirectory -or ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'The one-use launcher directory changed unexpectedly.'
+                }
+                foreach ($file in @($launchRecord, "$launchRecord.stdout.log", "$launchRecord.stderr.log")) {
+                    $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+                    if (!$item) { continue }
+                    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw 'The launcher evidence path is not a regular file.'
+                    }
+                    Copy-Item -LiteralPath $file -Destination $evidence
+                }
+                foreach ($file in @($launchScript, $launchRecord, "$launchRecord.part", "$launchRecord.stdout.log", "$launchRecord.stderr.log")) {
+                    if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+                }
+                if (!(Get-ChildItem -LiteralPath $resolved -Force)) { Remove-Item -LiteralPath $resolved -Force }
             }
         }
     }
