@@ -125,6 +125,34 @@ function Expand-Control($Control) {
     } else { Invoke-Control $Control }
 }
 
+function Get-PostgresErrorLines([string]$LogPath) {
+    $lines = @(
+        Get-Content -LiteralPath $LogPath -TotalCount 70
+        Get-Content -LiteralPath $LogPath -Tail 70
+    )
+    $errors = foreach ($line in $lines) {
+        if ($line -notmatch '(?i)(?:\b(?:FATAL|PANIC):|^\s*initdb:\s*error:)\s*(?<reason>.+)') { continue }
+        $reason = $Matches.reason
+        if ($reason -match '(?i)\brestricted (?:token|process)\b.*\berror code (?<code>\d{1,10})\b') {
+            "Restricted-token operation returned Windows error $($Matches.code)."
+            continue
+        }
+        $reason = $reason -replace '"[^"]*"|''[^'']*''', '<quoted value omitted>'
+        $reason = $reason -replace '(?i)\b(?:password|passwd|pwfile|secret|token|credential|bearer|authorization)\b.*', '<credential details omitted>'
+        $reason = $reason -replace '(?i)(?:\b[A-Z]:[\\/]|\\\\|(?<!\w)/|\b(?:https?|postgres(?:ql)?):).*', '<path omitted>'
+        $reason = $reason -replace '(?i)\b(?:user(?:name)?|account|role|owner)\s+[\w@.\\-]+', '<account omitted>'
+        $reason = $reason -replace '\b[\w.-]+\\[\w@.-]+\b', '<account omitted>'
+        foreach ($account in @($env:USERNAME, 'finboard')) {
+            if ($account) {
+                $reason = $reason -replace ('(?i)(?<![\w.-])' + [regex]::Escape($account) + '(?![\w.-])'), '<account omitted>'
+            }
+        }
+        if ($reason.Length -gt 200) { $reason = $reason.Substring(0, 200) }
+        $reason
+    }
+    return @($errors | Select-Object -Unique -First 6)
+}
+
 function Get-StartupLogEvidence {
     $log = Find-Control 'log' @()
     $lines = @()
@@ -138,13 +166,17 @@ function Get-StartupLogEvidence {
         ForEach-Object { $_.Value } | Select-Object -Unique -First 8)
     $runtime = Join-Path $StateDirectory 'logs/runtime.log'
     $gateway = Join-Path $StateDirectory 'logs/gateway.log'
-    $runtimeExists = Test-Path -LiteralPath $runtime -PathType Leaf
+    $runtimeItem = Get-Item -LiteralPath $runtime -ErrorAction SilentlyContinue
+    $runtimeExists = [bool]($runtimeItem -and !$runtimeItem.PSIsContainer -and
+        !($runtimeItem.Attributes -band [IO.FileAttributes]::ReparsePoint))
     $gatewayExists = Test-Path -LiteralPath $gateway -PathType Leaf
     return @{
         codes = $codes
         database_created = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-data/PG_VERSION') -PathType Leaf
         database_staging = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-initializing/PG_VERSION') -PathType Leaf
         runtime_log = $runtimeExists
+        runtime_log_bytes = if ($runtimeExists) { $runtimeItem.Length } else { $null }
+        postgres_errors = @(if ($runtimeExists -and $runtimeItem.Length -gt 0) { Get-PostgresErrorLines $runtime })
         pg_ready = [bool]($runtimeExists -and (Select-String -LiteralPath $runtime -Pattern 'database system is ready to accept connections' -SimpleMatch -Quiet))
         gateway_log = $gatewayExists
         migrations_ready = [bool]($gatewayExists -and (Select-String -LiteralPath $gateway -Pattern 'native_migrations_ready' -SimpleMatch -Quiet))
