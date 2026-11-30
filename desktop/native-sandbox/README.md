@@ -1,0 +1,25 @@
+# FinDashboard Windows 研究沙箱启动器
+
+`finboard-research-sandbox.exe` 供受信任的研究 worker 启动。进程从 stdin 读一份 UTF‑8 JSON，请求完成后向 stdout 写结果。独立启动器只直接启动指定公共目录里的 Windows Python。
+
+## 请求与结果
+
+请求必须带 `python`、`runtime_root`、`code_dir`、`data_dir`、`out_dir`、`mode`、`timeout_seconds`、`memory_mb`、`cpus` 和 `pids_limit`。路径为本机固定 NTFS 驱动器上的绝对路径，`mode` 使用 `factor`、`strategy` 或 `factor_series`。worker 为每次运行准备专用代码副本、时间窗口数据副本和空输出目录，并负责回收这些路径。启动器拒绝重解析点和挂载输入硬链接。
+
+Windows 安装器须只给公共 Python 树授予 `ALL RESTRICTED APPLICATION PACKAGES` 读取与执行权限。业务源码、数据库和凭据保存在私有目录中。启动器会验证公共树根和解释器对运行令牌只读。运行专用 ACL 只修改 worker 提供的代码、数据和输出。临时文件使用输出目录中的隔离子目录或 Windows AppContainer 自身的隔离存储。
+
+返回 `exit_code`、`stdout`、`stderr`、`timed_out`、`oom_killed`、`duration_seconds` 和 `usage`。日志每路保留前 64 KiB，达到上限后继续排空管道。`max_mem_mb` 是 Job 内存提交峰值，`max_cpu_percent` 是采样区间峰值，`stats_samples` 是区间数。初始化和隔离验证失败时，启动器以非零进程码退出并写入不含请求内容的 stderr。
+
+## 隔离与验证
+
+Windows 为每次运行生成零 capability 的 LPAC 身份。启动器只读检查回环豁免，验证暂停进程的 LPAC 访问行为，再放行 Python。Job Object 在进程创建时纳入整个进程树，约束 CPU、提交内存与活动进程数。超时、调用者退出或启动器进程终止均会结束 Job 的进程。隔离边界基于本机操作系统内核。 [Microsoft AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+在允许使用 AppContainer 的普通 Windows x64 用户进程中运行以下命令。冒烟测试只复制测试用 Python 标准库，在指定 NTFS 临时目录构造合成文件和回环服务，通过后回收测试目录。
+
+```powershell
+cargo test --locked --manifest-path desktop/native-sandbox/Cargo.toml
+cargo build --release --locked --manifest-path desktop/native-sandbox/Cargo.toml
+python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $env:TEMP
+```
+
+安装版启用前需保留成功的 Windows 原生冒烟结果。操作系统拒绝创建 AppContainer 时，执行器直接报错，管理台可通过运行诊断查看具名失败。
