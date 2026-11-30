@@ -210,7 +210,9 @@ def main() -> None:
     if sys.platform != "win32" or not __debug__:
         parser.error("Native research smoke requires Windows and enabled assertions")
     edition = args.resources.resolve(strict=True)
+    verify_start = time.monotonic()
     manifest = _verify_resources(edition)
+    verify_s = time.monotonic() - verify_start
     evidence = (args.evidence_dir / f"native-{secrets.token_hex(6)}").resolve()
     evidence.mkdir(parents=True)
     print(f"Native evidence: {evidence}", flush=True)
@@ -232,6 +234,7 @@ def main() -> None:
         report.update(
             backend=manifest["backend"], revision=manifest["source_revision"],
             environment=platform.platform(), first_ready_s=round(ready, 3),
+            resource_verify_s=round(verify_s, 3), cold_with_verify_s=round(verify_s + ready, 3),
             import_s=round(import_s, 3), repeat_import_verified=True,
             postgres=probe.pg("postgres", "--version").stdout.decode().strip(),
         )
