@@ -140,8 +140,9 @@ class WinNativeSandboxDriver:
                 "python": str(self._root / _PYTHON),
                 "runtime_root": str(self._root / "runtime" / "python"),
                 "profile_ledger": str(self._profile_ledger),
-                "code_dir": str(spec.code_dir.resolve(strict=True)),
-                "data_dir": str(spec.data_dir.resolve(strict=True)),
+                # 原生端需要看到原始路径上的重解析点。
+                "code_dir": str(spec.code_dir.absolute()),
+                "data_dir": str(spec.data_dir.absolute()),
                 "out_dir": str(staging),
                 "mode": spec.mode,
                 "timeout_seconds": spec.timeout_seconds,
