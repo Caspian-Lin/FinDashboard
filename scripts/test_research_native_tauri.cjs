@@ -1,14 +1,15 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const requireWeb = createRequire(path.join(__dirname, '../web/package.json'));
 const { chromium } = requireWeb('playwright');
-const [cdpPort, servicePort, mode, topicId] = process.argv.slice(2);
+const [cdpPort, servicePort, mode, state, previousEvidence] = process.argv.slice(2);
 const service = `http://127.0.0.1:${servicePort}`;
 const health = '/api/research-edition/health';
-const title = 'Native MSI upgrade verification';
+const managementUrls = ['https://tauri.localhost/', 'https://tauri.localhost/index.html'];
 
 async function request(route, options) {
   const response = await fetch(service + route, { ...options, signal: AbortSignal.timeout(10000) });
@@ -18,7 +19,8 @@ async function request(route, options) {
 
 async function run() {
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`, { timeout: 20000 });
-  const page = browser.contexts()[0]?.pages()[0];
+  const page = browser.contexts().flatMap(context => context.pages())
+    .find(candidate => managementUrls.includes(candidate.url()));
   try {
     assert.ok(page, 'Expected a Tauri WebView2 management target');
     await page.waitForURL(url => url.origin === 'https://tauri.localhost' && ['/', '/index.html'].includes(url.pathname));
@@ -32,18 +34,21 @@ async function run() {
     assert.equal((await request(health)).status, 'ready');
     const startSeconds = (performance.now() - startedAt) / 1000;
 
-    let verifiedTopicId;
+    if (mode === 'seed') {
+      await page.locator('[data-client="other"][data-action="connect"]').click();
+      await page.locator('#generic-name').fill('msi-upgrade-e2e');
+      await page.locator('#generic-prepare').click();
+      await page.locator('#generic-connection').waitFor({ timeout: 120000 });
+      await page.locator('#harness-close').click();
+    }
+    let research;
     if (mode === 'seed' || mode === 'verify') {
-      const topic = mode === 'verify'
-        ? await request('/api/research/topics/' + encodeURIComponent(topicId))
-        : await request('/api/research/topics', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title, question: 'Does a real MSI upgrade preserve this instance?' }),
-          });
-      assert.equal(topic.title, title);
-      assert.match(topic.topic_id, /^RT-/);
-      if (mode === 'verify') assert.equal(topic.topic_id, topicId);
-      verifiedTopicId = topic.topic_id;
+      const args = ['-m', 'scripts.smoke_research_native_upgrade', '--port', servicePort, '--state', state];
+      if (mode === 'verify') args.push('--previous-evidence', previousEvidence);
+      const result = execFileSync('python', args, {
+        cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 300000,
+      });
+      research = JSON.parse(result);
     }
 
     await page.locator('#stop').click();
@@ -56,15 +61,23 @@ async function run() {
       await delay(250);
     }
 
-    await page.locator('#close-behavior').selectOption('quit');
-    await page.locator('#close-behavior:enabled').waitFor();
-    assert.equal(await page.locator('#close-behavior').inputValue(), 'quit');
+    let exitButton;
+    if (mode === 'clean') {
+      await page.locator('#show-purge').click();
+      await page.locator('#confirmation').fill('DELETE-THIS-INSTANCE');
+      exitButton = page.locator('#purge');
+    } else {
+      await page.locator('#close-behavior').selectOption('quit');
+      await page.locator('#close-behavior:enabled').waitFor();
+      assert.equal(await page.locator('#close-behavior').inputValue(), 'quit');
+      exitButton = page.locator('finboard-window-frame button[data-action="close"]');
+    }
     try {
-      await page.locator('finboard-window-frame button[data-action="close"]').click();
+      await exitButton.click();
     } catch (error) {
       if (!page.isClosed()) throw error;
     }
-    process.stdout.write(JSON.stringify({ topic_id: verifiedTopicId, start_seconds: startSeconds, stopped: true }));
+    process.stdout.write(JSON.stringify({ research, start_seconds: startSeconds, stopped: true }));
   } catch (error) {
     if (page && !page.isClosed()) {
       const diagnostics = await page.locator('#result-status').textContent({ timeout: 2000 }).catch(() => null);
@@ -72,7 +85,7 @@ async function run() {
     }
     throw error;
   } finally {
-    await browser.close();
+    if (browser.isConnected()) await browser.close();
   }
 }
 

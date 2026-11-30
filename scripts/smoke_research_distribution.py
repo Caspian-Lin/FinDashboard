@@ -10,6 +10,7 @@ import platform
 import secrets
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -141,6 +142,34 @@ def strategy(base: str) -> None:
     })
 
 
+def starter_run_request(
+    topic_id: str, read_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    scope = {
+        "universe": {"explicit_symbols": [f"FBDEMO{i:02d}.SH" for i in range(1, 9)]},
+        "decision": {"start": "2024-01-02", "end": "2024-02-23"},
+        "warmup_sessions": 100, "tail_sessions": 1,
+        "datasets": {"required": ["bars"]}, "bars_adjustment": "qfq",
+        "release_selection": "locked", "locked_release_ids": [_RELEASE],
+        "benchmarks": ["FBDEMOIDX.SH"],
+    }
+    resolved = read_tool("finboard_data_scope_preview", {
+        "scope": scope, "strategy_id": _STRATEGY, "strategy_version": 1, "mode": "existing_spec",
+    })
+    assert not resolved["blockers"], resolved
+    return {
+        "topic_id": topic_id, "goal_version": "v1",
+        "payload": {
+            "strategy_id": _STRATEGY, "strategy_version": 1, "dataset_release_ids": [_RELEASE],
+            "idempotency_key": f"synthetic-starter-v1-run-{secrets.token_hex(6)}",
+            "code_version": _RELEASE,
+            "initial_capital": "200000", "requested_by": "starter-smoke",
+            "data_scope": scope, "data_scope_resolution_id": resolved["resolution_id"],
+            "parameters": {"decision_schedule": {"kind": "weekly"}},
+        },
+    }
+
+
 def smoke(
     base: str, bundle: Path, *, restart: bool, preinstalled_release: dict[str, str] | None = None,
     enforce_reference_worker_budget: bool = True,
@@ -202,29 +231,7 @@ def smoke(
     assert web_topic["topic_id"] == topic_id
     assert web_topic["title"] == "Synthetic starter research"
     assert web_topic["goal"]["version"] == "v1"
-    scope = {
-        "universe": {"explicit_symbols": [f"FBDEMO{i:02d}.SH" for i in range(1, 9)]},
-        "decision": {"start": "2024-01-02", "end": "2024-02-23"},
-        "warmup_sessions": 100, "tail_sessions": 1,
-        "datasets": {"required": ["bars"]}, "bars_adjustment": "qfq",
-        "release_selection": "locked", "locked_release_ids": [_RELEASE],
-        "benchmarks": ["FBDEMOIDX.SH"],
-    }
-    resolved = call(base, read_only, "finboard_data_scope_preview", {
-        "scope": scope, "strategy_id": _STRATEGY, "strategy_version": 1, "mode": "existing_spec",
-    })
-    assert not resolved["blockers"], resolved
-    args = {
-        "topic_id": topic_id, "goal_version": "v1",
-        "payload": {
-            "strategy_id": _STRATEGY, "strategy_version": 1, "dataset_release_ids": [_RELEASE],
-            "idempotency_key": f"synthetic-starter-v1-run-{secrets.token_hex(6)}",
-            "code_version": _RELEASE,
-            "initial_capital": "200000", "requested_by": "starter-smoke",
-            "data_scope": scope, "data_scope_resolution_id": resolved["resolution_id"],
-            "parameters": {"decision_schedule": {"kind": "weekly"}},
-        },
-    }
+    args = starter_run_request(topic_id, lambda name, params: call(base, read_only, name, params))
     denied = call(base, read_only, "finboard_topic_run_start", args, status="denied")
     assert denied["kind"] == "permission_denied"
     started = time.perf_counter()

@@ -129,7 +129,7 @@ function Get-AvailablePort {
     } finally { $listener.Stop() }
 }
 
-function Test-Tauri([string]$Stage, [string]$Mode, [string]$TopicId) {
+function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
     do { $cdpPort = Get-AvailablePort } while ($cdpPort -eq $servicePort)
     $manager = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru -Environment @{
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$cdpPort"
@@ -153,11 +153,14 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$TopicId) {
             Start-Sleep -Milliseconds 250
         }
         if (!$connected) { throw 'The installed Tauri process did not expose its management WebView2 target.' }
-        $arguments = @((Join-Path $PSScriptRoot 'test_research_native_tauri.cjs'), $cdpPort, $servicePort, $Mode)
-        if ($TopicId) { $arguments += $TopicId }
+        $arguments = @(
+            (Join-Path $PSScriptRoot 'test_research_native_tauri.cjs'),
+            $cdpPort, $servicePort, $Mode, (Join-Path $instance 'state')
+        )
+        if ($PreviousEvidence) { $arguments += $PreviousEvidence }
         $result = & node @arguments
         if ($LASTEXITCODE -ne 0) { throw "Installed Tauri test failed in the $Stage stage with code $LASTEXITCODE." }
-        if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) { throw 'The manager did not quit successfully from its close button.' }
+        if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) { throw 'The manager did not exit successfully.' }
         if (Get-NetTCPConnection -State Listen -LocalPort $servicePort -ErrorAction SilentlyContinue) {
             throw 'The research service still has a listener after stopping and quitting.'
         }
@@ -174,16 +177,26 @@ $ownedCodes = @($current.ProductCode)
 if ($previous) { $ownedCodes += $previous.ProductCode }
 try {
     if ($previous) {
+        Install-Candidate $Msi $current 'current-clean'
+        $cold = Test-Tauri 'current-clean' 'clean'
+        # The normal purge command closes the manager before its helper removes the WebView profile.
+        $purgeDeadline = [DateTime]::UtcNow.AddSeconds(35)
+        while ((Test-Path -LiteralPath $instance) -and [DateTime]::UtcNow -lt $purgeDeadline) {
+            Start-Sleep -Milliseconds 250
+        }
+        if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
+        Invoke-Installer @('/x', $current.ProductCode) 'current-clean-uninstall.log'
+        if (Get-ResearchInstalls) { throw 'Clean-install uninstall left a registered Research product.' }
+
         Install-Candidate $PreviousMsi $previous 'previous'
-        $before = Test-Tauri 'previous' 'seed'
+        [void](Test-Tauri 'previous' 'seed')
         if (!(Test-Path -LiteralPath (Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf)) {
             throw 'The previous MSI did not create the expected native data directory.'
         }
     }
     Install-Candidate $Msi $current 'current'
     if ($previous) {
-        $after = Test-Tauri 'current' 'verify' $before.topic_id
-        if ($after.topic_id -cne $before.topic_id) { throw 'Upgrade did not preserve the research draft.' }
+        $after = Test-Tauri 'current' 'verify' (Join-Path $evidence 'previous-tauri.json')
     } else { $after = Test-Tauri 'current' 'health' }
 } finally {
     foreach ($entry in @(Get-ResearchInstalls | Where-Object PSChildName -In $ownedCodes)) {
@@ -195,7 +208,9 @@ if ((Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) { throw 'MSI unins
     msi_version = $current.ProductVersion
     previous_msi_version = if ($previous) { $previous.ProductVersion }
     upgrade_verified = [bool]$previous
-    start_seconds = $after.start_seconds
+    cold_start_seconds = if ($previous) { $cold.start_seconds } else { $after.start_seconds }
+    upgraded_start_seconds = if ($previous) { $after.start_seconds }
+    research = $after.research
     stopped = $after.stopped
     uninstalled = $true
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'tauri-verification.json') -Encoding utf8
