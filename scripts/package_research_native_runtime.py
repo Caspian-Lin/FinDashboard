@@ -330,8 +330,10 @@ def package(args: argparse.Namespace) -> None:
         manifest = _write_manifest(edition, preview=args.preview, revision=revision)
         edition.rename(output)
 
+    wix: dict[str, object] = {"template": "windows/native-msi.wxs"}
     bundle: dict[str, object] = {
         "resources": {Path(os.path.relpath(output, config.parent)).as_posix(): "edition/"},
+        "windows": {"wix": wix},
     }
     bundle_config: dict[str, object] = {"version": args.version, "bundle": bundle}
     if args.preview:
@@ -339,10 +341,7 @@ def package(args: argparse.Namespace) -> None:
     if args.sandbox_launcher:
         acl_fragment = config.with_name("native-python-acl.wxs")
         _write_native_acl(output, acl_fragment)
-        bundle["windows"] = {"wix": {
-            "fragmentPaths": [acl_fragment.name],
-            "componentRefs": ["FinboardNativePythonAcl"],
-        }}
+        wix.update(fragmentPaths=[acl_fragment.name], componentRefs=["FinboardNativePythonAcl"])
     config.write_text(json.dumps(bundle_config, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: manifest[key] for key in ("backend", "source_revision", "sources", "lock_sha256")}))
 
