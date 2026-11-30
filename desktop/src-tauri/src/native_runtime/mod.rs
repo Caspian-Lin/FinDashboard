@@ -391,11 +391,11 @@ impl NativeRuntime {
         let pg_failure = "desktop_native_database_start_failed";
         // pg_ctl starts the server with PostgreSQL's restricted Windows token,
         // including when the manager itself was launched as an administrator.
+        // Its Windows launcher inherits stdout and stderr. Passing -l would
+        // have cmd.exe reopen the log while pg_ctl already holds it open.
         let mut pg = Command::new(self.edition.join(PG_CTL));
         pg.args(["start", "-D"])
             .arg(&pgdata)
-            .arg("-l")
-            .arg(&log)
             .args([
                 "-w",
                 "-t",

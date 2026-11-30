@@ -135,6 +135,18 @@ function Get-PostgresErrorLines([string]$LogPath) {
             $Matches.marker
             continue
         }
+        if ($line -match '^\s*pg_ctl:\s*could not (?<action>start server|open process token|create restricted token): error code (?<code>\d{1,10})\s*$') {
+            "pg_ctl could not $($Matches.action): Windows error $($Matches.code)."
+            continue
+        }
+        if ($line -match '^\s*pg_ctl:\s*could not open log file\b') {
+            'pg_ctl could not open the server log.'
+            continue
+        }
+        if ($line -match '^\s*The process cannot access the file because it is being used by another process\.\s*$') {
+            'The PostgreSQL launcher could not share an open file.'
+            continue
+        }
         if ($line -notmatch '(?i)(?:\b(?:FATAL|PANIC):|^\s*initdb:\s*error:)\s*(?<reason>.+)') { continue }
         $reason = $Matches.reason
         if ($reason -match '(?i)\brestricted (?:token|process)\b.*\berror code (?<code>\d{1,10})\b') {
