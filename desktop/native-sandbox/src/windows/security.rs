@@ -6,7 +6,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, E_ACCESSDENIED, HANDLE};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, E_ACCESSDENIED, HANDLE,
+};
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::NetworkIsolationGetAppContainerConfig;
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -165,21 +167,32 @@ impl Profile {
         profile_ledger: &Path,
     ) -> io::Result<()> {
         let token = token(process, TOKEN_QUERY | TOKEN_DUPLICATE)?;
-        let mut is_app_container = 0u32;
-        read_token(&token, TokenIsAppContainer, &mut is_app_container)?;
-        let mut identity = TOKEN_APPCONTAINER_INFORMATION::default();
-        read_token(&token, TokenAppContainerSid, &mut identity)?;
-        if is_app_container != 1
-            || identity.TokenAppContainer.is_null()
-            || unsafe { EqualSid(self.sid, identity.TokenAppContainer) } == 0
+        if token_first_dword(
+            &token,
+            TokenIsAppContainer,
+            "read sandbox AppContainer flag",
+        )? != 1
+        {
+            return Err(invalid("unexpected child AppContainer token"));
+        }
+        let identity = token_data(
+            &token,
+            TokenAppContainerSid,
+            size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+            "read sandbox AppContainer SID",
+        )?;
+        // The SID pointer refers to the trailing storage in identity.
+        let identity_sid = unsafe {
+            (*identity.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        };
+        if identity_sid.is_null()
+            || unsafe { IsValidSid(identity_sid) } == 0
+            || unsafe { EqualSid(self.sid, identity_sid) } == 0
         {
             return Err(invalid("unexpected child AppContainer identity"));
         }
-        // A zero-capability token needs only the group count (plus alignment);
-        // any larger result or a nonzero count is rejected.
-        let mut capabilities = windows_sys::Win32::Security::TOKEN_GROUPS::default();
-        read_token(&token, TokenCapabilities, &mut capabilities)?;
-        if capabilities.GroupCount != 0 {
+        // TOKEN_GROUPS is a variable-length array. The leading DWORD is GroupCount.
+        if token_first_dword(&token, TokenCapabilities, "read sandbox capability groups")? != 0 {
             return Err(invalid("unexpected child AppContainer capabilities"));
         }
 
@@ -362,30 +375,63 @@ fn token(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
     new_handle(raw, "open sandbox token")
 }
 
-fn read_token<T>(
+fn token_data(
     token: &OwnedHandle,
     class: TOKEN_INFORMATION_CLASS,
-    output: &mut T,
-) -> io::Result<()> {
-    let mut returned = 0;
+    minimum_bytes: usize,
+    step: &'static str,
+) -> io::Result<Vec<usize>> {
+    let mut bytes = 0;
+    let measured =
+        unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut bytes) };
+    if measured == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            return Err(operation(step, error));
+        }
+    }
+    if (bytes as usize) < minimum_bytes {
+        return Err(invalid(step));
+    }
+    // Token structures containing pointers and their trailing SIDs share an
+    // aligned allocation. A byte vector cannot guarantee this alignment in Rust.
+    let capacity = bytes;
+    let mut buffer = vec![0usize; (capacity as usize).div_ceil(size_of::<usize>())];
     checked(
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
                 class,
-                (output as *mut T).cast(),
-                size_of::<T>() as u32,
-                &mut returned,
+                buffer.as_mut_ptr().cast(),
+                capacity,
+                &mut bytes,
             )
         },
-        "read sandbox token",
-    )
+        step,
+    )?;
+    if (bytes as usize) < minimum_bytes || bytes > capacity {
+        return Err(invalid(step));
+    }
+    Ok(buffer)
+}
+
+fn token_first_dword(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+    step: &'static str,
+) -> io::Result<u32> {
+    let buffer = token_data(token, class, size_of::<u32>(), step)?;
+    Ok(unsafe { buffer.as_ptr().cast::<u32>().read() })
 }
 
 fn token_user_sid(token: &OwnedHandle) -> io::Result<String> {
     // TOKEN_USER includes a pointer to the SID held in the same aligned buffer.
-    let mut buffer = [0usize; 24];
-    read_token(token, TokenUser, &mut buffer)?;
+    let buffer = token_data(
+        token,
+        TokenUser,
+        size_of::<TOKEN_USER>(),
+        "read sandbox user SID",
+    )?;
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     sid_string(user.User.Sid)
 }
@@ -583,4 +629,37 @@ fn can_access(token: &OwnedHandle, descriptor: &Descriptor, right: u32) -> io::R
         "verify sandbox ACL semantics",
     )?;
     Ok(access != 0 && granted & right == right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::TokenGroups;
+
+    #[test]
+    fn queries_actual_windows_token_with_trailing_sid_and_group_data() {
+        let token = token(unsafe { GetCurrentProcess() }, TOKEN_QUERY).unwrap();
+        assert!(token_user_sid(&token).unwrap().starts_with("S-1-"));
+        let group_count = token_first_dword(&token, TokenGroups, "read test token groups").unwrap();
+        assert!(group_count > 0);
+
+        let is_app_container =
+            token_first_dword(&token, TokenIsAppContainer, "read test AppContainer flag").unwrap();
+        let identity = token_data(
+            &token,
+            TokenAppContainerSid,
+            size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+            "read test AppContainer SID",
+        )
+        .unwrap();
+        let sid = unsafe {
+            (*identity.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        };
+        assert_eq!(is_app_container == 0, sid.is_null());
+        let capabilities =
+            token_first_dword(&token, TokenCapabilities, "read test capabilities").unwrap();
+        if is_app_container == 0 {
+            assert_eq!(capabilities, 0);
+        }
+    }
 }
