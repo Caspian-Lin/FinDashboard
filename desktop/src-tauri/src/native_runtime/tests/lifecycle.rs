@@ -195,9 +195,82 @@ fn native_package_purge_reaps_job_and_removes_only_own_state() {
     );
 }
 
+#[test]
+#[ignore = "requires FINBOARD_NATIVE_TEST_EDITION with the staged native Windows package"]
+fn native_package_rejects_inherited_database_state_acl() {
+    let fixture = Fixture::new();
+    let mut runtime = NativeRuntime::discover(&staged_edition(), &fixture.0)
+        .unwrap()
+        .unwrap();
+    let state = runtime.state_directory();
+    fs::create_dir(&state).unwrap();
+    let sentinel = state.join("existing-state");
+    fs::write(&sentinel, "keep").unwrap();
+
+    let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
+    assert_eq!(
+        runtime.start(port, &progress).unwrap_err(),
+        "desktop_native_state_permissions"
+    );
+    assert!(runtime.services.is_none());
+    assert!(!runtime.status().unwrap().running);
+    assert!(loopback_listener(port).is_ok());
+    assert!(!state.join("postgres-data").exists());
+    assert!(!state.join("private").exists());
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "keep");
+}
+
+#[test]
+#[ignore = "requires FINBOARD_NATIVE_TEST_EDITION with the staged native Windows package"]
+fn native_package_rejects_corrupted_python_entrypoint() {
+    let fixture = Fixture::new();
+    let edition = fixture.0.join("edition");
+    let source = staged_edition();
+    let mut directories = BTreeSet::new();
+    fs::create_dir(&edition).unwrap();
+    fs::copy(source.join(MANIFEST), edition.join(MANIFEST)).unwrap();
+    let manifest = load_manifest(&source).unwrap().unwrap();
+    for name in manifest.files.keys() {
+        let (file, _) = locate_file(&source, name, &mut directories).unwrap();
+        let staged = edition.join(name);
+        fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        if name == ENTRY || fs::hard_link(&file, &staged).is_err() {
+            let mut output = File::create_new(staged).unwrap();
+            io::copy(&mut File::open(file).unwrap(), &mut output).unwrap();
+            if name == ENTRY {
+                // Keep the original manifest digest and alter only this fixture's bytes.
+                writeln!(output, "\n# damaged native entry point").unwrap();
+            }
+        }
+    }
+
+    let mut runtime = NativeRuntime::discover(&edition, &fixture.0)
+        .unwrap()
+        .unwrap();
+    let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
+    assert_eq!(
+        runtime.start(port, &progress).unwrap_err(),
+        "desktop_native_payload_checksum"
+    );
+    // Select the protected MSI policy inside the test because the fixture lives in a temp directory.
+    assert_eq!(
+        runtime
+            .start_with_integrity_policy(port, &progress, true)
+            .unwrap_err(),
+        "desktop_native_payload_checksum"
+    );
+    assert!(runtime.services.is_none());
+    assert!(!runtime.status().unwrap().running);
+    assert!(loopback_listener(port).is_ok());
+    assert!(!runtime.state_directory().exists());
+}
+
+fn staged_edition() -> PathBuf {
+    PathBuf::from(env::var_os("FINBOARD_NATIVE_TEST_EDITION").expect(EDITION_REQUIRED))
+}
+
 fn start_fixture(home: &Path, port: u16) -> NativeRuntime {
-    let edition =
-        PathBuf::from(env::var_os("FINBOARD_NATIVE_TEST_EDITION").expect(EDITION_REQUIRED));
+    let edition = staged_edition();
     let mut runtime = NativeRuntime::discover(&edition, home).unwrap().unwrap();
     runtime.start(port, &progress).unwrap();
     runtime
