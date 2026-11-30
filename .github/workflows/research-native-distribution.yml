@@ -88,9 +88,38 @@ jobs:
           $releasePython = (Resolve-Path .tmp/native-sandbox-runtime/python/python.exe).Path
           & dumpbin.exe /dependents (Join-Path (Split-Path -Parent $releasePython) 'python312.dll')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($scratch in $workspaceScratch,$profileScratch) {
-            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $releasePython --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $traceName = "FinDashboard-NativeLoader-$PID"
+          $trace = Join-Path $workspaceScratch.FullName 'loader.etl'
+          & logman.exe create trace $traceName -p Microsoft-Windows-User-Loader 0x40 5 -o $trace -ets
+          $tracing = $LASTEXITCODE -eq 0
+          $probeProcessIds = @()
+          try {
+            foreach ($scratch in $workspaceScratch,$profileScratch) {
+              $reports = & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $releasePython --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to run the Windows startup probes' }
+              $reports
+              foreach ($line in $reports) {
+                foreach ($marker in ($line | ConvertFrom-Json).dll_probe) {
+                  if ($marker -cmatch '^probe process_id=0x([0-9A-F]{8})$') {
+                    $probeProcessIds += [Convert]::ToInt32($Matches[1], 16)
+                  }
+                }
+              }
+            }
+          } finally {
+            if ($tracing) { & logman.exe stop $traceName -ets }
+          }
+          if ($tracing -and (Test-Path -LiteralPath $trace)) {
+            Get-WinEvent -Path $trace -Oldest -ErrorAction SilentlyContinue |
+              Where-Object { $_.Id -eq 3 -and $_.ProcessId -in $probeProcessIds -and $_.Properties.Count -ge 3 } |
+              ForEach-Object {
+                [pscustomobject]@{
+                  process = $_.ProcessId
+                  status = $_.Properties[0].Value
+                  dependency = [IO.Path]::GetFileName([string]$_.Properties[1].Value)
+                  requester = [IO.Path]::GetFileName([string]$_.Properties[2].Value)
+                } | ConvertTo-Json -Compress
+              }
           }
 
   native-msi:

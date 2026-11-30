@@ -145,6 +145,7 @@ void WINAPI mainCRTStartup(void) {
     void *subscription = NULL;
     PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg;
     unsigned i;
+    report(out, "probe", "process_id", GetCurrentProcessId());
     if (!end || end >= ARRAYSIZE(path)) {
         report(out, "probe", "path_error", GetLastError());
         ExitProcess(72);
