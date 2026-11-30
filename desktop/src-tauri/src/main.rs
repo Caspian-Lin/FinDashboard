@@ -373,6 +373,10 @@ fn main() {
     if let Some(exit_code) = native_runtime::run_if_requested() {
         std::process::exit(exit_code);
     }
+    #[cfg(windows)]
+    if let Some(exit_code) = native_runtime::verify_if_requested() {
+        std::process::exit(exit_code);
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {

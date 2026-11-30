@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use windows_sys::core::GUID;
 use windows_sys::Win32::{
     Foundation::WAIT_OBJECT_0,
     Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE,
@@ -84,7 +85,9 @@ pub(crate) fn run_if_requested() -> Option<i32> {
                 "Invalid cleanup arguments",
             ));
         }
-        let root = local_data()?.join("FinDashboard").join(channel.directory());
+        let root = known_folder(&FOLDERID_LocalAppData)?
+            .join("FinDashboard")
+            .join(channel.directory());
         if !marker_present(&root)? {
             return Ok(());
         }
@@ -201,11 +204,13 @@ fn finish(root: &Path) -> io::Result<()> {
     }
 }
 
-fn local_data() -> io::Result<PathBuf> {
+pub(super) fn known_folder(folder: &GUID) -> io::Result<PathBuf> {
     let mut value = null_mut();
-    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut value) };
+    let result = unsafe { SHGetKnownFolderPath(folder, 0, null_mut(), &mut value) };
     if result < 0 || value.is_null() {
-        return Err(io::Error::other("Cannot locate Windows LocalAppData"));
+        return Err(io::Error::other(
+            "Cannot locate the Windows known directory",
+        ));
     }
     let mut len = 0;
     while unsafe { *value.add(len) } != 0 {

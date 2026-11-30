@@ -1,3 +1,4 @@
+mod integrity;
 mod private_directory;
 mod process;
 mod profile_cleanup;
@@ -131,22 +132,14 @@ pub(crate) struct NativeRuntime {
     manifest: Manifest,
     services: Option<Services>,
     verified_files: BTreeMap<String, FileStamp>,
+    sandbox_recovery_pending: bool,
 }
 
 impl NativeRuntime {
     pub(crate) fn discover(edition: &Path, local_data: &Path) -> HostResult<Option<Self>> {
-        let manifest_path = edition.join(MANIFEST);
-        match fs::symlink_metadata(&manifest_path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err("desktop_native_manifest_unreadable".into()),
-            Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {}
-            Ok(_) => return Err("desktop_native_manifest_invalid".into()),
-        }
-        let manifest: Manifest =
-            read_json(&manifest_path).map_err(|_| "desktop_native_manifest_invalid".to_owned())?;
-        if manifest.schema_version != 1 || manifest.backend != BACKEND {
-            return Err("desktop_native_manifest_invalid".into());
-        }
+        let Some(manifest) = load_manifest(edition)? else {
+            return Ok(None);
+        };
         let parent = local_data.join("FinDashboard");
         let root = parent.join(manifest.channel.directory());
         profile_cleanup::recover_pending(&root)
@@ -161,6 +154,7 @@ impl NativeRuntime {
             manifest,
             services: None,
             verified_files: BTreeMap::new(),
+            sandbox_recovery_pending: false,
         }))
     }
 
@@ -262,11 +256,23 @@ impl NativeRuntime {
             running: self.services.as_ref().is_some_and(Services::running),
             port: state.map_or(self.manifest.channel.port(), |state| state.port),
             project: Some(self.root.to_string_lossy().into_owned()),
+            repair: self
+                .sandbox_recovery_pending
+                .then(|| "desktop_native_sandbox_cleanup_pending".into()),
             ..Status::default()
         })
     }
 
     fn start(&mut self, port: u16, emit: &impl Fn(Progress)) -> HostResult<()> {
+        self.start_with_integrity_policy(port, emit, integrity::is_protected_install(&self.edition))
+    }
+
+    fn start_with_integrity_policy(
+        &mut self,
+        port: u16,
+        emit: &impl Fn(Progress),
+        protected_install: bool,
+    ) -> HostResult<()> {
         let previous = self.load()?;
         if previous.is_some_and(|state| state.phase == Phase::Purging) {
             return Err("desktop_native_cleanup_pending".into());
@@ -280,9 +286,26 @@ impl NativeRuntime {
         if running_port != Some(port) && loopback_listener(port).is_err() {
             return Err("desktop_port_in_use".into());
         }
-        noteline(emit, "stdout", "Verifying the Windows runtime files...");
-        self.verified_files = verify_payload(&self.edition, &self.manifest, &self.verified_files)?;
+        if protected_install {
+            noteline(
+                emit,
+                "stdout",
+                "Verifying the installed Windows runtime entry points...",
+            );
+            verify_installed_entry_points(&self.edition, &self.manifest)?;
+        } else {
+            noteline(emit, "stdout", "Verifying the Windows runtime files...");
+            self.verified_files =
+                verify_payload(&self.edition, &self.manifest, &self.verified_files)?;
+        }
         self.stop()?;
+        self.sandbox_recovery_pending = match self.reclaim_sandbox_profiles(false) {
+            Ok(()) => false,
+            Err(code) => {
+                noteline(emit, "stderr", &code);
+                true
+            }
+        };
         match self.start_services(port, emit) {
             Ok(services) => {
                 self.save(port, Phase::Ready)?;
@@ -395,6 +418,11 @@ impl NativeRuntime {
         noteline(emit, "stdout", "Applying database migrations...");
         let migrate = self.python("migrate", &database, port);
         run_stage(&job, &migrate, &log, "desktop_native_migration_failed", 180)?;
+        noteline(
+            emit,
+            "stdout",
+            "Starting the research workbench and worker...",
+        );
         let gateway = job
             .spawn(&self.python("gateway", &database, port), &log)
             .map_err(|_| "desktop_native_gateway_start_failed")?;
@@ -422,7 +450,8 @@ impl NativeRuntime {
 
     fn python(&self, mode: &str, database: &str, port: u16) -> Command {
         let mut command = Command::new(self.edition.join(PYTHON));
-        let sandbox_enabled = self.manifest.files.contains_key(SANDBOX_LAUNCHER);
+        let sandbox_enabled =
+            self.manifest.files.contains_key(SANDBOX_LAUNCHER) && !self.sandbox_recovery_pending;
         command
             .args(["-I", "-B", "-u"])
             .arg(self.edition.join(ENTRY))
@@ -474,7 +503,7 @@ impl NativeRuntime {
                 self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
             }
             self.stop()?;
-            self.reclaim_sandbox_profiles()?;
+            self.reclaim_sandbox_profiles(true)?;
             remove_directory_if_present(&self.state_directory())?;
             profile_cleanup::schedule(&self.root, self.manifest.channel)
                 .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
@@ -487,7 +516,7 @@ impl NativeRuntime {
         Ok(())
     }
 
-    fn reclaim_sandbox_profiles(&self) -> HostResult<()> {
+    fn reclaim_sandbox_profiles(&self, uninstalling: bool) -> HostResult<()> {
         let ledger = self.root.join("sandbox-profiles");
         match check_directory(&ledger) {
             Ok(()) => {}
@@ -499,9 +528,10 @@ impl NativeRuntime {
             .next()
             .is_none()
         {
-            return remove_directory_if_present(&ledger);
+            return finish_ledger_cleanup(&ledger, uninstalling);
         }
-        verify_file(&self.edition, &self.manifest, SANDBOX_LAUNCHER)?;
+        verify_file(&self.edition, &self.manifest, SANDBOX_LAUNCHER)
+            .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
         let mut launcher = Command::new(self.edition.join(SANDBOX_LAUNCHER));
         launcher.arg("--reclaim-profiles").current_dir(&self.root);
         let request = serde_json::to_vec(&serde_json::json!({"profile_ledger": ledger}))
@@ -517,7 +547,7 @@ impl NativeRuntime {
         {
             return Err("desktop_native_sandbox_cleanup_pending".into());
         }
-        remove_directory_if_present(&ledger)
+        finish_ledger_cleanup(&ledger, uninstalling)
     }
 
     fn client_capture(&self, invocation: &Invocation) -> HostResult<process::Capture> {
@@ -640,6 +670,97 @@ impl NativeRuntime {
 }
 
 pub(crate) use profile_cleanup::run_if_requested;
+
+fn finish_ledger_cleanup(ledger: &Path, uninstalling: bool) -> HostResult<()> {
+    if uninstalling {
+        // A launcher outside the retiring service job may publish after the reclaim scan.
+        // The filesystem must verify the directory is still empty at deletion time.
+        fs::remove_dir(ledger).map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_if_requested() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--finboard-verify-native-runtime")) {
+        return None;
+    }
+    let result = (|| -> HostResult<usize> {
+        if args.next().is_some() {
+            return Err("desktop_native_invalid_verification_arguments".into());
+        }
+        let program = std::env::current_exe().map_err(|_| "desktop_native_edition_unavailable")?;
+        let edition = program
+            .parent()
+            .ok_or("desktop_native_edition_unavailable")?
+            .join("edition");
+        let manifest = load_manifest(&edition)?.ok_or("desktop_native_manifest_missing")?;
+        verify_payload(&edition, &manifest, &BTreeMap::new())?;
+        Ok(manifest.files.len())
+    })();
+    Some(match result {
+        Ok(files) => {
+            println!(r#"{{"status":"ok","files":{files}}}"#);
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    })
+}
+
+fn load_manifest(edition: &Path) -> HostResult<Option<Manifest>> {
+    let manifest_path = edition.join(MANIFEST);
+    match fs::symlink_metadata(&manifest_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("desktop_native_manifest_unreadable".into()),
+        Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {}
+        Ok(_) => return Err("desktop_native_manifest_invalid".into()),
+    }
+    check_directory(edition).map_err(|_| "desktop_native_manifest_invalid")?;
+    let manifest: Manifest =
+        read_json(&manifest_path).map_err(|_| "desktop_native_manifest_invalid")?;
+    if manifest.schema_version != 1 || manifest.backend != BACKEND {
+        return Err("desktop_native_manifest_invalid".into());
+    }
+    Ok(Some(manifest))
+}
+
+fn verify_installed_entry_points(edition: &Path, manifest: &Manifest) -> HostResult<()> {
+    for entry in [
+        PYTHON,
+        ENTRY,
+        POSTGRES,
+        INITDB,
+        PG_CTL,
+        PG_ISREADY,
+        "runtime/alembic.ini",
+        "runtime/git/cmd/git.exe",
+        "starter.zip",
+    ] {
+        verify_file(edition, manifest, entry)?;
+    }
+    let git_runtime = [
+        "runtime/git/ucrt64/bin/git.exe",
+        "runtime/git/mingw64/bin/git.exe",
+    ]
+    .into_iter()
+    .find(|entry| manifest.files.contains_key(*entry))
+    .ok_or("desktop_native_manifest_incomplete: bundled Git executable")?;
+    verify_file(edition, manifest, git_runtime)?;
+    for entry in manifest.files.keys().filter(|name| {
+        *name == SANDBOX_LAUNCHER
+            || (name.ends_with(".dll")
+                && (name
+                    .strip_prefix("runtime/python/")
+                    .is_some_and(|relative| !relative.contains('/'))
+                    || name.starts_with("runtime/postgres/bin/")))
+    }) {
+        verify_file(edition, manifest, entry)?;
+    }
+    Ok(())
+}
 
 fn empty_reply() -> OperationResult {
     OperationResult {
@@ -1064,6 +1185,12 @@ mod tests {
     }
 
     #[test]
+    fn local_writable_resources_never_use_the_protected_install_policy() {
+        let fixture = Fixture::new();
+        assert!(!integrity::is_protected_install(&fixture.0));
+    }
+
+    #[test]
     fn private_directory_can_be_reopened_with_the_same_owner_only_acl() {
         let fixture = Fixture::new();
         let state = fixture.0.join("state");
@@ -1085,6 +1212,25 @@ mod tests {
         profile_cleanup::recover_pending(&root).unwrap();
         assert!(!root.exists());
         assert!(sibling.is_dir());
+    }
+
+    #[test]
+    fn ledger_cleanup_keeps_a_record_published_after_the_reclaim_result() {
+        let fixture = Fixture::new();
+        let ledger = fixture.0.join("sandbox-profiles");
+        fs::create_dir(&ledger).unwrap();
+        let late_record = ledger.join("late-profile.json");
+        File::create(&late_record).unwrap();
+        finish_ledger_cleanup(&ledger, false).unwrap();
+        assert!(late_record.is_file());
+        assert_eq!(
+            finish_ledger_cleanup(&ledger, true).unwrap_err(),
+            "desktop_native_sandbox_cleanup_pending"
+        );
+        assert!(late_record.is_file());
+        fs::remove_file(late_record).unwrap();
+        finish_ledger_cleanup(&ledger, true).unwrap();
+        assert!(!ledger.exists());
     }
 
     #[test]
@@ -1111,6 +1257,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
+        let emulate_protected_msi = std::env::var_os("FINBOARD_NATIVE_TEST_PROTECTED").is_some();
+        eprintln!("test_emulates_protected_msi={emulate_protected_msi}");
         let cold_start = Instant::now();
         let cold_log = |progress: Progress| {
             eprintln!(
@@ -1120,18 +1268,20 @@ mod tests {
                 progress.line
             )
         };
-        runtime.start(port, &cold_log).unwrap_or_else(|error| {
-            let lines = fs::read_to_string(runtime.state_directory().join("logs/runtime.log"))
-                .unwrap_or_default();
-            panic!(
-                "{error}: {}",
-                lines
-                    .lines()
-                    .map(operator::safe_line)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
-        });
+        runtime
+            .start_with_integrity_policy(port, &cold_log, emulate_protected_msi)
+            .unwrap_or_else(|error| {
+                let lines = fs::read_to_string(runtime.state_directory().join("logs/runtime.log"))
+                    .unwrap_or_default();
+                panic!(
+                    "{error}: {}",
+                    lines
+                        .lines()
+                        .map(operator::safe_line)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            });
         eprintln!("cold_ready_s={:.3}", cold_start.elapsed().as_secs_f64());
         assert!(runtime.status().unwrap().running);
         let blocker = loopback_listener(0).unwrap();
@@ -1158,7 +1308,9 @@ mod tests {
                 progress.line
             )
         };
-        runtime.start(port, &warm_log).unwrap();
+        runtime
+            .start_with_integrity_policy(port, &warm_log, emulate_protected_msi)
+            .unwrap();
         eprintln!("warm_ready_s={:.3}", warm_start.elapsed().as_secs_f64());
         assert!(runtime.status().unwrap().running);
         runtime.stop().unwrap();
