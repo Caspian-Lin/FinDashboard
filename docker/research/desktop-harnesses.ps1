@@ -212,8 +212,96 @@ function Get-DesktopBridgeArguments([string]$Name) {
         "-InstallRoot", $Root, "-Client", $Name)
 }
 
+# JSONC comments and trailing commas are valid in workspace settings. Keep source
+# positions so removing a FinDashboard entry leaves the rest of the file intact.
+function Read-DesktopJsonc([string]$Path) {
+    $content = [IO.File]::ReadAllText($Path)
+    $pattern = '(?<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|"(?:\\.|[^"\\])*"|[^\s{}\[\],:/"]+|[^\s]'
+    $matches = [regex]::Matches($content, $pattern)
+    $tokens = @($matches | Where-Object { !$_.Groups["comment"].Success })
+    $strict = for ($index = 0; $index -lt $tokens.Count; $index++) {
+        if ($tokens[$index].Value -ceq "," -and $tokens[$index + 1].Value -cin @("}", "]")) { continue }
+        $tokens[$index].Value
+    }
+    $config = ($strict -join " ") | ConvertFrom-Json -ErrorAction Stop
+    if ($config -isnot [PSCustomObject]) { throw "Expected a JSON object." }
+    return @{content = $content; tokens = $tokens; config = $config; comments = $matches.Count - $tokens.Count}
+}
+
+function Get-DesktopJsoncProperty($Document, [string]$Name, [int]$ObjectStart = 0) {
+    $tokens = $Document.tokens
+    if ($tokens[$ObjectStart].Value -cne "{") { return }
+    $found = $null
+    $previousComma = $null
+    for ($index = $ObjectStart + 1; $tokens[$index].Value -cne "}"; $index = $end + 2) {
+        $start = $index + 2
+        $end = $start
+        if ($tokens[$start].Value -cin @("{", "[")) {
+            $depth = 1
+            while ($depth -gt 0) {
+                $end++
+                switch -CaseSensitive ($tokens[$end].Value) {
+                    { $_ -cin @("{", "[") } { $depth++ }
+                    { $_ -cin @("}", "]") } { $depth-- }
+                }
+            }
+        }
+        $nextComma = if ($tokens[$end + 1].Value -ceq ",") { $tokens[$end + 1] }
+        if ($tokens[$index].Value -notmatch '^"' -or $tokens[$index + 1].Value -cne ":") {
+            throw "Unsupported JSONC property syntax."
+        }
+        if (($tokens[$index].Value | ConvertFrom-Json) -ceq $Name) {
+            if ($found) { throw "Duplicate JSONC property." }
+            $found = @{name = $tokens[$index]; start = $start; end = $end; previous = $previousComma; next = $nextComma}
+        }
+        if (!$nextComma) { break }
+        $previousComma = $nextComma
+    }
+    return $found
+}
+
+function Remove-DesktopJsoncProperty($Document, $Property) {
+    $last = $Document.tokens[$Property.end]
+    $start = $Property.name.Index
+    $content = $Document.content.Remove($start, $last.Index + $last.Length - $start)
+    # Remove the comma separately to preserve comments between properties.
+    if ($Property.next) {
+        return $content.Remove($start + $Property.next.Index - $last.Index - $last.Length, 1)
+    }
+    if ($Property.previous) { return $content.Remove($Property.previous.Index, 1) }
+    return $content
+}
+
+function Test-DesktopJsonHarnessServer($Server, [string]$Name) {
+    $arguments = @(Get-DesktopBridgeArguments $Name)
+    return ($Server.command -ieq "powershell.exe" -and $Server.args -is [array] -and
+        ($Server.args -join [char]0) -ceq ($arguments -join [char]0))
+}
+
+function Remove-DesktopJsonHarnessEntry([string]$Path, [string]$Name) {
+    try {
+        Assert-DesktopPath $Path
+        if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+        $document = Read-DesktopJsonc $Path
+        if (!(Test-DesktopJsonHarnessServer $document.config.mcpServers.$DesktopProject $Name)) { return }
+        $map = Get-DesktopJsoncProperty $document "mcpServers"
+        $entry = Get-DesktopJsoncProperty $document $DesktopProject $map.start
+    } catch {
+        Write-Warning "Could not verify the $Name settings. Remove the FinDashboard entry from the client if it remains."
+        return
+    }
+    if ($entry) { Write-File $Path (Remove-DesktopJsoncProperty $document $entry) }
+}
+
 function Update-DesktopJsonHarness([string]$Name, [switch]$Remove, [switch]$Check) {
     $path = Get-DesktopJsonHarnessFile $Name
+    if ($Remove) {
+        $paths = @($path)
+        if ($Name -ceq "claude") { $paths += Join-Path $HOME ".claude.json" }
+        if ($Name -ceq "gemini") { $paths += Join-Path $HOME ".gemini/settings.json" }
+        foreach ($file in ($paths | Select-Object -Unique)) { Remove-DesktopJsonHarnessEntry $file $Name }
+        return
+    }
     Assert-DesktopPath $path
     $config = if (Test-Path -LiteralPath $path -PathType Leaf) {
         Read-DesktopJson $path "desktop_client_setup: The client settings could not be read."
@@ -224,29 +312,23 @@ function Update-DesktopJsonHarness([string]$Name, [switch]$Remove, [switch]$Chec
     $property = if ($config.mcpServers) { $config.mcpServers.PSObject.Properties[$DesktopProject] }
     $arguments = @(Get-DesktopBridgeArguments $Name)
     if ($property) {
-        $server = $property.Value
-        $ours = $server.command -ieq "powershell.exe" -and
-            ($server.args -join [char]0) -ceq ($arguments -join [char]0)
-        if (!$ours) { throw "desktop_client_conflict: An unrelated server already uses this Desktop instance's name." }
+        if (!(Test-DesktopJsonHarnessServer $property.Value $Name)) {
+            throw "desktop_client_conflict: An unrelated server already uses this Desktop instance's name."
+        }
     }
     if ($Check) { return [bool]$property }
-    if ($Remove) {
-        if (!$property) { return }
-        $config.mcpServers.PSObject.Properties.Remove($DesktopProject)
-    } else {
-        if ($Name -ceq "antigravity") {
-            if (!(Get-DesktopHarnessCandidates $Name | Where-Object surface -CEQ "desktop" | Select-Object -First 1)) {
-                throw "desktop_client_missing: Install Antigravity Desktop and retry."
-            }
-            Remember-DesktopClientWorkspace $Name (Get-DesktopClientWorkspace $Name)
-        } elseif (!(Find-DesktopHarnessProgram $Name)) {
-            throw "desktop_client_missing: Install the selected CLI and retry."
+    if ($Name -ceq "antigravity") {
+        if (!(Get-DesktopHarnessCandidates $Name | Where-Object surface -CEQ "desktop" | Select-Object -First 1)) {
+            throw "desktop_client_missing: Install Antigravity Desktop and retry."
         }
-        if ($property) { return }
-        if (!$config.mcpServers) { $config | Add-Member -NotePropertyName mcpServers -NotePropertyValue ([PSCustomObject]@{}) -Force }
-        $entry = @{command = "powershell.exe"; args = $arguments}
-        if ($Name -ceq "claude") { $entry.type = "stdio" }
-        $config.mcpServers | Add-Member -NotePropertyName $DesktopProject -NotePropertyValue $entry
+        Remember-DesktopClientWorkspace $Name (Get-DesktopClientWorkspace $Name)
+    } elseif (!(Find-DesktopHarnessProgram $Name)) {
+        throw "desktop_client_missing: Install the selected CLI and retry."
     }
+    if ($property) { return }
+    if (!$config.mcpServers) { $config | Add-Member -NotePropertyName mcpServers -NotePropertyValue ([PSCustomObject]@{}) -Force }
+    $entry = @{command = "powershell.exe"; args = $arguments}
+    if ($Name -ceq "claude") { $entry.type = "stdio" }
+    $config.mcpServers | Add-Member -NotePropertyName $DesktopProject -NotePropertyValue $entry
     Write-File $path ($config | ConvertTo-Json -Depth 100)
 }

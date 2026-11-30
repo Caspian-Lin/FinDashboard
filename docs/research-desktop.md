@@ -67,7 +67,7 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 | Claude Desktop | 在 Settings → Developer → Edit Config 合并 claude_desktop_config.json，完全退出后重开。 | 从该文件删除同名条目，再重开客户端。 |
 | 其他本机客户端 | 添加 stdio 服务器，填写命令和参数，保存并启用。 | 从客户端 MCP 列表删除同名服务器。 |
 
-移除客户端配置后，重开会话使其生效。也可在管理台「解除本机连接」，让旧配置失效。桌面接入默认可读取研究数据、保存课题和提交研究运行，凭据由本机桥接保管。 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [ZCode MCP](https://zcode.z.ai/cn/docs/mcp-services) · [Cursor MCP](https://cursor.com/docs/mcp) · [Copilot MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
+管理台的「解除本机连接」会停用接入凭据。对于 ZCode、Cursor、Copilot Global 和 Claude Desktop，管理台也会移除常见用户级配置中指向当前实例的条目。安装在自定义位置或项目级的手动条目，可按表中步骤移除。重开客户端或会话后生效。桌面接入默认可读取研究数据、保存课题和提交研究运行，凭据由本机桥接保管。 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [ZCode MCP](https://zcode.z.ai/cn/docs/mcp-services) · [Cursor MCP](https://cursor.com/docs/mcp) · [Copilot MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
 
 原生版 Codex 验连成功后会替换同渠道的旧 Docker 桌面插件。独立 ZIP 接入使用自己的市场，若旧版仍显示同名，可在插件详情按市场辨认。新会话会加载重开 Codex 时启用的插件。
 
@@ -81,7 +81,7 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 安装方式下方显示实际路径。同一客户端装有多个版本时，在接入窗口先选择安装位置。OpenCode 会使用所选版本的项目级 MCP 格式。Claude Desktop 可通过 Windows MSIX 包识别，模型服务或订阅设置由客户端自行管理。
 
-DeepSeek Harness 的 \`desktop\` 用于桌面应用，\`web\` 用于浏览器界面，\`headless\` 用于无图形界面的命令和脚本，\`acp\` 用于编辑器或其他 ACP 客户端。桌面接入前先完全退出 DeepSeek Harness，接入后重新打开，在「插件 → 已安装」查看 FinDashboard Research。旧版只写入桌面补丁的连接可点「修复接入」迁移。 [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+DeepSeek Harness 的 `desktop` 用于桌面应用，`web` 用于浏览器界面，`headless` 用于无图形界面的命令和脚本，`acp` 用于编辑器或其他 ACP 客户端。桌面接入前先完全退出 DeepSeek Harness，接入后重新打开，在「插件 → 已安装」查看 FinDashboard Research。旧版直接连接固定端口的配置可点击「修复接入」，改用自动找到当前实例端口的本机桥接。 [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md) · [DeepSeek Harness MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
 
 Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_config.json\`。在桌面应用中把对应目录作为项目打开。使用同一工作区的 Antigravity 客户端会遵循 Google 的工作区配置规则。 [Antigravity 配置发现](https://antigravity.google/docs/customization-discovery/)
 

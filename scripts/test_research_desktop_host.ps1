@@ -443,6 +443,11 @@ try {
     Install-Dsh
     $profileText = [IO.File]::ReadAllText($profilePath)
     Require ($profileText.Contains($otherDsh) -and $profileText.Contains("# BEGIN FINDASHBOARD $fixtureProject")) "DSH setup overwrote an unrelated setting."
+    Require ($profileText.Contains("transport: stdio") -and !$profileText.Contains($Endpoint) -and
+        !$profileText.Contains("-PrintToken")) "DSH Desktop must resolve the current instance through the stdio bridge."
+    Require (Test-DesktopDshBridge $profilePath) "The current DSH bridge should be recognized."
+    Write-File $profilePath ($profileText.Replace("transport: stdio", "transport: streamable-http"))
+    Require (!(Test-DesktopDshBridge $profilePath)) "A DSH profile using a fixed HTTP endpoint needs repair."
     Install-Dsh
     Require ([IO.File]::ReadAllText($profilePath) -ceq $profileText) "DSH setup must be repeatable."
     $replacementPatch = Join-Path $env:DSH_HOME "profiles/desk-new/cordis.patch.yml"
@@ -472,6 +477,16 @@ try {
     $zcodeServer.enabled = $false
     Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
     Require (!(Test-DesktopManualHarness "zcode" $manualHome)) "A disabled ZCode configuration cannot count as active."
+    $zcodeConfig.mcp.servers['another-instance'] = @{command = "other.exe"; args = @()}
+    Write-File $zcodeFile ("// Keep these user settings`r`n" + ($zcodeConfig | ConvertTo-Json -Depth 8))
+    $cursorFile = Join-Path $manualHome ".cursor/mcp.json"
+    $foreign = "{""mcpServers"":{""$fixtureProject"":{""command"":""other.exe"",""args"":[]}}}"
+    Write-File $cursorFile $foreign
+    Remove-DesktopKnownManualHarnesses @("zcode", "cursor") $manualHome
+    $manualRemaining = Read-DesktopJsonc $zcodeFile
+    Require (!$manualRemaining.config.mcp.servers.$fixtureProject -and $manualRemaining.config.mcp.servers.'another-instance' -and
+        $manualRemaining.content.StartsWith("// Keep these user settings")) "Manual cleanup must remove even a disabled instance entry while preserving other servers and comments."
+    Require ([IO.File]::ReadAllText($cursorFile) -ceq $foreign) "Manual cleanup removed a same-name server for another root."
     $defaultWorkspace = Join-Path $instanceRoot "documents-workspace"
     $customWorkspace = Join-Path $fixtureRoot "custom workspace"
     $settings = Run-Desktop "status" | ConvertFrom-Json
@@ -485,6 +500,17 @@ try {
     Run-Desktop "attach" @{"--client" = "dsh"; "--preset" = "readonly"; "--profile" = "desk-test"}
     Run-Desktop "detach" @{"--client" = "dsh"}
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Revocation must only remove the active instance's DSH configuration."
+    $dshDesktop = Join-Path $env:DSH_HOME "profiles/desktop/package.json"
+    $dshBundle = Join-Path $instanceRoot "dsh-bundle"
+    Write-File $dshDesktop (@{dependencies = @{$fixtureProject = "link:$dshBundle"; "other-bundle" = "1.0.0"}
+        dsh = @{profile = @{bundles = @($fixtureProject, "other-bundle")}}} | ConvertTo-Json -Depth 8)
+    & {
+        function Find-DesktopDshPlugin { return }
+        Revoke-DesktopHarness "dsh" -LocalOnly
+    }
+    $dshConfig = Read-DesktopJson $dshDesktop "Cannot read the DSH fixture."
+    Require (!$dshConfig.dependencies.$fixtureProject -and $dshConfig.dependencies.'other-bundle' -ceq "1.0.0" -and
+        ($dshConfig.dsh.profile.bundles -join ',') -ceq "other-bundle") "DSH Desktop cleanup must remove only the verified link even if DSH and its credential have already been removed."
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
     $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
     $previousPath = $env:PATH
@@ -503,6 +529,30 @@ try {
         Install-OpenCode
         $openCodeConfig = (Get-Content -LiteralPath $openCodePath | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json
         Require ($openCodeConfig.mcp.servers.$fixtureProject.type -ceq "local") "OpenCode 2 needs an instance-specific stdio server."
+        $ownedEntry = $openCodeConfig.mcp.servers.$fixtureProject | ConvertTo-Json -Compress
+        $extended = @"
+// FinDashboard Desktop $fixtureProject
+{
+  // Keep the model and project MCP settings
+  "model": "custom",
+  "mcp": { "servers": {
+    "$fixtureProject": $ownedEntry,
+    "other": { "type": "local", "command": ["other.exe"] },
+  } },
+}
+"@
+        Write-File $openCodePath $extended
+        Revoke-DesktopHarness "opencode" -LocalOnly
+        $remaining = Read-DesktopJsonc $openCodePath
+        Require (!$remaining.config.mcp.servers.$fixtureProject -and $remaining.config.mcp.servers.other.command[0] -ceq "other.exe" -and
+            $remaining.config.model -ceq "custom" -and $remaining.content.Contains("// Keep the model")) "OpenCode detach must preserve unrelated JSONC settings."
+        Run-Desktop "workspace-set" @{"--path" = $customWorkspace}
+        Install-OpenCode
+        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode must reconnect to a workspace that retained its other settings."
+        $foreignOpenCode = $extended.Replace($ownedEntry, '{"type":"local","command":["other.exe"]}')
+        Write-File $openCodePath $foreignOpenCode
+        Remove-DesktopOpenCodeConfiguration $openCodePath
+        Require ([IO.File]::ReadAllText($openCodePath) -ceq $foreignOpenCode) "OpenCode detach must preserve a same-name MCP entry using another bridge."
         Write-File $openCodePath "// FinDashboard Desktop $fixtureProject`r`n{""model"":""custom""}"
         Require-Failure { Install-OpenCode } "desktop_opencode_config"
     } finally {

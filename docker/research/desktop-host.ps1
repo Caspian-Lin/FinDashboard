@@ -689,8 +689,10 @@ function Remember-DesktopClientWorkspace([string]$Name, [string]$Workspace) {
     Write-File $path $Workspace
 }
 
-function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME) {
-    $paths = switch -CaseSensitive ($Name) {
+$DesktopKnownManualHarnesses = @("zcode", "cursor", "copilot", "claude-desktop")
+
+function Get-DesktopManualHarnessFiles([string]$Name, [string]$HomeDirectory) {
+    switch -CaseSensitive ($Name) {
         "zcode" { Join-Path $HomeDirectory ".zcode/cli/config.json" }
         "cursor" { Join-Path $HomeDirectory ".cursor/mcp.json" }
         "copilot" { Join-Path $HomeDirectory ".copilot/mcp-config.json" }
@@ -703,20 +705,51 @@ function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME
             }
         }
     }
+}
+
+function Get-DesktopManualHarnessEntry($Document, [string]$Name) {
+    $config = $Document.config
+    $servers = if ($Name -ceq "zcode") { $config.mcp.servers } else { $config.mcpServers }
+    if ($servers -isnot [PSCustomObject]) { return }
+    $server = $servers.PSObject.Properties[$DesktopProject].Value
     $arguments = @(Get-DesktopBridgeArguments "generic-$Name")
+    if ($server.command -ieq "powershell.exe" -and $server.args -is [array] -and
+        ($server.args -join [char]0) -ceq ($arguments -join [char]0)) { return $server }
+}
+
+function Test-DesktopManualHarness([string]$Name, [string]$HomeDirectory = $HOME) {
     $unconfirmed = $false
-    foreach ($path in $paths) {
+    foreach ($path in (Get-DesktopManualHarnessFiles $Name $HomeDirectory)) {
         try {
             Assert-DesktopPath $path
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-            $config = Read-DesktopJson $path "desktop_client_setup: Cannot inspect the manual client configuration."
-            $servers = if ($Name -ceq "zcode") { $config.mcp.servers } else { $config.mcpServers }
-            $server = $servers.$DesktopProject
-            if ($server -and $server.enabled -ne $false -and $server.command -ieq "powershell.exe" -and
-                ($server.args -join [char]0) -ceq ($arguments -join [char]0)) { return $true }
+            $server = Get-DesktopManualHarnessEntry (Read-DesktopJsonc $path) $Name
+            if ($server -and $server.enabled -ne $false) { return $true }
         } catch { $unconfirmed = $true }
     }
     if (!$unconfirmed) { return $false }
+}
+
+function Remove-DesktopKnownManualHarnesses([string[]]$Names = $DesktopKnownManualHarnesses, [string]$HomeDirectory = $HOME) {
+    foreach ($name in $Names) {
+        foreach ($path in (Get-DesktopManualHarnessFiles $name $HomeDirectory)) {
+            try {
+                Assert-DesktopPath $path
+                if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                $document = Read-DesktopJsonc $path
+                if (!(Get-DesktopManualHarnessEntry $document $name)) { continue }
+                $servers = if ($name -ceq "zcode") {
+                    $mcp = Get-DesktopJsoncProperty $document "mcp"
+                    Get-DesktopJsoncProperty $document "servers" $mcp.start
+                } else { Get-DesktopJsoncProperty $document "mcpServers" }
+                $entry = Get-DesktopJsoncProperty $document $DesktopProject $servers.start
+            } catch {
+                Write-Warning "Could not verify the $name settings. Remove the FinDashboard entry from the client if it remains."
+                continue
+            }
+            if ($entry) { Write-File $path (Remove-DesktopJsoncProperty $document $entry) }
+        }
+    }
 }
 
 function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
@@ -745,11 +778,15 @@ function Get-DesktopHarnessStatus([string]$Name, [bool]$Running) {
                     Assert-DesktopPath $patch
                     if ($entry.profile -ceq "desktop") {
                         $bundle = Get-DesktopDshBundleState
-                        if (!$bundle.enabled) { $entry.repair_required = $true }
+                        if (!$bundle.enabled -or !(Test-DesktopDshBridge (Join-Path $bundle.path "cordis.patch.yml"))) {
+                            $entry.repair_required = $true
+                        }
                         $bundle.enabled
                     } else {
-                        (Test-Path -LiteralPath $patch -PathType Leaf) -and
+                        $configured = (Test-Path -LiteralPath $patch -PathType Leaf) -and
                             ([IO.File]::ReadAllText($patch) -cmatch (Get-DesktopDshMarker))
+                        if ($configured -and !(Test-DesktopDshBridge $patch)) { $entry.repair_required = $true }
+                        $configured
                     }
                 }
                 "opencode" {
@@ -854,6 +891,7 @@ function Revoke-DesktopGenericClient([string]$Name) {
         return
     }
     $state = Read-DesktopGenericRecord $Name
+    Remove-DesktopKnownManualHarnesses @($Name)
     if (!$state) { return }
     Complete-ClientRotation $path $state
     [void](Invoke-Operator "client-revoke" (@{client_id = $state.client_id} | ConvertTo-Json -Compress))
@@ -866,17 +904,12 @@ function Revoke-DesktopHarness([string]$Name, [switch]$LocalOnly) {
     Assert-DesktopPath $DesktopCredentialPath
     switch -CaseSensitive ($Name) {
         "codex" { Unregister-DesktopCodex }
-        "dsh" {
-            if (Test-Path -LiteralPath $DesktopCredentialPath) {
-                $credential = Read-DesktopJson $DesktopCredentialPath "desktop_client_setup: The DSH setup could not be read."
-                Remove-DesktopDshPatch $credential.profile
-            }
-        }
+        "dsh" { Remove-DesktopDshConfiguration }
         "opencode" {
             $workspace = Get-DesktopClientWorkspace $Name
-            $path = Join-Path $workspace "opencode.jsonc"
-            Assert-DesktopPath $path
-            if (Test-DesktopManagedOpenCode $path) { [IO.File]::Delete($path) }
+            Remove-DesktopOpenCodeConfiguration (Join-Path $workspace "opencode.jsonc")
+            $legacy = Join-Path $Root "opencode-workspace"
+            if ($legacy -ine $workspace) { Remove-DesktopOpenCodeConfiguration (Join-Path $legacy "opencode.jsonc") }
         }
         "claude" { Update-DesktopJsonHarness $Name -Remove }
         "gemini" { Update-DesktopJsonHarness $Name -Remove }
