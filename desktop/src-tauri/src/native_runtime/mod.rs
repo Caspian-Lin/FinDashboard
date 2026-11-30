@@ -1216,6 +1216,8 @@ fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
 
 #[cfg(test)]
 mod tests {
+    mod lifecycle;
+
     use super::*;
 
     struct Fixture(PathBuf);
