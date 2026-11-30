@@ -96,11 +96,11 @@ function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $P
     }
 }
 
-function Wait-Enabled([string]$Id, [string[]]$Names, [switch]$Button) {
-    Wait-Uia ($Id + $Names[0]) {
+function Wait-Enabled([string]$Id, [string[]]$Names, [switch]$Button, [int]$Seconds = 40) {
+    Wait-Uia $Names[0] {
         $target = Find-Control $Id $Names -Button:$Button
         if ($target -and $target.Current.IsEnabled) { return $target }
-    }
+    } $Seconds
 }
 
 function Invoke-Control($Control) {
@@ -201,6 +201,7 @@ function Get-StartupLogEvidence {
 
 function Get-StartupDiagnostic {
     $start = Find-Control 'start' $startNames -Button
+    $stop = Find-Control 'stop' @('Stop', '停止') -Button
     $documentType = [System.Windows.Automation.PropertyCondition]::new(
         $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
     $windows = @(foreach ($candidate in Get-CandidateWindows) {
@@ -238,6 +239,8 @@ function Get-StartupDiagnostic {
         candidate_windows = $windows
         start_found = [bool]$start
         start_enabled = [bool]($start -and $start.Current.IsEnabled)
+        stop_found = [bool]$stop
+        stop_enabled = [bool]($stop -and $stop.Current.IsEnabled)
         startup = Get-StartupLogEvidence
     }
     foreach ($id in $known.Keys) {
@@ -256,6 +259,7 @@ $http.Timeout = [TimeSpan]::FromSeconds(2)
 $endpoint = "http://127.0.0.1:$ServicePort/api/research-edition/health"
 $action = 'find the management page'
 $startDispatch = $null
+$startSeconds = $null
 try {
     $management = Wait-Uia 'the candidate window that exposes the management theme control' {
         foreach ($candidate in Get-CandidateWindows) {
@@ -314,7 +318,7 @@ try {
         $action = 'open the other local client connection dialog'
         $label = Wait-Uia 'other local client row' {
             Find-Control '' @('Other local clients', 'Other local client', '其他本机客户端')
-        }
+        } 70
         $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($label)
         $setup = $null
         for ($level = 0; $row -and !$setup -and $level -lt 4; $level++) {
@@ -352,7 +356,9 @@ try {
     }
 
     $action = 'stop the gateway and check the listener'
-    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button)
+    # The gateway can answer before the manager finishes the operation and its
+    # client inventory refresh. The stop control is disabled until both return.
+    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70)
     [void](Wait-Uia 'the research listener to stop' {
         !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
     } 60)
@@ -390,7 +396,8 @@ try {
 } catch {
     $failure = $_.Exception.Message
     if ($startDispatch) { $failure += " The start control's Invoke returned $startDispatch." }
-    if ($action -in @('find the management page', 'start the gateway and check readiness') -and !$manager.HasExited) {
+    if ($null -ne $startSeconds) { $failure += " The gateway returned ready after $startSeconds seconds." }
+    if (!$manager.HasExited) {
         try { $failure += ' ' + (Get-StartupDiagnostic) }
         catch { $failure += ' Startup UI state was unavailable.' }
     }
