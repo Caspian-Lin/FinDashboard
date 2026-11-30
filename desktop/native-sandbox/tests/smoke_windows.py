@@ -60,11 +60,15 @@ if action == "isolation":
         with socket.create_connection(address, timeout=1):
             return None
 
+    nested_code = code / "settings" / "research" / "note.txt"
+    nested_data = data / "market" / "daily" / "bars.txt"
     result = {
         "mode": args.mode,
-        "read_data": (data / "bars.txt").read_text() == "synthetic bars",
+        "read_data": nested_data.read_text() == "synthetic bars",
+        "read_code": nested_code.read_text() == "synthetic code settings",
         "code_write_denied": blocked(lambda: (code / "unexpected.txt").write_text("x")),
-        "data_write_denied": blocked(lambda: (data / "bars.txt").write_text("x")),
+        "nested_code_write_denied": blocked(lambda: nested_code.write_text("x")),
+        "data_write_denied": blocked(lambda: nested_data.write_text("x")),
         "runtime_write_denied": blocked(lambda: (Path(sys.executable).parent / "unexpected.txt").write_text("x")),
         "private_reads_denied": all(blocked(lambda: Path(path).read_bytes()) for path in plan["private"]),
         "network_denied": all(blocked(lambda: connect(address)) for address in plan["addresses"]),
@@ -168,10 +172,13 @@ def grant_read_execute(folder: Path, sid: str) -> None:
 
 def prepare(base: Path, public: Path, name: str, **plan: object) -> tuple[Path, SandboxRequest]:
     stage = base / name
-    for leaf in ("code", "data", "out"):
-        (stage / leaf).mkdir(parents=True)
+    nested_code = stage / "code" / "settings" / "research"
+    nested_data = stage / "data" / "market" / "daily"
+    for leaf in (nested_code, nested_data, stage / "out"):
+        leaf.mkdir(parents=True)
     (stage / "code" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    (stage / "data" / "bars.txt").write_text("synthetic bars", encoding="utf-8")
+    (nested_code / "note.txt").write_text("synthetic code settings", encoding="utf-8")
+    (nested_data / "bars.txt").write_text("synthetic bars", encoding="utf-8")
     return stage / "out", {
         "python": str(public / "python.exe"),
         "runtime_root": str(public),
