@@ -199,9 +199,12 @@ try {
                 }
             } finally { $response.Dispose() }
         } catch {
-            $cause = $_.Exception.GetBaseException()
-            if ($cause -isnot [Net.Http.HttpRequestException] -and
-                $cause -isnot [Threading.Tasks.TaskCanceledException]) { throw }
+            $cause = $_.Exception
+            while ($cause -and $cause -isnot [Net.Http.HttpRequestException] -and
+                $cause -isnot [Threading.Tasks.TaskCanceledException]) {
+                $cause = $cause.InnerException
+            }
+            if (!$cause) { throw }
         }
     } 180)
     $startSeconds = $timer.Elapsed.TotalSeconds
