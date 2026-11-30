@@ -388,33 +388,49 @@ impl NativeRuntime {
         if pg_port == port {
             return Err("desktop_native_database_port_unavailable".into());
         }
-        let mut pg = Command::new(self.edition.join(POSTGRES));
-        pg.arg("-D")
+        let pg_failure = "desktop_native_database_start_failed";
+        // pg_ctl starts the server with PostgreSQL's restricted Windows token,
+        // including when the manager itself was launched as an administrator.
+        let mut pg = Command::new(self.edition.join(PG_CTL));
+        pg.args(["start", "-D"])
             .arg(&pgdata)
-            .args(["-h", "127.0.0.1", "-p", &pg_port.to_string()])
+            .arg("-l")
+            .arg(&log)
+            .args([
+                "-w",
+                "-t",
+                "45",
+                "-o",
+                &format!("-h 127.0.0.1 -p {pg_port}"),
+            ])
             .current_dir(&state);
-        let pg_process = job
-            .spawn(&pg, &log)
-            .map_err(|_| "desktop_native_database_start_failed")?;
+        run_stage(&job, &pg, &log, pg_failure, 50)?;
+        let pid_file = pgdata.join("postmaster.pid");
+        regular_file(&pid_file).map_err(|_| pg_failure)?;
+        let mut identity = Vec::new();
+        File::open(pid_file)
+            .and_then(|file| file.take(32).read_to_end(&mut identity))
+            .map_err(|_| pg_failure)?;
+        let pid = identity
+            .split(|byte| *byte == b'\n')
+            .next()
+            .and_then(|line| std::str::from_utf8(line).ok())
+            .and_then(|line| line.trim_end_matches('\r').parse::<u32>().ok())
+            .filter(|pid| *pid > 0)
+            .ok_or(pg_failure)?;
+        let pg_process = job.member_process(pid).map_err(|_| pg_failure)?;
         let mut pg_ready = Command::new(self.edition.join(PG_ISREADY));
         pg_ready
             .args(["-h", "127.0.0.1", "-p", &pg_port.to_string(), "-t", "1"])
             .current_dir(&state);
         await_ready(
             &pg_process,
-            45,
+            5,
             || {
                 owns_listener(pg_process.id, pg_port)
-                    && run_stage(
-                        &job,
-                        &pg_ready,
-                        &log,
-                        "desktop_native_database_start_failed",
-                        2,
-                    )
-                    .is_ok()
+                    && run_stage(&job, &pg_ready, &log, pg_failure, 2).is_ok()
             },
-            "desktop_native_database_start_failed",
+            pg_failure,
         )?;
         let database =
             format!("postgresql+psycopg://finboard:{password}@127.0.0.1:{pg_port}/postgres");

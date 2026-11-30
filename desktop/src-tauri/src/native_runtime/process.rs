@@ -20,7 +20,7 @@ use windows_sys::Win32::{
     Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         JobObjects::{
-            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -28,10 +28,12 @@ use windows_sys::Win32::{
         Pipes::CreatePipe,
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
-            InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
-            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            InitializeProcThreadAttributeList, OpenProcess, UpdateProcThreadAttribute,
+            WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -66,6 +68,33 @@ impl Job {
         let stdin = inherit(&File::open("NUL")?)?;
         let log = inherit(&OpenOptions::new().append(true).create(true).open(log)?)?;
         self.spawn_with_handles(command, &stdin, &log, None)
+    }
+
+    pub(super) fn member_process(&self, id: u32) -> io::Result<Process> {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                id,
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let mut member = 0;
+        if unsafe { IsProcessInJob(handle.as_raw_handle(), self.0.as_raw_handle(), &mut member) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if member == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Process is outside the native runtime job",
+            ));
+        }
+        Ok(Process { handle, id })
     }
 
     fn spawn_with_handles(
