@@ -34,14 +34,12 @@ public static class FinboardTauriTestTokens
                 using (restricted)
                 {
                     SetMediumIntegrity(restricted);
-                    var startup = new StartupInfo
-                    {
-                        Size = Marshal.SizeOf<StartupInfo>(),
-                        Desktop = @"winsta0\default",
-                    };
+                    // With an empty Desktop, Windows uses the caller's existing
+                    // interactive desktop and grants this same user access to it.
+                    var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
                     var command = new StringBuilder("\"" + executable + "\" " + arguments);
-                    Check(CreateProcessAsUser(restricted, executable, command, IntPtr.Zero, IntPtr.Zero,
-                        false, CreateNoWindow, IntPtr.Zero, directory, ref startup, out var created), "CreateProcessAsUser");
+                    Check(CreateProcessWithToken(restricted, 0, executable, command,
+                        CreateNoWindow, IntPtr.Zero, directory, ref startup, out var created), "CreateProcessWithTokenW");
                     try
                     {
                         var process = Process.GetProcessById((int)created.ProcessId);
@@ -156,8 +154,8 @@ public static class FinboardTauriTestTokens
     private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
     [DllImport("advapi32.dll")]
     private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CreateProcessAsUser(SafeAccessTokenHandle token, string executable,
-        StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags,
-        IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation created);
+    [DllImport("advapi32.dll", EntryPoint = "CreateProcessWithTokenW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessWithToken(SafeAccessTokenHandle token, uint logonFlags,
+        string executable, StringBuilder command, uint flags, IntPtr environment,
+        string directory, ref StartupInfo startup, out ProcessInformation created);
 }
