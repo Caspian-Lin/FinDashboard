@@ -140,7 +140,7 @@ impl NativeRuntime {
         let Some(manifest) = load_manifest(edition)? else {
             return Ok(None);
         };
-        let parent = local_data.join("FinDashboard");
+        let parent = dunce::simplified(local_data).join("FinDashboard");
         let root = parent.join(manifest.channel.directory());
         profile_cleanup::recover_pending(&root)
             .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
@@ -149,7 +149,10 @@ impl NativeRuntime {
             .and_then(|_| ensure_directory(&root.join("WebView2")))
             .map_err(|_| "desktop_native_state_unavailable".to_owned())?;
         Ok(Some(Self {
-            edition: edition.to_path_buf(),
+            // Tauri canonicalizes the executable path. PostgreSQL's Windows
+            // tools rewrite verbatim DOS paths into invalid //?/ paths when
+            // finding and launching their sibling executables.
+            edition: dunce::simplified(edition).to_path_buf(),
             root,
             manifest,
             services: None,
@@ -1390,6 +1393,7 @@ mod tests {
     #[ignore = "requires FINBOARD_NATIVE_TEST_EDITION containing the staged native Windows package"]
     fn native_package_starts_restarts_and_keeps_the_database() {
         let edition = PathBuf::from(std::env::var_os("FINBOARD_NATIVE_TEST_EDITION").unwrap());
+        let edition = fs::canonicalize(edition).unwrap();
         let fixture = Fixture::new();
         let mut runtime = NativeRuntime::discover(&edition, &fixture.0)
             .unwrap()
