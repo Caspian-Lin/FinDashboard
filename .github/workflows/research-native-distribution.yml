@@ -47,7 +47,6 @@ jobs:
           '@ | python -
           exit $LASTEXITCODE
       - name: Build and verify the Windows AppContainer launcher
-        id: sandbox_smoke
         shell: pwsh
         run: |
           cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
@@ -55,88 +54,6 @@ jobs:
           $scratch = New-Item -Path .tmp/native-sandbox -ItemType Directory -Force
           python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName --python .tmp/native-sandbox-runtime/python/python.exe
           exit $LASTEXITCODE
-      - name: Diagnose AppContainer startup on the disposable runner
-        if: failure() && steps.sandbox_smoke.outcome == 'failure'
-        shell: pwsh
-        run: |
-          $launcher = (Resolve-Path desktop/native-sandbox/target/release/finboard-research-sandbox.exe).Path
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Missing Visual Studio C++ Build Tools' }
-          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          $workspaceScratch = New-Item -Path .tmp/native-startup-probe -ItemType Directory -Force
-          $profileScratch = New-Item -Path (Join-Path $env:LOCALAPPDATA 'Temp/finboard-native-startup-probe') -ItemType Directory -Force
-          $source = (Resolve-Path desktop/native-sandbox/tests/startup_probe.c).Path
-          $object = Join-Path $workspaceScratch.FullName 'startup-probe.obj'
-          & cl.exe /nologo /O2 /GS- /Zl /c $source "/Fo$object"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($subsystem in 'console','windows') {
-            $binary = Join-Path $workspaceScratch.FullName "$subsystem.exe"
-            & link.exe /nologo /nodefaultlib /machine:x64 /entry:mainCRTStartup "/subsystem:$subsystem" "/out:$binary" $object kernel32.lib
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $console = Join-Path $workspaceScratch.FullName 'console.exe'
-          $windows = Join-Path $workspaceScratch.FullName 'windows.exe'
-          $dllSource = (Resolve-Path desktop/native-sandbox/tests/dll_probe.c).Path
-          $dllObject = Join-Path $workspaceScratch.FullName 'dll-probe.obj'
-          $dllProbe = Join-Path $workspaceScratch.FullName 'dll-probe.exe'
-          & cl.exe /nologo /O1 /GS- /Zl /c $dllSource "/Fo$dllObject"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & link.exe /nologo /nodefaultlib /machine:x64 /entry:mainCRTStartup /subsystem:windows "/out:$dllProbe" $dllObject kernel32.lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
-          $releasePython = (Resolve-Path .tmp/native-sandbox-runtime/python/python.exe).Path
-          & dumpbin.exe /dependents (Join-Path (Split-Path -Parent $releasePython) 'python312.dll')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $toolsZip = Join-Path $workspaceScratch.FullName 'ProcessMonitor.zip'
-          Invoke-WebRequest 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $toolsZip
-          $tools = Join-Path $workspaceScratch.FullName 'procmon'
-          Expand-Archive -LiteralPath $toolsZip -DestinationPath $tools
-          $procmon = Join-Path $tools 'Procmon64.exe'
-          $signature = Get-AuthenticodeSignature -LiteralPath $procmon
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
-            throw 'Process Monitor must be signed by Microsoft'
-          }
-          $trace = Join-Path $workspaceScratch.FullName 'loader.pml'
-          $csv = Join-Path $workspaceScratch.FullName 'loader.csv'
-          $probeProcessIds = @()
-          $capture = Start-Process -FilePath $procmon -WindowStyle Hidden -PassThru -ArgumentList @(
-            '/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', ('"' + $trace + '"'))
-          try {
-            $deadline = [DateTime]::UtcNow.AddSeconds(15)
-            while (!(Test-Path -LiteralPath $trace) -and !$capture.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-              Start-Sleep -Milliseconds 150
-            }
-            foreach ($scratch in $workspaceScratch,$profileScratch) {
-              $reports = & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $releasePython --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
-              if ($LASTEXITCODE -ne 0) { throw 'Failed to run the Windows startup probes' }
-              $reports
-              foreach ($line in $reports) {
-                foreach ($marker in ($line | ConvertFrom-Json).dll_probe) {
-                  if ($marker -cmatch '^probe process_id=0x([0-9A-F]{8})$') {
-                    $probeProcessIds += [Convert]::ToInt32($Matches[1], 16)
-                  }
-                }
-              }
-            }
-          } finally {
-            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList '/Terminate /Quiet'
-          }
-          if (Test-Path -LiteralPath $trace) {
-            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList @(
-              '/OpenLog', ('"' + $trace + '"'), '/SaveAs', ('"' + $csv + '"'), '/Quiet')
-            Import-Csv -LiteralPath $csv |
-              Where-Object { [int]$_.PID -in $probeProcessIds -and ($_.Result -match 'DENIED|INVALID IMAGE' -or $_.Path -match '\.dll$') } |
-              ForEach-Object {
-                $resource = if ($_.Path -match '^HKLM\\|^[A-Z]:\\Windows\\') { $_.Path } else { [IO.Path]::GetFileName($_.Path) }
-                [pscustomobject]@{
-                  process = $_.PID
-                  operation = $_.Operation
-                  status = $_.Result
-                  resource = $resource
-                } | ConvertTo-Json -Compress
-              }
-          }
 
   native-msi:
     if: >-
