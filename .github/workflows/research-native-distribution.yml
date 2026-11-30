@@ -254,14 +254,9 @@ jobs:
           Copy-Item -LiteralPath $edition -Destination (Join-Path $target 'edition') -Recurse
           $exe = Join-Path $target 'finboard-research-desktop.exe'
           Copy-Item -LiteralPath 'desktop/src-tauri/target/release/finboard-research-desktop.exe' -Destination $exe
-          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-          try {
-            $listener.Start()
-            $port = $listener.LocalEndpoint.Port
-          } finally { $listener.Stop() }
           $python = (Get-Command python.exe).Source
           $state = Join-Path $env:LOCALAPPDATA 'FinDashboard/ResearchDesktopPreview/state'
-          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe -Mode clean -ServicePort $port -StateDirectory $state -PythonExe $python
+          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe -Mode clean -ServicePort 8376 -StateDirectory $state -PythonExe $python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

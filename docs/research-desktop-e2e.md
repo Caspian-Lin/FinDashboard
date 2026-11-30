@@ -17,13 +17,13 @@
    `make dev` 的数据库与工作区，以及其他实例的数据仍可读。
 
 在干净测试机的 PowerShell 7.4 或以上版本，可以复测已安装运行时完整性、NTFS 权限、样例和原生沙箱。
-管理台脚本另用真实 WebView2 启停，并支持把同渠道较低版本覆盖升级到当前候选。两个脚本都要求测试机没有已有研究版实例。证据中的 `start_seconds` 从 GUI 点击计至管理台可用，包含接入检测。底层启动计时另外记录。测试机管理员可写安装目录时记录完整 SHA 校验耗时，便于与普通用户的受保护目录启动比较。
+管理台脚本通过 Windows UI Automation 在交互会话操作真实 WebView2，并支持把同渠道较低版本覆盖升级到当前候选。两个脚本都要求测试机没有已有研究版实例。证据中的 `start_seconds` 从 GUI 点击计至管理台可用，包含接入检测。底层启动计时另外记录。测试机管理员可写安装目录时记录完整 SHA 校验耗时，便于与普通用户的受保护目录启动比较。
 
 ```powershell
 uv sync --locked --all-packages --no-install-workspace
 npm ci --prefix web
 ./scripts/test_research_native_msi.ps1 -Msi C:/test/current.msi -EvidenceDirectory .tmp/install-evidence
-./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreviousMsi C:/test/previous.msi `
+./scripts/test_research_native_tauri.ps1 -IsolatedRunner -UseWindowsUia -PreviousMsi C:/test/previous.msi `
     -Msi C:/test/current.msi -EvidenceDirectory .tmp/upgrade-evidence
 ```
 
