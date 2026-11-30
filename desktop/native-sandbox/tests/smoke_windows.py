@@ -351,15 +351,15 @@ def main() -> None:
                 private_registry=private_registry,
             )
             report = run(launcher, request)
+            assert report["exit_code"] == 0, report
+            evidence = json.loads((out / "proof.json").read_text(encoding="utf-8"))
+            assert evidence.pop("mode") == "factor_series"
+            assert all(evidence.values()), evidence
         finally:
             for listener in listeners:
                 listener.close()
             with suppress(FileNotFoundError):
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, private_registry)
-        assert report["exit_code"] == 0, report
-        evidence = json.loads((out / "proof.json").read_text(encoding="utf-8"))
-        assert evidence.pop("mode") == "factor_series"
-        assert all(evidence.values()), evidence
 
         out, request = prepare(base, public, "oom", action="oom")
         request["memory_mb"] = 64
