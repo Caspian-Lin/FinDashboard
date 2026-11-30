@@ -33,6 +33,7 @@ def _configure_runtime() -> None:
     os.environ.setdefault("FINBOARD_RESEARCH_DOCS_DIR", str(runtime / "docs" / "research"))
     os.environ.setdefault("FINBOARD_RESEARCH_DOCS_SOURCE_INDEX", str(runtime / "docs" / "source-index.json"))
     os.environ.setdefault("FINBOARD_RESEARCH_SANDBOX_ENABLED", "false")
+    os.environ.setdefault("FINBOARD_RESEARCH_SANDBOX_NATIVE_PROFILE_LEDGER", str(state.parent / "sandbox-profiles"))
     temporary = state / "tmp"
     temporary.mkdir(exist_ok=True)
     os.environ["TMP"] = os.environ["TEMP"] = str(temporary)

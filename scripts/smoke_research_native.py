@@ -190,6 +190,15 @@ class NativeProbe:
             "tests/integration/test_research_sandbox_docker_e2e.py", "-q",
         ], cwd=repo, env=test_env, check=True, timeout=600)
 
+    def reclaim_profiles(self) -> None:
+        ledger = self.state.parent / "sandbox-profiles"
+        if ledger.exists():
+            subprocess.run(
+                [str(self.runtime / "finboard-research-sandbox.exe"), "--reclaim-profiles"],
+                input=json.dumps({"profile_ledger": str(ledger)}).encode(),
+                cwd=self.state, env=self.env, check=True, timeout=30,
+            )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -232,7 +241,10 @@ def main() -> None:
             (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False))
     finally:
-        probe.stop()
+        try:
+            probe.stop()
+        finally:
+            probe.reclaim_profiles()
 
 
 if __name__ == "__main__":
