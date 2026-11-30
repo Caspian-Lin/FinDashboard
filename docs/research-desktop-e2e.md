@@ -1,5 +1,33 @@
 # Windows 桌面研究版端到端验收
 
+## Windows 原生离线候选
+
+在带 WebView2 的干净 Windows x64 环境固定 Git 提交、MSI 产品版本、字节数和 SHA-256。
+断开外网，双击 MSI 安装。用管理台启动私有 PostgreSQL、应用迁移、Web 网关和 worker。
+记录首次就绪时间及健康接口返回的研究版、沙箱开关和 `win_native` 驱动。
+
+1. 在数据基座预览并确认导入随包合成样例，完成一次无代码 ResearchRun。记录样例导入、
+   worker 运行及结果可读时间。核对样例校验和与之前冻结版本一致。
+2. 使用发布包自带的 Python 和沙箱启动器测试回环及外网隔离、输入只读、私有资料不可读、
+   输出可写、Job Object 内存与进程限额、超时和取消。另用原生驱动跑已有冻结研究 E2E，
+   比较因子与逐期策略输出、PIT 清单、质量门、验证链路及校验和。
+3. 测试正常停启与管理台强制终止后的子进程回收。复核系统无本实例 PostgreSQL 服务。
+   保留数据卸载、重装或升级后读回相同 `RT-`、`RR-` 和发布校验和。
+4. 在另一隔离实例执行彻底卸载，检查实例目录、WebView2 配置和本机接入清理。复核
+   `make dev` 的数据库与工作区，以及其他实例的数据仍可读。
+
+原生契约回归可复用仓库的冻结研究用例。
+
+```powershell
+$env:FINBOARD_SANDBOX_NATIVE_E2E_ROOT = 'C:\path\to\edition'
+uv run pytest --no-cov tests/integration/test_research_sandbox_docker_e2e.py -q
+```
+
+退回 Docker 基线对照见下文。#555 在最终发布候选上另行核对干净环境图形安装和真实
+Codex 会话，正式发布等待原生阶段与上述验收完成。
+
+## Docker 版参考
+
 在 Windows x64 运行脚本前，启动 Docker Desktop 的 Linux 引擎。准备同一版本离线 MSI 的 `edition` 资源目录。可直接使用打包脚本生成的目录，也可使用已安装版本的资源目录。运行脚本需要 Python 3.10 或以上。
 
 ```powershell

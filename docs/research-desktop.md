@@ -1,6 +1,29 @@
 # FinDashboard Windows 桌面研究版
 
-离线 `FinDashboard-research-offline-windows-amd64.msi` 适用于 Windows x64，需提前安装 Docker Desktop 并切换到 Linux 容器，以及系统 WebView2。离线包包含固定版本研究镜像、PostgreSQL 镜像和合成入门数据。在线 ZIP 适合通过命令行接入 Codex、DSH 或 OpenCode，安装时从镜像仓库获取镜像。两个安装包均随 `research-vX.Y.Z` 发布。 [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases) · [在线 ZIP 指南](research-edition.md)
+## Windows 原生运行时（#597）
+
+原生离线 MSI 携带 Python 3.12、PostgreSQL 16、研究 Web 和合成入门包。Windows x64
+需要系统 WebView2。安装后从管理台启动服务，再在工作台的「数据基座 → 同步与发布 →
+冻结发布包」预览并确认导入随包样例。
+
+Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 worker。数据库及
+网关仅监听本机回环。系统进程列表中可见这些子进程，系统服务列表里无需新增 PostgreSQL 服务。
+开发仓库仍可通过 `make dev` 独立启动并使用自己的数据库与工作区。
+
+正式版实例用 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`。预览版用
+`%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。停止服务并彻底退出管理台后，
+可以备份完整实例目录。保留数据卸载和升级使用同一个实例目录，还原后核对原课题、运行
+和冻结发布校验和。彻底卸载以删除当前实例数据及其 WebView2 配置为目标。手动导出的
+冻结包和其他文档仍由用户管理。
+
+启用自定义研究代码时，Windows AppContainer 只获得共享 Python 运行时和本次冻结输入的
+读取权限，以及独立输出目录的写权限。Job Object 管理 CPU、内存、进程数和墙钟限额。
+宿主与沙箱共享 Windows 内核，隔离适用于个人本机研究；多租户需要独立虚拟机边界。
+在工作台访问 `/api/research-edition/health` 可核对沙箱的配置状态和驱动类型。
+
+## Docker 版参考
+
+原 Docker 构建可生成离线 MSI 与在线 ZIP，用于兼容验证。离线 MSI 需提前安装 WebView2 和已切换至 Linux 容器的 Docker Desktop。离线包包含固定版本研究镜像、PostgreSQL 镜像和合成入门数据。在线 ZIP 可通过命令行接入 Codex、DSH 或 OpenCode，安装时从镜像仓库获取镜像。 [在线 ZIP 指南](research-edition.md)
 
 ## 安装和首次研究
 
