@@ -272,7 +272,13 @@ async fn show_workbench(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        tray::show_manager(app);
+    }));
+
+    builder
         .manage(Operations::default())
         .manage(WorkbenchPort::default())
         .on_window_event(tray::window_event)
