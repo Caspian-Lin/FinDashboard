@@ -105,11 +105,16 @@ from finboard_mcp.tools import (
     register_watchlist_tools,
 )
 from finboard_mcp.tools.audit import register as register_audit_tools
+from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
 from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
 from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
 from finboard_mcp.tools.workspace import register as register_workspace_tools
 
 _INSTRUCTIONS = """\
+冻结发布包:finboard_data_bundle_export 需 data.write,只导出已登记冻结发布到专用目录。
+finboard_data_bundle_status 查询文件标识/任务的脱敏状态,ZIP 导入由 CLI 或 Web 显式提交。
+任务列表支持课题、声明来源和创建时间筛选;审计读者可按 job_id/run_id 查询关联事件。
+
 FinBoard 研究 MCP —— 量化研究工具集
 
 你是接入 FinDashboard(简称 FinBoard)量化交易系统的 AI 研究 Agent。FinBoard 是
@@ -155,6 +160,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   final_test_unsealed=true表示已揭盲/最终窗已使用/禁止重做,不是未揭盲;读final_test_state同源解释。
   finboard_research_stress 的plan/get只读、queue才运行,最多24档;成本同时缩放佣金率、
   最低佣金和卖出税,滑点独立,资金10-50万元;2Bar延迟unsupported,不能移动决策日代替。
+  新提交可显式冻结parameters.covariance_policy_version=lazy_effective_v2,
+    用于按需估计与生效矩阵摘要;缺省与历史重放沿用首次矩阵摘要契约。
   新研究费用优先级parameters.fee_policy_version=explicit_overrides_v1,显式fee覆盖进入
   可行性/手数/成交,保留免税资产;旧manifest保持资产规则优先,先跑cost_x1控制再归因。
   压力配置≠执行证据,completed≠达到门槛;失败/不支持/未知不能称全通过。
@@ -181,6 +188,12 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   跨课题复用 conflict。旧 finboard_run_queue
   独立入口不变,已存在 run 可后来关联。契约见 docs/research/
   workspace-contract.md。
+- finboard_run_queue 的 preview_only=true 预览生效输入。提交时可附
+  expected_manifest_checksum 验证输入一致。
+- 探索回测和特征快照可通过 finboard_backtest_run / finboard_feature_snapshot_job_start
+  的 preview_only=true 核对参数、来源与窗口。正式规格实验用
+  finboard_topic_action(action="validation_experiment.create",preview_only=true);
+  登记时可附 expected_preview_checksum,揭盲走原一次性动作。
 - finboard.run.*(7) —— ResearchRun 只读:list / get / artifacts;
   写:queue / cancel / replay / lineage(✅ #127;list/get 返回 execution_mode
   single_shot|multi_period,#183)。run_get 默认 view=summary(#206):头部
@@ -425,7 +438,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   标的集三选一 #261:symbols / symbols_from_release 复制既有可用发布 /
   full_market 全市场按 kind 展开,来源缺失/不可用/展开为空入队即
   invalid_argument)、
-  data_config_get/update(调度器配置)、etf_sync(默认 dry_run)/
+  data_config_get/update(调度器配置,可用 revision 保护并发更新)、etf_sync(默认 dry_run)/
   etf_batch_confirm / etf_update(人工覆盖)/ etf_review_queue(只读)。
   指数链路(#256/#394):sync_universe 自动登记指数(instrument_type=index,
   登记源 tushare index_basic 全量、按 is_index_code 收窄 A 股三所指数;
@@ -636,6 +649,7 @@ def build_mcp_server() -> MCPServer:
     register_data_catalog_tools(mcp)
     register_data_scope_tools(mcp)
     register_data_backfill_tools(mcp)
+    register_data_bundle_tools(mcp)
     register_data_write_tools(mcp)
     register_factor_tools(mcp)
     register_factor_series_tools(mcp)

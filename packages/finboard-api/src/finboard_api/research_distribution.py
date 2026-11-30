@@ -17,6 +17,7 @@ from finboard_api.errors import finboard_error_handler
 from finboard_api.routes import (
     backtest_router,
     data_backfill_router,
+    data_bundles_router,
     data_catalog_router,
     data_router,
     data_scopes_router,
@@ -79,6 +80,8 @@ def create_app() -> FastAPI:
     app = FastAPI(title="FinDashboard Research", lifespan=lifespan)
     app.state.settings = settings
     app.state.session_maker = sessions
+    if starter := os.getenv("FINBOARD_RESEARCH_STARTER_BUNDLE"):
+        app.state.research_starter_bundle = Path(starter).resolve()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.add_exception_handler(FinboardError, finboard_error_handler)  # type: ignore[arg-type]
 
@@ -99,14 +102,21 @@ def create_app() -> FastAPI:
             identity = await resolve_identity(token) if scheme.lower() == "bearer" and token else None
             if identity is None:
                 return JSONResponse(
-                    {"error": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": "Bearer"},
+                    {"error": "unauthorized"}, status_code=401,
+                    headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
                 )
             if "audit.read" not in identity.scopes:
-                return JSONResponse({"error": "permission_denied"}, status_code=403)
+                return JSONResponse(
+                    {"error": "permission_denied"}, status_code=403,
+                    headers={"Cache-Control": "no-store"},
+                )
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         return await call_next(request)
 
     for router in (
-        backtest_router, data_backfill_router, data_catalog_router, data_router,
+        backtest_router, data_backfill_router, data_bundles_router, data_catalog_router, data_router,
         data_scopes_router, instruments_router, jobs_router, portfolio_router,
         research_docs_router, research_memories_router, research_router, research_runs_router,
         strategy_presets_router, strategy_specs_router, watchlist_router, research_audit_router,

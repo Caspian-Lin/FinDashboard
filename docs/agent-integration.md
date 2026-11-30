@@ -108,12 +108,14 @@ provider 模型同步)已于 #520 删除;Web 入口改为 `/research/agent-conne
 
 ## 2. 客户端矩阵(实测 / 待验)
 
+Windows MSI 管理台会检测本机安装。Codex、DeepSeek Harness、OpenCode、Claude Code 和 Gemini CLI 提供一键接入。ZCode、Cursor、VS Code、GitHub Copilot CLI、Claude Desktop 和其他 stdio 客户端按管理台的独立步骤接入。本机桥接管理连接凭据。 [桌面接入与解除步骤](research-desktop.md#agent-接入)
+
 | 客户端 | 状态 | 实测日期 | 证据 |
 |---|---|---|---|
 | Codex CLI `0.163.0` | **已验**:读 context + 追加轮次 + readonly 越权被拒 | 2026-11-10 | [`docs/research/rounds/2026-11-10-skill-519/`](research/rounds/2026-11-10-skill-519/README.md) |
 | 外部 OpenCode `v2.0.32` | **已验**:同上,且跨客户端续接(读到 Codex 写入的轮次) | 2026-11-10 | 同上 |
 | DeepSeek Harness `44.7.0` | **已验(手工实测)**:工具全量发现(本次快照 156,以 `TOOL_SCOPES` 为准)+ `topic_read` / `memory_page` / `instrument_search` 真实回执 + 越权 `denied` + Skill 目录发现 | 2026-11-10 | [`docs/research/rounds/2026-11-10-dsh-542/`](research/rounds/2026-11-10-dsh-542/README.md) |
-| ZCode | **待验** | — | 见 §6 |
+| ZCode | **有本机 stdio 接入步骤，研究工具调用待验** | — | 见 §6 |
 
 待验 ≠ 不支持:是没有做端到端实测,配置片段也不提供未经验证的字段。
 
@@ -292,9 +294,7 @@ DSH 的 MCP 接入是**插件条目**形态:每个 server 是 `cordis.patch.yml`
 
 ## 6. ZCode(待验)
 
-**为什么待验**:本机未安装(`Get-Command zcode` 无结果),无法实测;不提供未经验证
-的配置片段。接入时需要的仍是同一组事实:streamable HTTP URL +
-`Authorization: Bearer` + 作用域预设。
+Windows MSI 管理台可提供 ZCode 的本机 stdio 配置。打开「设置 → MCP 服务器 → 新建」，选择 JSON 和用户范围，粘贴配置。新会话会加载连接，现有会话可发送 `/reload`。解除时在同一服务器的编辑页删除。实际研究工具回执待验。 [ZCode 官方 MCP 说明](https://zcode.z.ai/cn/docs/mcp-services)
 
 §5 的三条经验中,**Skill `name` 是客户端格式要求、`maxInstructionBytes` 与
 `mcp__<server>__<raw>` 双前缀都是 DSH 特有实现**——接入 ZCode 时按它自己的

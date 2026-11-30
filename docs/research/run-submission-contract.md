@@ -12,6 +12,22 @@
 调用服务、把统一业务错误映射成 HTTP / MCP 错误。本文件冻结这条链路的对外契约，
 任何改动都要先改这里再改代码。
 
+## 显式预览与启动
+
+课题和「研究运行」使用同一已发布策略选择器。选择版本、发布锚定的因子快照或序列、资本和决策频率后，通过 `POST /api/research/runs/preflight` 读取冻结输入、策略窗口、基准、组合约束和费用假设。`GET /api/research/runs/factor-series-options` 从冻结发布查选择元数据。预览不登记运行或创建后台任务。`GET /api/research/strategy-specs?published_only=true` 显示已发布版本，包含其最新版仍是草稿的策略。
+
+可以在预览中提供 `preview_window` 以选择冻结发布范围内的日期、预热交易日和尾部估值交易日。服务端按交易日历解析决策窗，并检查数据发布仍与策略锁定集合一致。提交时携带预览 `manifest.data_scope` 中的 `scope` 和 `resolution_id`，由服务端重算校验。
+
+确认后用原输入及 `expected_manifest_checksum` 单独提交。服务端再次执行预检，摘要变化返回 `409 run_preflight_drift`。用户核对新预览后再启动。旧调用可继续省略该字段。组合约束写入 `portfolio_config.overrides`，费用覆盖写入 `fee_config.overrides` 并选择 `fee_policy_version=explicit_overrides_v1`。
+
+`finboard_run_queue` 可用 `preview_only=true` 执行同一预检。调用仍需既有 `research.run` 作用域。
+
+## 高级入口
+
+策略 Studio 可从具体已发布版本打开研究运行配置；修订版以原版本取回。组合页按当前输入计算三档可行性，参数改变会要求重新评估，正式运行继续检查冻结组合和费用。
+
+因子实验室通过 `POST /api/research/factors/features/preflight` 核对发布与决策时点，用户随后单独提交算快照的任务。探索回测用 `POST /api/backtest/preflight` 核对参数、行情源、基准及费用；确认时将摘要作为 `expected_preview_checksum` 传回原 `/api/backtest/run`。探索回测摘要覆盖规范化参数、撮合与基准口径、所选行情数据源和已解析选股版本；入队锁定选股版本，行情在执行时读取。正式实验使用冻结发布。MCP 相应工具使用 `preview_only=true`。
+
 ## 1. 分层与职责
 
 ```text
@@ -38,12 +54,18 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 | `dataset_release_ids` | 必须与策略验证计划的 `dataset_release_ids` 完全一致 |
 | `factor_snapshot_ids` | single_shot 的决策时点来源；被 factor series 覆盖的因子除外 |
 | `factor_series_ids` | 内容寻址 `FS-` 序列；锚定发布必须 ⊆ 本次冻结清单 |
-| `parameters` | `decision_schedule` / legacy `rebalance_frequency` 二选一，形状同源 |
+| `parameters` | `decision_schedule` / legacy `rebalance_frequency` 二选一，形状同源。可选 `covariance_policy_version=lazy_effective_v2` |
 | `validation_config` / `execution_config` | 死分区：非空即拒 |
 | `portfolio_config` / `risk_config` / `fee_config` / `benchmark_config` | 分区键位不可混 |
 | `data_scope` + `data_scope_resolution_id` | 成对出现；提交期重算比对，漂移即 409 |
 | `code_version` / `initial_capital` / `requested_by` | 冻结进 manifest |
 | `actor_type` | `human` \| `agent`；`llm` 在 schema 层拒绝 |
+
+#477 的协方差政策对 REST 与 `finboard_run_queue` 共用。新提交可在请求的
+`parameters` 中显式声明 `"covariance_policy_version": "lazy_effective_v2"`。
+版本随 manifest 冻结。缺省或空值沿用首次协方差摘要契约。旧运行重放和中断续算
+从原 manifest 读取政策。新版仅在目标覆盖需要时计算首次协方差，输入摘要记录
+组合阶段采用的矩阵，各版本分别验证摘要，跨版本比较实际业务轨迹。
 
 **身份只来自服务端上下文**（`ResearchOperationContext`）：
 

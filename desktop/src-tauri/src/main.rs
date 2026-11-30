@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod embedded_caption;
 mod operator;
+mod tray;
 mod window_frame;
 
 use std::sync::{
@@ -8,7 +11,10 @@ use std::sync::{
     Arc,
 };
 
-use operator::{execute, Invocation, Operation, OperationResult, Progress};
+use operator::{
+    execute, open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status,
+};
+use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::Channel, webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder,
@@ -119,13 +125,46 @@ fn is_workbench_origin(url: &Url, port: u16) -> bool {
         && url.password().is_none()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkbenchAction {
+    InApp,
+    Browser,
+    Address,
+}
+
+#[derive(Serialize)]
+struct WorkbenchResult {
+    status: Option<Status>,
+    address: Option<String>,
+    error: Option<String>,
+}
+
+fn workbench_url(status: &OperationResult) -> Result<Url, String> {
+    let state = status
+        .status
+        .as_ref()
+        .filter(|_| status.exit_code == 0)
+        .ok_or_else(|| "无法确认研究服务状态。".to_owned())?;
+    if !state.running {
+        return Err("研究服务尚未就绪，请启动后重试。".into());
+    }
+    if state.port < 1024 {
+        return Err("端口无效。".into());
+    }
+    Url::parse(&format!("http://127.0.0.1:{}/research", state.port))
+        .map_err(|_| "端口无效。".into())
+}
+
 #[tauri::command]
 async fn desktop_open_workbench(
     app: AppHandle,
     window: WebviewWindow,
     operations: State<'_, Operations>,
     workbench_port: State<'_, WorkbenchPort>,
-) -> Result<(), String> {
+    action: WorkbenchAction,
+    appearance: Option<window_frame::DesktopAppearance>,
+) -> Result<WorkbenchResult, String> {
     authorize(&window)?;
     let _permit = operations.acquire()?;
     let path = operator_path(&app)?;
@@ -133,13 +172,48 @@ async fn desktop_open_workbench(
         tauri::async_runtime::spawn_blocking(move || execute(&path, &Invocation::Status, |_| {}))
             .await
             .map_err(|_| "无法确认研究服务状态。")??;
-    let port = status
-        .status
-        .filter(|state| state.running && state.port >= 1024)
-        .map(|state| state.port)
-        .ok_or_else(|| "研究服务尚未就绪，请启动后重试。".to_owned())?;
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/research")).map_err(|_| "端口无效。")?;
+    let launch = async {
+        let url = workbench_url(&status)?;
+        match action {
+            WorkbenchAction::Address => return Ok(Some(url.into())),
+            WorkbenchAction::Browser => {
+                tauri::async_runtime::spawn_blocking(move || open_in_default_browser(&url))
+                    .await
+                    .map_err(|_| "浏览器未能打开，可复制地址后重试。")??;
+                return Ok(None);
+            }
+            WorkbenchAction::InApp => {}
+        }
+        show_workbench(
+            &app,
+            &workbench_port,
+            url,
+            appearance.unwrap_or_default(),
+        )
+        .await?;
+        Ok(None)
+    }
+    .await;
+    let (address, error) = match launch {
+        Ok(address) => (address, None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(WorkbenchResult {
+        status: status
+            .status
+            .filter(|state| status.exit_code == 0 && state.port >= 1024),
+        address,
+        error,
+    })
+}
 
+async fn show_workbench(
+    app: &AppHandle,
+    workbench_port: &WorkbenchPort,
+    url: Url,
+    appearance: window_frame::DesktopAppearance,
+) -> Result<(), String> {
+    let port = url.port().ok_or("端口无效。")?;
     if let Some(workbench) = app.get_webview_window("research") {
         let current = workbench.url().ok();
         let recovering = current.as_ref().is_some_and(|url| {
@@ -164,43 +238,78 @@ async fn desktop_open_workbench(
         }
         workbench.destroy().map_err(|_| "无法关闭旧研究工作台。")?;
     }
-    let frame = window_frame::initialization("research", &url.origin().ascii_serialization());
-    let builder = WebviewWindowBuilder::new(&app, "research", WebviewUrl::External(url))
-        .title("FinDashboard 研究工作台")
+    let title = appearance.workbench_title();
+    let frame = window_frame::initialization(
+        "research",
+        &url.origin().ascii_serialization(),
+        Some(appearance),
+    );
+    #[cfg(windows)]
+    let initial_url = Url::parse("about:blank").expect("static WebView startup URL");
+    #[cfg(not(windows))]
+    let initial_url = url.clone();
+    let builder = WebviewWindowBuilder::new(app, "research", WebviewUrl::External(initial_url))
+        .title(title)
         .inner_size(1240.0, 800.0)
-        .decorations(false)
+        .min_inner_size(330.0, 240.0)
+        // A plain Windows caption is also the fallback for older WebView2 runtimes.
+        .decorations(true)
+        .visible(!cfg!(windows))
         .use_https_scheme(true)
         .incognito(true)
         .initialization_script(frame)
         .on_navigation(move |url| {
-            is_workbench_origin(url, port) || url.as_str() == window_frame::WORKBENCH_UNAVAILABLE
+            is_workbench_origin(url, port)
+                || matches!(
+                    url.as_str(),
+                    "about:blank" | window_frame::WORKBENCH_UNAVAILABLE
+                )
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
     let builder =
         with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
-    if builder.build().is_err() {
+    let window = builder.build().map_err(|_| {
         workbench_port.set(0);
-        return Err("无法打开研究工作台，请检查 WebView2。".into());
+        "无法打开研究工作台，请检查 WebView2。"
+    })?;
+    #[cfg(windows)]
+    {
+        if embedded_caption::open(&window, url).await.is_err() {
+            let _ = window.destroy();
+            workbench_port.set(0);
+            return Err("无法初始化研究工作台窗口。".into());
+        }
     }
+    #[cfg(not(windows))]
+    let _ = window;
     Ok(())
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        tray::show_manager(app);
+    }));
+
+    builder
         .manage(Operations::default())
         .manage(WorkbenchPort::default())
+        .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             desktop_operation,
             desktop_open_workbench,
             window_frame::desktop_window_action
         ])
         .setup(|app| {
+            tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             with_local_webview_profile(builder)?
                 .initialization_script(window_frame::initialization(
                     "management",
                     "https://tauri.localhost",
+                    None,
                 ))
                 .on_navigation(is_management_page)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -239,6 +348,50 @@ mod tests {
         ] {
             assert!(!is_workbench_origin(&Url::parse(url).unwrap(), 8176));
         }
+    }
+
+    #[test]
+    fn browser_and_clipboard_require_current_ready_instance() {
+        let mut result = OperationResult {
+            exit_code: 0,
+            elapsed_seconds: 0.0,
+            command: String::new(),
+            source: None,
+            connection: None,
+            workspace: None,
+            status: Some(
+                serde_json::from_value(serde_json::json!({
+                    "docker": "linux", "installed": true, "has_instance": true,
+                    "phase": "ready", "running": true, "port": 8376
+                }))
+                .unwrap(),
+            ),
+        };
+        assert_eq!(
+            workbench_url(&result).unwrap().as_str(),
+            "http://127.0.0.1:8376/research"
+        );
+        result.status.as_mut().unwrap().running = false;
+        assert_eq!(
+            workbench_url(&result).unwrap_err(),
+            "研究服务尚未就绪，请启动后重试。"
+        );
+        let state = result.status.as_mut().unwrap();
+        state.running = true;
+        state.port = 9184;
+        assert_eq!(
+            workbench_url(&result).unwrap().as_str(),
+            "http://127.0.0.1:9184/research"
+        );
+        result.status.as_mut().unwrap().port = 80;
+        assert_eq!(workbench_url(&result).unwrap_err(), "端口无效。");
+        result.status.as_mut().unwrap().port = 9184;
+        result.exit_code = 1;
+        assert_eq!(
+            workbench_url(&result).unwrap_err(),
+            "无法确认研究服务状态。"
+        );
+        assert!(serde_json::from_str::<WorkbenchAction>(r#""https://example.test""#).is_err());
     }
 
     #[test]

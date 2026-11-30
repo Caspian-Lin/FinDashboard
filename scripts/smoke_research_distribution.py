@@ -141,10 +141,16 @@ def strategy(base: str) -> None:
     })
 
 
-def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
+def smoke(
+    base: str, bundle: Path, *, restart: bool, preinstalled_release: dict[str, str] | None = None,
+) -> dict[str, Any]:
     started = time.perf_counter()
     compose("up", "-d", "--wait", "--wait-timeout", "120")
     assert request(base, "/api/research-edition/health")["edition"] == "research"
+    expected_doc_revision = os.getenv("FINBOARD_EXPECT_DOC_REVISION")
+    if expected_doc_revision:
+        document = request(base, "/api/research/docs/README.md")
+        assert document["source_revision"] == expected_doc_revision
     assert request(base, "/mcp", expected=401)["error"] == "unauthorized"
     ready = time.perf_counter() - started
     request(base, "/api/orders", expected=404)
@@ -163,17 +169,20 @@ def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
     }
     assert rpc(base, read_only, "initialize", init)["serverInfo"]["name"] == "finboard"
     started = time.perf_counter()
-    raw_bundle = bundle.read_bytes()
-    result = compose(*_OPERATOR, "import", data=raw_bundle)
+    if preinstalled_release is None:
+        raw_bundle = bundle.read_bytes()
+        result = compose(*_OPERATOR, "import", data=raw_bundle)
+        release = json.loads(result.stdout.splitlines()[-1])
+        assert release == json.loads(compose(*_OPERATOR, "import", data=raw_bundle).stdout.splitlines()[-1])
+        rejected = subprocess.run(
+            [*_COMPOSE, *_OPERATOR, "import"], input=raw_bundle[:100],
+            check=False, capture_output=True, timeout=30,
+        )
+        assert rejected.returncode != 0
+    else:
+        release = preinstalled_release
     imported = time.perf_counter() - started
-    release = json.loads(result.stdout.splitlines()[-1])
     assert release["release_id"] == _RELEASE
-    assert release == json.loads(compose(*_OPERATOR, "import", data=raw_bundle).stdout.splitlines()[-1])
-    rejected = subprocess.run(
-        [*_COMPOSE, *_OPERATOR, "import"], input=raw_bundle[:100],
-        check=False, capture_output=True, timeout=30,
-    )
-    assert rejected.returncode != 0
     strategy(base)
 
     topic = call(base, writer, "finboard_topic_write", {
@@ -188,6 +197,10 @@ def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
     })
     topic_id = topic["topic_id"]
     call(base, read_only, "finboard_topic_read", {"topic_id": topic_id, "view": "context"})
+    web_topic = request(base, f"/api/research/topics/{topic_id}")
+    assert web_topic["topic_id"] == topic_id
+    assert web_topic["title"] == "Synthetic starter research"
+    assert web_topic["goal"]["version"] == "v1"
     scope = {
         "universe": {"explicit_symbols": [f"FBDEMO{i:02d}.SH" for i in range(1, 9)]},
         "decision": {"start": "2024-01-02", "end": "2024-02-23"},
@@ -271,7 +284,7 @@ def smoke(base: str, bundle: Path, *, restart: bool) -> dict[str, Any]:
         raise RuntimeError(f"fixed starter execution exceeded the {budget}s budget: {worker_duration}")
     return {
         "environment": platform.platform(),
-        "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": len(raw_bundle),
+        "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": bundle.stat().st_size,
         "release_checksum": release["checksum"], "topic_id": topic_id, "run_id": run_id,
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         "ready_s": ready, "import_s": imported, "submit_s": queued, "readable_s": readable,

@@ -1,0 +1,381 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const ui = path.join(__dirname, '..', 'ui');
+const source = readFileSync(path.join(ui, 'app.js'), 'utf8');
+const page = readFileSync(path.join(ui, 'index.html'), 'utf8');
+
+function element(id) {
+  return {
+    id, value: '', dataset: {}, handlers: {}, children: [],
+    setAttribute() {}, removeAttribute() {}, focus() {},
+    select() { this.selected = true; },
+    replaceChildren(...children) { this.children = children; },
+    append(...values) {
+      for (const value of values) {
+        if (typeof value === 'string') this.textContent = (this.textContent ?? '') + value;
+        else this.children.push(value);
+      }
+    },
+    querySelectorAll(selector) {
+      return this.children.flatMap((child) => [
+        ...(selector === '[data-client]' && child.dataset.client ? [child] : []),
+        ...child.querySelectorAll(selector),
+      ]);
+    },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.handlers.close(); },
+    addEventListener(type, listener) { this.handlers[type] = listener; },
+  };
+}
+
+async function loadWorkbench({
+  storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
+  profiles = [], clients = [], installations = [], docker = 'linux', repair,
+  manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
+} = {}) {
+  const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
+  nodes.get('workbench-target').value = 'in_app';
+  let workspace = defaultWorkspace;
+  const calls = [];
+  const copies = [];
+  let port = 8376;
+  let launchError;
+  let language = 'zh';
+  let onLanguageChange;
+  let statusGate;
+  const snapshot = () => ({
+    running, installed: true, docker, repair, port, dsh_profiles: profiles, clients,
+    installed_harnesses: installations, manual_configured: manual, generic_clients: generic,
+    workspace_default: defaultWorkspace, workspace_root: workspace,
+  });
+  vm.runInNewContext(source, {
+    document: {
+      querySelectorAll(selector) { return selector === '[id]' ? Array.from(nodes.values()) : []; },
+      createElement: element, createTextNode: (text) => text,
+    },
+    window: {
+      addEventListener() {},
+      finboardDesktopPreferences: {
+        text: (copy) => typeof copy === 'string' ? copy : copy?.[language],
+        appearance: () => ({ theme: 'dark', language }),
+        refreshCopy(listener) { onLanguageChange = listener; },
+      },
+      __TAURI__: { core: {
+        Channel: class {},
+        invoke: async (command, args) => {
+          if (command === 'desktop_window_action') {
+            if (args.action !== 'get_close_to_tray') storage.set('close-to-tray', String(args.action === 'set_close_to_tray'));
+            return storage.get('close-to-tray') !== 'false';
+          }
+          calls.push([command, args]);
+          if (command === 'desktop_open_workbench') {
+            const error = running ? launchError : '研究服务尚未就绪，请启动后重试。';
+            return {
+              status: snapshot(),
+              address: !error && args.action === 'address' ? `http://127.0.0.1:${port}/research` : null,
+              error,
+            };
+          }
+          if (args.operation.kind.startsWith('source_')) {
+            return { exit_code: 0, elapsed_seconds: 0, command: 'source-operation', source: sourceDiagnostic };
+          }
+          if (args.operation.kind === 'client_config') {
+            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-client-config', connection };
+          }
+          if (args.operation.kind === 'workspace_save') {
+            workspace = args.operation.path ?? defaultWorkspace;
+            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-workspace-set' };
+          }
+          if (args.operation.kind === 'stop') running = false;
+          if (args.operation.kind === 'install') {
+            running = true;
+            port = args.operation.port;
+          }
+          await statusGate;
+          return {
+            exit_code: 0, elapsed_seconds: 0, command: 'status',
+            status: snapshot(),
+          };
+        },
+      } },
+    },
+    localStorage: {
+      getItem(key) { return storage.get(key); },
+      setItem(key, value) { storage.set(key, value); },
+    },
+    navigator: { clipboard: {
+      async writeText(address) {
+        if (clipboardDenied) throw new Error('clipboard denied');
+        copies.push(address);
+      },
+    } },
+    location: { hash: '' },
+  });
+  await new Promise(setImmediate);
+  return {
+    calls, copies, nodes,
+    setPort(value) { port = value; },
+    setRunning(value) { running = value; },
+    setLanguage(value) { language = value; onLanguageChange(); },
+    pauseStatus() {
+      let release;
+      statusGate = new Promise((resolve) => { release = resolve; });
+      return release;
+    },
+    rejectLaunch(message) { launchError = message; },
+    openClient(name, action) {
+      const control = nodes.get('harness-rows').querySelectorAll('[data-client]')
+        .find(({ dataset }) => dataset.client === name && dataset.action === action);
+      control.handlers.click();
+    },
+    click(id) {
+      const element = nodes.get(id);
+      if (!element.disabled) return element.handlers.click();
+    },
+  };
+}
+
+test('defaults to in-app opening and keeps the saved browser preference on reload', async () => {
+  const storage = new Map();
+  const session = await loadWorkbench({ storage });
+  await session.click('open-workbench');
+  assert.equal(session.calls.at(-1)[1].action, 'in_app');
+  assert.equal(session.calls.at(-1)[1].appearance.theme, 'dark');
+  assert.equal(session.calls.at(-1)[1].appearance.language, 'zh');
+
+  session.nodes.get('workbench-target').value = 'browser';
+  session.nodes.get('workbench-target').handlers.change();
+  const reloaded = await loadWorkbench({ storage });
+  await reloaded.click('open-workbench');
+  assert.equal(reloaded.calls.at(-1)[1].action, 'browser');
+  assert.equal(reloaded.calls.at(-1)[1].appearance, undefined);
+  await reloaded.click('open-workbench-alternate');
+  assert.equal(reloaded.calls.at(-1)[1].action, 'in_app');
+});
+
+test('copies the fresh native address and offers a selected address on clipboard denial', async () => {
+  const session = await loadWorkbench();
+  session.nodes.get('port').value = '9183';
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('port').value, '9183');
+  session.setPort(9184);
+  await session.click('copy-workbench-address');
+  assert.deepEqual(session.copies, ['http://127.0.0.1:8376/research', 'http://127.0.0.1:9184/research']);
+  assert.equal(session.nodes.get('port').value, '9184');
+  assert.match(session.nodes.get('service-detail').textContent, /127\.0\.0\.1:9184/);
+  const denied = await loadWorkbench({ clipboardDenied: true });
+  await denied.click('copy-workbench-address');
+  assert.equal(denied.nodes.get('workbench-address').value, 'http://127.0.0.1:8376/research');
+  assert.equal(denied.nodes.get('workbench-address').selected, true);
+  assert.equal(denied.nodes.get('service-state').textContent, '服务就绪');
+  assert.match(denied.nodes.get('workbench-status').textContent, /剪贴板不可用/);
+});
+
+test('stopped services disable the workbench and native launch errors stay actionable', async () => {
+  const stopped = await loadWorkbench({ running: false });
+  await stopped.click('open-workbench');
+  assert.equal(stopped.calls.length, 1);
+  const ready = await loadWorkbench();
+  ready.rejectLaunch('请检查默认浏览器，或复制工作台地址。');
+  await ready.click('open-workbench-alternate');
+  assert.match(ready.nodes.get('workbench-status').textContent, /复制工作台地址/);
+  assert.equal(ready.nodes.get('workbench-status').dataset.error, 'true');
+  assert.equal(ready.nodes.get('service-state').textContent, '服务就绪');
+});
+
+test('a failed live probe updates both panels and refresh clears the message on the same port', async () => {
+  const session = await loadWorkbench();
+  session.setRunning(false);
+  await session.click('copy-workbench-address');
+  assert.deepEqual(session.copies, []);
+  assert.equal(session.nodes.get('service-state').textContent, '已停止');
+  assert.match(session.nodes.get('workbench-status').textContent, /尚未就绪/);
+  assert.equal(session.nodes.get('open-workbench').disabled, true);
+  assert.equal(session.nodes.get('workbench-status').dataset.error, 'true');
+
+  await session.click('refresh');
+  assert.equal(session.nodes.get('open-workbench').disabled, true);
+  session.setRunning(true);
+  await session.click('refresh');
+  assert.equal(session.nodes.get('port').value, '8376');
+  assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
+  assert.match(session.nodes.get('workbench-status').textContent, /可以打开工作台/);
+  assert.equal(session.nodes.get('workbench-status').dataset.error, 'false');
+  await session.click('open-workbench');
+  assert.match(session.nodes.get('workbench-status').textContent, /已在应用内打开/);
+});
+
+test('stop and restart clear the old address and use the new service port', async () => {
+  const session = await loadWorkbench({ clipboardDenied: true });
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('workbench-address').hidden, false);
+  await session.click('stop');
+  assert.equal(session.nodes.get('service-state').textContent, '已停止');
+  assert.equal(session.nodes.get('workbench-address').hidden, true);
+  assert.equal(session.nodes.get('copy-workbench-address').disabled, true);
+
+  session.nodes.get('port').value = '9184';
+  session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
+  await session.click('copy-workbench-address');
+  assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/research');
+});
+
+test('a blocked engine keeps its specific hint after switching languages without refreshing the host', async () => {
+  const repair = 'Start Docker Desktop in Linux containers mode and check access to the local engine.';
+  const session = await loadWorkbench({ running: false, docker: 'wrong_engine', repair });
+  assert.match(session.nodes.get('service-detail').textContent, /切换到 Linux 容器/);
+  session.setLanguage('en');
+  assert.match(session.nodes.get('service-detail').textContent, /Switch Docker Desktop to Linux containers/);
+  assert.match(session.nodes.get('log').textContent, /check access to the local engine/);
+  assert.equal(session.nodes.get('start').disabled, true);
+  assert.equal(session.calls.length, 1);
+});
+
+test('changing languages while an operation is pending does not restore old result metadata', async () => {
+  const session = await loadWorkbench();
+  const metadata = session.nodes.get('result-meta');
+  assert.match(metadata.textContent, /退出码 0/);
+  const release = session.pauseStatus();
+  const refresh = session.click('refresh');
+  assert.equal(metadata.textContent, '');
+  session.setLanguage('en');
+  assert.equal(metadata.textContent, '');
+  release();
+  await refresh;
+  assert.match(metadata.textContent, /Exit code 0/);
+});
+
+test('Tushare permission probe displays named outcomes without exposing credentials', async () => {
+  const session = await loadWorkbench({ sourceDiagnostic: {
+    saved: false, restart: 'not_requested',
+    capabilities: {
+      daily: 'available', adj_factor: 'permission_denied', index_daily: 'connection_failed',
+      daily_basic: 'quota_exhausted', fina_indicator: 'coverage_insufficient',
+    },
+  } });
+  await session.click('source-probe');
+  const labels = session.nodes.get('source-capabilities').children.map((node) => node.textContent);
+  assert.deepEqual(Array.from(labels), [
+    '股票日线', '可用', '复权因子', '权限不足', '指数日线', '网络或服务不可用',
+    '每日指标', '已达配额', '财务指标', '样本无数据',
+  ]);
+  assert.equal(session.nodes.get('source-details').open, true);
+});
+
+test('Tushare configuration distinguishes a saved credential from a failed restart', async () => {
+  const session = await loadWorkbench({ sourceDiagnostic: {
+    saved: true, restart: 'failed', capabilities: { daily: 'available', trade_cal: 'available' },
+  } });
+  const input = session.nodes.get('source-token');
+  input.value = 'fake-tushare-token';
+  input.handlers.input();
+  session.nodes.get('source-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(input.value, '');
+  const command = session.calls.find(([, args]) => args.operation?.kind === 'source_configure');
+  assert.equal(command[1].operation.token, 'fake-tushare-token');
+  assert.match(session.nodes.get('source-state').textContent, /已保存.*重启未确认/);
+  assert.equal(session.nodes.get('source-state').dataset.error, 'true');
+  assert.doesNotMatch(session.nodes.get('command-text').value, /fake-tushare-token/);
+});
+
+test('the client table groups installation methods and opens the matching one-click action', async () => {
+  const session = await loadWorkbench({
+    profiles: ['desktop', 'research-team'],
+    clients: [{ name: 'codex', preset: 'topic-writer', configured: true, credential_active: true }],
+    installations: [
+      { name: 'codex', surface: 'desktop', source: 'store', attachable: true, path: 'C:/Program Files/Codex' },
+      { name: 'codex', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/codex.cmd' },
+      { name: 'dsh', surface: 'desktop', source: 'registry', attachable: true, path: 'C:/Program Files/DSH' },
+      { name: 'dsh', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/dsh.cmd' },
+    ],
+  });
+  assert.equal(session.nodes.has('preset'), false);
+  const row = session.nodes.get('harness-rows').children.find(({ children }) => children[0].textContent === 'Codex');
+  assert.deepEqual(row.children[1].children[0].children.map((item) => item.textContent), ['桌面版 · Microsoft Store', '命令行 · npm']);
+  assert.match(row.children[2].textContent, /已接入/);
+  assert.equal(row.children[1].children[0].children[1].children[0].textContent, 'D:/npm/codex.cmd');
+  session.openClient('codex', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
+  assert.equal(session.nodes.get('detach').hidden, false);
+  session.click('harness-close');
+  session.openClient('dsh', 'connect');
+  assert.match(session.nodes.get('harness-profile-help').textContent, /桌面应用/);
+  session.nodes.get('harness-profile').value = 'research-team';
+  session.nodes.get('harness-profile').handlers.change();
+  session.nodes.get('harness-installation').value = 'D:/npm/dsh.cmd';
+  await session.click('attach');
+  const operation = session.calls.find(([, args]) => args.operation?.kind === 'attach')[1].operation;
+  assert.equal(operation.client, 'dsh');
+  assert.equal(operation.profile, 'research-team');
+  assert.equal(operation.installation, 'D:/npm/dsh.cmd');
+  assert.equal(Object.hasOwn(operation, 'preset'), false);
+});
+
+test('manual setups distinguish a verified file from an unconfirmed client and show separate instructions', async () => {
+  const session = await loadWorkbench({
+    connection: { name: 'zcode', server: 'finboard-research-desktop', command: 'powershell.exe', args: ['-Client', 'generic-zcode'] },
+    manual: { cursor: true },
+    generic: [{ name: 'zcode' }, { name: 'cursor' }],
+  });
+  const rows = session.nodes.get('harness-rows').children;
+  assert.match(rows.find(({ children }) => children[0].textContent === 'Cursor').children[2].textContent, /已配置.*待验连/);
+  assert.match(rows.find(({ children }) => children[0].textContent === 'ZCode').children[2].textContent, /待确认/);
+  session.openClient('zcode', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*删除/);
+  assert.equal(session.nodes.get('generic-revoke').hidden, false);
+  session.click('harness-close');
+  session.openClient('zcode', 'connect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*粘贴/);
+  await session.click('generic-prepare');
+  assert.equal(session.nodes.get('generic-connection').hidden, false);
+  await session.click('generic-copy');
+  const config = JSON.parse(session.copies[0]);
+  assert.deepEqual(config.mcpServers['finboard-research-desktop'], {
+    command: 'powershell.exe', args: ['-Client', 'generic-zcode'],
+  });
+  session.click('harness-close');
+  session.openClient('cursor', 'disconnect');
+  assert.equal(session.nodes.get('generic-config').value, '');
+  assert.equal(session.nodes.get('generic-connection').hidden, true);
+});
+
+test('the default workspace can be customized while Docker is stopped and restored', async () => {
+  const session = await loadWorkbench({ running: false, docker: 'unavailable' });
+  const field = session.nodes.get('default-workspace');
+  assert.match(field.value, /Documents/);
+  field.value = 'D:/Research projects';
+  field.handlers.input();
+  session.nodes.get('workspace-settings').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.calls.find(([, args]) => args.operation?.kind === 'workspace_save')[1].operation.path, 'D:/Research projects');
+  assert.equal(field.value, 'D:/Research projects');
+  await session.click('reset-workspace');
+  assert.match(field.value, /Documents/);
+});
+
+test('the close preference is read from the host and saved independently of service status', async () => {
+  const storage = new Map();
+  const manager = await loadWorkbench({ storage, running: false });
+  const control = manager.nodes.get('close-behavior');
+  assert.equal(control.value, 'tray');
+  assert.equal(control.disabled, false);
+  control.value = 'quit';
+  await control.handlers.change();
+  assert.match(manager.nodes.get('close-behavior-state').textContent, /已保存/);
+  const reopened = await loadWorkbench({ storage });
+  assert.equal(reopened.nodes.get('close-behavior').value, 'quit');
+});
+
+test('data imports are accessed from the research workspace', async () => {
+  const running = await loadWorkbench();
+  assert.equal(running.nodes.has('open-release-bundles'), false);
+  assert.equal(running.nodes.has('import'), false);
+  assert.ok(running.nodes.has('open-workbench'));
+});

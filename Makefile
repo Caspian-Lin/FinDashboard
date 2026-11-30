@@ -6,13 +6,15 @@
 # =============================================================================
 .PHONY: help install sync lint format typecheck test test-unit test-integration \
         db-up db-down db-logs migrate migrate-new run serve \
-        web-install web-dev web-build web-lint \
+        web-install web-dev web-build web-lint research-desktop \
         mcp-serve mcp-serve-http mcp-serve-http-remote \
         mcp-client-create mcp-client-list mcp-client-revoke \
         worker dev clean
 
 PYTHON ?= python3.12
 UV ?= uv
+DESKTOP_POWERSHELL ?= powershell.exe
+PRODUCTS ?= msi,starter,bundle,zip
 
 # Windows 上 Node 可能通过安装器安装但未加入 PATH;允许命令行用 NPM=... 覆盖。
 ifeq ($(OS),Windows_NT)
@@ -24,6 +26,10 @@ endif
 
 help: ## 显示所有可用目标
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+research-desktop: ## Windows 本地打包 MSI、入门数据、完整产物 ZIP 和运行模式 ZIP
+	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/build_research_desktop_local.ps1 -Products "$(PRODUCTS)" $(if $(strip $(VERSION)),-Version "$(VERSION)") $(if $(strip $(APP_IMAGE)),-AppImage "$(APP_IMAGE)") $(if $(strip $(DESKTOP_PYTHON)),-PythonExe "$(DESKTOP_PYTHON)") $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)") $(if $(strip $(DESKTOP_CACHE)),-CacheDirectory "$(DESKTOP_CACHE)")
+
 
 install: sync ## 安装/同步依赖(等同于 sync)
 
