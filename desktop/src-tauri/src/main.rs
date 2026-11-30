@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod embedded_caption;
 mod operator;
+mod tray;
 mod window_frame;
 
 use std::sync::{
@@ -183,11 +186,12 @@ async fn desktop_open_workbench(
         url,
         navigate,
         appearance.unwrap_or_default(),
-    )?;
+    )
+    .await?;
     Ok(None)
 }
 
-fn show_workbench(
+async fn show_workbench(
     app: &AppHandle,
     workbench_port: &WorkbenchPort,
     url: Url,
@@ -225,26 +229,45 @@ fn show_workbench(
         &url.origin().ascii_serialization(),
         Some(appearance),
     );
-    let builder = WebviewWindowBuilder::new(app, "research", WebviewUrl::External(url))
+    #[cfg(windows)]
+    let initial_url = Url::parse("about:blank").expect("static WebView startup URL");
+    #[cfg(not(windows))]
+    let initial_url = url.clone();
+    let builder = WebviewWindowBuilder::new(app, "research", WebviewUrl::External(initial_url))
         .title(title)
         .inner_size(1240.0, 800.0)
         .min_inner_size(330.0, 240.0)
-        // Keep the native caption so Windows owns dragging, caption buttons, and Snap.
+        // A plain Windows caption is also the fallback for older WebView2 runtimes.
         .decorations(true)
+        .visible(!cfg!(windows))
         .use_https_scheme(true)
         .incognito(true)
         .initialization_script(frame)
         .on_navigation(move |url| {
-            is_workbench_origin(url, port) || url.as_str() == window_frame::WORKBENCH_UNAVAILABLE
+            is_workbench_origin(url, port)
+                || matches!(
+                    url.as_str(),
+                    "about:blank" | window_frame::WORKBENCH_UNAVAILABLE
+                )
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
     let builder =
         with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
-    builder.build().map_err(|_| {
+    let window = builder.build().map_err(|_| {
         workbench_port.set(0);
         "无法打开研究工作台，请检查 WebView2。"
     })?;
+    #[cfg(windows)]
+    {
+        if embedded_caption::open(&window, url).await.is_err() {
+            let _ = window.destroy();
+            workbench_port.set(0);
+            return Err("无法初始化研究工作台窗口。".into());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
     Ok(())
 }
 
@@ -252,12 +275,14 @@ fn main() {
     tauri::Builder::default()
         .manage(Operations::default())
         .manage(WorkbenchPort::default())
+        .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             desktop_operation,
             desktop_open_workbench,
             window_frame::desktop_window_action
         ])
         .setup(|app| {
+            tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             with_local_webview_profile(builder)?
                 .initialization_script(window_frame::initialization(

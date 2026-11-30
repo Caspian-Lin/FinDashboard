@@ -275,7 +275,7 @@ def main() -> None:
     if not __debug__:
         parser.error("验收断言需要在未开启 Python 优化时运行")
     resources = args.resources.resolve(strict=True)
-    required = {"images.tar", "offline-manifest.json", "finboard.ps1", "desktop-host.ps1",
+    required = {"images.tar", "offline-manifest.json", "finboard.ps1", "desktop-host.ps1", "desktop-harnesses.ps1",
                 "compose.yaml", "compose.desktop.yaml", "starter.zip"}
     if any(not (resources / path).is_file() for path in required):
         parser.error("请指定已打包的离线 edition 资源目录")

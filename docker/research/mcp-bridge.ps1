@@ -1,11 +1,15 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
-    [Parameter(Mandatory=$true)][ValidateSet("codex", "opencode", "dsh")][string]$Client,
+    [Parameter(Mandatory=$true)][ValidatePattern('^(codex|opencode|dsh|claude|gemini|generic-[a-z0-9][a-z0-9_-]{0,31})$')][string]$Client,
     [switch]$PrintToken
 )
 $ErrorActionPreference = "Stop"
 try {
-    $credential = Get-Content -LiteralPath (Join-Path $InstallRoot "$Client.json") -Raw | ConvertFrom-Json
+    $credentialPath = if ($Client.StartsWith("generic-", [StringComparison]::Ordinal)) {
+        if ($PrintToken) { throw "Use the local MCP command for this client." }
+        Join-Path $InstallRoot ("generic-clients/client-" + $Client.Substring(8) + ".json")
+    } else { Join-Path $InstallRoot "$Client.json" }
+    $credential = Get-Content -LiteralPath $credentialPath -Raw | ConvertFrom-Json
     Add-Type -AssemblyName System.Security
     $bytes = [Security.Cryptography.ProtectedData]::Unprotect(
         [Convert]::FromBase64String($credential.sealed), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)

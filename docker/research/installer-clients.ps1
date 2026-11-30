@@ -34,6 +34,12 @@ function Get-Plaintext([string]$Sealed) {
     return $Utf8.GetString($bytes)
 }
 
+function Protect-ClientToken([string]$Token) {
+    Add-Type -AssemblyName System.Security
+    return [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
+        $Utf8.GetBytes($Token), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+
 function Install-Skill([string]$Skills) {
     [void][IO.Directory]::CreateDirectory($Skills)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "finboard-research") -Destination $Skills -Force -Recurse
@@ -95,13 +101,7 @@ function Test-DesktopManagedOpenCode([string]$Path) {
 
 function Install-OpenCode {
     if ($DesktopAction) {
-        $executable = Get-Command opencode.cmd, opencode.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (!$executable) { throw "desktop_client_missing: Install OpenCode and retry its Desktop setup." }
-        $version = (& $executable.Source --version 2>$null | Select-Object -Last 1)
-        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v?([12])\.') {
-            throw "desktop_opencode_version: Desktop requires a supported OpenCode CLI version."
-        }
-        $generation = $Matches[1]
+        $generation = Get-DesktopOpenCodeGeneration
         $workspace = Get-DesktopClientWorkspace "opencode"
         $name = "$DesktopProject"
         $entry = @{type = "local"; command = @("powershell.exe") + $BridgeArgs}
@@ -114,6 +114,7 @@ function Install-OpenCode {
         if ((Test-Path -LiteralPath $path) -and !(Test-DesktopManagedOpenCode $path)) {
             throw "desktop_opencode_config: Desktop will only replace its own OpenCode workspace configuration."
         }
+        Remember-DesktopClientWorkspace "opencode" $workspace
         # 保存项目级接入，避免改写 OpenCode 的全局模型、MCP 或用户项目设置。
         Write-File $path ($owner + [Environment]::NewLine + (@{mcp = $mcp} | ConvertTo-Json -Depth 8))
         Install-Skill (Join-Path $workspace ".opencode/skills")
@@ -129,7 +130,9 @@ function Install-OpenCode {
 
 function Get-DshProfileRoot {
     $dsh = Join-Path (Resolve-Path "~").Path ".dsh"
-    if ($env:DSH_HOME) { $dsh = $env:DSH_HOME }
+    $configured = $env:DSH_HOME
+    if (!$configured -and $DesktopAction) { $configured = [Environment]::GetEnvironmentVariable("DSH_HOME", "User") }
+    if ($configured) { $dsh = [Environment]::ExpandEnvironmentVariables($configured) }
     return (Join-Path $dsh "profiles")
 }
 
@@ -143,7 +146,7 @@ function Get-DesktopDshMarker {
     return "(?ms)^# BEGIN FINDASHBOARD $name\r?\n.*?^# END FINDASHBOARD $name\r?\n?"
 }
 
-function Remove-DesktopDshPatch([string]$Profile) {
+function Remove-DesktopDshRawPatch([string]$Profile) {
     if (!$Profile) { return }
     $path = Get-DshProfilePatch $Profile
     Assert-DesktopPath $path
@@ -152,6 +155,81 @@ function Remove-DesktopDshPatch([string]$Profile) {
         $next = [regex]::Replace($old, (Get-DesktopDshMarker), "")
         if ($next -cne $old) { Write-File $path $next }
     }
+}
+
+function Get-DesktopDshBundleState {
+    $profile = Split-Path -Parent (Get-DshProfilePatch "desktop")
+    $manifest = Join-Path $profile "package.json"
+    $bundle = Join-Path $Root "dsh-bundle"
+    $state = @{ path = $bundle; linked = $false; enabled = $false; conflict = $false }
+    Assert-DesktopPath $manifest
+    Assert-DesktopPath $bundle
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { return $state }
+    $config = Read-DesktopJson $manifest "desktop_client_setup: The DSH Desktop profile could not be read."
+    $reference = $config.dependencies.$DesktopProject
+    if (!$reference) { return $state }
+    if ($reference -cmatch '^link:(.+)$') {
+        $target = $Matches[1]
+        if (![IO.Path]::IsPathRooted($target)) { $target = Join-Path $profile $target }
+        $state.linked = [IO.Path]::GetFullPath($target) -ieq $bundle
+    }
+    $state.conflict = !$state.linked
+    $state.enabled = $state.linked -and $DesktopProject -cin @($config.dsh.profile.bundles) -and
+        (Test-Path -LiteralPath (Join-Path $bundle "cordis.patch.yml") -PathType Leaf)
+    return $state
+}
+
+function Invoke-DesktopDshPlugin([string[]]$Arguments) {
+    $candidate = if ($DesktopSelectedInstallation.name -ceq "dsh" -and
+        $DesktopSelectedInstallation.surface -ceq "desktop") { $DesktopSelectedInstallation }
+    else {
+        Get-DesktopHarnessInventory | Where-Object { $_.name -ceq "dsh" -and $_.surface -ceq "desktop" -and $_.program } |
+            Select-Object -First 1
+    }
+    if (!$candidate) {
+        throw "desktop_dsh_command_missing: DSH Desktop's bundled command was not found. Update DSH Desktop and retry."
+    }
+    $previousOffline = $env:npm_config_offline
+    try {
+        $env:npm_config_offline = "true"
+        $result = Invoke-DesktopHarnessProgram $candidate.program (@("plugin", "--profile", "desktop") + $Arguments) 80
+    } finally { $env:npm_config_offline = $previousOffline }
+    if ($result.exitCode -ne 0) {
+        throw "desktop_dsh_plugin: Fully quit DeepSeek Harness Desktop and retry the Desktop plugin operation."
+    }
+}
+
+function Install-DesktopDshBundle([string]$Block) {
+    $state = Get-DesktopDshBundleState
+    if ($state.conflict) {
+        throw "desktop_dsh_bundle_conflict: Another DSH Desktop bundle uses the same name."
+    }
+    $manifest = Join-Path $state.path "package.json"
+    $patch = Join-Path $state.path "cordis.patch.yml"
+    Assert-DesktopPath $manifest
+    Assert-DesktopPath $patch
+    Write-File $manifest (@{
+        name = $DesktopProject; version = "1.0.0"; description = "FinDashboard Research"
+        dsh = @{bundle = @{patch = "./cordis.patch.yml"}}
+    } | ConvertTo-Json -Depth 5)
+    Write-File $patch ($Block + [Environment]::NewLine)
+    if (!$state.enabled) {
+        Invoke-DesktopDshPlugin @("add", "link:$($state.path)")
+        if (!(Get-DesktopDshBundleState).enabled) {
+            throw "desktop_dsh_plugin: DSH Desktop did not enable the FinDashboard bundle."
+        }
+    }
+    Remove-DesktopDshRawPatch "desktop"
+}
+
+function Remove-DesktopDshPatch([string]$Profile) {
+    if ($Profile -ceq "desktop" -and (Get-DesktopDshBundleState).linked) {
+        Invoke-DesktopDshPlugin @("remove", $DesktopProject)
+        if ((Get-DesktopDshBundleState).linked) {
+            throw "desktop_dsh_plugin: DSH Desktop still lists the FinDashboard bundle."
+        }
+    }
+    Remove-DesktopDshRawPatch $Profile
 }
 
 function Install-Dsh {
@@ -204,9 +282,13 @@ function Install-Dsh {
 $skillEntry
 # END FINDASHBOARD$ownership
 "@
-    Write-File $path ($existing.TrimEnd() + [Environment]::NewLine + $block + [Environment]::NewLine)
     $workspace = if ($DesktopAction) { Get-DesktopClientWorkspace "dsh" } else { Join-Path $Root "workspace" }
-    if ($DesktopAction) { Assert-DesktopPath (Join-Path $workspace ".agents/skills") }
+    if ($DesktopAction) {
+        Assert-DesktopPath (Join-Path $workspace ".agents/skills")
+        Remember-DesktopClientWorkspace "dsh" $workspace
+    }
+    if ($DesktopAction -and $profile -ceq "desktop") { Install-DesktopDshBundle $block }
+    else { Write-File $path ($existing.TrimEnd() + [Environment]::NewLine + $block + [Environment]::NewLine) }
     Install-Skill (Join-Path $workspace ".agents/skills")
     Write-Host "For DSH skills, open this project folder: $workspace"
 }
@@ -264,6 +346,9 @@ function Set-ClientCredential {
         "codex" { Install-Codex }
         "dsh" { Install-Dsh }
         "opencode" { Install-OpenCode }
+        "claude" { Update-DesktopJsonHarness "claude" }
+        "gemini" { Update-DesktopJsonHarness "gemini" }
+        "antigravity" { Update-DesktopJsonHarness "antigravity" }
     }
     $valid = $false
     if ($old -and $old.preset -eq $preset) {
@@ -271,6 +356,8 @@ function Set-ClientCredential {
     }
     $profile = if ($DesktopAction -and $Client -ceq "dsh") { $Options["--profile"] }
     $oldProfile = if ($old) { $old.profile }
+    $installation = if ($DesktopAction -and $DesktopSelectedInstallation) { $DesktopSelectedInstallation.path }
+        elseif ($old) { $old.installation }
     $movedProfile = $profile -and $oldProfile -and $profile -ine $oldProfile
     if (!$valid) {
         $registered = Register-ClientCredential $Client $preset
@@ -278,10 +365,9 @@ function Set-ClientCredential {
         $token = $registered.token
         try {
             if (!(Test-Credential $token)) { throw "MCP initialization failed. Check finboard status and rerun setup." }
-            Add-Type -AssemblyName System.Security
-            $sealed = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
-                $Utf8.GetBytes($token), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+            $sealed = Protect-ClientToken $token
             $credential = [PSCustomObject]@{client_id = $id; preset = $preset; sealed = $sealed}
+            if ($installation) { $credential | Add-Member -NotePropertyName installation -NotePropertyValue $installation }
             if ($profile) { $credential | Add-Member -NotePropertyName profile -NotePropertyValue $profile }
             if ($old) {
                 $credential | Add-Member -NotePropertyName pending_revoke_id -NotePropertyValue $old.client_id
@@ -300,15 +386,16 @@ function Set-ClientCredential {
             throw $failure
         }
         Complete-ClientRotation $path $credential
-    } elseif ($profile -and $profile -ine $oldProfile) {
+    } elseif (($profile -and $profile -ine $oldProfile) -or ($installation -and $installation -ine $old.installation)) {
         if ($movedProfile) {
             $old | Add-Member -NotePropertyName pending_remove_profile -NotePropertyValue $oldProfile
         }
-        $old | Add-Member -NotePropertyName profile -NotePropertyValue $profile -Force
+        if ($profile) { $old | Add-Member -NotePropertyName profile -NotePropertyValue $profile -Force }
+        if ($installation) { $old | Add-Member -NotePropertyName installation -NotePropertyValue $installation -Force }
         Write-File $path ($old | ConvertTo-Json -Compress)
         Complete-ClientRotation $path $old
     }
-    Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the $preset credential."
+    Write-Host "FinDashboard is ready at $Endpoint. Reopen $Client to use the connection."
 }
 
 function Revoke-Client {

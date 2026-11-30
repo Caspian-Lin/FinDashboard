@@ -13,6 +13,12 @@
   box-sizing: border-box;
 }
 
+:host([data-placement="inline"]) {
+  position: relative;
+  inset: auto;
+  flex: none;
+}
+
 .error {
   position: absolute;
   inset-block-start: calc(100% + 4px);

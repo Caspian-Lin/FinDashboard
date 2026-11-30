@@ -2,26 +2,86 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { mockApi, preferences, releaseId, topicId } from "./fixtures";
 
-test("the desktop workbench and browser keep the same Web toolbar", async ({ page }, info) => {
+test("the desktop workbench adds its window controls to the Web toolbar", async ({ page }, info) => {
   test.skip(info.project.name !== "research", "The desktop workbench runs the research edition.");
   await preferences(page, "en", "dark");
   await mockApi(page);
   await page.goto("/research/strategy");
-  const header = page.getByRole("banner");
+  const header = page.locator("[data-finboard-workbench-header]");
   const tools = header.getByRole("button", { name: "Research tools" });
   await expect(tools).toBeVisible();
   await expect(header).toHaveCSS("padding-right", "16px");
+  await expect(page.locator("finboard-window-frame")).toHaveCount(0);
 
   const bootstrap = readFileSync(new URL("../../desktop/ui/window-frame.js", import.meta.url), "utf8");
+  const stylesheet = readFileSync(new URL("../../desktop/ui/window-frame.css", import.meta.url), "utf8");
   await page.addInitScript({ content: `
-    (${bootstrap})({ window: "research", origin: location.origin });
+    const workbench = new EventTarget();
+    let maximized = false;
+    workbench.postMessage = (action) => {
+      if (action === "finboard-window:toggle_maximize") maximized = !maximized;
+      if (action === "finboard-window:toggle_maximize" || action === "finboard-window:is_maximized") {
+        setTimeout(() => workbench.dispatchEvent(new MessageEvent("message", {
+          data: maximized ? "finboard-window:maximized" : "finboard-window:normal"
+        })));
+      }
+    };
+    Object.defineProperty(window.chrome ??= {}, "webview", { value: workbench });
+    (${bootstrap})({ window: "research", origin: location.origin, stylesheet: ${JSON.stringify(stylesheet)} });
   ` });
   await page.reload();
   await expect(tools).toBeVisible();
-  await expect(header).toHaveCSS("padding-right", "16px");
-  await expect(page.locator("finboard-window-frame")).toHaveCount(0);
+  const minimize = header.getByRole("button", { name: "Minimize", exact: true });
+  const maximize = header.getByRole("button", { name: "Maximize", exact: true });
+  const close = header.getByRole("button", { name: "Close", exact: true });
+  await expect(close).toBeVisible();
+  await expect(header).toHaveCSS("-webkit-app-region", "drag");
   await tools.click();
   await expect(tools).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+
+  for (const width of [1020, 800, 390, 330]) {
+    await page.setViewportSize({ width, height: 800 });
+    const theme = header.getByRole("button", { name: "Toggle theme" });
+    const boxes = await Promise.all([tools, theme, minimize, maximize, close].map((button) => button.boundingBox()));
+    const first = boxes[0];
+    if (!first) throw new Error("Missing embedded toolbar bounds");
+    let right = first.x;
+    for (const box of boxes) {
+      if (!box) throw new Error("Missing embedded toolbar bounds");
+      expect(box.x).toBeGreaterThanOrEqual(right - 1);
+      expect(Math.abs(box.y + box.height / 2 - first.y - first.height / 2)).toBeLessThan(2);
+      right = box.x + box.width;
+    }
+    expect(right).toBeLessThanOrEqual(width - 7);
+  }
+  await maximize.click();
+  const restore = header.getByRole("button", { name: "Restore", exact: true });
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(maximize).toBeVisible();
+  await tools.click();
+  await expect(tools).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await header.getByRole("button", { name: "Toggle theme" }).click();
+  await expect(page.locator("html")).toHaveClass("light");
+
+  // An installed desktop may reconnect to the previous image's Web markup.
+  await header.evaluate((row) => {
+    row.removeAttribute("data-finboard-workbench-header");
+    const help = row.querySelector("[data-finboard-workbench-help]");
+    help?.removeAttribute("data-finboard-workbench-help");
+    help?.removeAttribute("aria-label");
+    const label = help?.querySelector("span");
+    if (label) label.replaceWith(document.createTextNode(label.textContent ?? ""));
+  });
+  await page.getByRole("button", { name: "Open menu" }).click();
+  const menu = page.getByRole("dialog", { name: "Navigation menu" });
+  await expect(menu).toBeVisible();
+  const embeddedMaximize = page.locator('finboard-window-frame button[data-action="toggle_maximize"]');
+  await embeddedMaximize.click();
+  await expect(embeddedMaximize).toHaveAttribute("aria-label", "Restore");
+  await expect(menu).toBeVisible();
 });
 
 test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, info) => {

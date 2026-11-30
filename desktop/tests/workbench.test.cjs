@@ -10,23 +10,36 @@ const page = readFileSync(path.join(ui, 'index.html'), 'utf8');
 
 function element(id) {
   return {
-    id, value: '', dataset: {}, handlers: {},
+    id, value: '', dataset: {}, handlers: {}, children: [],
     setAttribute() {}, removeAttribute() {}, focus() {},
     select() { this.selected = true; },
     replaceChildren(...children) { this.children = children; },
-    append(value) { this.textContent = (this.textContent ?? '') + value; },
+    append(...values) {
+      for (const value of values) {
+        if (typeof value === 'string') this.textContent = (this.textContent ?? '') + value;
+        else this.children.push(value);
+      }
+    },
+    querySelectorAll(selector) {
+      return this.children.flatMap((child) => [
+        ...(selector === '[data-client]' && child.dataset.client ? [child] : []),
+        ...child.querySelectorAll(selector),
+      ]);
+    },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.handlers.close(); },
     addEventListener(type, listener) { this.handlers[type] = listener; },
   };
 }
 
 async function loadWorkbench({
   storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
-  profiles = [], clients = [], docker = 'linux', repair,
+  profiles = [], clients = [], installations = [], docker = 'linux', repair,
+  manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
   const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
   nodes.get('workbench-target').value = 'in_app';
-  nodes.get('harness').value = 'codex';
-  nodes.get('generic-preset').value = 'readonly';
+  let workspace = defaultWorkspace;
   const calls = [];
   const copies = [];
   let port = 8376;
@@ -49,6 +62,10 @@ async function loadWorkbench({
       __TAURI__: { core: {
         Channel: class {},
         invoke: async (command, args) => {
+          if (command === 'desktop_window_action') {
+            if (args.action !== 'get_close_to_tray') storage.set('close-to-tray', String(args.action === 'set_close_to_tray'));
+            return storage.get('close-to-tray') !== 'false';
+          }
           calls.push([command, args]);
           if (command === 'desktop_open_workbench') {
             if (launchError) throw launchError;
@@ -57,13 +74,17 @@ async function loadWorkbench({
           if (args.operation.kind.startsWith('source_')) {
             return { exit_code: 0, elapsed_seconds: 0, command: 'source-operation', source: sourceDiagnostic };
           }
-          if (args.operation.kind === 'client_issue') {
-            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-client-issue', connection };
+          if (args.operation.kind === 'client_config') {
+            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-client-config', connection };
+          }
+          if (args.operation.kind === 'workspace_save') {
+            workspace = args.operation.path ?? defaultWorkspace;
+            return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-workspace-set' };
           }
           await statusGate;
           return {
             exit_code: 0, elapsed_seconds: 0, command: 'status',
-            status: { running, installed: true, docker, repair, port, scopes: [], dsh_profiles: profiles, clients },
+            status: { running, installed: true, docker, repair, port, dsh_profiles: profiles, clients, installed_harnesses: installations, manual_configured: manual, generic_clients: generic, workspace_default: defaultWorkspace, workspace_root: workspace },
           };
         },
       } },
@@ -91,6 +112,11 @@ async function loadWorkbench({
       return release;
     },
     rejectLaunch(message) { launchError = message; },
+    openClient(name, action) {
+      const control = nodes.get('harness-rows').querySelectorAll('[data-client]')
+        .find(({ dataset }) => dataset.client === name && dataset.action === action);
+      control.handlers.click();
+    },
     click(id) {
       const element = nodes.get(id);
       if (!element.disabled) return element.handlers.click();
@@ -197,36 +223,92 @@ test('Tushare configuration distinguishes a saved credential from a failed resta
   assert.doesNotMatch(session.nodes.get('command-text').value, /fake-tushare-token/);
 });
 
-test('each harness restores its own preset and sends the selected DSH profile', async () => {
+test('the client table groups installation methods and opens the matching one-click action', async () => {
   const session = await loadWorkbench({
     profiles: ['desktop', 'research-team'],
-    clients: [{ name: 'codex', preset: 'topic-writer', scopes: ['research.read', 'research.run'], credential_active: true }],
+    clients: [{ name: 'codex', preset: 'topic-writer', configured: true, credential_active: true }],
+    installations: [
+      { name: 'codex', surface: 'desktop', source: 'store', attachable: true, path: 'C:/Program Files/Codex' },
+      { name: 'codex', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/codex.cmd' },
+      { name: 'dsh', surface: 'desktop', source: 'registry', attachable: true, path: 'C:/Program Files/DSH' },
+      { name: 'dsh', surface: 'cli', source: 'npm', attachable: true, path: 'D:/npm/dsh.cmd' },
+    ],
   });
-  assert.equal(session.nodes.get('preset').value, 'topic-writer');
-  session.nodes.get('harness').value = 'dsh';
-  session.nodes.get('harness').handlers.change();
-  assert.equal(session.nodes.get('preset').value, 'readonly');
+  assert.equal(session.nodes.has('preset'), false);
+  const row = session.nodes.get('harness-rows').children.find(({ children }) => children[0].textContent === 'Codex');
+  assert.deepEqual(row.children[1].children[0].children.map((item) => item.textContent), ['桌面版 · Microsoft Store', '命令行 · npm']);
+  assert.match(row.children[2].textContent, /已接入/);
+  assert.equal(row.children[1].children[0].children[1].children[0].textContent, 'D:/npm/codex.cmd');
+  session.openClient('codex', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
+  assert.equal(session.nodes.get('detach').hidden, false);
+  session.click('harness-close');
+  session.openClient('dsh', 'connect');
+  assert.match(session.nodes.get('harness-profile-help').textContent, /桌面应用/);
   session.nodes.get('harness-profile').value = 'research-team';
+  session.nodes.get('harness-profile').handlers.change();
+  session.nodes.get('harness-installation').value = 'D:/npm/dsh.cmd';
   await session.click('attach');
   const operation = session.calls.find(([, args]) => args.operation?.kind === 'attach')[1].operation;
   assert.equal(operation.client, 'dsh');
   assert.equal(operation.profile, 'research-team');
+  assert.equal(operation.installation, 'D:/npm/dsh.cmd');
+  assert.equal(Object.hasOwn(operation, 'preset'), false);
 });
 
-test('generic contact configuration is removed after the first successful copy', async () => {
-  const session = await loadWorkbench({ connection: {
-    name: 'reports', url: 'http://127.0.0.1:8376/mcp', credential: 'one-time-fixture-token', scopes: ['research.read'],
-  } });
-  session.nodes.get('generic-name').value = 'reports';
-  session.nodes.get('generic-name').handlers.input();
-  session.nodes.get('generic-form').handlers.submit({ preventDefault() {} });
-  await new Promise(setImmediate);
+test('manual setups distinguish a verified file from an unconfirmed client and show separate instructions', async () => {
+  const session = await loadWorkbench({
+    connection: { name: 'zcode', server: 'finboard-research-desktop', command: 'powershell.exe', args: ['-Client', 'generic-zcode'] },
+    manual: { cursor: true },
+    generic: [{ name: 'zcode' }, { name: 'cursor' }],
+  });
+  const rows = session.nodes.get('harness-rows').children;
+  assert.match(rows.find(({ children }) => children[0].textContent === 'Cursor').children[2].textContent, /已配置.*待验连/);
+  assert.match(rows.find(({ children }) => children[0].textContent === 'ZCode').children[2].textContent, /待确认/);
+  session.openClient('zcode', 'disconnect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*删除/);
+  assert.equal(session.nodes.get('generic-revoke').hidden, false);
+  session.click('harness-close');
+  session.openClient('zcode', 'connect');
+  assert.match(session.nodes.get('harness-guide').textContent, /ZCode.*粘贴/);
+  await session.click('generic-prepare');
   assert.equal(session.nodes.get('generic-connection').hidden, false);
-  assert.doesNotMatch(session.nodes.get('command-text').value, /one-time-fixture-token/);
   await session.click('generic-copy');
-  assert.match(session.copies[0], /Bearer one-time-fixture-token/);
+  const config = JSON.parse(session.copies[0]);
+  assert.deepEqual(config.mcpServers['finboard-research-desktop'], {
+    command: 'powershell.exe', args: ['-Client', 'generic-zcode'],
+  });
+  session.click('harness-close');
+  session.openClient('cursor', 'disconnect');
   assert.equal(session.nodes.get('generic-config').value, '');
   assert.equal(session.nodes.get('generic-connection').hidden, true);
+});
+
+test('the default workspace can be customized while Docker is stopped and restored', async () => {
+  const session = await loadWorkbench({ running: false, docker: 'unavailable' });
+  const field = session.nodes.get('default-workspace');
+  assert.match(field.value, /Documents/);
+  field.value = 'D:/Research projects';
+  field.handlers.input();
+  session.nodes.get('workspace-settings').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.calls.find(([, args]) => args.operation?.kind === 'workspace_save')[1].operation.path, 'D:/Research projects');
+  assert.equal(field.value, 'D:/Research projects');
+  await session.click('reset-workspace');
+  assert.match(field.value, /Documents/);
+});
+
+test('the close preference is read from the host and saved independently of service status', async () => {
+  const storage = new Map();
+  const manager = await loadWorkbench({ storage, running: false });
+  const control = manager.nodes.get('close-behavior');
+  assert.equal(control.value, 'tray');
+  assert.equal(control.disabled, false);
+  control.value = 'quit';
+  await control.handlers.change();
+  assert.match(manager.nodes.get('close-behavior-state').textContent, /已保存/);
+  const reopened = await loadWorkbench({ storage });
+  assert.equal(reopened.nodes.get('close-behavior').value, 'quit');
 });
 
 test('bundle control opens the native fixed destination only when ready', async () => {

@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "../docker/research/desktop-host.ps1")
 . (Join-Path $PSScriptRoot "../docker/research/installer-clients.ps1")
+$decryptClientCredential = (Get-Item Function:Get-Plaintext).ScriptBlock
 
 $fixtureProject = "finboard-research-desktop-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 12)
 $fixtureRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.tmp/$fixtureProject"))
@@ -61,7 +62,10 @@ function Configure-Client {
     } | ConvertTo-Json)
 }
 
-function Get-Plaintext([string]$Sealed) { return $Sealed }
+function Get-Plaintext([string]$Sealed) {
+    if ($Sealed -ceq "fixture") { return $Sealed }
+    return & $decryptClientCredential $Sealed
+}
 function New-RandomBytes([int]$Length) {
     $bytes = [byte[]]::new($Length)
     $random = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -253,6 +257,7 @@ function Run-Desktop([string]$Name, [hashtable]$Arguments = @{}) {
 try {
     [void][IO.Directory]::CreateDirectory($DesktopResourceRoot)
     Write-File $archivePath "test-image-archive"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../docker/research/mcp-bridge.ps1") -Destination $DesktopResourceRoot
     Write-File (Join-Path $DesktopResourceRoot "starter.zip") "synthetic-bundle"
     $manifest = @{
         schema_version = 1
@@ -319,21 +324,27 @@ try {
     Require ($report.saved -and $report.restart -ceq "failed") "A restart failure must distinguish an already saved credential."
     $fixture.failRestart = $false
     Require-Failure { Invoke-DesktopSource $false 18199 } "desktop_gateway_unavailable"
-    $issued = Run-Desktop "client-issue" @{"--name" = "report-reader"} | ConvertFrom-Json
-    Require ($issued.connection.url -ceq "http://127.0.0.1:18198/mcp") "Generic connection must use the current verified port."
-    Require (($issued.connection.scopes -join ",") -ceq "research.read") "Generic issuance must default to read-only."
-    $readerToken = $issued.connection.credential
-    Require (Test-Credential $readerToken) "Issued credential was not validated."
-    $writer = Run-Desktop "client-issue" @{"--name" = "report-reader"; "--preset" = "topic-writer"} | ConvertFrom-Json
-    Require (!(Test-Credential $readerToken)) "Rotation must revoke the former client credential."
-    Require ("research.run" -cin $writer.connection.scopes) "Writer must include the selected research scopes."
+    $configText = Run-Desktop "client-config" @{"--name" = "zcode"}
+    $config = $configText | ConvertFrom-Json
+    Require ($config.connection.server -ceq $fixtureProject -and $config.connection.command -ceq "powershell.exe" -and
+        $config.connection.args[-1] -ceq "generic-zcode") "Manual setup must return the instance's local command."
+    Require ($configText -notmatch 'fbmc_|credential|scopes|Authorization') "The copyable setup must contain no credentials."
+    $genericFile = Join-Path $instanceRoot "generic-clients/client-zcode.json"
+    $record = Get-Content -LiteralPath $genericFile -Raw | ConvertFrom-Json
+    $token = Get-Plaintext $record.sealed
+    Require (Test-Credential $token) "The local bridge credential was not validated."
+    Require ($fixture.clientRecords[$record.client_id].preset -ceq "topic-writer") "Local setup must enable the standard research actions."
+    $again = Run-Desktop "client-config" @{"--name" = "zcode"} | ConvertFrom-Json
+    Require ((Get-Content -LiteralPath $genericFile -Raw | ConvertFrom-Json).client_id -ceq $record.client_id) "Copying again must keep the working connection."
+    Require (($again.connection.args -join ',') -ceq ($config.connection.args -join ',')) "Repeated setup changed the local command."
     $statusText = Run-Desktop "status"
     $status = $statusText | ConvertFrom-Json
-    Require ($status.generic_clients.Count -eq 1 -and $status.generic_clients[0].name -ceq "report-reader") "List the named client independently."
-    Require (!$statusText.Contains($writer.connection.credential)) "Generic credential leaked into regular status."
+    Require ($status.generic_clients.Count -eq 1 -and $status.generic_clients[0].name -ceq "zcode") "List prepared local clients independently."
+    Require (!$statusText.Contains($token)) "Generic credential leaked into regular status."
     Require-Failure { Run-Desktop "client-revoke" @{"--name" = "../other"} } "desktop_invalid_arguments"
-    Run-Desktop "client-revoke" @{"--name" = "report-reader"}
-    Require (!(Test-Credential $writer.connection.credential)) "Explicit revoke must disable the selected client."
+    Run-Desktop "client-revoke" @{"--name" = "zcode"}
+    Require (!(Test-Credential $token)) "Disconnect must disable the selected local client."
+    Require-Failure { Run-Desktop "client-issue" @{"--name" = "zcode"} } "desktop_invalid_action"
 
     $profilePath = Join-Path $env:DSH_HOME "profiles/desk-test/cordis.patch.yml"
     $otherDsh = "- id: skill-filesystem" + [Environment]::NewLine + "  disabled: true"
@@ -366,26 +377,52 @@ try {
     Require (!$state.pending_remove_profile) "Retry must finish the saved DSH cleanup."
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Retry must preserve DSH settings outside this installation."
     [IO.File]::Delete($dshCredential)
+    $manualHome = Join-Path $fixtureRoot "manual clients"
+    $zcodeFile = Join-Path $manualHome ".zcode/cli/config.json"
+    $zcodeServer = @{command = "powershell.exe"; args = @(Get-DesktopBridgeArguments "generic-zcode")}
+    $zcodeConfig = @{mcp = @{servers = @{$fixtureProject = $zcodeServer}}}
+    Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
+    Require (Test-DesktopManualHarness "zcode" $manualHome) "The enabled ZCode user configuration was not detected."
+    $zcodeServer.enabled = $false
+    Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
+    Require (!(Test-DesktopManualHarness "zcode" $manualHome)) "A disabled ZCode configuration cannot count as active."
+    $defaultWorkspace = Join-Path $instanceRoot "documents-workspace"
+    $customWorkspace = Join-Path $fixtureRoot "custom workspace"
+    $settings = Run-Desktop "status" | ConvertFrom-Json
+    Require ($settings.workspace_default -ceq $defaultWorkspace) "The default workspace was not reported."
+    Require-Failure { Run-Desktop "workspace-set" @{"--path" = "relative"} } "desktop_workspace_path"
+    Run-Desktop "workspace-set" @{"--path" = $customWorkspace}
+    $settings = Run-Desktop "status" | ConvertFrom-Json
+    Require ($settings.workspace_root -ceq $customWorkspace) "The custom workspace was not persisted."
     $workspace = Run-Desktop "client-workspace" @{"--client" = "dsh"; "--mode" = "location"} | ConvertFrom-Json
-    Require ($workspace.workspace -ceq (Join-Path $instanceRoot "workspace")) "DSH workspace must be owned by the current instance."
+    Require ($workspace.workspace -ceq $defaultWorkspace) "Changing the default must keep the workspace of an existing connection."
     Run-Desktop "attach" @{"--client" = "dsh"; "--preset" = "readonly"; "--profile" = "desk-test"}
     Run-Desktop "detach" @{"--client" = "dsh"}
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Revocation must only remove the active instance's DSH configuration."
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
-    $openCodePath = Join-Path $instanceRoot "opencode-workspace/opencode.jsonc"
+    $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
     $previousPath = $env:PATH
+    $previousSelection = $DesktopSelectedInstallation
+    $DesktopSelectedInstallation = @{name = "opencode"; surface = "cli"; path = $versionShim; program = $versionShim}
     try {
         $env:PATH = (Split-Path -Parent $versionShim) + ";" + $previousPath
         Write-File $versionShim "@echo off`r`necho 1.9.0`r`n"
         Install-OpenCode
-        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode 1 should get a scoped project configuration."
-        Write-File $versionShim "@echo off`r`necho 2.0.0`r`n"
+        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode 1 should use the chosen project folder."
+        Run-Desktop "workspace-set"
+        $settings = Run-Desktop "status" | ConvertFrom-Json
+        Require ($settings.workspace_root -ceq $defaultWorkspace) "The workspace setting could not be reset."
+        Require ((Get-DesktopClientWorkspace "opencode") -ceq $customWorkspace) "The configured OpenCode workspace was not preserved."
+        Write-File $versionShim "@echo off`r`necho opencode v2.0.0`r`n"
         Install-OpenCode
         $openCodeConfig = (Get-Content -LiteralPath $openCodePath | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json
         Require ($openCodeConfig.mcp.servers.$fixtureProject.type -ceq "local") "OpenCode 2 needs an instance-specific stdio server."
         Write-File $openCodePath "// FinDashboard Desktop $fixtureProject`r`n{""model"":""custom""}"
         Require-Failure { Install-OpenCode } "desktop_opencode_config"
-    } finally { $env:PATH = $previousPath }
+    } finally {
+        $env:PATH = $previousPath
+        $DesktopSelectedInstallation = $previousSelection
+    }
     $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
     Require ($state.port -eq 18198 -and $fixture.loads -eq 1) "The first install did not commit the expected port and image load."
     $savedOwner = $state.instance_id

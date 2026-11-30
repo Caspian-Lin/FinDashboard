@@ -7,7 +7,7 @@
 1. 从同一 Release 获取 MSI 与 `SHA256SUMS-desktop`，核对文件的 SHA-256 后安装并打开 FinDashboard Research。
 2. 启动 Docker Desktop。在管理窗口确认本机端口后点击「安装并启动」。默认端口为 `8276`。安装器核对归档校验和和已导入镜像身份，兼容 Docker 使用镜像配置摘要或 OCI 描述符摘要的两种存储方式。随后通过 Compose 的禁止拉取模式启动服务并迁移数据库。
 3. 点击「导入样例」，再打开「研究工作台」。在「数据基座」可查询 `synthetic-starter-v1` 及冻结发布校验和。在工作台使用合成候选 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，按研究版指南中的周频样例保存、发布无代码策略并发起研究。
-4. 在「Agent 接入」选择客户端和「只读」预设，再点击「接入并验连」。按提示重开客户端。需要创建课题或提交运行时，可为所选客户端切换到「课题与研究运行」。 [固定样例的输入与步骤](research-edition.md#离线入门包)
+4. 打开「Agent 接入」，展开「检测本机客户端」。在「一键接入」选择客户端，点击「接入并验连」，按客户端旁的步骤打开项目或启用插件。 [固定样例的输入与步骤](research-edition.md#离线入门包)
 
 「运行诊断」显示进度、退出码和耗时。展开「日志与命令」可查看脱敏输出并复制等价 PowerShell 命令。端口占用时填写其他本机端口。Docker 不可用时先恢复 Docker，再刷新状态并重试。归档校验失败时重新下载同一 Release 的 MSI。
 
@@ -15,7 +15,7 @@
 
 「研究工作台」提供应用内打开、系统默认浏览器和复制地址，默认使用独立的 WebView2 窗口。「默认打开方式」保存于当前控制台。每次打开或复制都会重新检查本实例和已生效的回环端口。修改端口后先点击「应用端口」，再用工作台入口打开新地址。若浏览器无法打开，可检查系统默认浏览器或复制地址。如果剪贴板不可用，控制台会选中可手动复制的地址。主机操作由管理窗口提供。桌面版的 Docker 项目默认为 `finboard-research-desktop`，在线 ZIP 使用 `finboard-research`。
 
-应用内工作台使用 Windows 标题栏。窗口按钮横排在标题栏右侧，Web 工具栏紧接在下一行。可拖动标题栏留白，双击切换最大化和还原。Windows 11 下可悬停最大化按钮或按 Win+Z 使用系统贴靠布局。 [Microsoft Windows Snap 指南](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)
+应用内工作台共用一条顶栏，右侧依次是研究入口、主题切换、最小化、最大化和关闭。窗口按钮沿用管理台样式。可拖动顶栏留白，双击最大化或还原。拖到屏幕边缘，或使用 Windows 的贴靠快捷键，即可使用系统布局。旧版 WebView2 若缺少拖拽区域能力，会使用独立的 Windows 标题栏。 [Microsoft WebView2 拖拽区域](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2settings9?view=webview2-1.0.3912.50)
 
 ## Tushare 数据源
 
@@ -25,12 +25,42 @@
 
 ## Agent 接入
 
-- Codex CLI 安装当前桌面实例的研究插件。OpenCode 使用本实例的项目配置，点击「打开工作区」，在该目录启动 OpenCode。OpenCode 的全局设置由用户继续管理。 [OpenCode 项目配置](https://opencode.ai/docs/config/)
-- 从已有 DeepSeek Harness profile 中选择目标项，再接入。用「打开工作区」或「复制工作区路径」在该 profile 中打开研究 Skill 目录。必要时在 DSH 打开 skill-filesystem。变更服务端口后重新接入 DSH，以更新配置里的本机端点。 [DeepSeek Harness 接入](agent-integration.md#5-deepseek-harness已验-2026-11-10)
-- 通用客户端可按名签发 Streamable HTTP 配置，默认使用「只读」。复制本次结果并粘贴到客户端。控制台不保留明文，复制后会收起配置。重新签发同名客户端会撤销旧凭据。选择「撤销所选凭据」可停用该连接。
-- 每个预设只作用于所选客户端。卸载按当前桌面实例清理接入配置和研究凭据。Docker 服务停启后可按原端口继续读取同一课题。
+展开「检测本机客户端」可查看桌面版、命令行和 Codex 编辑器扩展，以及 Microsoft Store、npm、WinGet、Scoop 等安装来源。
+
+| 一键客户端 | 接入后使用 | 解除接入 |
+|---|---|---|
+| Codex | 完全重开桌面版或 CLI。在桌面版的 Plugins 确认 FinDashboard Research 已启用，再打开本机项目。同一配置目录下的桌面版、CLI 和 IDE 扩展共用接入。 | 点击「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。 |
+| DeepSeek Harness | 使用所选 profile，打开管理台提供的工作区。需要时检查 FinDashboard MCP 和 skill-filesystem。 | 点击「解除接入」，或在所选 profile 的插件列表移除 FinDashboard MCP。 |
+| OpenCode | 用桌面版打开管理台提供的工作区，或在同一目录运行 OpenCode CLI。 | 点击「解除接入」，或在工作区的 opencode.jsonc 移除对应条目。 |
+| Claude Code | 重开 Claude Code，在本机项目用 /mcp 确认。 | 点击「解除接入」，或移除用户级配置中的该服务器。 |
+| Gemini CLI | 重开 Gemini CLI，在本机项目用 /mcp 确认。 | 点击「解除接入」，或从用户 settings.json 移除该服务器。 |
+
+在「通用 MCP 客户端」选择客户端，点击「显示接入配置」再复制。配置用本机 stdio 桥接。
+
+| 手动客户端 | 接入后使用 | 解除接入 |
+|---|---|---|
+| ZCode | 在「设置 → MCP 服务器 → 新建」选 JSON 和用户范围，粘贴后开新会话。当前会话可用 /reload。 | 打开该服务器的编辑页，点击删除。 |
+| Cursor | 在 Customize 的 MCP 管理打开用户配置，将条目合并到 ~/.cursor/mcp.json，随后启用。 | 在 Customize 移除服务器，或从同一文件删除该条目。 |
+| VS Code | 在本机 Copilot 会话打开 Chat: Open Customizations → MCP Servers，使用 Copilot Global，将条目合并到 ~/.copilot/mcp-config.json 后启动。 | 从 MCP Servers 卸载，或从 Copilot Global 移除该条目。 |
+| GitHub Copilot CLI | 合并 ~/.copilot/mcp-config.json 后重开 CLI。使用 Copilot Global 的 VS Code 可共用。 | 删除同一文件中的条目，再重开 CLI。 |
+| Claude Desktop | 在 Settings → Developer → Edit Config 合并 claude_desktop_config.json，完全退出后重开。 | 从该文件删除同名条目，再重开客户端。 |
+| 其他本机客户端 | 添加 stdio 服务器，填写命令和参数，保存并启用。 | 从客户端 MCP 列表删除同名服务器。 |
+
+移除客户端配置后，重开会话使其生效。也可在管理台「解除本机连接」，让旧配置失效。桌面接入默认可读取研究数据、保存课题和提交研究运行，凭据由本机桥接保管。 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) · [ZCode MCP](https://zcode.z.ai/cn/docs/mcp-services) · [Cursor MCP](https://cursor.com/docs/mcp) · [Copilot MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
 
 ## 重启、备份与卸载
+
+管理台「Agent 接入」按客户端汇总本机安装方式和 MCP 配置状态。接入或解除的具体步骤显示在对应客户端的操作窗口。通用接入先准备配置，客户端实际生效须以它的 MCP 列表为准。ZCode、Cursor、Copilot 与 Claude Desktop 支持检测常用用户级配置，无法确认的手动配置显示为待确认。 [ZCode MCP 配置](https://zcode.z.ai/cn/docs/mcp-services)
+
+安装方式下方显示实际路径。同一客户端装有多个版本时，在接入窗口先选择安装位置。OpenCode 会使用所选版本的项目级 MCP 格式。Claude Desktop 可通过 Windows MSIX 包识别，模型服务或订阅设置由客户端自行管理。
+
+DeepSeek Harness 的 \`desktop\` 用于桌面应用，\`web\` 用于浏览器界面，\`headless\` 用于无图形界面的命令和脚本，\`acp\` 用于编辑器或其他 ACP 客户端。桌面接入前先完全退出 DeepSeek Harness，接入后重新打开，在「插件 → 已安装」查看 FinDashboard Research。旧版只写入桌面补丁的连接可点「修复接入」迁移。 [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+
+Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_config.json\`。在桌面应用中把对应目录作为项目打开。使用同一工作区的 Antigravity 客户端会遵循 Google 的工作区配置规则。 [Antigravity 配置发现](https://antigravity.google/docs/customization-discovery/)
+
+默认工作区位于 Windows「文档」中的 `FinDashboard Research`（预览版使用 `FinDashboard Research Preview`）。在 Harness 中把这个目录作为项目打开，再开一个会话让 Agent 在项目里开展研究。管理台可保存其他本地目录或恢复默认位置。已经接入的 DeepSeek Harness 和 OpenCode 保留自己的工作区，并在该客户端的使用说明中显示路径。
+
+默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。Docker Desktop 与其他 Docker 项目继续运行。
 
 - 停止后重新启动，原课题、研究运行与冻结发布可继续读取。升级前备份桌面项目的 `finboard-research-desktop_postgres`、`finboard-research-desktop_research` 卷和 `%LOCALAPPDATA%\FinDashboard\Desktop`。其中数据库口令与卷配套，选用同一份备份。Codex 的 DPAPI 凭据只供原 Windows 用户使用，迁移后重新接入。
 - 在「安装维护与卸载」选择「卸载并保留研究数据」，以保留卷与恢复配置。随后可从 Windows「已安装的应用」卸载管理程序。重装同版或兼容新版本后点击「安装并启动」，接着恢复 Codex 接入。
@@ -44,8 +74,46 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 
 - Windows CI 运行原生 Tauri 测试和 `scripts/test_research_desktop_host.ps1`，覆盖操作参数、管理来源、归档损坏、Docker 不可用、端口冲突、跨项目归属及卸载恢复。
 - 本仓库桌面 PR 的 Actions 构建会产出 `research-desktop-pr-msi`，其中的安装包名为 `FinDashboard-Research-Preview-<版本>-windows-amd64.msi`。预览包用独立的 Windows 产品、Docker 项目、本机状态和 `8376` 端口，构建版本区分运行及重试。正式版的默认端口为 `8276`。
+- 用已有的匹配资源调试桌面壳时，可单独下载同一次执行的 `research-desktop-pr-app`。产物包含程序和候选清单，在隔离目录中验证 `desktop_app.sha256` 后与本机 `edition` 资源配合使用。需要验证完整安装或升级时使用 MSI。
 - 本地端到端脚本在独立 Docker 项目中复测离线导入、真实研究、重装和 Codex CLI 权限切换。 [桌面端到端验收](research-desktop-e2e.md)
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
 - 用同一 `RT-`、`RR-` 与冻结发布校验和复核停启、升级和保留卸载再重装。另启第二个 Docker 项目，验证两种卸载和故障重试只作用于选中的桌面实例。这覆盖 `phase1_doc.md` §3.4 第 11 项的恢复要求。
+
+### 本地预览 MSI 和 ZIP
+
+正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
+
+在 Windows x64 的汇总工作树运行即可。PowerShell 会加载 Visual Studio x64 C++ 编译环境，并使用主工作树的 Python 环境、本机最新缓存的研究镜像和 `%LOCALAPPDATA%\FinDashboard\DesktopBuild` 下的构建缓存。需要 PowerShell 7、Node.js、Rust MSVC、npm/Cargo 依赖缓存和 WiX。Docker Desktop 使用 Linux 容器模式。需要固定版本的 PostgreSQL 镜像时，使用打包脚本对应的本机缓存。
+
+```powershell
+make research-desktop
+make research-desktop PRODUCTS=starter,zip
+```
+
+每次调用预留一次版本号。默认取已安装预览版、现有版本目录和上一次预留版本的最大值，再加一。只打部分产物或中途失败也占用该版本号。可用 `VERSION` 显式指定更高的预览版本，也可用 `APP_IMAGE` 指定另一张本机研究镜像。
+
+四种产物写到**主工作树**的 `.tmp/desktop-msi-local/<版本>/`。
+
+| `PRODUCTS` | 产物 |
+| --- | --- |
+| `msi` | 内含 Docker 镜像和样例数据的离线 Windows MSI |
+| `starter` | 可单独导入的 `synthetic-starter-v1.zip` |
+| `bundle` | 完整产物 ZIP，包含同一 MSI、样例 ZIP、`SHA256SUMS` 和候选 JSON |
+| `zip` | 从仓库脚本、Compose 与研究 Skill 打包的 Windows 运行模式 ZIP，使用本机同版本 Docker 镜像 |
+
+默认生成全部四种。只选 `bundle` 仍会构建 MSI 和样例，外层只输出完整产物 ZIP。缓存、版本记录和中间文件放在产物目录之外，失败时会保留已经生成的产物。
+
+可用 `STARTER_ZIP` 复用已有样例、`DESKTOP_PYTHON` 指定 Python、`CARGO_TARGET_DIR` 指定带 `.tauri/WixTools314` 的 Cargo 目标目录、`DESKTOP_CACHE` 指定缓存、`DESKTOP_OUTPUT` 指定产物目录。没有 GNU Make 时也可以直接运行 `pwsh -File .\scripts\build_research_desktop_local.ps1`。
+
+只改 Web 时，可在 `web` 中用缓存依赖构建研究版，再用 `WEB_DIST` 覆盖镜像里的静态文件。后端、迁移或镜像依赖有变化时，先构建对应的研究镜像，再传入 `APP_IMAGE`。
+
+```powershell
+Push-Location .\web
+npm ci --offline
+$env:VITE_FINBOARD_RESEARCH_EDITION = 'true'
+npm run build
+Pop-Location
+make research-desktop WEB_DIST=web/dist
+```
 
 从数据基座的「同步与发布」可打开[冻结发布包](research/release-bundles.md)操作。
