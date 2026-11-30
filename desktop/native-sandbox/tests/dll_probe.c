@@ -17,6 +17,8 @@ static const struct library libraries[] = {
     {"ucrtbase.dll", L"ucrtbase.dll", FALSE, FALSE},
     {"advapi32.dll", L"advapi32.dll", FALSE, FALSE},
     {"bcrypt.dll", L"bcrypt.dll", FALSE, FALSE},
+    {"version.dll", L"version.dll", FALSE, FALSE},
+    {"api-ms-win-core-path-l1-1-0.dll", L"api-ms-win-core-path-l1-1-0.dll", FALSE, FALSE},
     {"ws2_32.dll", L"ws2_32.dll", FALSE, FALSE},
     {"python312.dll", L"python312.dll", TRUE, TRUE},
     {"python313.dll", L"python313.dll", TRUE, TRUE},
@@ -51,6 +53,30 @@ static void report(HANDLE out, const char *name, const char *operation, DWORD co
     write_text(out, "\n");
 }
 
+static void probe_image_mapping(HANDLE out, const struct library *library, const WCHAR *path) {
+    HANDLE file = CreateFileW(
+        path, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL
+    );
+    HANDLE mapping;
+    void *view;
+    report(out, library->label, "file_rx_error", file == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    mapping = CreateFileMappingW(file, NULL, PAGE_READONLY | SEC_IMAGE, 0, 0, NULL);
+    report(out, library->label, "image_section_error", mapping ? 0 : GetLastError());
+    if (mapping) {
+        view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        report(out, library->label, "image_view_error", view ? 0 : GetLastError());
+        if (view) {
+            UnmapViewOfFile(view);
+        }
+        CloseHandle(mapping);
+    }
+    CloseHandle(file);
+}
+
 void WINAPI mainCRTStartup(void) {
     static WCHAR path[32768];
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -81,6 +107,14 @@ void WINAPI mainCRTStartup(void) {
             path[end + j] = L'\0';
             name = path;
             search |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+            probe_image_mapping(out, candidate, name);
+            // This handle is only used to distinguish loader bookkeeping from
+            // dependency resolution and DllMain. Never call any exports from it.
+            loaded = LoadLibraryExW(name, NULL, search | DONT_RESOLVE_DLL_REFERENCES);
+            report(out, candidate->label, "unresolved_load_error", loaded ? 0 : GetLastError());
+            if (loaded) {
+                FreeLibrary(loaded);
+            }
         }
         report(out, candidate->label, "loading", 0);
         loaded = LoadLibraryExW(name, NULL, search);
