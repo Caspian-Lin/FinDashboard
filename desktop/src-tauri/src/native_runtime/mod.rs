@@ -1218,22 +1218,26 @@ fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
 mod tests {
     mod lifecycle;
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     struct Fixture(PathBuf);
 
     impl Fixture {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "finboard-native-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&dir).unwrap();
-            Self(dir)
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let temp = std::env::temp_dir();
+            let pid = std::process::id();
+            loop {
+                let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = temp.join(format!("finboard-native-{pid}-{sequence}"));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("Cannot create test directory {}: {error}", dir.display()),
+                }
+            }
         }
     }
 
