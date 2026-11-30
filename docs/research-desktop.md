@@ -87,21 +87,24 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 ### 原生实例
 
 - 正式版数据位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`，预览版位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。退出管理台后备份完整实例目录，把数据库和实例私有配置保存在同一份备份。需要还原时先停止服务，使用原 Windows 用户恢复到对应渠道的目录，再核对原课题、运行和冻结发布校验和。更换 Windows 用户或电脑后重新接入 Harness，DPAPI 凭据依赖原 Windows 用户。
-- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。该操作会解除当前实例的 Harness 接入，重装后可重新接入并继续使用原研究数据。其他部署导出的冻结发布包可在原生工作台导入。
+- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。该操作会解除当前实例的 Harness 接入，并在本机留下研究数据，供手动备份。其他部署导出的冻结发布包可在原生工作台导入。
 - 「彻底卸载」会先显示当前实例清理范围。确认后关闭研究服务，清理该实例的数据、接入与 WebView2 配置，再从 Windows 卸载管理程序。手动导出的包与其他文档由用户管理。
 - 直接从 Windows「已安装的应用」卸载时，安装程序会以当前普通用户身份尝试解除接入。使用管理员终端或系统账户静默卸载时，先在对应用户的管理台解除接入。
+
+首次安装正式版之前，先在 Windows「已安装的应用」卸载试装版本，并在各 Harness 中移除试装时添加的插件或 MCP 服务器。需要保留的研究结果可以先手动导出。确认无需保留试装数据后，再删除对应的实例目录。
 
 ## 构建与验收
 
 在 Windows x64 工作树运行：
 
 ```powershell
-make research-desktop VERSION=250.0.18042
+make research-desktop
 make research-desktop VERSION=250.0.18043 OFFLINE=1
+make research-desktop PRODUCTS=starter
 ```
 
-`make research-desktop-native` 使用同一构建入口。显式指定的版本须为尚未产出的三段 Windows Installer 版本号。`OFFLINE=1` 复用本地下载、npm 和 Cargo 缓存。默认产物位于 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
+`make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时，从本地预览构建的最新版本递增。显式版本使用尚未产出的三段 Windows Installer 版本号。可用 `PRODUCTS` 选择 `msi`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 复用本地下载、npm 和 Cargo 缓存。默认产物位于 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
 
 正式发行由 `research-vX.Y.Z` 定版。GitHub Release 附件包含 Windows 原生 MSI、`SHA256SUMS` 和发布清单，也可提供可单独导入的合成样例 ZIP。
 
-验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读、保留数据卸载后的重装和彻底卸载。使用同一个 MSI 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)
+验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读和彻底卸载。使用同一个 MSI 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)
