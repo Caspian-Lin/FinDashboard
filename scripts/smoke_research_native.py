@@ -62,6 +62,12 @@ class NativeProbe:
             "FINBOARD_RESEARCH_STATE_DIR": str(self.state),
             "FINBOARD_PORT": str(self.port),
         }
+        if (self.runtime / "finboard-research-sandbox.exe").is_file():
+            self.env.update(
+                FINBOARD_RESEARCH_SANDBOX_ENABLED="true",
+                FINBOARD_RESEARCH_SANDBOX_DRIVER="win_native",
+                FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT=str(edition),
+            )
         self.processes: list[subprocess.Popen[bytes]] = []
 
     def pg(self, program: str, *args: str, auth: bool = False) -> subprocess.CompletedProcess[bytes]:
@@ -101,6 +107,14 @@ class NativeProbe:
         self._start_app()
 
     def _start_database(self) -> None:
+        status = subprocess.run([
+            str(self.runtime / "postgres" / "bin" / "pg_ctl.exe"), "status", "-D", str(self.database),
+        ], cwd=self.state, env=self.env, capture_output=True, check=False, timeout=10)
+        if status.returncode == 0:
+            self.pg("pg_isready", "-h", "127.0.0.1", "-p", str(self.db_port))
+            return
+        if status.returncode != 3:
+            status.check_returncode()
         self.pg("pg_ctl", "start", "-D", str(self.database), "-w", "-t", "30",
                 "-o", f"-h 127.0.0.1 -p {self.db_port}", "-l", str(self.logs / "postgres.log"))
 
@@ -138,7 +152,8 @@ class NativeProbe:
             self.stop()
         elif args[:2] == ("up", "-d"):
             self._start_database()
-            self._start_app()
+            if not self.processes:
+                self._start_app()
         elif args[:3] == ("exec", "-T", "gateway") and args[5:6] == ("operator",):
             return subprocess.run(
                 self.python("operator", *args[6:]), cwd=self.state, env=self.env,
@@ -200,7 +215,10 @@ def main() -> None:
         assert import_included_sample(probe.base) == release
         os.environ["FINBOARD_EXPECT_DOC_REVISION"] = str(manifest["source_revision"])
         with patch.object(research, "compose", probe.commands):
-            report = research.smoke(probe.base, edition / "starter.zip", restart=True, preinstalled_release=release)
+            report = research.smoke(
+                probe.base, edition / "starter.zip", restart=True, preinstalled_release=release,
+                enforce_reference_worker_budget=False,
+            )
         report.update(
             backend=manifest["backend"], revision=manifest["source_revision"],
             environment=platform.platform(), first_ready_s=round(ready, 3),

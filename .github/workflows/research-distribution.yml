@@ -14,7 +14,7 @@ on:
       - uv.lock
       - .github/workflows/research-distribution.yml
   push:
-    tags: ["research-v*"]
+    tags: ["research-docker-v*"]
 
 permissions:
   contents: read
@@ -261,7 +261,7 @@ jobs:
           retention-days: 3
 
   release:
-    if: startsWith(github.ref, 'refs/tags/research-v')
+    if: startsWith(github.ref, 'refs/tags/research-docker-v')
     needs: [verify, windows-installer, desktop-check]
     runs-on: ubuntu-latest
     permissions:
@@ -334,7 +334,7 @@ jobs:
             FinDashboard-research-windows-amd64.zip synthetic-starter-v1.zip SHA256SUMS research-smoke.json research-image-sizes.json sandbox-image-size.json
 
   desktop-offline-assets:
-    if: startsWith(github.ref, 'refs/tags/research-v')
+    if: startsWith(github.ref, 'refs/tags/research-docker-v')
     needs: [verify, release]
     runs-on: ubuntu-latest
     permissions:
@@ -357,7 +357,7 @@ jobs:
         run: |
           set -euo pipefail
           PG_IMAGE=$(python -c 'from scripts.package_research_desktop import POSTGRES_IMAGE; print(POSTGRES_IMAGE)')
-          VERSION=${GITHUB_REF_NAME#research-v}
+          VERSION=${GITHUB_REF_NAME#research-docker-v}
           docker pull --platform linux/amd64 "$IMAGE"
           docker pull --platform linux/amd64 "$PG_IMAGE"
           python scripts/package_research_desktop.py desktop/src-tauri/resources/edition \
@@ -375,7 +375,7 @@ jobs:
           retention-days: 3
 
   desktop-msi:
-    if: startsWith(github.ref, 'refs/tags/research-v')
+    if: startsWith(github.ref, 'refs/tags/research-docker-v')
     needs: desktop-offline-assets
     runs-on: windows-latest
     timeout-minutes: 40

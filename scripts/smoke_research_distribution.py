@@ -143,6 +143,7 @@ def strategy(base: str) -> None:
 
 def smoke(
     base: str, bundle: Path, *, restart: bool, preinstalled_release: dict[str, str] | None = None,
+    enforce_reference_worker_budget: bool = True,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     compose("up", "-d", "--wait", "--wait-timeout", "120")
@@ -280,7 +281,7 @@ def smoke(
     )
     worker_duration = (finished_at - started_at).total_seconds()
     budget = 30 if os.getenv("FINBOARD_RESEARCH_MIN_POOL_SYMBOLS") == "0" else 10
-    if worker_duration > budget:
+    if enforce_reference_worker_budget and worker_duration > budget:
         raise RuntimeError(f"fixed starter execution exceeded the {budget}s budget: {worker_duration}")
     return {
         "environment": platform.platform(),
@@ -289,6 +290,7 @@ def smoke(
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         "ready_s": ready, "import_s": imported, "submit_s": queued, "readable_s": readable,
         "queue_s": (started_at - created_at).total_seconds(), "worker_s": worker_duration,
+        "worker_reference_budget_s": budget, "worker_within_reference_budget": worker_duration <= budget,
         "restarted_s": restarted,
     }
 

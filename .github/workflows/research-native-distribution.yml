@@ -14,12 +14,18 @@ on:
       - uv.lock
       - .github/workflows/research-native-distribution.yml
   workflow_dispatch:
+    inputs:
+      create_release_draft:
+        description: 'Create a draft Release after verification of the selected research-vX.Y.Z tag'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   native-msi:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/desktop-native-') || startsWith(github.head_ref, 'feat/research-desktop-')
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -38,15 +44,24 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             desktop/package-lock.json
-      - name: Build native preview MSI
+      - name: Build native MSI
         shell: pwsh
+        env:
+          CREATE_RELEASE_DRAFT: ${{ inputs.create_release_draft }}
         run: |
-          $build = [int]$env:GITHUB_RUN_NUMBER % 256
-          $minor = [math]::Floor([int]$env:GITHUB_RUN_NUMBER / 256)
-          $attempt = [int]$env:GITHUB_RUN_ATTEMPT
-          if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSI version.' }
-          $version = "250.$minor.$($build * 256 + $attempt - 1)"
-          ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
+          if ($env:GITHUB_REF -cmatch '^refs/tags/research-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            ./scripts/build_research_native_desktop.ps1 -Version $Matches[1] -OutputDirectory .tmp/native-artifacts
+          } else {
+            if ($env:CREATE_RELEASE_DRAFT -eq 'true' -or $env:GITHUB_REF_TYPE -eq 'tag') {
+              throw 'Select a research-vX.Y.Z tag for a stable native candidate.'
+            }
+            $build = [int]$env:GITHUB_RUN_NUMBER % 256
+            $minor = [math]::Floor([int]$env:GITHUB_RUN_NUMBER / 256)
+            $attempt = [int]$env:GITHUB_RUN_ATTEMPT
+            if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSI version.' }
+            $version = "250.$minor.$($build * 256 + $attempt - 1)"
+            ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
+          }
       - name: Verify installed runtime files, isolation ACL and offline research
         shell: pwsh
         run: |
@@ -68,6 +83,38 @@ jobs:
         if: success()
         with:
           name: windows-native-research-msi
-          path: .tmp/native-artifacts/**/FinDashboard-Research-Native-Preview-*-artifacts.zip
+          path: .tmp/native-artifacts/**/FinDashboard-Research-Native-*-artifacts.zip
           include-hidden-files: true
           compression-level: 0
+
+  release-draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.create_release_draft && startsWith(github.ref, 'refs/tags/research-v')
+    needs: native-msi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-research-msi
+          path: candidate
+      - name: Verify candidate and attach stable assets to a draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archive=(candidate/FinDashboard-Research-Native-*-artifacts.zip)
+          test "${#archive[@]}" -eq 1
+          unzip -q "${archive[0]}" -d release
+          (cd release && sha256sum -c SHA256SUMS)
+          manifest=release/desktop-local-candidate.json
+          test "$(jq -r .backend "$manifest")" = windows-native
+          test "$(jq -r .channel "$manifest")" = release
+          test "$(jq -r .checkout_commit "$manifest")" = "$(git rev-parse HEAD)"
+          test "$(jq -r .msi.version "$manifest")" = "${GITHUB_REF_NAME#research-v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --title "FinDashboard Research ${GITHUB_REF_NAME#research-v}" \
+            --notes-file docs/research-desktop.md \
+            release/*.msi release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"
