@@ -44,7 +44,9 @@ public static class FinboardTauriTestTokens
                         false, CreateNoWindow, IntPtr.Zero, directory, ref startup, out var created), "CreateProcessAsUser");
                     try
                     {
-                        return Process.GetProcessById((int)created.ProcessId);
+                        var process = Process.GetProcessById((int)created.ProcessId);
+                        _ = process.Handle; // Keep an owned process handle after closing the startup handles.
+                        return process;
                     }
                     finally
                     {

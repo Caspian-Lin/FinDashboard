@@ -205,7 +205,10 @@ function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
         $launch = Get-Content -LiteralPath $launchRecord -Raw | ConvertFrom-Json
         if (!$launch.pid) { throw "The test session could not start the manager: $($launch.error)" }
         $process = Get-Process -Id $launch.pid -ErrorAction SilentlyContinue
-        if ($process -and $process.Path -eq $exe) { $manager = $process }
+        if ($process -and $process.Path -eq $exe) {
+            $manager = $process
+            [void]$manager.Handle
+        }
         if (!$manager -or $manager.SessionId -ne $launch.session_id) {
             throw 'The manager process identity or session did not match the recorded launch.'
         }
