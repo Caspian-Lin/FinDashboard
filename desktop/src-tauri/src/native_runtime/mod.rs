@@ -1,4 +1,6 @@
+mod private_directory;
 mod process;
+mod profile_cleanup;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,6 +39,7 @@ const POSTGRES: &str = "runtime/postgres/bin/postgres.exe";
 const INITDB: &str = "runtime/postgres/bin/initdb.exe";
 const PG_CTL: &str = "runtime/postgres/bin/pg_ctl.exe";
 const PG_ISREADY: &str = "runtime/postgres/bin/pg_isready.exe";
+const SANDBOX_LAUNCHER: &str = "runtime/finboard-research-sandbox.exe";
 const CLIENT_FILES: [&str; 5] = [
     "finboard.ps1",
     "desktop-host.ps1",
@@ -127,6 +130,7 @@ pub(crate) struct NativeRuntime {
     root: PathBuf,
     manifest: Manifest,
     services: Option<Services>,
+    verified_files: BTreeMap<String, FileStamp>,
 }
 
 impl NativeRuntime {
@@ -145,14 +149,18 @@ impl NativeRuntime {
         }
         let parent = local_data.join("FinDashboard");
         let root = parent.join(manifest.channel.directory());
+        profile_cleanup::recover_pending(&root)
+            .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
         ensure_directory(&parent)
             .and_then(|_| ensure_directory(&root))
+            .and_then(|_| ensure_directory(&root.join("WebView2")))
             .map_err(|_| "desktop_native_state_unavailable".to_owned())?;
         Ok(Some(Self {
             edition: edition.to_path_buf(),
             root,
             manifest,
             services: None,
+            verified_files: BTreeMap::new(),
         }))
     }
 
@@ -221,16 +229,18 @@ impl NativeRuntime {
         }
         reply.elapsed_seconds = started.elapsed().as_secs_f64();
         let mut status = self.status()?;
-        if let Ok(inventory) = self.client_capture(&Invocation::Status) {
-            if inventory.exit_code == 0 {
-                if let Some(local) = json_line::<Status>(&inventory.stdout) {
-                    status.clients = local.clients;
-                    status.generic_clients = local.generic_clients;
-                    status.installed_harnesses = local.installed_harnesses;
-                    status.manual_configured = local.manual_configured;
-                    status.dsh_profiles = local.dsh_profiles;
-                    status.workspace_default = local.workspace_default;
-                    status.workspace_root = local.workspace_root;
+        if !matches!(invocation, Invocation::UninstallPurge) {
+            if let Ok(inventory) = self.client_capture(&Invocation::Status) {
+                if inventory.exit_code == 0 {
+                    if let Some(local) = json_line::<Status>(&inventory.stdout) {
+                        status.clients = local.clients;
+                        status.generic_clients = local.generic_clients;
+                        status.installed_harnesses = local.installed_harnesses;
+                        status.manual_configured = local.manual_configured;
+                        status.dsh_profiles = local.dsh_profiles;
+                        status.workspace_default = local.workspace_default;
+                        status.workspace_root = local.workspace_root;
+                    }
                 }
             }
         }
@@ -244,7 +254,10 @@ impl NativeRuntime {
             docker: "native".into(),
             runtime: Some(BACKEND.into()),
             installed: state.is_some_and(|state| state.phase == Phase::Ready),
-            has_instance: state.is_some() || self.state_directory().exists(),
+            has_instance: state.is_some()
+                || self.state_directory().exists()
+                || self.root.join("WebView2").is_dir()
+                || self.root.join("sandbox-profiles").is_dir(),
             phase: state.map_or("absent", |state| state.phase.label()).into(),
             running: self.services.as_ref().is_some_and(Services::running),
             port: state.map_or(self.manifest.channel.port(), |state| state.port),
@@ -268,7 +281,7 @@ impl NativeRuntime {
             return Err("desktop_port_in_use".into());
         }
         noteline(emit, "stdout", "Verifying the Windows runtime files...");
-        verify_payload(&self.edition, &self.manifest)?;
+        self.verified_files = verify_payload(&self.edition, &self.manifest, &self.verified_files)?;
         self.stop()?;
         match self.start_services(port, emit) {
             Ok(services) => {
@@ -293,7 +306,8 @@ impl NativeRuntime {
         let state = self.state_directory();
         let private = state.join("private");
         let logs = state.join("logs");
-        for dir in [&state, &private, &logs] {
+        private_directory::create(&state).map_err(|_| "desktop_native_state_permissions")?;
+        for dir in [&private, &logs] {
             ensure_directory(dir).map_err(|_| "desktop_native_state_unavailable")?;
         }
         let pgdata = state.join("postgres-data");
@@ -408,10 +422,7 @@ impl NativeRuntime {
 
     fn python(&self, mode: &str, database: &str, port: u16) -> Command {
         let mut command = Command::new(self.edition.join(PYTHON));
-        let sandbox_enabled = self
-            .manifest
-            .files
-            .contains_key("runtime/finboard-research-sandbox.exe");
+        let sandbox_enabled = self.manifest.files.contains_key(SANDBOX_LAUNCHER);
         command
             .args(["-I", "-B", "-u"])
             .arg(self.edition.join(ENTRY))
@@ -422,6 +433,10 @@ impl NativeRuntime {
             .env("FINBOARD_DB_URL", database)
             .env("FINBOARD_RESEARCH_SANDBOX_DRIVER", "win_native")
             .env("FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT", &self.edition)
+            .env(
+                "FINBOARD_RESEARCH_SANDBOX_NATIVE_PROFILE_LEDGER",
+                self.root.join("sandbox-profiles"),
+            )
             .env(
                 "FINBOARD_RESEARCH_SANDBOX_ENABLED",
                 if sandbox_enabled { "true" } else { "false" },
@@ -453,21 +468,63 @@ impl NativeRuntime {
     fn uninstall(&mut self, purge: bool, emit: &impl Fn(Progress)) -> HostResult<()> {
         let saved = self.load()?;
         let port = saved.map_or(self.manifest.channel.port(), |state| state.port);
-        if purge && self.state_directory().exists() {
-            self.save(port, Phase::Purging)?;
-            self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
+        if purge {
+            if self.state_directory().exists() {
+                self.save(port, Phase::Purging)?;
+                self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
+            }
             self.stop()?;
+            self.reclaim_sandbox_profiles()?;
             remove_directory_if_present(&self.state_directory())?;
-        } else if !purge && saved.is_some() {
-            self.stop()?;
-            self.save(port, Phase::Retained)?;
+            profile_cleanup::schedule(&self.root, self.manifest.channel)
+                .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
         } else {
             self.stop()?;
+            if saved.is_some() {
+                self.save(port, Phase::Retained)?;
+            }
         }
         Ok(())
     }
 
+    fn reclaim_sandbox_profiles(&self) -> HostResult<()> {
+        let ledger = self.root.join("sandbox-profiles");
+        match check_directory(&ledger) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("desktop_native_sandbox_cleanup_pending".into()),
+        }
+        if fs::read_dir(&ledger)
+            .map_err(|_| "desktop_native_sandbox_cleanup_pending")?
+            .next()
+            .is_none()
+        {
+            return remove_directory_if_present(&ledger);
+        }
+        verify_file(&self.edition, &self.manifest, SANDBOX_LAUNCHER)?;
+        let mut launcher = Command::new(self.edition.join(SANDBOX_LAUNCHER));
+        launcher.arg("--reclaim-profiles").current_dir(&self.root);
+        let request = serde_json::to_vec(&serde_json::json!({"profile_ledger": ledger}))
+            .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
+        let result = Job::capture(&launcher, &request, Duration::from_secs(30))
+            .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
+        #[derive(Deserialize)]
+        struct ReclaimReport {
+            active: u32,
+        }
+        if result.exit_code != 0
+            || !json_line::<ReclaimReport>(&result.stdout).is_some_and(|report| report.active == 0)
+        {
+            return Err("desktop_native_sandbox_cleanup_pending".into());
+        }
+        remove_directory_if_present(&ledger)
+    }
+
     fn client_capture(&self, invocation: &Invocation) -> HostResult<process::Capture> {
+        if matches!(invocation, Invocation::WorkspaceSave(_)) {
+            private_directory::create(&self.state_directory())
+                .map_err(|_| "desktop_native_state_permissions")?;
+        }
         for file in CLIENT_FILES {
             verify_file(&self.edition, &self.manifest, file)?;
         }
@@ -582,6 +639,8 @@ impl NativeRuntime {
     }
 }
 
+pub(crate) use profile_cleanup::run_if_requested;
+
 fn empty_reply() -> OperationResult {
     OperationResult {
         exit_code: 0,
@@ -601,7 +660,30 @@ fn json_line<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Option<T> {
         .find_map(|line| serde_json::from_str(line.trim().trim_start_matches('\u{feff}')).ok())
 }
 
-fn verify_payload(edition: &Path, manifest: &Manifest) -> HostResult<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    bytes: u64,
+    created: u64,
+    modified: u64,
+    attributes: u32,
+}
+
+impl FileStamp {
+    fn from(info: &fs::Metadata) -> Self {
+        Self {
+            bytes: info.file_size(),
+            created: info.creation_time(),
+            modified: info.last_write_time(),
+            attributes: info.file_attributes(),
+        }
+    }
+}
+
+fn verify_payload(
+    edition: &Path,
+    manifest: &Manifest,
+    previous: &BTreeMap<String, FileStamp>,
+) -> HostResult<BTreeMap<String, FileStamp>> {
     for required in [
         PYTHON,
         ENTRY,
@@ -616,13 +698,42 @@ fn verify_payload(edition: &Path, manifest: &Manifest) -> HostResult<()> {
         }
     }
     let mut paths = BTreeSet::new();
-    for name in manifest.files.keys() {
-        if !paths.insert(name.to_ascii_lowercase()) {
+    let mut directories = BTreeSet::new();
+    let mut verified = BTreeMap::new();
+    let mut pending = Vec::new();
+    check_directory(edition).map_err(|_| "desktop_native_payload_missing")?;
+    for (name, expected) in &manifest.files {
+        if !paths.insert(name.to_lowercase()) {
             return Err("desktop_native_manifest_path_invalid".into());
         }
-        verify_file(edition, manifest, name)?;
+        let (path, stamp) = locate_file(edition, name, &mut directories)?;
+        if previous.get(name) != Some(&stamp) {
+            pending.push((path, expected.as_str(), stamp));
+        }
+        verified.insert(name.clone(), stamp);
     }
-    Ok(())
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    thread::scope(|scope| -> HostResult<()> {
+        let mut checks = Vec::new();
+        for batch in pending.chunks(pending.len().div_ceil(workers).max(1)) {
+            checks.push(scope.spawn(move || {
+                let mut buffer = [0; 64 * 1024];
+                for (file, expected, stamp) in batch {
+                    verify_hash(file, expected, *stamp, &mut buffer)?;
+                }
+                Ok::<_, String>(())
+            }));
+        }
+        for check in checks {
+            check
+                .join()
+                .map_err(|_| "desktop_native_payload_unreadable")??;
+        }
+        Ok(())
+    })?;
+    Ok(verified)
 }
 
 fn verify_file(edition: &Path, manifest: &Manifest, name: &str) -> HostResult<()> {
@@ -630,9 +741,20 @@ fn verify_file(edition: &Path, manifest: &Manifest, name: &str) -> HostResult<()
         .files
         .get(name)
         .ok_or("desktop_native_manifest_incomplete")?;
+    let (path, stamp) = locate_file(edition, name, &mut BTreeSet::new())?;
+    verify_hash(&path, expected, stamp, &mut [0; 64 * 1024])
+}
+
+fn locate_file(
+    edition: &Path,
+    name: &str,
+    directories: &mut BTreeSet<PathBuf>,
+) -> HostResult<(PathBuf, FileStamp)> {
     let relative = Path::new(name);
-    if name.is_empty()
-        || name.contains(['\\', ':'])
+    if name.contains(['\\', ':'])
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -640,20 +762,33 @@ fn verify_file(edition: &Path, manifest: &Manifest, name: &str) -> HostResult<()
         return Err("desktop_native_manifest_path_invalid".into());
     }
     let mut path = edition.to_path_buf();
-    for part in relative.components() {
-        path.push(part);
-        let info = fs::symlink_metadata(&path).map_err(|_| "desktop_native_payload_missing")?;
-        if is_reparse(&info) {
-            return Err("desktop_native_manifest_path_invalid".into());
+    if let Some(parent) = relative.parent() {
+        for part in parent.components() {
+            path.push(part);
+            if !directories.contains(&path) {
+                check_directory(&path).map_err(|_| "desktop_native_manifest_path_invalid")?;
+                directories.insert(path.clone());
+            }
         }
     }
-    regular_file(&path).map_err(|_| "desktop_native_payload_missing")?;
+    path.push(
+        relative
+            .file_name()
+            .ok_or("desktop_native_manifest_path_invalid")?,
+    );
+    let info = fs::symlink_metadata(&path).map_err(|_| "desktop_native_payload_missing")?;
+    if !info.is_file() || is_reparse(&info) {
+        return Err("desktop_native_manifest_path_invalid".into());
+    }
+    Ok((path, FileStamp::from(&info)))
+}
+
+fn verify_hash(path: &Path, expected: &str, stamp: FileStamp, buffer: &mut [u8]) -> HostResult<()> {
     let mut file = File::open(path).map_err(|_| "desktop_native_payload_missing")?;
     let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
     loop {
         let count = file
-            .read(&mut buffer)
+            .read(buffer)
             .map_err(|_| "desktop_native_payload_unreadable")?;
         if count == 0 {
             break;
@@ -665,7 +800,10 @@ fn verify_file(edition: &Path, manifest: &Manifest, name: &str) -> HostResult<()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    if actual != *expected {
+    let after = file
+        .metadata()
+        .map_err(|_| "desktop_native_payload_unreadable")?;
+    if actual != expected || FileStamp::from(&after) != stamp {
         return Err("desktop_native_payload_checksum".into());
     }
     Ok(())
@@ -873,4 +1011,157 @@ fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
         stream,
         line: line.into(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "finboard-native-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn listener_probe_checks_the_owner_and_only_loopback() {
+        let listener = loopback_listener(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(owns_listener(std::process::id(), port));
+        assert!(!owns_listener(0, port));
+        drop(listener);
+        assert!(!owns_listener(std::process::id(), port));
+    }
+
+    #[test]
+    fn dropping_the_job_terminates_its_process() {
+        let fixture = Fixture::new();
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        let mut ping = Command::new(Path::new(&windows).join("System32/ping.exe"));
+        ping.args(["-n", "60", "127.0.0.1"]);
+        let job = Job::new().unwrap();
+        let child = job.spawn(&ping, &fixture.0.join("job.log")).unwrap();
+        assert!(child.wait(Duration::from_millis(200)).unwrap().is_none());
+        drop(job);
+        assert!(child.wait(Duration::from_secs(8)).unwrap().is_some());
+    }
+
+    #[test]
+    fn private_directory_can_be_reopened_with_the_same_owner_only_acl() {
+        let fixture = Fixture::new();
+        let state = fixture.0.join("state");
+        private_directory::create(&state).unwrap();
+        private_directory::create(&state).unwrap();
+        fs::write(state.join("owned-data"), "test").unwrap();
+    }
+
+    #[test]
+    fn pending_purge_removes_only_the_owned_profile_and_settings() {
+        let fixture = Fixture::new();
+        let sibling = fixture.0.join("another-instance");
+        fs::create_dir(&sibling).unwrap();
+        let root = fixture.0.join("ResearchDesktopPreview");
+        fs::create_dir_all(root.join("WebView2")).unwrap();
+        fs::write(root.join("WebView2/cache"), "test").unwrap();
+        fs::write(root.join("close-behavior"), "tray").unwrap();
+        File::create(root.join("profile-cleanup.pending")).unwrap();
+        profile_cleanup::recover_pending(&root).unwrap();
+        assert!(!root.exists());
+        assert!(sibling.is_dir());
+    }
+
+    #[test]
+    fn native_operator_captures_stdin_and_stdout_without_leaking_inherited_handles() {
+        let mut shell = Command::new(operator::powershell().unwrap());
+        shell.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::Write([Console]::In.ReadToEnd())",
+        ]);
+        let reply = Job::capture(&shell, b"only test input", Duration::from_secs(20)).unwrap();
+        assert_eq!(reply.exit_code, 0);
+        assert_eq!(reply.stdout, b"only test input");
+        assert!(reply.stderr.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires FINBOARD_NATIVE_TEST_EDITION containing the staged native Windows package"]
+    fn native_package_starts_restarts_and_keeps_the_database() {
+        let edition = PathBuf::from(std::env::var_os("FINBOARD_NATIVE_TEST_EDITION").unwrap());
+        let fixture = Fixture::new();
+        let mut runtime = NativeRuntime::discover(&edition, &fixture.0)
+            .unwrap()
+            .unwrap();
+        let port = loopback_listener(0).unwrap().local_addr().unwrap().port();
+        let cold_start = Instant::now();
+        let cold_log = |progress: Progress| {
+            eprintln!(
+                "cold {:.3}s {} {}",
+                cold_start.elapsed().as_secs_f64(),
+                progress.stream,
+                progress.line
+            )
+        };
+        runtime.start(port, &cold_log).unwrap_or_else(|error| {
+            let lines = fs::read_to_string(runtime.state_directory().join("logs/runtime.log"))
+                .unwrap_or_default();
+            panic!(
+                "{error}: {}",
+                lines
+                    .lines()
+                    .map(operator::safe_line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        });
+        eprintln!("cold_ready_s={:.3}", cold_start.elapsed().as_secs_f64());
+        assert!(runtime.status().unwrap().running);
+        let blocker = loopback_listener(0).unwrap();
+        assert_eq!(
+            runtime
+                .start(blocker.local_addr().unwrap().port(), &cold_log)
+                .unwrap_err(),
+            "desktop_port_in_use"
+        );
+        assert!(runtime.status().unwrap().running);
+        runtime.uninstall(false, &cold_log).unwrap();
+        assert_eq!(runtime.status().unwrap().phase, "retained");
+        assert!(!health(port));
+        assert!(runtime
+            .state_directory()
+            .join("postgres-data/PG_VERSION")
+            .is_file());
+        let warm_start = Instant::now();
+        let warm_log = |progress: Progress| {
+            eprintln!(
+                "warm {:.3}s {} {}",
+                warm_start.elapsed().as_secs_f64(),
+                progress.stream,
+                progress.line
+            )
+        };
+        runtime.start(port, &warm_log).unwrap();
+        eprintln!("warm_ready_s={:.3}", warm_start.elapsed().as_secs_f64());
+        assert!(runtime.status().unwrap().running);
+        runtime.stop().unwrap();
+        assert!(!health(port));
+    }
 }

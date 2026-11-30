@@ -188,13 +188,13 @@
 
     <details class="maintenance section-body" id="maintenance">
       <summary data-l10n="maintenanceTitle">安装维护与卸载</summary>
-      <p data-l10n="preserveHint">保留数据模式会移除本实例服务和客户端接入，保存数据库、研究文件及恢复配置。</p>
+      <p id="preserve-hint" data-l10n="preserveHint">保留数据模式会移除本实例服务和客户端接入，保存数据库、研究文件及恢复配置。</p>
       <div class="actions">
         <button id="preserve" type="button" data-l10n="preserve">卸载并保留研究数据</button>
         <button id="show-purge" type="button" class="danger" aria-controls="purge-form" aria-expanded="false" data-l10n="purge">彻底卸载…</button>
       </div>
       <form id="purge-form" hidden>
-        <p data-l10n="purgeHint">此操作会删除本实例的数据库卷、研究卷、配置、凭据和日志。请先完成所需备份。</p>
+        <p id="purge-hint" data-l10n="purgeHint">此操作会删除本实例的数据库卷、研究卷、配置、凭据和日志。请先完成所需备份。</p>
         <p id="purge-scope" class="scope"></p>
         <label class="field"><span><span data-l10n="purgeConfirmation">输入确认文字</span> <code>DELETE-THIS-INSTANCE</code></span><input id="confirmation" type="text" autocomplete="off" spellcheck="false" required></label>
         <div class="actions"><button id="purge" type="submit" class="danger" data-l10n="purgeConfirm">删除本实例和研究数据</button><button id="cancel-purge" type="button" data-l10n="cancel">取消</button></div>

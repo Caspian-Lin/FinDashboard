@@ -592,6 +592,12 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
   showCopy(badge, next.running ? copy('服务就绪', 'Service ready')
     : serviceLabels[next.docker] ?? phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
   badge.dataset.tone = next.running ? 'good' : native || next.docker === 'linux' ? 'neutral' : 'warning';
+  showCopy(ui['preserve-hint'], native
+    ? copy('停止当前实例，保留研究数据、配置和客户端接入。重装后可恢复。', 'Stop this instance and keep its research data, settings, and client connections for reinstall.')
+    : copy('保留数据模式会移除本实例服务和客户端接入，保存数据库、研究文件及恢复配置。', 'Remove this instance’s services and client connections, and keep its database, research files, and recovery settings.'));
+  showCopy(ui['purge-hint'], native
+    ? copy('删除当前实例的数据库、研究文件、凭据、配置和缓存。清理结束时管理台会关闭。', 'Delete this instance’s database, research files, credentials, settings, and cache. The manager will close to finish cleanup.')
+    : copy('此操作会删除本实例的数据库卷、研究卷、配置、凭据和日志。请先完成所需备份。', 'This deletes this instance’s database and research volumes, settings, credentials, and logs. Back up anything you need first.'));
   const address = `127.0.0.1:${next.port}`;
   let localHint;
   if (next.running) {

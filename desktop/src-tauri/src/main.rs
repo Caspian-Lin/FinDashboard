@@ -184,6 +184,8 @@ async fn desktop_operation(
     let invocation = Invocation::try_from(operation)?;
     let host = app.clone();
     let closes_workbench = invocation.closes_workbench();
+    let removes_native_profile =
+        matches!(invocation, Invocation::UninstallPurge) && desktop_native_root(&app).is_some();
     let result = tauri::async_runtime::spawn_blocking(move || {
         execute_desktop(&host, &invocation, |progress| {
             let _ = on_progress.send(progress);
@@ -195,6 +197,9 @@ async fn desktop_operation(
         if let Some(workbench) = app.get_webview_window("research") {
             let _ = workbench.close();
         }
+    }
+    if result.exit_code == 0 && removes_native_profile {
+        tauri::async_runtime::spawn(async move { app.exit(0) });
     }
     Ok(result)
 }
@@ -364,6 +369,10 @@ async fn show_workbench(
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(exit_code) = native_runtime::run_if_requested() {
+        std::process::exit(exit_code);
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
