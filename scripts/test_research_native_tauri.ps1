@@ -7,6 +7,8 @@ npm ci --prefix web
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi .tmp/current.msi -EvidenceDirectory .tmp/tauri-evidence
 .EXAMPLE
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreviousMsi .tmp/previous.msi -Msi .tmp/current.msi -EvidenceDirectory .tmp/upgrade-evidence
+.EXAMPLE
+./scripts/test_research_native_tauri.ps1 -IsolatedRunner -BackendOnly -PreviousMsi .tmp/previous.msi -Msi .tmp/current.msi -EvidenceDirectory .tmp/backend-evidence
 #>
 [CmdletBinding(DefaultParameterSetName = 'Installed')]
 param(
@@ -15,12 +17,19 @@ param(
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Installed')][string]$PreviousMsi,
     [Parameter(ParameterSetName = 'Installed')][switch]$UseWindowsUia,
+    [Parameter(ParameterSetName = 'Installed')][switch]$BackendOnly,
     [switch]$IsolatedRunner
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or !$IsolatedRunner) {
-    throw 'Use -IsolatedRunner on a disposable Windows machine with an interactive user session.'
+    throw 'Use -IsolatedRunner on a disposable Windows test machine.'
+}
+if ($BackendOnly -and !$PreviousMsi) {
+    throw 'Backend-only upgrade verification requires a previous and a current MSI.'
+}
+if ($BackendOnly -and $UseWindowsUia) {
+    throw 'Choose either the installed backend or Windows UI Automation.'
 }
 $researchNames = @('FinDashboard Research', 'FinDashboard Research Preview')
 $uninstallRoots = @(
@@ -48,13 +57,13 @@ if ($existingInstancePaths | Where-Object { Test-Path -LiteralPath $_ }) {
 if ($env:FINBOARD_DESKTOP_TEST_ROOT -or $env:FINBOARD_DESKTOP_TEST_PROJECT) {
     throw 'Unset Desktop test-instance overrides before testing the installed application.'
 }
-if (!$ProbeExecutable -and !$UseWindowsUia) {
+if (!$ProbeExecutable -and !$UseWindowsUia -and !$BackendOnly) {
     $webDirectory = Join-Path $PSScriptRoot '../web'
     & node -e "require.resolve('playwright', { paths: [process.argv[1]] })" $webDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Install the pinned Web test dependencies with npm ci --prefix web.' }
 }
 $tokenSource = Join-Path $PSScriptRoot 'native_tauri_test_tokens.cs'
-if (!$UseWindowsUia -and !('FinboardTauriTestTokens' -as [type])) { Add-Type -Path $tokenSource }
+if (!$UseWindowsUia -and !$BackendOnly -and !('FinboardTauriTestTokens' -as [type])) { Add-Type -Path $tokenSource }
 
 function Read-MsiIdentity([string]$Path) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -140,6 +149,22 @@ function Get-AvailablePort {
         $listener.Start()
         $listener.LocalEndpoint.Port
     } finally { $listener.Stop() }
+}
+
+function Test-InstalledBackend([string]$Stage, [string]$PreviousEvidence) {
+    $arguments = @(
+        '-m', 'scripts.smoke_research_native_upgrade', '--port', $servicePort,
+        '--state', (Join-Path $instance 'state'), '--installed-edition', (Join-Path $target 'edition'),
+        '--evidence-directory', (Join-Path $evidence "$Stage-backend")
+    )
+    if ($PreviousEvidence) { $arguments += @('--previous-evidence', $PreviousEvidence) }
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+    try {
+        $result = & python @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Installed backend failed in the $Stage stage with code $LASTEXITCODE." }
+    } finally { Pop-Location }
+    $result | Set-Content -LiteralPath (Join-Path $evidence "$Stage-backend.json") -Encoding utf8
+    $result | ConvertFrom-Json
 }
 
 function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
@@ -335,7 +360,7 @@ if ($ProbeExecutable) {
 $ownedCodes = @($current.ProductCode)
 if ($previous) { $ownedCodes += $previous.ProductCode }
 try {
-    if ($previous) {
+    if ($previous -and !$BackendOnly) {
         Install-Candidate $Msi $current 'current-clean'
         $cold = Test-Tauri 'current-clean' 'clean'
         # The normal purge command closes the manager before its helper removes the WebView profile.
@@ -346,15 +371,19 @@ try {
         if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
         Invoke-Installer @('/x', $current.ProductCode) 'current-clean-uninstall.log'
         if (Get-ResearchInstalls) { throw 'Clean-install uninstall left a registered Research product.' }
-
+    }
+    if ($previous) {
         Install-Candidate $PreviousMsi $previous 'previous'
-        [void](Test-Tauri 'previous' 'seed')
+        if ($BackendOnly) { $before = Test-InstalledBackend 'previous' }
+        else { [void](Test-Tauri 'previous' 'seed') }
         if (!(Test-Path -LiteralPath (Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf)) {
             throw 'The previous MSI did not create the expected native data directory.'
         }
     }
     Install-Candidate $Msi $current 'current'
-    if ($previous) {
+    if ($BackendOnly) {
+        $after = Test-InstalledBackend 'current' (Join-Path $evidence 'previous-backend.json')
+    } elseif ($previous) {
         $after = Test-Tauri 'current' 'verify' (Join-Path $evidence 'previous-tauri.json')
     } else { $after = Test-Tauri 'current' 'health' }
 } finally {
@@ -363,6 +392,25 @@ try {
     }
 }
 if ((Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) { throw 'MSI uninstall left a registered product or desktop executable.' }
+if ($BackendOnly) {
+    @{
+        msi_version = $current.ProductVersion
+        product_code = $current.ProductCode
+        previous_msi_version = $previous.ProductVersion
+        previous_product_code = $previous.ProductCode
+        upgrade_code = $current.UpgradeCode
+        channel = $channel
+        upgrade_verified = $true
+        verification = 'backend-only'
+        manifest_sha256 = $after.manifest_sha256
+        previous_manifest_sha256 = $before.manifest_sha256
+        research = $after.research
+        dpapi_record_sha256 = $after.dpapi_record_sha256
+        stopped = $after.stopped
+        uninstalled = $true
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'backend-verification.json') -Encoding utf8
+    return
+}
 @{
     msi_version = $current.ProductVersion
     previous_msi_version = if ($previous) { $previous.ProductVersion }

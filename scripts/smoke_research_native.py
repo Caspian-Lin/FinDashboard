@@ -45,16 +45,19 @@ def _verify_resources(edition: Path) -> dict[str, object]:
 
 
 class NativeProbe:
-    def __init__(self, edition: Path, evidence: Path) -> None:
+    def __init__(
+        self, edition: Path, evidence: Path, *, state: Path | None = None,
+        port: int | None = None, password: str | None = None,
+    ) -> None:
         self.runtime = edition / "runtime"
         self.logs = evidence
-        self.state = evidence / "state"
-        self.state.mkdir()
-        self.database = self.state / "postgres"
-        self.password = secrets.token_hex(32)
-        self.db_port, self.port = _port(), _port()
+        self.state = state if state is not None else evidence / "state"
+        self.state.mkdir(parents=state is not None, exist_ok=password is not None)
+        self.database = self.state / ("postgres-data" if state is not None else "postgres")
+        self.password = password if password is not None else secrets.token_hex(32)
+        self.db_port, self.port = _port(), port if port is not None else _port()
         while self.db_port == self.port:
-            self.port = _port()
+            self.db_port = _port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.env = {
             **{key: value for key, value in os.environ.items() if not key.upper().startswith("FINBOARD_")},
