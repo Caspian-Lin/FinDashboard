@@ -374,11 +374,17 @@ function Test-CleanInstall {
             }
         }
         Install-Candidate $Msi $current 'current-clean'
-        $result = Test-Tauri 'current-clean' 'clean'
-        if ($DisconnectDuringClean -and (Get-NetAdapter | Where-Object Status -EQ 'Up')) {
-            throw 'A network adapter reconnected during the offline test.'
+        try {
+            return Test-Tauri 'current-clean' 'clean'
+        } finally {
+            if ($DisconnectDuringClean) {
+                if (Get-NetAdapter | Where-Object Status -EQ 'Up') {
+                    throw 'A network adapter reconnected during the offline test.'
+                }
+                @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false } |
+                    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
+            }
         }
-        return $result
     } finally {
         if ($disconnected) {
             Get-NetAdapter | Where-Object InterfaceGuid -In $disconnected | Enable-NetAdapter -Confirm:$false

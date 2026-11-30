@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('health', 'clean', 'seed', 'verify')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$StateDirectory,
     [Parameter(Mandatory = $true)][string]$PythonExe,
+    [Parameter(Mandatory = $true)][string]$ResearchEvidence,
     [string]$PreviousEvidence
 )
 
@@ -332,6 +333,8 @@ try {
             $research = $smoke | ConvertFrom-Json
             $clientRecord = Join-Path $StateDirectory 'generic-clients/client-msi-upgrade-e2e.json'
             $clientDigest = (Get-FileHash -LiteralPath $clientRecord -Algorithm SHA256).Hash.ToLowerInvariant()
+            @{ start_seconds=$startSeconds; research=$research; dpapi_record_sha256=$clientDigest } |
+                ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
         } finally { Pop-Location }
     }
 

@@ -83,6 +83,7 @@ if ($RunTask) {
                 Mode = $Mode
                 StateDirectory = $StateDirectory
                 PythonExe = $PythonExe
+                ResearchEvidence = Join-Path $evidence 'research-before-shutdown.json'
                 PreviousEvidence = $PreviousEvidence
             }
             $result.interaction = & $fullProbe @options | ConvertFrom-Json
