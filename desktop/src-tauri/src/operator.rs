@@ -518,7 +518,7 @@ mod tests {
             "token=VALUENOTTOLOG",
         ] {
             let line = safe_line(&format!("Client check failed: {input}"));
-            assert_eq!(line.find("Docker check failed"), Some(0));
+            assert_eq!(line.find("Client check failed"), Some(0));
             assert!(!line.contains("VALUENOTTOLOG"));
         }
     }
