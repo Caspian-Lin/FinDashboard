@@ -31,7 +31,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
     FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_EXECUTE,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA, READ_CONTROL,
+    WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -454,8 +455,11 @@ impl Descriptor {
 }
 
 fn apply_acl(path: &Path, descriptor: &Descriptor, output: bool) -> io::Result<()> {
+    // SetSecurityInfo on NTFS also reads the descriptor when applying a protected
+    // DACL. A handle opened with WRITE_DAC (and WRITE_OWNER for the label) alone
+    // opens successfully but fails at SetSecurityInfo with ERROR_ACCESS_DENIED.
     let handle = OpenOptions::new()
-        .access_mode(WRITE_DAC | if output { WRITE_OWNER } else { 0 })
+        .access_mode(READ_CONTROL | WRITE_DAC | if output { WRITE_OWNER } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|error| operation("open sandbox ACL target", error))?;
@@ -521,7 +525,14 @@ fn apply_acl(path: &Path, descriptor: &Descriptor, output: bool) -> io::Result<(
     if status == 0 {
         Ok(())
     } else {
-        Err(error_code("apply sandbox ACL", status))
+        Err(error_code(
+            if output {
+                "apply sandbox output ACL and integrity label"
+            } else {
+                "apply sandbox read-only mount ACL"
+            },
+            status,
+        ))
     }
 }
 
