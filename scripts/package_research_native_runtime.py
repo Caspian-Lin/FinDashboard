@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -236,6 +237,46 @@ def _write_manifest(edition: Path, *, preview: bool, revision: str) -> dict[str,
     return manifest
 
 
+def _write_native_acl(edition: Path, destination: Path) -> None:
+    wix = ElementTree.Element("Wix", {"xmlns": "http://schemas.microsoft.com/wix/2006/wi"})
+    fragment = ElementTree.SubElement(wix, "Fragment")
+    install_dir = ElementTree.SubElement(fragment, "DirectoryRef", Id="INSTALLDIR")
+    edition_dir = ElementTree.SubElement(install_dir, "Directory", Id="FinboardNativeEditionAclDir", Name="edition")
+    runtime = edition / "runtime"
+    runtime_dir = ElementTree.SubElement(edition_dir, "Directory", Id="FinboardNativeRuntimeAclDir", Name="runtime")
+    directories = {runtime: runtime_dir}
+    private_acl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    shared_acl = private_acl + "(A;OICI;0x1200a9;;;S-1-15-2-2)"
+    rules = []
+
+    # Windows Installer can create nested resource directories before locking their parents.
+    # Protect every installed directory so files inherit directly from a protected parent.
+    for name in ("python", "app", "postgres", "git"):
+        subtree = runtime / name
+        installed_dirs = {
+            parent for file in subtree.rglob("*") if file.is_file()
+            for parent in file.parents if parent.is_relative_to(subtree)
+        }
+        for path in sorted(installed_dirs):
+            key = path.relative_to(runtime).as_posix().casefold()
+            digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+            directory_id = f"FinboardNativeDir{digest}"
+            directories[path] = ElementTree.SubElement(
+                directories[path.parent], "Directory", Id=directory_id, Name=path.name,
+            )
+            rules.append((directory_id, f"FinboardNativeAcl{digest}", shared_acl if name == "python" else private_acl))
+
+    component = ElementTree.SubElement(
+        directories[runtime / "python"], "Component", Id="FinboardNativePythonAcl",
+        Guid="EABE9DEE-22B4-42BC-A1E6-9426DF5C13B3", Win64="yes", KeyPath="yes",
+    )
+    for directory_id, permission_id, acl in rules:
+        folder = ElementTree.SubElement(component, "CreateFolder", Directory=directory_id)
+        ElementTree.SubElement(folder, "PermissionEx", Id=permission_id, Sddl=acl)
+    ElementTree.indent(wix)
+    ElementTree.ElementTree(wix).write(destination, encoding="utf-8", xml_declaration=True)
+
+
 def package(args: argparse.Namespace) -> None:
     if sys.platform != "win32" or platform.machine().upper() != "AMD64":
         raise RuntimeError("The native desktop runtime must be built on Windows x64")
@@ -296,8 +337,10 @@ def package(args: argparse.Namespace) -> None:
     if args.preview:
         bundle_config.update(productName="FinDashboard Research Preview", identifier="com.findashboard.research.preview")
     if args.sandbox_launcher:
+        acl_fragment = config.with_name("native-python-acl.wxs")
+        _write_native_acl(output, acl_fragment)
         bundle["windows"] = {"wix": {
-            "fragmentPaths": ["windows/native-python-acl.wxs"],
+            "fragmentPaths": [acl_fragment.name],
             "componentRefs": ["FinboardNativePythonAcl"],
         }}
     config.write_text(json.dumps(bundle_config, indent=2) + "\n", encoding="utf-8")

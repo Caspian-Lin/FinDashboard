@@ -43,8 +43,10 @@ try {
         (Join-Path $runtime 'python/Lib/site-packages'))
     $privatePaths = @(
         (Join-Path $runtime 'app'), (Join-Path $runtime 'app/native_entrypoint.py'),
-        (Join-Path $runtime 'postgres'), (Join-Path $runtime 'postgres/bin/postgres.exe'),
-        (Join-Path $runtime 'git'), (Join-Path $runtime 'git/cmd/git.exe')
+        (Join-Path $runtime 'app/finboard_app'), (Join-Path $runtime 'app/finboard_app/__init__.py'),
+        (Join-Path $runtime 'postgres'), (Join-Path $runtime 'postgres/bin'),
+        (Join-Path $runtime 'postgres/bin/postgres.exe'),
+        (Join-Path $runtime 'git'), (Join-Path $runtime 'git/cmd'), (Join-Path $runtime 'git/cmd/git.exe')
     )
     $publicPaths + $privatePaths | ForEach-Object {
         [pscustomobject]@{ path = $_; acl = (Get-Acl -LiteralPath $_).Sddl }
@@ -62,6 +64,11 @@ try {
     }
     foreach ($path in $privatePaths) {
         if (Get-RestrictedApplicationRules $path) { throw "Unexpected restricted AppContainer grant: $path" }
+    }
+    foreach ($path in $publicPaths + $privatePaths) {
+        if ((Test-Path -LiteralPath $path -PathType Container) -and !(Get-Acl -LiteralPath $path).AreAccessRulesProtected) {
+            throw "Expected protected DACL for installed native directory: $path"
+        }
     }
     $nativeExe = Join-Path $target 'finboard-research-desktop.exe'
     $verificationPath = Join-Path $evidence 'runtime-verification.json'
