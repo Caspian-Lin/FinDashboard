@@ -158,6 +158,50 @@ jobs:
           include-hidden-files: true
           compression-level: 0
 
+  native-runtime:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'verify-native-runtime' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Stage and verify the native runtime without building an installer
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $launcher = (Resolve-Path desktop/native-sandbox/target/release/finboard-research-sandbox.exe).Path
+          $edition = '.tmp/native-runtime-verification/edition'
+          python scripts/package_research_native_runtime.py $edition --config .tmp/native-runtime-verification/tauri.json --version 250.0.0 --preview --sandbox-launcher $launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & icacls.exe (Resolve-Path (Join-Path $edition 'runtime/python')).Path /grant:r '*S-1-15-2-2:(OI)(CI)(RX)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv sync --locked --all-packages --no-install-workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m scripts.smoke_research_native --resources $edition --evidence-dir .tmp/native-runtime-evidence --sandbox-tests
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-runtime-evidence
+          path: |
+            .tmp/native-runtime-evidence
+            !.tmp/native-runtime-evidence/**/state/**
+
   release-draft:
     if: github.event_name == 'workflow_dispatch' && inputs.create_release_draft && startsWith(github.ref, 'refs/tags/research-v')
     needs: native-msi
