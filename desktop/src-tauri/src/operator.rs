@@ -200,7 +200,7 @@ impl Invocation {
         )
     }
 
-    fn args(&self) -> Vec<String> {
+    pub(crate) fn args(&self) -> Vec<String> {
         let words: &[&str] = match self {
             Self::Status => &["desktop-status"],
             Self::Install(_) => &["desktop-install", "--port"],
@@ -258,9 +258,11 @@ impl Invocation {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Status {
     pub docker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     pub installed: bool,
     pub has_instance: bool,
     pub phase: String,
@@ -413,7 +415,7 @@ struct ParsedOutput {
     workspace: Option<String>,
 }
 
-fn safe_line(raw: &str) -> String {
+pub(crate) fn safe_line(raw: &str) -> String {
     static SENSITIVE: OnceLock<Regex> = OnceLock::new();
     let sensitive = SENSITIVE.get_or_init(|| {
         Regex::new(concat!(
@@ -505,7 +507,7 @@ fn equivalent_command(script: &Path, args: &[String]) -> String {
     )
 }
 
-fn powershell() -> Result<std::path::PathBuf, String> {
+pub(crate) fn powershell() -> Result<std::path::PathBuf, String> {
     let system = std::env::var_os("SystemRoot").ok_or("无法定位 Windows PowerShell。")?;
     Ok(Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
 }

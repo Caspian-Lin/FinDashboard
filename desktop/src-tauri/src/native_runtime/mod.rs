@@ -1,0 +1,876 @@
+mod process;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{self, Read, Write},
+    mem::size_of,
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    os::windows::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    ptr::null_mut,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use windows_sys::Win32::{
+    NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    },
+    Networking::WinSock::AF_INET,
+    Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+};
+
+use crate::operator::{self, Invocation, OperationResult, Progress, SourceRestart, Status};
+
+use self::process::{Job, Process};
+
+const MANIFEST: &str = "native-runtime.json";
+const BACKEND: &str = "windows-native";
+const REPARSE_POINT: u32 = 0x400;
+const PYTHON: &str = "runtime/python/python.exe";
+const ENTRY: &str = "runtime/app/native_entrypoint.py";
+const POSTGRES: &str = "runtime/postgres/bin/postgres.exe";
+const INITDB: &str = "runtime/postgres/bin/initdb.exe";
+const PG_CTL: &str = "runtime/postgres/bin/pg_ctl.exe";
+const PG_ISREADY: &str = "runtime/postgres/bin/pg_isready.exe";
+const CLIENT_FILES: [&str; 5] = [
+    "finboard.ps1",
+    "desktop-host.ps1",
+    "desktop-harnesses.ps1",
+    "installer-clients.ps1",
+    "mcp-bridge.ps1",
+];
+
+type HostResult<T> = Result<T, String>;
+
+#[derive(Deserialize)]
+struct Manifest {
+    schema_version: u32,
+    backend: String,
+    channel: Channel,
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Channel {
+    Release,
+    Preview,
+}
+
+impl Channel {
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Release => "ResearchDesktop",
+            Self::Preview => "ResearchDesktopPreview",
+        }
+    }
+
+    fn port(self) -> u16 {
+        match self {
+            Self::Release => 8276,
+            Self::Preview => 8376,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Ready,
+    Retained,
+    Purging,
+}
+
+impl Phase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Retained => "retained",
+            Self::Purging => "purging",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct SavedState {
+    schema_version: u32,
+    port: u16,
+    phase: Phase,
+}
+
+struct Services {
+    job: Job,
+    postgres: Process,
+    gateway: Process,
+    worker: Process,
+    port: u16,
+    database: String,
+}
+
+impl Services {
+    fn running(&self) -> bool {
+        [&self.postgres, &self.gateway, &self.worker]
+            .into_iter()
+            .all(|process| matches!(process.wait(Duration::ZERO), Ok(None)))
+            && owns_listener(self.gateway.id, self.port)
+            && health(self.port)
+    }
+}
+
+pub(crate) struct NativeRuntime {
+    edition: PathBuf,
+    root: PathBuf,
+    manifest: Manifest,
+    services: Option<Services>,
+}
+
+impl NativeRuntime {
+    pub(crate) fn discover(edition: &Path, local_data: &Path) -> HostResult<Option<Self>> {
+        let manifest_path = edition.join(MANIFEST);
+        match fs::symlink_metadata(&manifest_path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("desktop_native_manifest_unreadable".into()),
+            Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {}
+            Ok(_) => return Err("desktop_native_manifest_invalid".into()),
+        }
+        let manifest: Manifest =
+            read_json(&manifest_path).map_err(|_| "desktop_native_manifest_invalid".to_owned())?;
+        if manifest.schema_version != 1 || manifest.backend != BACKEND {
+            return Err("desktop_native_manifest_invalid".into());
+        }
+        let parent = local_data.join("FinDashboard");
+        let root = parent.join(manifest.channel.directory());
+        ensure_directory(&parent)
+            .and_then(|_| ensure_directory(&root))
+            .map_err(|_| "desktop_native_state_unavailable".to_owned())?;
+        Ok(Some(Self {
+            edition: edition.to_path_buf(),
+            root,
+            manifest,
+            services: None,
+        }))
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn state_directory(&self) -> PathBuf {
+        self.root.join("state")
+    }
+
+    fn load(&self) -> HostResult<Option<SavedState>> {
+        let state_directory = self.state_directory();
+        match check_directory(&state_directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("desktop_native_state_invalid".into()),
+        }
+        let path = state_directory.join("state.json");
+        let state = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {
+                read_json::<SavedState>(&path).map_err(|_| "desktop_native_state_invalid")?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err("desktop_native_state_invalid".into()),
+        };
+        if state.schema_version != 1 || state.port < 1024 {
+            return Err("desktop_native_state_invalid".into());
+        }
+        Ok(Some(state))
+    }
+
+    fn save(&self, port: u16, phase: Phase) -> HostResult<()> {
+        let state = SavedState {
+            schema_version: 1,
+            port,
+            phase,
+        };
+        let dir = self.state_directory();
+        let staging = dir.join("state.json.part");
+        let bytes = serde_json::to_vec(&state).map_err(|_| "desktop_native_state_write_failed")?;
+        write_atomic(&staging, &dir.join("state.json"), &bytes)
+            .map_err(|_| "desktop_native_state_write_failed".into())
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        invocation: &Invocation,
+        emit: impl Fn(Progress) + Sync,
+    ) -> HostResult<OperationResult> {
+        let started = Instant::now();
+        let mut reply = empty_reply();
+        let result = match invocation {
+            Invocation::Status => Ok(()),
+            Invocation::Install(port) => self.start(*port, &emit),
+            Invocation::Stop => self.stop(),
+            Invocation::UninstallPreserve => self.uninstall(false, &emit),
+            Invocation::UninstallPurge => self.uninstall(true, &emit),
+            _ => self.client_operation(invocation, &mut reply, &emit),
+        };
+        if let Err(code) = &result {
+            noteline(&emit, "stderr", code);
+        }
+        if result.is_err() {
+            reply.exit_code = 1;
+        }
+        reply.elapsed_seconds = started.elapsed().as_secs_f64();
+        let mut status = self.status()?;
+        if let Ok(inventory) = self.client_capture(&Invocation::Status) {
+            if inventory.exit_code == 0 {
+                if let Some(local) = json_line::<Status>(&inventory.stdout) {
+                    status.clients = local.clients;
+                    status.generic_clients = local.generic_clients;
+                    status.installed_harnesses = local.installed_harnesses;
+                    status.manual_configured = local.manual_configured;
+                    status.dsh_profiles = local.dsh_profiles;
+                    status.workspace_default = local.workspace_default;
+                    status.workspace_root = local.workspace_root;
+                }
+            }
+        }
+        reply.status = Some(status);
+        Ok(reply)
+    }
+
+    fn status(&self) -> HostResult<Status> {
+        let state = self.load()?;
+        Ok(Status {
+            docker: "native".into(),
+            runtime: Some(BACKEND.into()),
+            installed: state.is_some_and(|state| state.phase == Phase::Ready),
+            has_instance: state.is_some() || self.state_directory().exists(),
+            phase: state.map_or("absent", |state| state.phase.label()).into(),
+            running: self.services.as_ref().is_some_and(Services::running),
+            port: state.map_or(self.manifest.channel.port(), |state| state.port),
+            project: Some(self.root.to_string_lossy().into_owned()),
+            ..Status::default()
+        })
+    }
+
+    fn start(&mut self, port: u16, emit: &impl Fn(Progress)) -> HostResult<()> {
+        let previous = self.load()?;
+        if previous.is_some_and(|state| state.phase == Phase::Purging) {
+            return Err("desktop_native_cleanup_pending".into());
+        }
+        let running_port = self.services.as_ref().map(|services| services.port);
+        if let Some(services) = &self.services {
+            if services.port == port && services.running() {
+                return Ok(());
+            }
+        }
+        if running_port != Some(port) && loopback_listener(port).is_err() {
+            return Err("desktop_port_in_use".into());
+        }
+        noteline(emit, "stdout", "Verifying the Windows runtime files...");
+        verify_payload(&self.edition, &self.manifest)?;
+        self.stop()?;
+        match self.start_services(port, emit) {
+            Ok(services) => {
+                self.save(port, Phase::Ready)?;
+                self.services = Some(services);
+                noteline(emit, "stdout", "FinDashboard Research is ready.");
+                Ok(())
+            }
+            Err(code) => {
+                if let Some(old_port) = running_port.filter(|old_port| *old_port != port) {
+                    if let Ok(services) = self.start_services(old_port, emit) {
+                        self.services = Some(services);
+                    }
+                }
+                Err(code)
+            }
+        }
+    }
+
+    fn start_services(&self, port: u16, emit: &impl Fn(Progress)) -> HostResult<Services> {
+        drop(loopback_listener(port).map_err(|_| "desktop_port_in_use")?);
+        let state = self.state_directory();
+        let private = state.join("private");
+        let logs = state.join("logs");
+        for dir in [&state, &private, &logs] {
+            ensure_directory(dir).map_err(|_| "desktop_native_state_unavailable")?;
+        }
+        let pgdata = state.join("postgres-data");
+        let password = database_password(&private.join("postgres-password"), pgdata.exists())?;
+        let log = logs.join("runtime.log");
+        if log.exists() {
+            regular_file(&log).map_err(|_| "desktop_native_state_unavailable")?;
+            File::create(&log).map_err(|_| "desktop_native_state_unavailable")?;
+        }
+        let job = Job::new().map_err(|_| "desktop_native_job_unavailable")?;
+        if pgdata.exists() {
+            check_directory(&pgdata).map_err(|_| "desktop_native_database_unavailable")?;
+            let pgversion = fs::read_to_string(pgdata.join("PG_VERSION"))
+                .map_err(|_| "desktop_native_database_unavailable")?;
+            if pgversion.trim() != "16" {
+                return Err("desktop_native_database_major_version".into());
+            }
+        } else {
+            noteline(
+                emit,
+                "stdout",
+                "Initializing the private PostgreSQL database...",
+            );
+            let staging = state.join("postgres-initializing");
+            remove_directory_if_present(&staging)?;
+            let mut init = Command::new(self.edition.join(INITDB));
+            init.args(["-D"])
+                .arg(&staging)
+                .args([
+                    "--username=finboard",
+                    "--auth=scram-sha-256",
+                    "--encoding=UTF8",
+                    "--no-locale",
+                    "--pwfile",
+                ])
+                .arg(private.join("postgres-password"))
+                .current_dir(&state);
+            run_stage(
+                &job,
+                &init,
+                &log,
+                "desktop_native_database_init_failed",
+                120,
+            )?;
+            fs::rename(staging, &pgdata).map_err(|_| "desktop_native_database_init_failed")?;
+        }
+
+        let pg_port = loopback_listener(0)
+            .and_then(|listener| listener.local_addr())
+            .map_err(|_| "desktop_native_database_port_unavailable")?
+            .port();
+        if pg_port == port {
+            return Err("desktop_native_database_port_unavailable".into());
+        }
+        let mut pg = Command::new(self.edition.join(POSTGRES));
+        pg.arg("-D")
+            .arg(&pgdata)
+            .args(["-h", "127.0.0.1", "-p", &pg_port.to_string()])
+            .current_dir(&state);
+        let pg_process = job
+            .spawn(&pg, &log)
+            .map_err(|_| "desktop_native_database_start_failed")?;
+        let mut pg_ready = Command::new(self.edition.join(PG_ISREADY));
+        pg_ready
+            .args(["-h", "127.0.0.1", "-p", &pg_port.to_string(), "-t", "1"])
+            .current_dir(&state);
+        await_ready(
+            &pg_process,
+            45,
+            || {
+                owns_listener(pg_process.id, pg_port)
+                    && run_stage(
+                        &job,
+                        &pg_ready,
+                        &log,
+                        "desktop_native_database_start_failed",
+                        2,
+                    )
+                    .is_ok()
+            },
+            "desktop_native_database_start_failed",
+        )?;
+        let database =
+            format!("postgresql+psycopg://finboard:{password}@127.0.0.1:{pg_port}/postgres");
+        noteline(emit, "stdout", "Applying database migrations...");
+        let migrate = self.python("migrate", &database, port);
+        run_stage(&job, &migrate, &log, "desktop_native_migration_failed", 180)?;
+        let gateway = job
+            .spawn(&self.python("gateway", &database, port), &log)
+            .map_err(|_| "desktop_native_gateway_start_failed")?;
+        await_ready(
+            &gateway,
+            90,
+            || owns_listener(gateway.id, port) && health(port),
+            "desktop_native_gateway_start_failed",
+        )?;
+        let worker = job
+            .spawn(&self.python("worker", &database, port), &log)
+            .map_err(|_| "desktop_native_worker_start_failed")?;
+        if !matches!(worker.wait(Duration::from_millis(300)), Ok(None)) {
+            return Err("desktop_native_worker_start_failed".into());
+        }
+        Ok(Services {
+            job,
+            postgres: pg_process,
+            gateway,
+            worker,
+            port,
+            database,
+        })
+    }
+
+    fn python(&self, mode: &str, database: &str, port: u16) -> Command {
+        let mut command = Command::new(self.edition.join(PYTHON));
+        let sandbox_enabled = self
+            .manifest
+            .files
+            .contains_key("runtime/finboard-research-sandbox.exe");
+        command
+            .args(["-I", "-B", "-u"])
+            .arg(self.edition.join(ENTRY))
+            .arg(mode)
+            .current_dir(self.state_directory())
+            .env("FINBOARD_RESEARCH_STATE_DIR", self.state_directory())
+            .env("FINBOARD_PORT", port.to_string())
+            .env("FINBOARD_DB_URL", database)
+            .env("FINBOARD_RESEARCH_SANDBOX_DRIVER", "win_native")
+            .env("FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT", &self.edition)
+            .env(
+                "FINBOARD_RESEARCH_SANDBOX_ENABLED",
+                if sandbox_enabled { "true" } else { "false" },
+            );
+        command
+    }
+
+    pub(crate) fn stop(&mut self) -> HostResult<()> {
+        let Some(services) = self.services.take() else {
+            return Ok(());
+        };
+        let state = self.state_directory();
+        if matches!(services.postgres.wait(Duration::ZERO), Ok(None)) {
+            let mut stop = Command::new(self.edition.join(PG_CTL));
+            stop.args(["stop", "-D"])
+                .arg(state.join("postgres-data"))
+                .args(["-m", "fast", "-w", "-t", "20"])
+                .current_dir(&state);
+            if let Ok(control) = services.job.spawn(&stop, &state.join("logs/runtime.log")) {
+                let _ = control.wait(Duration::from_secs(22));
+            }
+        }
+        services
+            .job
+            .terminate()
+            .map_err(|_| "desktop_native_stop_failed".into())
+    }
+
+    fn uninstall(&mut self, purge: bool, emit: &impl Fn(Progress)) -> HostResult<()> {
+        let saved = self.load()?;
+        let port = saved.map_or(self.manifest.channel.port(), |state| state.port);
+        if purge && self.state_directory().exists() {
+            self.save(port, Phase::Purging)?;
+            self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
+            self.stop()?;
+            remove_directory_if_present(&self.state_directory())?;
+        } else if !purge && saved.is_some() {
+            self.stop()?;
+            self.save(port, Phase::Retained)?;
+        } else {
+            self.stop()?;
+        }
+        Ok(())
+    }
+
+    fn client_capture(&self, invocation: &Invocation) -> HostResult<process::Capture> {
+        for file in CLIENT_FILES {
+            verify_file(&self.edition, &self.manifest, file)?;
+        }
+        let mut command = Command::new(operator::powershell()?);
+        let script = self.edition.join("finboard.ps1");
+        command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(dunce::simplified(&script))
+            .args(invocation.args())
+            .current_dir(&self.edition)
+            .env("FINBOARD_DESKTOP_NATIVE_STATE", self.state_directory())
+            .env("FINBOARD_RESEARCH_STATE_DIR", self.state_directory());
+        if let Some(services) = self.services.as_ref().filter(|services| services.running()) {
+            command
+                .env("FINBOARD_DB_URL", &services.database)
+                .env("FINBOARD_PORT", services.port.to_string());
+        }
+        let input = if let Invocation::SourceConfigure(secret) = invocation {
+            secret.as_bytes()
+        } else {
+            &[]
+        };
+        let seconds = match invocation {
+            Invocation::Status => 20,
+            Invocation::SourceStatus | Invocation::SourceConfigure(_) => 190,
+            _ => 120,
+        };
+        Job::capture(&command, input, Duration::from_secs(seconds))
+            .map_err(|_| "desktop_native_client_operation_failed".into())
+    }
+
+    fn client_operation(
+        &mut self,
+        invocation: &Invocation,
+        reply: &mut OperationResult,
+        emit: &impl Fn(Progress),
+    ) -> HostResult<()> {
+        let result = self.client_capture(invocation)?;
+        match invocation {
+            Invocation::SourceConfigure(_) | Invocation::SourceStatus => {
+                let mut source = json_line::<operator::SourceDiagnostic>(&result.stdout)
+                    .ok_or("desktop_native_source_result_missing")?;
+                if source.saved {
+                    let port = self.services.as_ref().map(|services| services.port);
+                    source.restart = if let Some(port) = port {
+                        if self.stop().and_then(|_| self.start(port, emit)).is_ok() {
+                            SourceRestart::Ready
+                        } else {
+                            SourceRestart::Failed
+                        }
+                    } else {
+                        SourceRestart::Failed
+                    };
+                }
+                reply.source = Some(source);
+            }
+            Invocation::ClientConfig(_) => {
+                #[derive(Deserialize)]
+                struct Receipt {
+                    connection: operator::Connection,
+                }
+                reply.connection =
+                    json_line::<Receipt>(&result.stdout).map(|receipt| receipt.connection);
+            }
+            Invocation::WorkspaceOpen | Invocation::ClientWorkspace(..) => {
+                #[derive(Deserialize)]
+                struct Receipt {
+                    workspace: String,
+                }
+                reply.workspace =
+                    json_line::<Receipt>(&result.stdout).map(|receipt| receipt.workspace);
+                if result.exit_code == 0
+                    && matches!(
+                        invocation,
+                        Invocation::WorkspaceOpen | Invocation::ClientWorkspace(_, true)
+                    )
+                {
+                    let path = reply
+                        .workspace
+                        .as_ref()
+                        .filter(|path| Path::new(path).is_absolute())
+                        .ok_or("desktop_native_workspace_unavailable")?;
+                    let windows = std::env::var_os("SystemRoot")
+                        .ok_or("desktop_native_workspace_unavailable")?;
+                    Command::new(Path::new(&windows).join("explorer.exe"))
+                        .arg(path)
+                        .spawn()
+                        .map_err(|_| "desktop_native_workspace_unavailable")?;
+                }
+            }
+            _ => {}
+        }
+        if result.exit_code != 0 {
+            // PowerShell's native wrapper exposes only typed desktop diagnostics. Ignore traceback text.
+            for line in String::from_utf8_lossy(&result.stderr)
+                .lines()
+                .filter(|line| line.starts_with("desktop_"))
+                .take(5)
+            {
+                noteline(emit, "stderr", &operator::safe_line(line));
+            }
+            return Err("desktop_native_client_operation_failed".into());
+        }
+        Ok(())
+    }
+}
+
+fn empty_reply() -> OperationResult {
+    OperationResult {
+        exit_code: 0,
+        elapsed_seconds: 0.0,
+        command: String::new(),
+        status: None,
+        source: None,
+        connection: None,
+        workspace: None,
+    }
+}
+
+fn json_line<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Option<T> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line.trim().trim_start_matches('\u{feff}')).ok())
+}
+
+fn verify_payload(edition: &Path, manifest: &Manifest) -> HostResult<()> {
+    for required in [
+        PYTHON,
+        ENTRY,
+        POSTGRES,
+        INITDB,
+        PG_CTL,
+        PG_ISREADY,
+        "starter.zip",
+    ] {
+        if !manifest.files.contains_key(required) {
+            return Err("desktop_native_manifest_incomplete".into());
+        }
+    }
+    let mut paths = BTreeSet::new();
+    for name in manifest.files.keys() {
+        if !paths.insert(name.to_ascii_lowercase()) {
+            return Err("desktop_native_manifest_path_invalid".into());
+        }
+        verify_file(edition, manifest, name)?;
+    }
+    Ok(())
+}
+
+fn verify_file(edition: &Path, manifest: &Manifest, name: &str) -> HostResult<()> {
+    let expected = manifest
+        .files
+        .get(name)
+        .ok_or("desktop_native_manifest_incomplete")?;
+    let relative = Path::new(name);
+    if name.is_empty()
+        || name.contains(['\\', ':'])
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err("desktop_native_manifest_path_invalid".into());
+    }
+    let mut path = edition.to_path_buf();
+    for part in relative.components() {
+        path.push(part);
+        let info = fs::symlink_metadata(&path).map_err(|_| "desktop_native_payload_missing")?;
+        if is_reparse(&info) {
+            return Err("desktop_native_manifest_path_invalid".into());
+        }
+    }
+    regular_file(&path).map_err(|_| "desktop_native_payload_missing")?;
+    let mut file = File::open(path).map_err(|_| "desktop_native_payload_missing")?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| "desktop_native_payload_unreadable")?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let actual: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != *expected {
+        return Err("desktop_native_payload_checksum".into());
+    }
+    Ok(())
+}
+
+fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> io::Result<T> {
+    let file = File::open(path)?;
+    serde_json::from_reader(file.take(8 * 1024 * 1024)).map_err(io::Error::other)
+}
+
+fn is_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_attributes() & REPARSE_POINT != 0
+}
+
+fn check_directory(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || is_reparse(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Non-owned directory",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_directory(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => check_directory(path),
+        Err(error) => Err(error),
+    }
+}
+
+fn regular_file(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || is_reparse(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Non-owned file",
+        ));
+    }
+    Ok(())
+}
+
+fn remove_directory_if_present(path: &Path) -> HostResult<()> {
+    match check_directory(path) {
+        Ok(()) => fs::remove_dir_all(path).map_err(|_| "desktop_native_cleanup_pending".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("desktop_native_cleanup_pending".into()),
+    }
+}
+
+fn write_atomic(staging: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match regular_file(staging) {
+        Ok(()) => fs::remove_file(staging)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = File::create_new(staging)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(staging, path)
+}
+
+fn database_password(path: &Path, database_exists: bool) -> HostResult<String> {
+    match regular_file(path) {
+        Ok(()) => {
+            let value = fs::read_to_string(path).map_err(|_| "desktop_native_database_secret")?;
+            let value = value.trim();
+            if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Ok(value.to_owned());
+            }
+            return Err("desktop_native_database_secret".into());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !database_exists => {}
+        Err(_) => return Err("desktop_native_database_secret".into()),
+    }
+    let mut random = [0u8; 32];
+    if unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            random.as_mut_ptr(),
+            32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    } != 0
+    {
+        return Err("desktop_native_database_secret".into());
+    }
+    let secret: String = random
+        .into_iter()
+        .map(|value| format!("{value:02x}"))
+        .collect();
+    write_atomic(&path.with_extension("part"), path, secret.as_bytes())
+        .map_err(|_| "desktop_native_database_secret")?;
+    Ok(secret)
+}
+
+fn loopback_listener(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+}
+
+fn owns_listener(pid: u32, port: u16) -> bool {
+    let mut bytes = 0;
+    unsafe {
+        GetExtendedTcpTable(
+            null_mut(),
+            &mut bytes,
+            0,
+            AF_INET as u32,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        )
+    };
+    if bytes < 4 || bytes > 4 * 1024 * 1024 {
+        return false;
+    }
+    let mut data = vec![0u32; (bytes as usize).div_ceil(4)];
+    let read = unsafe {
+        GetExtendedTcpTable(
+            data.as_mut_ptr().cast(),
+            &mut bytes,
+            0,
+            AF_INET as u32,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        )
+    };
+    if read != 0 {
+        return false;
+    }
+    let count = data[0] as usize;
+    let valid_count = (data.len() - 1) * 4 / size_of::<MIB_TCPROW_OWNER_PID>();
+    if count > valid_count {
+        return false;
+    }
+    let rows = unsafe {
+        std::slice::from_raw_parts(data.as_ptr().add(1).cast::<MIB_TCPROW_OWNER_PID>(), count)
+    };
+    rows.iter().any(|row| {
+        row.dwOwningPid == pid
+            && row.dwLocalAddr.to_ne_bytes() == Ipv4Addr::LOCALHOST.octets()
+            && u16::from_be(row.dwLocalPort as u16) == port
+    })
+}
+
+fn health(port: u16) -> bool {
+    fn request(port: u16) -> io::Result<bool> {
+        let mut stream = TcpStream::connect_timeout(
+            &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            Duration::from_millis(500),
+        )?;
+        stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+        stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+        stream.write_all(b"GET /api/research-edition/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+        let mut response = String::new();
+        stream.take(16 * 1024).read_to_string(&mut response)?;
+        let Some((headers, body)) = response.split_once("\r\n\r\n") else {
+            return Ok(false);
+        };
+        let payload: serde_json::Value = serde_json::from_str(body).map_err(io::Error::other)?;
+        Ok(headers.starts_with("HTTP/1.1 200 ")
+            && payload["status"] == "ready"
+            && payload["edition"] == "research")
+    }
+    request(port).unwrap_or(false)
+}
+
+fn await_ready(
+    process: &Process,
+    seconds: u64,
+    ready: impl Fn() -> bool,
+    failure: &str,
+) -> HostResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        if !matches!(process.wait(Duration::ZERO), Ok(None)) {
+            break;
+        }
+        if ready() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(failure.into())
+}
+
+fn run_stage(
+    job: &Job,
+    command: &Command,
+    log: &Path,
+    failure: &str,
+    seconds: u64,
+) -> HostResult<()> {
+    let process = job.spawn(command, log).map_err(|_| failure)?;
+    if matches!(process.wait(Duration::from_secs(seconds)), Ok(Some(0))) {
+        return Ok(());
+    }
+    Err(failure.into())
+}
+
+fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
+    emit(Progress {
+        stream,
+        line: line.into(),
+    });
+}

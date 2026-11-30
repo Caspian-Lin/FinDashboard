@@ -209,6 +209,11 @@ function Invoke-DesktopCompose(
 }
 
 function Invoke-DesktopOperator([string]$Command, [IO.Stream]$InputData) {
+    if ($DesktopNative) {
+        $result = Invoke-DesktopNativeOperator $Command $InputData
+        if ($result.exitCode -ne 0) { throw "desktop_native_operator: The local operator rejected the request." }
+        return ($result.stdout | ConvertFrom-Json)
+    }
     $arguments = if ($DesktopDetachedOperator) {
         @("run", "--rm", "--no-deps", "--pull", "never", "-T", "gateway", "operator", $Command)
     } else {
@@ -217,13 +222,24 @@ function Invoke-DesktopOperator([string]$Command, [IO.Stream]$InputData) {
     return (Invoke-DesktopCompose $arguments 120 $InputData | ConvertFrom-Json)
 }
 
+function Invoke-DesktopNativeOperator([string]$Command, [IO.Stream]$InputData) {
+    if (!$env:FINBOARD_DB_URL -or $Command -cnotin @("client-register", "client-revoke", "source-status", "source-configure")) {
+        throw "desktop_gateway_unavailable: Start the native research service before continuing."
+    }
+    $python = Join-Path $DesktopResourceRoot "runtime/python/python.exe"
+    $entry = Join-Path $DesktopResourceRoot "runtime/app/native_entrypoint.py"
+    Invoke-DesktopNative $python @("-I", "-B", "-u", $entry, "operator", $Command) 180 $InputData
+}
+
 function Invoke-DesktopSource([bool]$Configure, [int]$Port, [IO.Stream]$InputData) {
     if (!(Test-DesktopGateway $Port)) {
         throw "desktop_gateway_unavailable: Start this Desktop instance before checking Tushare."
     }
     $operation = if ($Configure) { "source-configure" } else { "source-status" }
-    $result = Invoke-DesktopComposeResult @("exec", "-T", "gateway", "python", "/opt/finboard/entrypoint.py",
-        "operator", $operation) 180 $InputData
+    $result = if ($DesktopNative) { Invoke-DesktopNativeOperator $operation $InputData } else {
+        Invoke-DesktopComposeResult @("exec", "-T", "gateway", "python", "/opt/finboard/entrypoint.py",
+            "operator", $operation) 180 $InputData
+    }
     try { $reply = $result.stdout | ConvertFrom-Json }
     catch { throw "desktop_tushare_unavailable: Tushare checks did not return a result. Retry after checking the service." }
     $allowed = @("available", "credentials_missing", "invalid_credentials", "permission_denied",
@@ -239,7 +255,7 @@ function Invoke-DesktopSource([bool]$Configure, [int]$Port, [IO.Stream]$InputDat
     }
     $saved = $Configure -and $result.exitCode -eq 0 -and $checks.trade_cal -ceq "available"
     $restart = "not_requested"
-    if ($saved) {
+    if ($saved -and !$DesktopNative) {
         $restart = "failed"
         try {
             [void](Invoke-DesktopCompose @("restart", "gateway", "worker") 60)
@@ -403,6 +419,9 @@ function Test-DesktopCodexConfigured {
 }
 
 function Test-DesktopGateway([int]$Port) {
+    if ($DesktopNative) {
+        return [bool]($env:FINBOARD_DB_URL -and "$Port" -ceq $env:FINBOARD_PORT)
+    }
     $result = Invoke-DesktopDocker @("container", "inspect", "--format",
         '{{json (index .NetworkSettings.Ports "8000/tcp")}}', "$DesktopProject-gateway-1")
     if ($result.exitCode -ne 0) { return $false }
@@ -434,7 +453,10 @@ function Get-DesktopRuntime($State, [string]$DockerKind) {
         project = $DesktopProject
         volumes = @("$($DesktopProject)_postgres", "$($DesktopProject)_research")
     }
-    if ($DockerKind -cne "linux") {
+    if ($DesktopNative) {
+        $result.running = $State -and $State.lifecycle -ceq "ready" -and (Test-DesktopGateway $State.port)
+        $result.volumes = @()
+    } elseif ($DockerKind -cne "linux") {
         $result.repair = if ($DockerKind -ceq "missing") { "Install Docker Desktop." } else {
             "Start Docker Desktop in Linux containers mode and check access to the local engine."
         }
@@ -515,7 +537,7 @@ function Get-DesktopDefaultWorkspace {
     if ($documents -notmatch '^[a-zA-Z]:' -or $documents[2] -notin @([char]92, [char]47)) {
         $documents = Join-Path $HOME "Documents"
     }
-    $name = if ($DesktopProject -ceq "finboard-research-desktop-preview") { "FinDashboard Research Preview" }
+    $name = if ($DesktopProject -cin @("finboard-research-desktop-preview", "finboard-research-native-preview")) { "FinDashboard Research Preview" }
         else { "FinDashboard Research" }
     return (Join-Path $documents $name)
 }
@@ -724,7 +746,7 @@ function Revoke-DesktopGenericClient([string]$Name) {
     [IO.File]::Delete($path)
 }
 
-function Revoke-DesktopHarness([string]$Name) {
+function Revoke-DesktopHarness([string]$Name, [switch]$LocalOnly) {
     $Client = $Name
     $DesktopCredentialPath = Join-Path $Root "$Name.json"
     Assert-DesktopPath $DesktopCredentialPath
@@ -746,7 +768,9 @@ function Revoke-DesktopHarness([string]$Name) {
         "gemini" { Update-DesktopJsonHarness $Name -Remove }
         "antigravity" { Update-DesktopJsonHarness $Name -Remove }
     }
-    if (Test-Path -LiteralPath $DesktopCredentialPath) { Revoke-Client }
+    if (Test-Path -LiteralPath $DesktopCredentialPath) {
+        if ($LocalOnly) { [IO.File]::Delete($DesktopCredentialPath) } else { Revoke-Client }
+    }
     if ($Name -cin @("dsh", "opencode", "antigravity")) {
         $memory = Join-Path $Root "$Name-workspace.txt"
         Assert-DesktopPath $memory
@@ -857,6 +881,57 @@ function Remove-DesktopInstallation($State, $Resources) {
     Write-Host "Desktop services, volumes and local instance data removed."
 }
 
+function Invoke-NativeDesktopClientAction {
+    $State = if (Test-Path -LiteralPath $StatePath -PathType Leaf) {
+        $saved = Read-DesktopJson $StatePath "desktop_invalid_state: Cannot read this Windows research instance."
+        if ($saved.schema_version -ne 1 -or !(Test-DesktopPort $saved.port) -or $saved.phase -cnotin @("ready", "retained", "purging")) {
+            throw "desktop_invalid_state: The Windows research instance state is invalid."
+        }
+        $saved | Add-Member -NotePropertyName lifecycle -NotePropertyValue $saved.phase -PassThru
+    } else { $null }
+    $Endpoint = "http://127.0.0.1:$(if ($State) { $State.port } else { $DesktopDefaultPort })"
+    $BridgeArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Bridge, "-InstallRoot", $Root, "-Client", $Client)
+    if ($Action -ceq "desktop-status") {
+        Get-DesktopRuntime $State "native" | ConvertTo-Json -Depth 5 -Compress
+        return
+    }
+    if ($Action -ceq "desktop-uninstall" -and $Options["--mode"] -ceq "purge" -and $State.lifecycle -ceq "purging") {
+        foreach ($name in $DesktopManagedHarnesses) {
+            $credential = Join-Path $Root "$name.json"
+            Assert-DesktopPath $credential
+            if (Test-Path -LiteralPath $credential -PathType Leaf) { Revoke-DesktopHarness $name -LocalOnly }
+        }
+        return
+    }
+    if (!$State -or $State.lifecycle -cne "ready" -or !(Test-DesktopGateway $State.port)) {
+        throw "desktop_gateway_unavailable: Start the native research service before continuing."
+    }
+    switch -CaseSensitive ($Action) {
+        "desktop-source-status" { Invoke-DesktopSource $false $State.port | ConvertTo-Json -Depth 4 -Compress }
+        "desktop-source-configure" {
+            $inputData = [Console]::OpenStandardInput()
+            try { Invoke-DesktopSource $true $State.port $inputData | ConvertTo-Json -Depth 4 -Compress }
+            finally { $inputData.Dispose() }
+        }
+        "desktop-attach" {
+            Update-DesktopClientBridge
+            try { Configure-Client }
+            catch {
+                if ($_.Exception.Message -match '^desktop_[a-z_]+: ') { throw }
+                throw "desktop_client_setup: Setup did not complete. Check the client and its profile."
+            }
+        }
+        "desktop-detach" { Revoke-DesktopHarness $Client }
+        "desktop-client-config" {
+            [void](Get-DesktopGenericPath $Options["--name"])
+            Update-DesktopClientBridge
+            Get-DesktopGenericConfig $Options["--name"] | ConvertTo-Json -Depth 5 -Compress
+        }
+        "desktop-client-revoke" { Revoke-DesktopGenericClient $Options["--name"] }
+        default { throw "desktop_invalid_action: Manage native services from the Windows management console." }
+    }
+}
+
 function Invoke-DesktopAction {
     $allowedOptions = switch -CaseSensitive ($Action) {
         "desktop-install" { "--port" }
@@ -899,15 +974,36 @@ function Invoke-DesktopAction {
     if ($Options.ContainsKey("--port") -and !(Test-DesktopPort $Options["--port"])) {
         throw "desktop_invalid_arguments: Choose a port between 1024 and 65535."
     }
-    $manifest = Read-DesktopManifest
-    $Root = Resolve-DesktopRoot $manifest
+    $DesktopNative = [bool]$env:FINBOARD_DESKTOP_NATIVE_STATE
+    if ($DesktopNative) {
+        $native = Read-DesktopJson (Join-Path $DesktopResourceRoot "native-runtime.json") "desktop_invalid_manifest: Reinstall the matching native MSI."
+        if ($native.schema_version -ne 1 -or $native.backend -cne "windows-native" -or $native.channel -cnotin @("preview", "release")) {
+            throw "desktop_invalid_manifest: Reinstall the matching native MSI."
+        }
+        $DesktopProject = "finboard-research-native"
+        $DesktopDefaultPort = 8276
+        $instance = "ResearchDesktop"
+        if ($native.channel -ceq "preview") {
+            $DesktopProject = "finboard-research-native-preview"
+            $DesktopDefaultPort = 8376
+            $instance = "ResearchDesktopPreview"
+        }
+        $Root = Join-Path $env:LOCALAPPDATA "FinDashboard/$instance/state"
+        if ([IO.Path]::GetFullPath($env:FINBOARD_DESKTOP_NATIVE_STATE) -ine [IO.Path]::GetFullPath($Root)) {
+            throw "desktop_invalid_instance: The native instance path does not match this edition."
+        }
+        Assert-DesktopPath $Root
+    } else {
+        $manifest = Read-DesktopManifest
+        $Root = Resolve-DesktopRoot $manifest
+    }
     if ($Action -ceq "desktop-client-workspace") {
         $workspace = Get-DesktopClientWorkspace $Options["--client"]
         if (!(Test-Path -LiteralPath $workspace -PathType Container) -or
             $Options["--mode"] -cnotin @("open", "location")) {
             throw "desktop_client_setup: Configure the client before opening its Desktop workspace."
         }
-        if ($Options["--mode"] -ceq "open") { Start-Process -FilePath $workspace -ErrorAction Stop }
+        if ($Options["--mode"] -ceq "open" -and !$DesktopNative) { Start-Process -FilePath $workspace -ErrorAction Stop }
         @{workspace = $workspace} | ConvertTo-Json -Compress
         return
     }
@@ -915,7 +1011,8 @@ function Invoke-DesktopAction {
         if ($Action -ceq "desktop-workspace-open") {
             $workspace = Resolve-DesktopWorkspacePath (Get-DesktopWorkspaceRoot)
             [void][IO.Directory]::CreateDirectory($workspace)
-            Start-Process -FilePath $workspace -ErrorAction Stop
+            if ($DesktopNative) { @{workspace = $workspace} | ConvertTo-Json -Compress }
+            else { Start-Process -FilePath $workspace -ErrorAction Stop }
         } else {
             $setting = Join-Path $Root "workspace-root.txt"
             Assert-DesktopPath $setting
@@ -942,6 +1039,10 @@ function Invoke-DesktopAction {
     $Bridge = Join-Path $Root "mcp-bridge.ps1"
     $Client = if ($Action -cin @("desktop-attach", "desktop-detach")) { $Options["--client"] } else { "codex" }
     $DesktopCredentialPath = Join-Path $Root "$Client.json"
+    if ($DesktopNative) {
+        Invoke-NativeDesktopClientAction
+        return
+    }
     $DesktopDocker = Find-DesktopDocker
     $DockerKind = Get-DesktopDockerKind
     if ($Action -ceq "desktop-status") {

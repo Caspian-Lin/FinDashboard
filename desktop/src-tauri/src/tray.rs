@@ -6,7 +6,7 @@ use tauri::{
     App, AppHandle, Manager, Window, WindowEvent,
 };
 
-use crate::{execute, operator_path, Invocation, Operations};
+use crate::{desktop_native_root, execute_desktop, Invocation, Operations};
 
 pub(crate) struct ClosePreference {
     path: PathBuf,
@@ -53,7 +53,11 @@ impl ClosePreference {
 }
 
 pub(crate) fn setup(app: &App) -> tauri::Result<()> {
-    let preference = ClosePreference::load(app.path().app_config_dir()?.join("close-behavior"));
+    let root = match desktop_native_root(app.handle()) {
+        Some(root) => root,
+        None => app.path().app_config_dir()?,
+    };
+    let preference = ClosePreference::load(root.join("close-behavior"));
     app.manage(preference);
 
     let show = MenuItem::with_id(app, "show-manager", "打开 FinDashboard", true, None::<&str>)?;
@@ -138,8 +142,7 @@ fn request_quit(app: &AppHandle) {
 }
 
 fn stop_instance(app: &AppHandle) -> Result<(), String> {
-    let script = operator_path(app)?;
-    let result = execute(&script, &Invocation::Status, |_| {})?;
+    let result = execute_desktop(app, &Invocation::Status, |_| {})?;
     let state = result
         .status
         .filter(|_| result.exit_code == 0)
@@ -150,10 +153,10 @@ fn stop_instance(app: &AppHandle) -> Result<(), String> {
     if state.docker == "missing" || state.docker == "wrong_engine" {
         return Ok(());
     }
-    if state.docker != "linux" {
+    if state.docker != "linux" && state.runtime.as_deref() != Some("windows-native") {
         return Err("无法确认本机研究服务是否已停止。".into());
     }
-    let result = execute(&script, &Invocation::Stop, |_| {})?;
+    let result = execute_desktop(app, &Invocation::Stop, |_| {})?;
     if result.exit_code == 0 {
         Ok(())
     } else {

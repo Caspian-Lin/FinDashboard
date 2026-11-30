@@ -505,7 +505,7 @@ ui['close-behavior'].addEventListener('change', async () => {
 });
 
 function reconcile() {
-  const engine = status?.docker === 'linux';
+  const engine = status?.docker === 'linux' || status?.runtime === 'windows-native';
   const installed = status?.installed === true;
   const running = status?.running === true;
   const preserving = status?.phase === 'preserving';
@@ -584,16 +584,24 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
   if (status?.workspace_root !== next.workspace_root) ui['default-workspace'].value = next.workspace_root ?? '';
   status = next;
   const badge = ui['service-state'];
+  const native = next.runtime === 'windows-native';
   const phaseLabels = {
     initializing: copy('等待完成安装', 'Installation pending'), retained: copy('研究数据已保留', 'Research data kept'),
     preserving: copy('等待继续卸载', 'Uninstall paused'), purging: copy('等待继续清理', 'Removal paused'),
   };
   showCopy(badge, next.running ? copy('服务就绪', 'Service ready')
     : serviceLabels[next.docker] ?? phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
-  badge.dataset.tone = next.running ? 'good' : next.docker === 'linux' ? 'neutral' : 'warning';
+  badge.dataset.tone = next.running ? 'good' : native || next.docker === 'linux' ? 'neutral' : 'warning';
   const address = `127.0.0.1:${next.port}`;
-  const localHint = next.running ? copy(`Docker Desktop 已连接 · ${address}`, `Docker Desktop connected · ${address}`)
-    : next.installed ? workbenchStopped : copy('首次启动会加载离线镜像并创建数据库。', 'The first start loads the offline images and creates the database.');
+  let localHint;
+  if (next.running) {
+    localHint = native ? copy(`Windows 原生服务 · ${address}`, `Native Windows service · ${address}`)
+      : copy(`Docker Desktop 已连接 · ${address}`, `Docker Desktop connected · ${address}`);
+  } else {
+    localHint = next.installed ? workbenchStopped : native
+      ? copy('首次启动会校验本机组件并创建专用数据库。', 'The first start verifies the local runtime and creates the private database.')
+      : copy('首次启动会加载离线镜像并创建数据库。', 'The first start loads the offline images and creates the database.');
+  }
   const repairHint = next.repair
     ? repairHints.get(next.repair) ?? copy('本机配置需要检查。请打开运行诊断查看详情。', 'Local setup needs attention. Open Diagnostics for details.')
     : localHint;

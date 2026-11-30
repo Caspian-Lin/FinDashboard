@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod embedded_caption;
+#[cfg(windows)]
+mod native_runtime;
 mod operator;
 mod tray;
 mod window_frame;
@@ -79,9 +81,89 @@ fn operator_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Err("研究版安装资源缺失，请重新安装 MSI。".into())
 }
 
+#[cfg(windows)]
+enum DesktopBackend {
+    Docker,
+    Native(std::sync::Mutex<native_runtime::NativeRuntime>),
+    Invalid(String),
+}
+
+#[cfg(windows)]
+impl DesktopBackend {
+    fn discover(app: &AppHandle) -> Self {
+        let discover = || {
+            let edition = app
+                .path()
+                .resource_dir()
+                .map_err(|_| "desktop_native_edition_unavailable")?
+                .join("edition");
+            let local_data = app
+                .path()
+                .local_data_dir()
+                .map_err(|_| "desktop_native_state_unavailable")?;
+            let backend = native_runtime::NativeRuntime::discover(&edition, &local_data)?;
+            #[cfg(debug_assertions)]
+            if backend.is_none() {
+                let source =
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition");
+                return native_runtime::NativeRuntime::discover(&source, &local_data);
+            }
+            Ok(backend)
+        };
+        match discover() {
+            Ok(Some(runtime)) => Self::Native(std::sync::Mutex::new(runtime)),
+            Ok(None) => Self::Docker,
+            Err(error) => Self::Invalid(error),
+        }
+    }
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Native(runtime) => runtime
+                .lock()
+                .ok()
+                .map(|runtime| runtime.root().to_path_buf()),
+            _ => None,
+        }
+    }
+}
+
+fn execute_desktop(
+    app: &AppHandle,
+    invocation: &Invocation,
+    emit: impl Fn(Progress) + Sync,
+) -> Result<OperationResult, String> {
+    #[cfg(windows)]
+    match app.state::<DesktopBackend>().inner() {
+        DesktopBackend::Native(runtime) => {
+            return runtime
+                .lock()
+                .map_err(|_| "desktop_native_host_unavailable".to_owned())?
+                .execute(invocation, emit);
+        }
+        DesktopBackend::Invalid(error) => return Err(error.clone()),
+        DesktopBackend::Docker => {}
+    }
+    execute(&operator_path(app)?, invocation, emit)
+}
+
+fn desktop_native_root(app: &AppHandle) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return app.state::<DesktopBackend>().root();
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
+}
+
 fn with_local_webview_profile<'a, M: Manager<tauri::Wry>>(
     builder: WebviewWindowBuilder<'a, tauri::Wry, M>,
+    app: &AppHandle,
 ) -> std::io::Result<WebviewWindowBuilder<'a, tauri::Wry, M>> {
+    if let Some(root) = desktop_native_root(app) {
+        return Ok(builder.data_directory(root.join("WebView2")));
+    }
     if cfg!(feature = "standalone") {
         let profile = std::env::current_exe()?.with_file_name("webview2-profile");
         return Ok(builder.data_directory(dunce::simplified(&profile).to_owned()));
@@ -100,10 +182,10 @@ async fn desktop_operation(
     authorize(&window)?;
     let _permit = operations.acquire()?;
     let invocation = Invocation::try_from(operation)?;
-    let path = operator_path(&app)?;
+    let host = app.clone();
     let closes_workbench = invocation.closes_workbench();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        execute(&path, &invocation, |progress| {
+        execute_desktop(&host, &invocation, |progress| {
             let _ = on_progress.send(progress);
         })
     })
@@ -167,11 +249,12 @@ async fn desktop_open_workbench(
 ) -> Result<WorkbenchResult, String> {
     authorize(&window)?;
     let _permit = operations.acquire()?;
-    let path = operator_path(&app)?;
-    let status =
-        tauri::async_runtime::spawn_blocking(move || execute(&path, &Invocation::Status, |_| {}))
-            .await
-            .map_err(|_| "无法确认研究服务状态。")??;
+    let host = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        execute_desktop(&host, &Invocation::Status, |_| {})
+    })
+    .await
+    .map_err(|_| "无法确认研究服务状态。")??;
     let launch = async {
         let url = workbench_url(&status)?;
         match action {
@@ -184,13 +267,7 @@ async fn desktop_open_workbench(
             }
             WorkbenchAction::InApp => {}
         }
-        show_workbench(
-            &app,
-            &workbench_port,
-            url,
-            appearance.unwrap_or_default(),
-        )
-        .await?;
+        show_workbench(&app, &workbench_port, url, appearance.unwrap_or_default()).await?;
         Ok(None)
     }
     .await;
@@ -267,7 +344,7 @@ async fn show_workbench(
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
     let builder =
-        with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
+        with_local_webview_profile(builder, app).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
     let window = builder.build().map_err(|_| {
         workbench_port.set(0);
@@ -303,9 +380,11 @@ fn main() {
             window_frame::desktop_window_action
         ])
         .setup(|app| {
+            #[cfg(windows)]
+            app.manage(DesktopBackend::discover(app.handle()));
             tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
-            with_local_webview_profile(builder)?
+            with_local_webview_profile(builder, app.handle())?
                 .initialization_script(window_frame::initialization(
                     "management",
                     "https://tauri.localhost",
