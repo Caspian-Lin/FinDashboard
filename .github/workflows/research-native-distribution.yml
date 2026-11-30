@@ -194,6 +194,50 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m scripts.smoke_research_native --resources $edition --evidence-dir .tmp/native-runtime-evidence --sandbox-tests
           exit $LASTEXITCODE
+      - name: Locate a missing PostgreSQL startup DLL on the isolated runner
+        if: failure()
+        shell: pwsh
+        run: |
+          $bin = '.tmp/native-runtime-verification/edition/runtime/postgres/bin'
+          if (!(Test-Path -LiteralPath (Join-Path $bin 'initdb.exe'))) { exit 0 }
+          $initdb = (Resolve-Path (Join-Path $bin 'initdb.exe')).Path
+          $location = New-Item -Path .tmp/native-runtime-dll-probe -ItemType Directory -Force
+          $archive = Join-Path $location.FullName 'ProcessMonitor.zip'
+          Invoke-WebRequest 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $location.FullName
+          $procmon = Join-Path $location.FullName 'Procmon64.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $procmon
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
+            throw 'Process Monitor must be signed by Microsoft'
+          }
+          $trace = Join-Path $location.FullName 'initdb.pml'
+          $csv = Join-Path $location.FullName 'initdb.csv'
+          $capture = Start-Process -FilePath $procmon -WindowStyle Hidden -PassThru -ArgumentList @(
+            '/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', ('"' + $trace + '"'))
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while (!(Test-Path -LiteralPath $trace) -and !$capture.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 150
+            }
+            $probe = Start-Process -FilePath $initdb -ArgumentList '--version' -WindowStyle Hidden -Wait -PassThru
+            Write-Host "Packaged initdb --version exit code: $($probe.ExitCode)"
+          } finally {
+            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList '/Terminate /Quiet'
+          }
+          if (Test-Path -LiteralPath $trace) {
+            Start-Process -FilePath $procmon -WindowStyle Hidden -Wait -ArgumentList @(
+              '/OpenLog', ('"' + $trace + '"'), '/SaveAs', ('"' + $csv + '"'), '/Quiet')
+            Import-Csv -LiteralPath $csv |
+              Where-Object { $_.PID -eq $probe.Id -and $_.Path -match '\.dll$' } |
+              Group-Object -Property { [IO.Path]::GetFileName($_.Path).ToLowerInvariant() } |
+              ForEach-Object {
+                [pscustomobject]@{
+                  dll = $_.Name
+                  results = @($_.Group.Result | Sort-Object -Unique)
+                  loaded = [bool]($_.Group | Where-Object Operation -eq 'Load Image')
+                } | ConvertTo-Json -Compress
+              }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
