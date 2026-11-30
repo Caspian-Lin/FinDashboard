@@ -221,7 +221,7 @@ def _spec(tmp_path: Path, **overrides: Any) -> SandboxRunSpec:
 async def _run(tmp_path: Path, **overrides):
     spec = _spec(tmp_path, **overrides)
     if _NATIVE_ROOT:
-        return await WinNativeSandboxDriver(_NATIVE_ROOT).run(spec)
+        return await WinNativeSandboxDriver(_NATIVE_ROOT, str(tmp_path / "profiles")).run(spec)
     return await ResearchSandboxRunner(SubprocessDockerDriver()).run(spec)
 
 
@@ -680,6 +680,7 @@ class TestUserCodeStrategyMultiPeriodE2E:
             research_sandbox_enabled=True,
             research_sandbox_driver="win_native" if _NATIVE_ROOT else "docker",
             research_sandbox_native_root=_NATIVE_ROOT,
+            research_sandbox_native_profile_ledger=str(tmp_path / "profiles"),
             research_sandbox_image=_IMAGE,
             research_sandbox_docker_bin="docker",
             research_sandbox_timeout_seconds=120.0,

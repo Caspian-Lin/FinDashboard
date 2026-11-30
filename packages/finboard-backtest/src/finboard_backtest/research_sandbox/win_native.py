@@ -104,10 +104,13 @@ def _publish_outputs(staging: Path, destination: Path) -> None:
 
 
 class WinNativeSandboxDriver:
-    def __init__(self, root: str | None) -> None:
+    def __init__(self, root: str | None, profile_ledger: str | None) -> None:
         if not _IS_WINDOWS or not root or not Path(root).is_absolute():
             raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱需要有效的 Windows 安装目录")
+        if not profile_ledger or not Path(profile_ledger).is_absolute():
+            raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱需要当前实例的私有清理目录")
         self._root = Path(root).resolve()
+        self._profile_ledger = Path(profile_ledger)
 
     @cached_property
     def _digest(self) -> str:
@@ -136,6 +139,7 @@ class WinNativeSandboxDriver:
             payload = json.dumps({
                 "python": str(self._root / _PYTHON),
                 "runtime_root": str(self._root / "runtime" / "python"),
+                "profile_ledger": str(self._profile_ledger),
                 "code_dir": str(spec.code_dir.resolve(strict=True)),
                 "data_dir": str(spec.data_dir.resolve(strict=True)),
                 "out_dir": str(staging),

@@ -349,7 +349,10 @@ def build_sandbox_driver(settings: Any) -> SandboxDriver:
     if backend == "win_native":
         from finboard_backtest.research_sandbox.win_native import WinNativeSandboxDriver
 
-        return WinNativeSandboxDriver(getattr(settings, "research_sandbox_native_root", None))
+        return WinNativeSandboxDriver(
+            getattr(settings, "research_sandbox_native_root", None),
+            getattr(settings, "research_sandbox_native_profile_ledger", None),
+        )
     raise SandboxError(SANDBOX_UNAVAILABLE, f"研究沙箱驱动尚不可用: {backend}")
 
 

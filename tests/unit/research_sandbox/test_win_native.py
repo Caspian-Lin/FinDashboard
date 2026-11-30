@@ -45,6 +45,7 @@ async def test_native_runtime_rejects_changed_launcher(
     monkeypatch.setattr(win_native, "_IS_WINDOWS", True)
     driver = build_sandbox_driver(SimpleNamespace(
         research_sandbox_driver="win_native", research_sandbox_native_root=str(tmp_path),
+        research_sandbox_native_profile_ledger=str(tmp_path / "profiles"),
     ))
     (tmp_path / "runtime/finboard-research-sandbox.exe").write_bytes(b"unexpected bytes")
     with pytest.raises(SandboxError, match="校验失败") as error:
@@ -80,6 +81,7 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
             assert request == {
                 "python": str(root / "runtime/python/python.exe"),
                 "runtime_root": str(root / "runtime/python"),
+                "profile_ledger": str(tmp_path / "profiles"),
                 "code_dir": str(spec.code_dir.resolve()),
                 "data_dir": str(spec.data_dir.resolve()),
                 "mode": "factor_series",
@@ -103,7 +105,7 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     monkeypatch.setenv("FINBOARD_DB_URL", "private-db-url")
     monkeypatch.setenv("FINBOARD_TUSHARE_TOKEN", "private-token")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-    driver = win_native.WinNativeSandboxDriver(str(root))
+    driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
     spec.out_dir.mkdir()
     (spec.out_dir / "factor_series.json").write_text("stale", encoding="utf-8")
     result = await driver.run(spec)
