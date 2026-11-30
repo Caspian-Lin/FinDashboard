@@ -4,6 +4,11 @@ param(
     [Parameter(Mandatory = $true)][string]$ProbeExecutable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$IsolatedRunner,
+    [ValidateSet('probe', 'health', 'clean', 'seed', 'verify')][string]$Mode = 'probe',
+    [int]$ServicePort,
+    [string]$StateDirectory,
+    [string]$PythonExe,
+    [string]$PreviousEvidence,
     [Parameter(DontShow = $true)][switch]$RunTask,
     [Parameter(DontShow = $true)][string]$ExpectedSid
 )
@@ -19,6 +24,20 @@ if ([IO.Path]::GetFileName($exe) -ine 'finboard-research-desktop.exe') {
 $probe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'probe_research_native_tauri_uia.ps1')).ProviderPath
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+$appRoot = Join-Path $env:LOCALAPPDATA 'FinDashboard'
+$candidateDirectory = Split-Path -Parent $exe
+if ($Mode -ne 'probe') {
+    $allowedState = @('ResearchDesktop', 'ResearchDesktopPreview') | ForEach-Object {
+        Join-Path (Join-Path $appRoot $_) 'state'
+    }
+    if ((Split-Path -Parent $candidateDirectory) -ine $env:ProgramFiles -or
+        (Split-Path -Leaf $candidateDirectory) -notmatch '^FinDashboard-Tauri-E2E-[a-f0-9]{32}$' -or
+        $StateDirectory -notin $allowedState -or $ServicePort -lt 1024 -or $ServicePort -gt 65535 -or
+        !$PythonExe -or ($Mode -eq 'verify' -and !$PreviousEvidence)) {
+        throw 'Full UI Automation requires the isolated installed candidate and its own instance.'
+    }
+    $fullProbe = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'invoke_research_native_tauri_uia.ps1')).ProviderPath
+}
 
 function Save-Record([string]$Path, $Record) {
     $partial = "$Path.part"
@@ -47,7 +66,23 @@ if ($RunTask) {
             session_id = $sessionId
             started = $manager.StartTime.ToUniversalTime().Ticks.ToString()
         }
-        $result.interaction = & $probe -ManagerPid $manager.Id -ExpectedExecutable $exe | ConvertFrom-Json
+        if ($Mode -eq 'probe') {
+            $result.interaction = & $probe -ManagerPid $manager.Id -ExpectedExecutable $exe | ConvertFrom-Json
+        } else {
+            $options = @{
+                ManagerPid = $manager.Id
+                ExpectedExecutable = $exe
+                ServicePort = $ServicePort
+                Mode = $Mode
+                StateDirectory = $StateDirectory
+                PythonExe = $PythonExe
+                PreviousEvidence = $PreviousEvidence
+            }
+            $result.interaction = & $fullProbe @options | ConvertFrom-Json
+            if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) {
+                throw 'The manager did not exit normally after the UI Automation action.'
+            }
+        }
         $result.ok = $true
     } catch {
         $result.error = $_.Exception.Message
@@ -69,10 +104,11 @@ if ($RunTask) {
 if (Get-Process -Name 'finboard-research-desktop' -ErrorAction SilentlyContinue) {
     throw 'The runner already has a FinDashboard manager process.'
 }
-$appRoot = Join-Path $env:LOCALAPPDATA 'FinDashboard'
-foreach ($instance in @('Desktop', 'DesktopPreview', 'ResearchDesktop', 'ResearchDesktopPreview')) {
-    if (Test-Path -LiteralPath (Join-Path $appRoot $instance)) {
-        throw 'The runner contains an existing FinDashboard instance.'
+if ($Mode -eq 'probe') {
+    foreach ($instance in @('Desktop', 'DesktopPreview', 'ResearchDesktop', 'ResearchDesktopPreview')) {
+        if (Test-Path -LiteralPath (Join-Path $appRoot $instance)) {
+            throw 'The runner contains an existing FinDashboard instance.'
+        }
     }
 }
 $root = (New-Item -Path $EvidenceDirectory -ItemType Directory -Force).FullName
@@ -83,18 +119,25 @@ $arguments = @(
     '-NoLogo', '-NoProfile', '-Mta', '-NonInteractive', '-WindowStyle', 'Hidden',
     '-File', ('"' + $PSCommandPath + '"'), '-RunTask', '-IsolatedRunner',
     '-ProbeExecutable', ('"' + $exe + '"'), '-EvidenceDirectory', ('"' + $evidence + '"'),
-    '-ExpectedSid', $identity.User.Value
-) -join ' '
-$action = New-ScheduledTaskAction -Execute $taskShell -Argument $arguments -WorkingDirectory $PSScriptRoot
+    '-ExpectedSid', $identity.User.Value, '-Mode', $Mode
+)
+$timeoutSeconds = 60
+if ($Mode -ne 'probe') {
+    $arguments += @('-ServicePort', $ServicePort, '-StateDirectory', ('"' + $StateDirectory + '"'),
+        '-PythonExe', ('"' + $PythonExe + '"'))
+    if ($PreviousEvidence) { $arguments += @('-PreviousEvidence', ('"' + $PreviousEvidence + '"')) }
+    $timeoutSeconds = 480
+}
+$action = New-ScheduledTaskAction -Execute $taskShell -Argument ($arguments -join ' ') -WorkingDirectory $PSScriptRoot
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 80)
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds ($timeoutSeconds + 20))
 $registered = $false
 try {
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $taskPrincipal -Settings $settings | Out-Null
     $registered = $true
     Start-ScheduledTask -TaskName $taskName
     $record = Join-Path $evidence 'result.json'
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $deadline = [DateTime]::UtcNow.AddSeconds($timeoutSeconds)
     while (!(Test-Path -LiteralPath $record) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 250
     }

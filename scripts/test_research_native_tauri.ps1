@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Probe')][string]$ProbeExecutable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Installed')][string]$PreviousMsi,
+    [Parameter(ParameterSetName = 'Installed')][switch]$UseWindowsUia,
     [switch]$IsolatedRunner
 )
 
@@ -47,13 +48,13 @@ if ($existingInstancePaths | Where-Object { Test-Path -LiteralPath $_ }) {
 if ($env:FINBOARD_DESKTOP_TEST_ROOT -or $env:FINBOARD_DESKTOP_TEST_PROJECT) {
     throw 'Unset Desktop test-instance overrides before testing the installed application.'
 }
-if (!$ProbeExecutable) {
+if (!$ProbeExecutable -and !$UseWindowsUia) {
     $webDirectory = Join-Path $PSScriptRoot '../web'
     & node -e "require.resolve('playwright', { paths: [process.argv[1]] })" $webDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Install the pinned Web test dependencies with npm ci --prefix web.' }
 }
 $tokenSource = Join-Path $PSScriptRoot 'native_tauri_test_tokens.cs'
-if (!('FinboardTauriTestTokens' -as [type])) { Add-Type -Path $tokenSource }
+if (!$UseWindowsUia -and !('FinboardTauriTestTokens' -as [type])) { Add-Type -Path $tokenSource }
 
 function Read-MsiIdentity([string]$Path) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -142,6 +143,28 @@ function Get-AvailablePort {
 }
 
 function Test-Tauri([string]$Stage, [string]$Mode, [string]$PreviousEvidence) {
+    if ($UseWindowsUia) {
+        $options = @{
+            ProbeExecutable = $exe
+            EvidenceDirectory = (Join-Path $evidence "$Stage-uia")
+            IsolatedRunner = $true
+            Mode = $Mode
+            ServicePort = $servicePort
+            StateDirectory = (Join-Path $instance 'state')
+            PythonExe = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+            PreviousEvidence = $PreviousEvidence
+        }
+        $witness = & (Join-Path $PSScriptRoot 'test_research_native_tauri_uia_session.ps1') @options | ConvertFrom-Json
+        if (!$witness.ok -or !$witness.candidate_exited -or !$witness.interaction.stopped) {
+            throw 'The interactive manager did not complete the UI Automation stage.'
+        }
+        if (Get-NetTCPConnection -State Listen -LocalPort $servicePort -ErrorAction SilentlyContinue) {
+            throw 'The research service still has a listener after stopping and quitting.'
+        }
+        $witness.interaction | ConvertTo-Json -Depth 6 |
+            Set-Content -LiteralPath (Join-Path $evidence "$Stage-tauri.json") -Encoding utf8
+        return $witness.interaction
+    }
     do { $cdpPort = Get-AvailablePort } while ($cdpPort -eq $servicePort)
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
