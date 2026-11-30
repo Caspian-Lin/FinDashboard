@@ -65,9 +65,16 @@ jobs:
           }
           $console = Join-Path $workspaceScratch.FullName 'console.exe'
           $windows = Join-Path $workspaceScratch.FullName 'windows.exe'
+          $dllSource = (Resolve-Path desktop/native-sandbox/tests/dll_probe.c).Path
+          $dllObject = Join-Path $workspaceScratch.FullName 'dll-probe.obj'
+          $dllProbe = Join-Path $workspaceScratch.FullName 'dll-probe.exe'
+          & cl.exe /nologo /O1 /GS- /Zl /c $dllSource "/Fo$dllObject"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & link.exe /nologo /nodefaultlib /machine:x64 /entry:mainCRTStartup /subsystem:windows "/out:$dllProbe" $dllObject kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
           foreach ($scratch in $workspaceScratch,$profileScratch) {
-            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $python --console-probe $console --windows-probe $windows --scratch $scratch.FullName
+            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $python --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
