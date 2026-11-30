@@ -16,7 +16,18 @@
 4. 在另一隔离实例执行彻底卸载，检查实例目录、WebView2 配置和本机接入清理。复核
    `make dev` 的数据库与工作区，以及其他实例的数据仍可读。
 
-原生契约回归可复用仓库的冻结研究用例。
+在干净测试机的 PowerShell 7.4 或以上版本，可以复测已安装运行时完整性、NTFS 权限、样例和原生沙箱。
+管理台脚本另用真实 WebView2 启停，并支持把同渠道较低版本覆盖升级到当前候选。两个脚本都要求测试机没有已有研究版实例。证据中的 `start_seconds` 从 GUI 点击计至管理台可用，包含接入检测。底层启动计时另外记录。测试机管理员可写安装目录时记录完整 SHA 校验耗时，便于与普通用户的受保护目录启动比较。
+
+```powershell
+uv sync --locked --all-packages --no-install-workspace
+npm ci --prefix web
+./scripts/test_research_native_msi.ps1 -Msi C:/test/current.msi -EvidenceDirectory .tmp/install-evidence
+./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreviousMsi C:/test/previous.msi `
+    -Msi C:/test/current.msi -EvidenceDirectory .tmp/upgrade-evidence
+```
+
+原生契约回归可复用仓库的冻结研究用例。`scripts/smoke_research_native.py --sandbox-tests` 还运行原生因子的 #57 样本外验证与晋级证据回读。测试使用独立 PostgreSQL 数据库。
 
 ```powershell
 $env:FINBOARD_SANDBOX_NATIVE_E2E_ROOT = 'C:\path\to\edition'
@@ -45,7 +56,7 @@ python -m scripts.smoke_research_desktop --run-isolated `
 
 在 `desktop/src-tauri` 用 `cargo build --release --features standalone` 构建未安装版。将打包资源 `edition/` 放在可执行文件同级的可写目录，直接启动程序，确认启动器可见且同级生成 `webview2-profile/`。
 
-## MSI 图形验收
+## Docker MSI 图形验收
 
 上述脚本覆盖 Windows 宿主命令、真实 Docker 和可选 Codex CLI。安装程序界面、工作台 WebView2、重开 Codex 后的真实对话以及 Windows 卸载界面须在单独的干净 Windows x64 环境验证。
 

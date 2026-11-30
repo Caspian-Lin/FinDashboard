@@ -10,12 +10,6 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 网关仅监听本机回环。系统进程列表中可见这些子进程，系统服务列表里无需新增 PostgreSQL 服务。
 开发仓库仍可通过 `make dev` 独立启动并使用自己的数据库与工作区。
 
-正式版实例用 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`。预览版用
-`%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。停止服务并彻底退出管理台后，
-可以备份完整实例目录。保留数据卸载和升级使用同一个实例目录，还原后核对原课题、运行
-和冻结发布校验和。彻底卸载以删除当前实例数据及其 WebView2 配置为目标。手动导出的
-冻结包和其他文档仍由用户管理。
-
 启用自定义研究代码时，Windows AppContainer 只获得共享 Python 运行时和本次冻结输入的
 读取权限，以及独立输出目录的写权限。Job Object 管理 CPU、内存、进程数和墙钟限额。
 宿主与沙箱共享 Windows 内核，隔离适用于个人本机研究；多租户需要独立虚拟机边界。
@@ -27,8 +21,8 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 ## 安装和首次研究
 
-1. 从同一 Release 获取 MSI 与 `SHA256SUMS-desktop`，核对文件的 SHA-256 后安装并打开 FinDashboard Research。
-2. 启动 Docker Desktop。在管理窗口确认本机端口后点击「安装并启动」。默认端口为 `8276`。安装器核对归档校验和和已导入镜像身份，兼容 Docker 使用镜像配置摘要或 OCI 描述符摘要的两种存储方式。随后通过 Compose 的禁止拉取模式启动服务并迁移数据库。
+1. 从同一 Release 获取 MSI 和校验清单，核对文件的 SHA-256 后安装并打开 FinDashboard Research。原生版使用 `SHA256SUMS`。旧 Docker 版使用 `SHA256SUMS-desktop`。
+2. 在管理窗口确认本机端口后点击「安装并启动」。正式版默认 `8276`，预览版默认 `8376`。原生版校验离线运行时，初始化或恢复私有 PostgreSQL，再启动网关与 worker。若使用旧 Docker 包，先启动 Docker Desktop 的 Linux 引擎。安装器校验归档及镜像身份，通过 Compose 的禁止拉取模式启动服务并迁移数据库。
 3. 打开「研究工作台」，在「数据基座 → 同步与发布 → 冻结发布包」选择「预览随包合成样例」，核对 `synthetic-starter-v1` 和冻结发布校验和后确认导入。任务成功后，用合成候选 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，按研究版指南中的周频样例保存、发布无代码策略并发起研究。
 4. 打开「Agent 接入」，展开「检测本机客户端」。在「一键接入」选择客户端，点击「接入并验连」，按客户端旁的步骤打开项目或启用插件。 [固定样例的输入与步骤](research-edition.md#离线入门包)
 
@@ -44,7 +38,7 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 ## Tushare 数据源
 
-在「Tushare 数据源」输入获准使用的 Token，再点击「保存并重启研究服务」。研究版在保存前检查日线权限并登记沪深交易日历。凭据保存在当前实例研究卷内的受限文件中。日志、等价命令和接口检查结果只显示脱敏状态。
+在「Tushare 数据源」输入获准使用的 Token，再点击「保存并重启研究服务」。研究版在保存前检查日线权限并登记沪深交易日历。凭据保存在当前实例的受限文件中。日志、等价命令和接口检查结果只显示脱敏状态。
 
 「检查权限」无需重新输入 Token。展开检查结果可分别查看股票日线、复权、指数、每日指标、财务数据及配置时的交易日历状态。若界面提示配置已保存、服务重启未确认，请刷新状态，再启动研究服务。Web 的数据源状态用于查看配置并继续同步、发布。 [研究数据同步示例](research-edition.md#自备数据源)
 
@@ -77,7 +71,7 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 同一 Windows 会话中重复打开同一个桌面研究版时，会恢复并聚焦已经运行的管理台，包括最小化或收进托盘的窗口。重复启动不会再次启动研究服务。退出管理台后可以重新打开，并继续使用原来的课题与运行。
 
-桌面研究版与仓库 `make dev` 各用自己的数据和端口。桌面版使用独立 Compose 项目的研究卷和 `%LOCALAPPDATA%\FinDashboard\Desktop`（预览版为 `DesktopPreview`），工作台默认端口为正式版 `8276`、预览版 `8376`。`make dev` 从仓库启动，默认前端使用 `5173`，开发数据库由仓库的 `.env` 配置。两个入口可按任意顺序启动，管理台中的停止操作只作用于当前桌面实例。
+桌面研究版与仓库 `make dev` 各用自己的数据和端口。`make dev` 默认前端使用 `5173`，开发数据库由仓库的 `.env` 配置。两个入口可按任意顺序启动，管理台中的停止操作只作用于当前桌面实例。
 
 管理台「Agent 接入」按客户端汇总本机安装方式和 MCP 配置状态。接入或解除的具体步骤显示在对应客户端的操作窗口。通用接入先准备配置，客户端实际生效须以它的 MCP 列表为准。ZCode、Cursor、Copilot 与 Claude Desktop 支持检测常用用户级配置，无法确认的手动配置显示为待确认。 [ZCode MCP 配置](https://zcode.z.ai/cn/docs/mcp-services)
 
@@ -89,13 +83,29 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 
 默认工作区位于 Windows「文档」中的 `FinDashboard Research`（预览版使用 `FinDashboard Research Preview`）。在 Harness 中把这个目录作为项目打开，再开一个会话让 Agent 在项目里开展研究。管理台可保存其他本地目录或恢复默认位置。已经接入的 DeepSeek Harness 和 OpenCode 保留自己的工作区，并在该客户端的使用说明中显示路径。
 
-默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。Docker Desktop 与其他 Docker 项目继续运行。
+默认点击右上角关闭按钮会把管理台收进 Windows 托盘。左键点托盘图标可恢复管理台，研究服务和 MCP 在驻留期间继续运行。在「窗口设置」可将关闭按钮改为「退出并停止研究服务」。托盘右键「彻底退出」也执行这一操作，保留当前实例的研究数据。
+
+### 原生实例
+
+- 正式版数据位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`，预览版位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。退出管理台后备份完整实例目录，把数据库和实例私有配置保存在同一份备份。需要还原时先停止服务，使用原 Windows 用户恢复到对应渠道的目录，再核对原课题、运行和冻结发布校验和。更换 Windows 用户或电脑后重新接入 Harness，DPAPI 凭据依赖原 Windows 用户。
+- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。同渠道 MSI 重装或升级会打开同一份实例数据。旧 Docker 版数据保留在原状态目录与卷中，冻结发布包可由用户在原生工作台导入。
+- 「彻底卸载」会先显示当前实例清理范围。确认后关闭研究服务，清理该实例的数据、接入与 WebView2 配置，再从 Windows 卸载管理程序。手动导出的包与其他文档由用户管理。
+
+### Docker 兼容实例
 
 - 停止后重新启动，原课题、研究运行与冻结发布可继续读取。升级前备份桌面项目的 `finboard-research-desktop_postgres`、`finboard-research-desktop_research` 卷和 `%LOCALAPPDATA%\FinDashboard\Desktop`。其中数据库口令与卷配套，选用同一份备份。Codex 的 DPAPI 凭据只供原 Windows 用户使用，迁移后重新接入。
 - 在「安装维护与卸载」选择「卸载并保留研究数据」，以保留卷与恢复配置。随后可从 Windows「已安装的应用」卸载管理程序。重装同版或兼容新版本后点击「安装并启动」，接着恢复 Codex 接入。
 - 彻底卸载会列出清理范围，并要求输入确认文字。它同时清理本实例的卷与本机状态，适用于确认无需恢复或已经备份的情况。清理会报告并保留被其他容器使用或身份无法证实的镜像标签。Docker 不可用或操作中断时，窗口报告未完成的步骤，恢复依赖后可重试。
 
 ## 构建与验收
+
+### 原生离线 MSI
+
+在 Windows x64 工作树运行 `make research-desktop-native VERSION=250.0.18042` 生成预览包。版本参数必须是尚未产出的 Windows Installer 三段版本。使用 `OFFLINE=1` 从已填充的下载、npm 和 Cargo 缓存构建。默认产物写入 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和完整产物 ZIP。候选 ZIP 内提供 `SHA256SUMS`。
+
+PR 运行常规检查和独立的 Windows AppContainer 检查。完整构建与安装验证按需执行。正式原生发行以 `research-vX.Y.Z` 的三段版本生成。验收记录安装包字节数和 SHA-256，分别计量首次就绪、样例导入、worker 运行和结果可读时间。 [桌面端到端验收](research-desktop-e2e.md#Windows-原生离线候选)
+
+### Docker 兼容包
 
 `scripts/package_research_desktop.py` 将从 Release 构建取得的研究镜像、固定 PostgreSQL 镜像、Windows 安装器及合成包打入 MSI 资源。镜像归档使用流式 gzip。发布工作流记录两个镜像 ID、归档字节数、MSI 及 SHA-256。Windows 构建执行 `cd desktop`、`npm ci`、`npm run build`。首次启动计量从点击「安装并启动」至状态就绪，另记归档导入、合成数据导入、worker 运行和结果可读时间。
 
@@ -108,7 +118,7 @@ Windows 11 与 Docker Desktop 29.6.2 的一次本地复测中，原始镜像归�
 - 发布验收在具备前置依赖的干净 Windows x64 环境阻断 Docker Hub 和 GHCR。安装 MSI，从管理界面导入合成包并在工作台完成运行。分别验证真实 Codex 的只读、课题与研究运行、切回只读三次授权。
 - 用同一 `RT-`、`RR-` 与冻结发布校验和复核停启、升级和保留卸载再重装。另启第二个 Docker 项目，验证两种卸载和故障重试只作用于选中的桌面实例。这覆盖 `phase1_doc.md` §3.4 第 11 项的恢复要求。
 
-### 本地预览 MSI 和 ZIP
+### 本地 Docker 预览 MSI 和 ZIP
 
 正式 MSI 的 Windows Installer 产品版本取发布标签 `research-vX.Y.Z` 的 `X.Y.Z`。GitHub PR 预览使用 `250.minor.patch`，其中 `minor = floor((run_number - 1) / 256)`，`patch = ((run_number - 1) % 256) × 256 + run_attempt - 1`。文件名和候选清单记录 MSI 内部读到的 `ProductVersion`。
 
