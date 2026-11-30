@@ -229,7 +229,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Verify that a standard-user Windows session can open the real management window
+      - name: Verify the real management window with Windows UI Automation
         shell: pwsh
         run: |
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
@@ -237,7 +237,7 @@ jobs:
           $stage = (New-Item -Path (Join-Path $env:ProgramFiles ('FinDashboard-Window-Probe-' + [guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
           $exe = Join-Path $stage 'finboard-research-desktop.exe'
           Copy-Item -LiteralPath 'desktop/src-tauri/target/release/finboard-research-desktop.exe' -Destination $exe
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe
+          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
