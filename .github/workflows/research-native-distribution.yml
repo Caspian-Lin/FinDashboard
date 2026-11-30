@@ -34,6 +34,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Stage the pinned Python from the native edition
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          from scripts.package_research_native_runtime import PYTHON, _fetch, _stage_python
+
+          runtime = Path('.tmp/native-sandbox-runtime')
+          archive = _fetch(PYTHON, runtime / 'downloads', offline=False)
+          _stage_python(archive, runtime)
+          '@ | python -
+          exit $LASTEXITCODE
       - name: Build and verify the Windows AppContainer launcher
         id: sandbox_smoke
         shell: pwsh
@@ -41,7 +53,7 @@ jobs:
           cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $scratch = New-Item -Path .tmp/native-sandbox -ItemType Directory -Force
-          python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName
+          python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName --python .tmp/native-sandbox-runtime/python/python.exe
           exit $LASTEXITCODE
       - name: Diagnose AppContainer startup on the disposable runner
         if: failure() && steps.sandbox_smoke.outcome == 'failure'
@@ -73,8 +85,11 @@ jobs:
           & link.exe /nologo /nodefaultlib /machine:x64 /entry:mainCRTStartup /subsystem:windows "/out:$dllProbe" $dllObject kernel32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          $releasePython = (Resolve-Path .tmp/native-sandbox-runtime/python/python.exe).Path
+          & dumpbin.exe /dependents (Join-Path (Split-Path -Parent $releasePython) 'python312.dll')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($scratch in $workspaceScratch,$profileScratch) {
-            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $python --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
+            & $python desktop/native-sandbox/tests/probe_startup_windows.py --launcher $launcher --python $releasePython --console-probe $console --windows-probe $windows --dll-probe $dllProbe --scratch $scratch.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
