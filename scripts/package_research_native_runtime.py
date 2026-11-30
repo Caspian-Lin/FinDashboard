@@ -144,6 +144,15 @@ def _stage_postgres(source: Path, runtime: Path) -> None:
     for dll in (runtime / "python").glob("vcruntime*.dll"):
         if not (target / "bin" / dll.name).exists():
             shutil.copyfile(dll, target / "bin" / dll.name)
+    # PostgreSQL's ICU imports the C++ runtime under its original name. Reuse the
+    # bytes already supplied by the locked Windows PyArrow wheel inside this package.
+    msvcp = target / "bin" / "msvcp140.dll"
+    if not msvcp.is_file():
+        pyarrow_libs = runtime / "python" / "Lib" / "site-packages" / "pyarrow.libs"
+        redistributable = list(pyarrow_libs.glob("msvcp140-*.dll"))
+        if len(redistributable) != 1:
+            raise ValueError("Expected one app-local msvcp140 DLL from the locked Windows PyArrow wheel")
+        shutil.copyfile(redistributable[0], msvcp)
 
 
 def _is_shared(name: str) -> bool:
@@ -300,10 +309,10 @@ def package(args: argparse.Namespace) -> None:
         runtime = edition / "runtime"
         runtime.mkdir(parents=True)
         _stage_python(inputs[0], runtime)
+        python = _stage_packages(runtime, workspace, offline=args.offline)
         _stage_postgres(inputs[1], runtime)
         with zipfile.ZipFile(inputs[2]) as git:
             git.extractall(runtime / "git")
-        python = _stage_packages(runtime, workspace, offline=args.offline)
         shutil.copyfile(ROOT / "scripts" / "native_research_entrypoint.py", runtime / "app" / "native_entrypoint.py")
         # Alembic reads its INI using the Windows locale, including comment lines.
         ini = (ROOT / "alembic.ini").read_text(encoding="utf-8").splitlines(keepends=True)
