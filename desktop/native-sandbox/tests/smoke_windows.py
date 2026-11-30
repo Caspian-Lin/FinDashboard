@@ -5,12 +5,15 @@ import ctypes
 import ipaddress
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import winreg
+from contextlib import suppress
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -38,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import winreg
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -60,6 +64,16 @@ if action == "isolation":
         with socket.create_connection(address, timeout=1):
             return None
 
+    def private_registry_hidden(path):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, access=winreg.KEY_QUERY_VALUE):
+                return False
+        except (FileNotFoundError, PermissionError):
+            return True
+
+    side_by_side = r"Software\Microsoft\Windows\CurrentVersion\SideBySide"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, side_by_side, access=winreg.KEY_READ):
+        system_registry_readable = True
     nested_code = code / "settings" / "research" / "note.txt"
     nested_data = data / "market" / "daily" / "bars.txt"
     local_app_data = Path(os.environ.get("LOCALAPPDATA", ""))
@@ -75,6 +89,11 @@ if action == "isolation":
         "network_denied": all(blocked(lambda: connect(address)) for address in plan["addresses"]),
         "caller_environment_denied": "FINBOARD_SANDBOX_SMOKE_SECRET" not in os.environ,
         "profile_isolated": local_app_data.is_absolute() and local_app_data != Path(plan["host_local_app_data"]),
+        "system_registry_readable": system_registry_readable,
+        "system_registry_write_denied": blocked(lambda: winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, side_by_side, access=winreg.KEY_SET_VALUE,
+        ).Close()),
+        "private_registry_hidden": private_registry_hidden(plan["private_registry"]),
     }
     with tempfile.TemporaryFile() as handle:
         handle.write(b"synthetic temporary output")
@@ -308,10 +327,18 @@ def main() -> None:
         grant_read_execute(private, "S-1-15-2-1")
         launcher = args.launcher.resolve()
         host_ipv4s = ["127.0.0.1"]
-        if args.local_address and not args.local_address.is_loopback:
-            host_ipv4s.append(str(args.local_address))
+        local_address = args.local_address
+        if local_address is None:
+            with suppress(socket.gaierror):
+                addresses = map(ipaddress.IPv4Address, socket.gethostbyname_ex(socket.gethostname())[2])
+                local_address = next((address for address in addresses if not address.is_loopback), None)
+        if local_address and not local_address.is_loopback:
+            host_ipv4s.append(str(local_address))
         listeners = [socket.socket() for _ in host_ipv4s]
+        private_registry = rf"Software\FinDashboardNativeSandboxSmoke-{secrets.token_hex(12)}"
         try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, private_registry, access=winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "probe", 0, winreg.REG_SZ, "synthetic private data")
             for address, listener in zip(host_ipv4s, listeners, strict=True):
                 listener.bind((address, 0))
                 listener.listen()
@@ -321,11 +348,14 @@ def main() -> None:
                 private=[str(path) for path in private.iterdir()],
                 addresses=[listener.getsockname() for listener in listeners],
                 host_local_app_data=os.environ["LOCALAPPDATA"],
+                private_registry=private_registry,
             )
             report = run(launcher, request)
         finally:
             for listener in listeners:
                 listener.close()
+            with suppress(FileNotFoundError):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, private_registry)
         assert report["exit_code"] == 0, report
         evidence = json.loads((out / "proof.json").read_text(encoding="utf-8"))
         assert evidence.pop("mode") == "factor_series"

@@ -10,8 +10,10 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 网关仅监听本机回环。系统进程列表中可见这些子进程，系统服务列表里无需新增 PostgreSQL 服务。
 开发仓库仍可通过 `make dev` 独立启动并使用自己的数据库与工作区。
 
-启用自定义研究代码时，Windows AppContainer 只获得共享 Python 运行时和本次冻结输入的
-读取权限，以及独立输出目录的写权限。Job Object 管理 CPU、内存、进程数和墙钟限额。
+启用自定义研究代码时，Windows AppContainer 的文件访问限定在共享 Python 运行时、
+本次冻结输入和独立输出目录。共享运行时和冻结输入只读。Windows 加载器使用唯一的
+`registryRead` capability 读取系统程序集配置，网络能力保持关闭。Job Object 管理 CPU、
+内存、进程数和墙钟限额。
 宿主与沙箱共享 Windows 内核，隔离适用于个人本机研究；多租户需要独立虚拟机边界。
 在工作台访问 `/api/research-edition/health` 可核对沙箱的配置状态和驱动类型。
 
@@ -103,7 +105,7 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 
 在 Windows x64 工作树运行 `make research-desktop-native VERSION=250.0.18042` 生成预览包。版本参数必须是尚未产出的 Windows Installer 三段版本。使用 `OFFLINE=1` 从已填充的下载、npm 和 Cargo 缓存构建。默认产物写入 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和完整产物 ZIP。候选 ZIP 内提供 `SHA256SUMS`。
 
-PR 运行常规检查和独立的 Windows AppContainer 检查。完整构建与安装验证按需执行。正式原生发行以 `research-vX.Y.Z` 的三段版本生成。验收记录安装包字节数和 SHA-256，分别计量首次就绪、样例导入、worker 运行和结果可读时间。 [桌面端到端验收](research-desktop-e2e.md#Windows-原生离线候选)
+PR 运行常规检查和独立的 Windows AppContainer 检查。完整构建与安装验证按需执行。正式原生发行以 `research-vX.Y.Z` 的三段版本生成。验收记录安装包字节数和 SHA-256，分别计量首次就绪、样例导入、worker 运行和结果可读时间。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)
 
 ### Docker 兼容包
 
