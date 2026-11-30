@@ -145,7 +145,7 @@ test("settings guides empty research instances and resumes after an import", asy
   });
   await page.goto("/settings");
   await expect(page.getByText(/当前没有可用发布/)).toBeVisible();
-  await expect(page.getByText(/import --bundle/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "导入研究数据" })).toHaveAttribute("href", "/data?tab=sync#release-bundles");
   await expect(page.getByText("未配置", { exact: true })).toBeVisible();
   await page.getByLabel("界面语言").selectOption("en");
   await page.getByRole("combobox", { name: /Theme/ }).selectOption("light");
