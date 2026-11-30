@@ -41,7 +41,14 @@ try {
     $runtime = Join-Path $edition 'runtime'
     $publicPaths = @((Join-Path $runtime 'python'), (Join-Path $runtime 'python/python.exe'),
         (Join-Path $runtime 'python/Lib/site-packages'))
-    $privatePaths = @((Join-Path $runtime 'app'), (Join-Path $runtime 'postgres'), (Join-Path $runtime 'git'))
+    $privatePaths = @(
+        (Join-Path $runtime 'app'), (Join-Path $runtime 'app/native_entrypoint.py'),
+        (Join-Path $runtime 'postgres'), (Join-Path $runtime 'postgres/bin/postgres.exe'),
+        (Join-Path $runtime 'git'), (Join-Path $runtime 'git/cmd/git.exe')
+    )
+    $publicPaths + $privatePaths | ForEach-Object {
+        [pscustomobject]@{ path = $_; acl = (Get-Acl -LiteralPath $_).Sddl }
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'runtime-acls.json') -Encoding utf8
     foreach ($path in $publicPaths) {
         $rights = [Security.AccessControl.FileSystemRights]0
         foreach ($rule in (Get-RestrictedApplicationRules $path)) {
@@ -56,9 +63,23 @@ try {
     foreach ($path in $privatePaths) {
         if (Get-RestrictedApplicationRules $path) { throw "Unexpected restricted AppContainer grant: $path" }
     }
-    $publicPaths + $privatePaths | ForEach-Object {
-        [pscustomobject]@{ path = $_; acl = (Get-Acl -LiteralPath $_).Sddl }
-    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'runtime-acls.json') -Encoding utf8
+    $nativeExe = Join-Path $target 'finboard-research-desktop.exe'
+    $verificationPath = Join-Path $evidence 'runtime-verification.json'
+    $verificationErrors = Join-Path $evidence 'runtime-verification.stderr.log'
+    $verifyParameters = @{
+        FilePath = $nativeExe; ArgumentList = '--finboard-verify-native-runtime'
+        WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
+        RedirectStandardOutput = $verificationPath; RedirectStandardError = $verificationErrors
+    }
+    $verify = Start-Process @verifyParameters
+    if ($verify.ExitCode -ne 0) {
+        throw "Installed native runtime verification exited with code $($verify.ExitCode). See $verificationErrors."
+    }
+    $verification = Get-Content -LiteralPath $verificationPath -Raw | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Join-Path $edition 'native-runtime.json') -Raw | ConvertFrom-Json -AsHashtable
+    if ($verification.status -cne 'ok' -or $verification.files -ne $manifest.files.Count) {
+        throw 'Installed native runtime verification reported an unexpected file count or status.'
+    }
     $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
     Push-Location -LiteralPath $repo
     try {
