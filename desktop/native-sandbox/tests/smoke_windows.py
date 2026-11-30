@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TypedDict, cast
 
 PARENT_PROBE = r"""
 import json
@@ -103,6 +104,35 @@ else:
 """
 
 
+class SandboxRequest(TypedDict):
+    python: str
+    runtime_root: str
+    code_dir: str
+    data_dir: str
+    out_dir: str
+    mode: str
+    timeout_seconds: float
+    memory_mb: int
+    cpus: float
+    pids_limit: int
+
+
+class SandboxUsage(TypedDict):
+    cpu_seconds: float
+    processes: int
+    stdout_truncated: bool
+    stderr_truncated: bool
+
+
+class SandboxReport(TypedDict):
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    oom_killed: bool
+    usage: SandboxUsage
+
+
 def clone_python(source: Path, public: Path) -> None:
     public.mkdir()
     shutil.copy2(source, public / "python.exe")
@@ -131,7 +161,7 @@ def grant_read_execute(folder: Path, sid: str) -> None:
     )
 
 
-def prepare(base: Path, public: Path, name: str, **plan: object) -> tuple[Path, dict]:
+def prepare(base: Path, public: Path, name: str, **plan: object) -> tuple[Path, SandboxRequest]:
     stage = base / name
     for leaf in ("code", "data", "out"):
         (stage / leaf).mkdir(parents=True)
@@ -151,7 +181,7 @@ def prepare(base: Path, public: Path, name: str, **plan: object) -> tuple[Path, 
     }
 
 
-def run(launcher: Path, request: dict) -> dict:
+def run(launcher: Path, request: SandboxRequest) -> SandboxReport:
     env = dict(launcher_environment(), FINBOARD_SANDBOX_SMOKE_SECRET="synthetic canary only")
     result = subprocess.run(
         [str(launcher)],
@@ -162,7 +192,7 @@ def run(launcher: Path, request: dict) -> dict:
     )
     if result.returncode:
         raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip())
-    return json.loads(result.stdout)
+    return cast(SandboxReport, json.loads(result.stdout))
 
 
 def launcher_environment() -> dict[str, str]:
@@ -171,7 +201,15 @@ def launcher_environment() -> dict[str, str]:
     return {key: os.environ[key] for key in keys if key in os.environ}
 
 
-def check_cancellation(launcher: Path, out: Path, request: dict, *, caller_exit: bool) -> None:
+def check_cancellation(
+    launcher: Path,
+    out: Path,
+    request: SandboxRequest,
+    *,
+    caller_exit: bool,
+) -> None:
+    if sys.platform != "win32":
+        raise RuntimeError("Windows is required")
     command = [str(launcher)]
     if caller_exit:
         command = [sys.executable, "-I", "-B", "-c", PARENT_PROBE, str(launcher)]
@@ -275,7 +313,8 @@ def main() -> None:
         assert not (out / "unexpected.txt").exists()
 
         _, request = prepare(base, public, "timeout", action="burn")
-        request.update(timeout_seconds=2.0, cpus=0.5)
+        request["timeout_seconds"] = 2.0
+        request["cpus"] = 0.5
         report = run(launcher, request)
         assert report["timed_out"], report
         assert report["exit_code"] == 124, report
@@ -289,9 +328,10 @@ def main() -> None:
         _, request = prepare(base, public, "logs", action="logs")
         report = run(launcher, request)
         assert report["exit_code"] == 0
-        for stream in ("stdout", "stderr"):
-            assert len(report[stream]) <= 64 * 1024
-            assert report["usage"][stream + "_truncated"]
+        assert len(report["stdout"]) <= 64 * 1024
+        assert len(report["stderr"]) <= 64 * 1024
+        assert report["usage"]["stdout_truncated"]
+        assert report["usage"]["stderr_truncated"]
 
         for caller_exit in (False, True):
             out, request = prepare(base, public, f"cancel-{caller_exit}", action="burn")
