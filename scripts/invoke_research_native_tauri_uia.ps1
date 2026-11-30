@@ -190,7 +190,7 @@ try {
             Expand-Control $maintenance
         }
         $action = 'open the removal prompt and enter its confirmation'
-        Invoke-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
+        Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
         $confirmation = Wait-Enabled 'confirmation' @(
             'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
         (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
