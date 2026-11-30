@@ -34,7 +34,7 @@ function element(id) {
 
 async function loadWorkbench({
   storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
-  profiles = [], clients = [], installations = [], docker = 'linux', repair,
+  profiles = [], clients = [], installations = [], docker = 'linux', repair, runtime,
   manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
   const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
@@ -48,7 +48,7 @@ async function loadWorkbench({
   let onLanguageChange;
   let statusGate;
   const snapshot = () => ({
-    running, installed: true, docker, repair, port, dsh_profiles: profiles, clients,
+    running, installed: true, docker, repair, runtime, port, dsh_profiles: profiles, clients,
     installed_harnesses: installations, manual_configured: manual, generic_clients: generic,
     workspace_default: defaultWorkspace, workspace_root: workspace,
   });
@@ -185,6 +185,17 @@ test('stopped services disable the workbench and native launch errors stay actio
   assert.match(ready.nodes.get('workbench-status').textContent, /复制工作台地址/);
   assert.equal(ready.nodes.get('workbench-status').dataset.error, 'true');
   assert.equal(ready.nodes.get('service-state').textContent, '服务就绪');
+});
+
+test('native research can start without Docker and shows the native uninstall scope', async () => {
+  const session = await loadWorkbench({ running: false, docker: 'native', runtime: 'windows-native' });
+  assert.equal(session.nodes.get('start').disabled, false);
+  assert.match(session.nodes.get('preserve-hint').textContent, /保留.*客户端接入/);
+  assert.match(session.nodes.get('purge-hint').textContent, /管理台会关闭/);
+  session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.calls.some(([, args]) => args.operation?.kind === 'install'), true);
+  assert.match(session.nodes.get('service-detail').textContent, /Windows 原生服务/);
 });
 
 test('a failed live probe updates both panels and refresh clears the message on the same port', async () => {
