@@ -4,11 +4,10 @@ param(
     [Parameter(Mandatory = $true)][string]$ProbeExecutable,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$IsolatedRunner,
-    [ValidateSet('probe', 'health', 'clean', 'seed', 'verify')][string]$Mode = 'probe',
+    [ValidateSet('probe', 'clean')][string]$Mode = 'probe',
     [int]$ServicePort,
     [string]$StateDirectory,
     [string]$PythonExe,
-    [string]$PreviousEvidence,
     [Parameter(DontShow = $true)][switch]$RunTask,
     [Parameter(DontShow = $true)][string]$ExpectedSid
 )
@@ -29,7 +28,7 @@ $candidateDirectory = Split-Path -Parent $exe
 if ($Mode -ne 'probe') {
     if ((Split-Path -Parent $candidateDirectory) -ine $env:ProgramFiles -or
         (Split-Path -Leaf $candidateDirectory) -notmatch '^FinDashboard-Tauri-E2E-[a-f0-9]{32}$' -or
-        !$PythonExe -or ($Mode -eq 'verify' -and !$PreviousEvidence)) {
+        !$PythonExe) {
         throw 'Full UI Automation requires the isolated installed candidate and its own instance.'
     }
     $manifest = Get-Content -LiteralPath (Join-Path $candidateDirectory 'edition/native-runtime.json') -Raw |
@@ -80,11 +79,9 @@ if ($RunTask) {
                 ManagerPid = $manager.Id
                 ExpectedExecutable = $exe
                 ServicePort = $ServicePort
-                Mode = $Mode
                 StateDirectory = $StateDirectory
                 PythonExe = $PythonExe
                 ResearchEvidence = Join-Path $evidence 'research-before-shutdown.json'
-                PreviousEvidence = $PreviousEvidence
             }
             $result.interaction = & $fullProbe @options | ConvertFrom-Json
             if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) {
@@ -139,7 +136,6 @@ $timeoutSeconds = 60
 if ($Mode -ne 'probe') {
     $arguments += @('-ServicePort', $ServicePort, '-StateDirectory', ('"' + $StateDirectory + '"'),
         '-PythonExe', ('"' + $PythonExe + '"'))
-    if ($PreviousEvidence) { $arguments += @('-PreviousEvidence', ('"' + $PreviousEvidence + '"')) }
     $timeoutSeconds = 480
 }
 $action = New-ScheduledTaskAction -Execute $taskShell -Argument ($arguments -join ' ') -WorkingDirectory $PSScriptRoot

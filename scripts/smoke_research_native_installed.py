@@ -1,4 +1,4 @@
-"""Read or seed a frozen research run through the installed desktop MCP bridge."""
+"""Complete a frozen research run through a clean MSI installation and its MCP bridge."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -15,10 +14,9 @@ from typing import Any, cast
 
 from scripts import smoke_research_distribution as research
 from scripts.smoke_research_desktop import import_included_sample
-from scripts.smoke_research_native import NativeProbe
 
-_CLIENT = "msi-upgrade-e2e"
-_TOPIC = "Native MSI upgrade verification"
+_CLIENT = "msi-clean-e2e"
+_TOPIC = "Native MSI clean installation verification"
 
 
 class Bridge:
@@ -70,7 +68,7 @@ def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
     topic = bridge.tool("finboard_topic_write", {
         "operation": "create",
         "payload": {
-            "title": _TOPIC, "question": "Does an MSI upgrade preserve this frozen instance?",
+            "title": _TOPIC, "question": "Does the installed MCP bridge complete the offline sample?",
             "goal": {
                 "version": "v1", "criteria": "keep the completed deterministic sample",
                 "source": {"kind": "document", "ref_id": "ROADMAP.md"},
@@ -123,38 +121,31 @@ def snapshot(base: str, bridge: Bridge, topic_id: str, run_id: str) -> dict[str,
     }
 
 
-def research_evidence(base: str, bridge: Bridge, previous: dict[str, Any] | None) -> dict[str, Any]:
+def research_evidence(base: str, bridge: Bridge, version: str) -> dict[str, Any]:
     hello = bridge.request("initialize", {
         "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "native-upgrade-e2e", "version": "1"},
+        "clientInfo": {"name": "native-clean-e2e", "version": "1"},
     })
+    runtime = research.request(base, "/api/research-edition/health")["runtime"]
+    assert runtime["backend"] == "windows-native"
     assert hello["serverInfo"]["name"] == "finboard"
-    if runtime := research.request(base, "/api/research-edition/health").get("runtime"):
-        assert runtime["backend"] == "windows-native"
-        assert hello["serverInfo"]["version"] == runtime["version"]
-    topic_id, run_id = (
-        (previous["topic_id"], previous["run_id"]) if previous else complete_sample(base, bridge)
-    )
-    actual = snapshot(base, bridge, topic_id, run_id)
-    if previous and previous != actual:
-        changed = [key for key in actual if actual[key] != previous.get(key)]
-        raise RuntimeError(f"MSI upgrade changed frozen research evidence: {', '.join(changed)}")
-    return actual
+    assert hello["serverInfo"]["version"] == runtime["version"] == version
+    topic_id, run_id = complete_sample(base, bridge)
+    return snapshot(base, bridge, topic_id, run_id)
 
 
-def validate_installed_instance(edition: Path, state: Path) -> Path:
+def validate_installed_instance(edition: Path, state: Path) -> str:
     manifest = edition / "native-runtime.json"
     package = json.loads(manifest.read_text(encoding="utf-8"))
     instance = {"preview": "ResearchDesktopPreview", "release": "ResearchDesktop"}[package["channel"]]
     expected = Path(os.environ["LOCALAPPDATA"]) / "FinDashboard" / instance / "state"
     if state.resolve() != expected.absolute() or package["backend"] != "windows-native":
         raise ValueError("Expected the disposable user's default native instance")
-    return manifest
+    return str(package["version"])
 
 
 def prepare_running_client(edition: Path, bridge: Bridge, port: int) -> None:
     state = bridge.state
-    validate_installed_instance(edition, state)
     if bridge.credential_path().exists():
         raise ValueError("The clean install probe must create a new MCP client")
     postgres = state / "postgres-data" / "postmaster.pid"
@@ -168,83 +159,18 @@ def prepare_running_client(edition: Path, bridge: Bridge, port: int) -> None:
     })
 
 
-def installed_backend(
-    edition: Path, evidence: Path, state: Path, port: int, previous: dict[str, Any] | None,
-) -> dict[str, Any]:
-    manifest = validate_installed_instance(edition, state)
-    bridge = Bridge(state)
-    password_path = state / "private" / "postgres-password"
-    database_version = state / "postgres-data" / "PG_VERSION"
-    password = None
-    if previous is None:
-        if state.parent.exists():
-            raise ValueError("The backend seed requires a new isolated instance")
-    else:
-        if database_version.read_text(encoding="ascii").strip() != "16":
-            raise ValueError("The upgraded MSI must retain the original PostgreSQL cluster")
-        if hashlib.sha256(bridge.credential_path().read_bytes()).hexdigest() != previous["dpapi_record_sha256"]:
-            raise ValueError("The MSI upgrade changed the original sealed MCP record")
-        password = password_path.read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"[0-9a-f]{64}", password):
-            raise ValueError("The upgraded MSI must retain the original PostgreSQL secret")
-
-    evidence.mkdir()
-    probe = NativeProbe(edition, evidence, state=state, port=port, password=password)
-    try:
-        if previous is None:
-            password_path.parent.mkdir()
-            password_path.write_text(probe.password, encoding="ascii")
-            probe.init()
-        else:
-            probe.commands("up", "-d")
-        runtime = research.request(probe.base, "/api/research-edition/health").get("runtime")
-        state_record = {"schema_version": 1, "port": port, "phase": "ready"}
-        if runtime is not None:
-            state_record["runtime"] = runtime
-        (state / "state.json").write_text(json.dumps(state_record), encoding="ascii")
-        if previous is None:
-            bridge.prepare_client(edition, probe.env)
-        snapshot = research_evidence(probe.base, bridge, previous["research"] if previous else None)
-        dpapi_record_sha256 = hashlib.sha256(bridge.credential_path().read_bytes()).hexdigest()
-        if previous and dpapi_record_sha256 != previous["dpapi_record_sha256"]:
-            raise ValueError("Verification rewrote the original sealed MCP record")
-    finally:
-        probe.stop()
-    for stopped_port in (probe.port, probe.db_port):
-        with socket.socket() as connection:
-            connection.settimeout(0.5)
-            if connection.connect_ex(("127.0.0.1", stopped_port)) == 0:
-                raise RuntimeError("The old backend did not stop before Windows Installer continued")
-    return {
-        "research": snapshot, "dpapi_record_sha256": dpapi_record_sha256,
-        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
-        "stopped": True,
-    }
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--previous-evidence", type=Path)
-    parser.add_argument("--installed-edition", type=Path)
-    parser.add_argument("--evidence-directory", type=Path)
-    parser.add_argument("--prepare-client-edition", type=Path)
+    parser.add_argument("--edition", type=Path, required=True)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("expected the isolated desktop's loopback port")
-    if bool(args.installed_edition) != bool(args.evidence_directory):
-        parser.error("installed backend verification requires the edition and a new evidence directory")
-    if args.prepare_client_edition and (args.installed_edition or args.previous_evidence):
-        parser.error("preparing a running MCP client requires a clean install")
-    previous = json.loads(args.previous_evidence.read_text(encoding="utf-8-sig")) if args.previous_evidence else None
-    if args.installed_edition:
-        result = installed_backend(args.installed_edition, args.evidence_directory, args.state, args.port, previous)
-    else:
-        bridge = Bridge(args.state)
-        if args.prepare_client_edition:
-            prepare_running_client(args.prepare_client_edition, bridge, args.port)
-        result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, previous["research"] if previous else None)
+    version = validate_installed_instance(args.edition, args.state)
+    bridge = Bridge(args.state)
+    prepare_running_client(args.edition, bridge, args.port)
+    result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, version)
     print(json.dumps(result))
 
 

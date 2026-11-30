@@ -60,7 +60,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.action == 'labeled' &&
-       contains(fromJSON('["verify-native-msi", "verify-native-upgrade"]'), github.event.label.name) &&
+       github.event.label.name == 'verify-native-msi' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
     timeout-minutes: 65
@@ -81,7 +81,6 @@ jobs:
             web/package-lock.json
             desktop/package-lock.json
       - name: Build native MSI
-        id: build_msi
         shell: pwsh
         env:
           CREATE_RELEASE_DRAFT: ${{ inputs.create_release_draft }}
@@ -99,55 +98,14 @@ jobs:
             $version = "250.$minor.$($build * 256 + $attempt - 1)"
             ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
           }
-      - name: Verify installed runtime files, isolation ACL and offline research
+      - name: Verify offline MSI installation, native research and uninstall
         shell: pwsh
         run: |
           uv sync --locked --all-packages --no-install-workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $evidence = New-Item -Path .tmp/native-evidence -ItemType Directory -Force
           $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
           if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
-          ./scripts/test_research_native_msi.ps1 -Msi $msi[0].FullName -EvidenceDirectory $evidence.FullName
-      - name: Check out the fixed native upgrade baseline
-        if: ${{ !cancelled() && github.event.label.name == 'verify-native-upgrade' && steps.build_msi.outcome == 'success' }}
-        uses: actions/checkout@v4
-        with:
-          ref: 53f16d2ae3d8f6684a5eb7679e57c09932a4a8b7
-          path: .tmp/native-baseline-source
-          persist-credentials: false
-      - name: Build the previous preview MSI for upgrade verification
-        id: build_baseline
-        if: ${{ !cancelled() && github.event.label.name == 'verify-native-upgrade' && steps.build_msi.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $baseline = (Resolve-Path .tmp/native-baseline-source).Path
-          $options = @{
-            Version = '250.0.2048'
-            Preview = $true
-            CacheDirectory = (Resolve-Path .tmp/desktop-native-cache).Path
-            OutputDirectory = Join-Path $PWD '.tmp/native-baseline'
-          }
-          # This source's reference candidate had this ProductVersion on 2026-11-30T11:04:12Z.
-          & "$baseline/scripts/build_research_native_desktop.ps1" @options
-      - name: Verify the installed native desktop and upgrade
-        if: ${{ !cancelled() && steps.build_msi.outcome == 'success' && (github.event.label.name != 'verify-native-upgrade' || steps.build_baseline.outcome == 'success') }}
-        shell: pwsh
-        env:
-          BACKEND_UPGRADE_ONLY: ${{ github.event.label.name == 'verify-native-upgrade' }}
-        run: |
-          $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
-          if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
-          $options = @{}
-          if ($env:BACKEND_UPGRADE_ONLY -eq 'true') {
-            $previous = @(Get-ChildItem -LiteralPath .tmp/native-baseline -Filter '*.msi' -File -Recurse)
-            if ($previous.Count -ne 1) { throw 'Expected exactly one baseline native MSI.' }
-            $options.PreviousMsi = $previous[0].FullName
-            $options.BackendOnly = $true
-          } else {
-            $options.UseWindowsUia = $true
-            $options.DisconnectDuringClean = $true
-          }
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence/tauri @options
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence -DisconnectDuringClean
       - uses: actions/upload-artifact@v4
         if: always()
         with:

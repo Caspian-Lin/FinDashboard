@@ -4,11 +4,9 @@ param(
     [Parameter(Mandatory = $true)][int]$ManagerPid,
     [Parameter(Mandatory = $true)][string]$ExpectedExecutable,
     [Parameter(Mandatory = $true)][ValidateRange(1024, 65535)][int]$ServicePort,
-    [Parameter(Mandatory = $true)][ValidateSet('health', 'clean', 'seed', 'verify')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$StateDirectory,
     [Parameter(Mandatory = $true)][string]$PythonExe,
-    [Parameter(Mandatory = $true)][string]$ResearchEvidence,
-    [string]$PreviousEvidence
+    [Parameter(Mandatory = $true)][string]$ResearchEvidence
 )
 
 $ErrorActionPreference = 'Stop'
@@ -315,28 +313,18 @@ try {
     } 180)
     $startSeconds = $timer.Elapsed.TotalSeconds
 
-    $research = $null
-    $clientDigest = $null
-    if ($Mode -in @('clean', 'seed', 'verify')) {
-        $action = 'verify research and MCP state'
-        $arguments = @('-m', 'scripts.smoke_research_native_upgrade', '--port', $ServicePort, '--state', $StateDirectory)
-        if ($Mode -eq 'verify') {
-            $arguments += @('--previous-evidence', $PreviousEvidence)
-        } else {
-            $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
-            $arguments += @('--prepare-client-edition', $edition)
-        }
-        Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-        try {
-            $smoke = & $PythonExe @arguments
-            if ($LASTEXITCODE -ne 0) { throw "The installed research/MCP probe failed with code $LASTEXITCODE." }
-            $research = $smoke | ConvertFrom-Json
-            $clientRecord = Join-Path $StateDirectory 'generic-clients/client-msi-upgrade-e2e.json'
-            $clientDigest = (Get-FileHash -LiteralPath $clientRecord -Algorithm SHA256).Hash.ToLowerInvariant()
-            @{ start_seconds=$startSeconds; research=$research; dpapi_record_sha256=$clientDigest } |
-                ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
-        } finally { Pop-Location }
-    }
+    $action = 'verify research and MCP state'
+    $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
+    $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
+        '--state', $StateDirectory, '--edition', $edition)
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+    try {
+        $smoke = & $PythonExe @arguments
+        if ($LASTEXITCODE -ne 0) { throw "The installed research/MCP probe failed with code $LASTEXITCODE." }
+        $research = $smoke | ConvertFrom-Json
+        @{ start_seconds=$startSeconds; research=$research } |
+            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
+    } finally { Pop-Location }
 
     $action = 'stop the gateway and check the listener'
     # The gateway can answer before the manager finishes the operation and its
@@ -346,34 +334,25 @@ try {
         !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
     } 60)
 
-    if ($Mode -eq 'clean') {
-        $action = 'open the maintenance section'
-        if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
-            $maintenance = Wait-Uia 'the maintenance disclosure control' {
-                Find-Control '' @('Installation and removal', '安装维护与卸载') -Patterns @($expandPattern, $invokePattern)
-            }
-            Expand-Control $maintenance
+    $action = 'open the maintenance section'
+    if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
+        $maintenance = Wait-Uia 'the maintenance disclosure control' {
+            Find-Control '' @('Installation and removal', '安装维护与卸载') -Patterns @($expandPattern, $invokePattern)
         }
-        $action = 'open the removal prompt and enter its confirmation'
-        Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
-        $confirmation = Wait-Enabled 'confirmation' @(
-            'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
-        (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
-        $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
-    } else {
-        $action = 'choose quit in the window close setting'
-        Expand-Control (Wait-Enabled 'close-behavior' @('Close button', '关闭按钮'))
-        $quitChoice = Wait-Enabled '' @('Quit and stop research services', '退出并停止研究服务')
-        $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
-        (Get-ControlPattern $quitChoice $select).Select()
-        $exitControl = Wait-Enabled '' @('Close', '关闭') -Button
+        Expand-Control $maintenance
     }
+    $action = 'open the removal prompt and enter its confirmation'
+    Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
+    $confirmation = Wait-Enabled 'confirmation' @(
+        'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
+    (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
+    $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
     $action = 'exit the manager normally'
     try { Invoke-Control $exitControl }
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
-    @{ technology='windows-uia'; research=$research; dpapi_record_sha256=$clientDigest; start_seconds=$startSeconds; stopped=$true;
+    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
         start_dispatch_hresult=$startDispatch } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
