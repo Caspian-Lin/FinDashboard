@@ -314,6 +314,14 @@ try {
     $startSeconds = $timer.Elapsed.TotalSeconds
 
     $action = 'verify research and MCP state'
+    # The manager publishes its instance state after the gateway answers.
+    [void](Wait-Uia 'the saved ready state for the research gateway' {
+        $stateRecord = Join-Path $StateDirectory 'state.json'
+        if (Test-Path -LiteralPath $stateRecord -PathType Leaf) {
+            $state = Get-Content -LiteralPath $stateRecord -Raw | ConvertFrom-Json
+            $state.phase -eq 'ready' -and $state.port -eq $ServicePort
+        }
+    })
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
