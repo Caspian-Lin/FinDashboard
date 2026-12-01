@@ -22,7 +22,7 @@ $env:FINBOARD_MCP_HOST="127.0.0.1"
 $env:FINBOARD_MCP_PORT="8781"          # 避开主目录 8765 / wt4 .env 8767
 $env:FINBOARD_MCP_ALLOW_REMOTE="false"
 $env:FINBOARD_DB_URL="postgresql+psycopg://findashboard:<pw>@127.0.0.1:5432/findashboard_wt4"
-uv run --project C:\Users\28491\Desktop\Lab\FinDashboard-wt4 python -m finboard_mcp
+uv run --project 'C:\work\FinDashboard-wt4' python -m finboard_mcp
 ```
 
 两个启动门禁在这轮里被真实触发过,可复现:

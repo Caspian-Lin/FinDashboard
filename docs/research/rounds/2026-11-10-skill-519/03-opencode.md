@@ -29,7 +29,7 @@
 
 ```powershell
 $env:FINBOARD_MCP_TOKEN = "<topic-writer token>"
-cd C:\Users\28491\Desktop\Lab\oc519-scratch    # 仓库外的 scratch 工程(只放 opencode.json)
+Set-Location -LiteralPath 'C:\work\oc519-scratch'    # 仓库外的 scratch 工程(只放 opencode.json)
 $prompt = Get-Content ...\prompt-opencode-writer.txt -Raw
 opencode run --standalone --format json -m opencode/qwen3.8-flash $prompt
 ```
@@ -80,7 +80,7 @@ OpenCode 总结(原样):
    **不生效** —— opencode 按项目根(仓库)发现配置,最终加载的是仓库自带的
    `.opencode/opencode.json`(那里 `finboard` 指向 `host.docker.internal:8765`),
    会话里因此一个 `finboard_*` 工具都没有。把 scratch 工程放到仓库外
-   (`C:\Users\28491\Desktop\Lab\oc519-scratch`)后立刻连上。
+   (`oc519-scratch`)后立刻连上。
 3. **模型抖动**:`opencode/qwen3.8-flash` 在一次只读场景返回
    `provider.invalid-request: Upstream request was not valid JSON`(exit 1),
    换 `opencode-go/deepseek-v4.1-flash` 重跑即成功。客户端侧模型/网关问题,

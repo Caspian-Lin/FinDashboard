@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -28,7 +29,7 @@ from finboard_shared.types import (
 )
 
 CACHE_DIR = Path("data_cache")
-RELEASE_ROOT = Path("C:/Users/28491/AppData/Local/Temp/opencode/test_releases_real")
+SCRATCH_ROOT = Path(".tmp")
 START = date(2024, 1, 1)
 END = date(2024, 6, 28)
 
@@ -137,15 +138,15 @@ async def main() -> None:
             continue
         instruments.append(_make_spec(code, metadata))
 
-    if await asyncio.to_thread(RELEASE_ROOT.exists):
-        import shutil
-
-        await asyncio.to_thread(shutil.rmtree, RELEASE_ROOT, True)
-    await asyncio.to_thread(lambda: RELEASE_ROOT.mkdir(parents=True, exist_ok=True))
+    await asyncio.to_thread(SCRATCH_ROOT.mkdir, exist_ok=True)
+    release_root = Path(
+        await asyncio.to_thread(tempfile.mkdtemp, prefix="test-releases-real-", dir=SCRATCH_ROOT)
+    )
+    print(f"输出目录 {release_root}")
 
     builder = FrozenDatasetReleaseBuilder(
         cache_dir=CACHE_DIR,
-        release_root=RELEASE_ROOT,
+        release_root=release_root,
         max_concurrency=4,
     )
     spec = DatasetReleaseSpec(
