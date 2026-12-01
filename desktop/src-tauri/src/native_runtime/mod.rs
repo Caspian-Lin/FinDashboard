@@ -3,7 +3,7 @@ pub(crate) mod msix;
 mod private_directory;
 mod process;
 mod profile_cleanup;
-mod sandbox_runtime;
+mod runtime_subset;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -115,6 +115,7 @@ struct SavedState {
 struct Services {
     job: Job,
     postgres: Process,
+    postgres_control: PathBuf,
     gateway: Process,
     worker: Process,
     port: u16,
@@ -386,6 +387,18 @@ impl NativeRuntime {
             File::create(&log).map_err(|_| "desktop_native_state_unavailable")?;
         }
         let job = Job::new().map_err(|_| "desktop_native_job_unavailable")?;
+        let msix = msix::package_full_name().is_some();
+        let postgres = if msix {
+            // PostgreSQL relaunches itself with a restricted Windows token.
+            // Keep that process and its helpers out of the MSIX package directory.
+            let staged = private.join("postgres-runtime");
+            runtime_subset::postgres(&self.edition, &staged, &self.manifest)?;
+            staged
+        } else {
+            self.edition.join("runtime/postgres")
+        };
+        let postgres_bin = postgres.join("bin");
+        let postgres_control = postgres_bin.join("pg_ctl.exe");
         if pgdata.exists() {
             check_directory(&pgdata).map_err(|_| "desktop_native_database_unavailable")?;
             let pgversion = fs::read_to_string(pgdata.join("PG_VERSION"))
@@ -401,7 +414,7 @@ impl NativeRuntime {
             );
             let staging = state.join("postgres-initializing");
             remove_directory_if_present(&staging)?;
-            let mut init = Command::new(self.edition.join(INITDB));
+            let mut init = Command::new(postgres_bin.join("initdb.exe"));
             init.args(["-D"])
                 .arg(&staging)
                 .args([
@@ -435,7 +448,7 @@ impl NativeRuntime {
         // including when the manager itself was launched as an administrator.
         // Its Windows launcher inherits stdout and stderr. Passing -l would
         // have cmd.exe reopen the log while pg_ctl already holds it open.
-        let mut pg = Command::new(self.edition.join(PG_CTL));
+        let mut pg = Command::new(&postgres_control);
         pg.args(["start", "-D"])
             .arg(&pgdata)
             .args([
@@ -461,7 +474,7 @@ impl NativeRuntime {
             .filter(|pid| *pid > 0)
             .ok_or(pg_failure)?;
         let pg_process = job.member_process(pid).map_err(|_| pg_failure)?;
-        let mut pg_ready = Command::new(self.edition.join(PG_ISREADY));
+        let mut pg_ready = Command::new(postgres_bin.join("pg_isready.exe"));
         pg_ready
             .args(["-h", "127.0.0.1", "-p", &pg_port.to_string(), "-t", "1"])
             .current_dir(&state);
@@ -483,12 +496,10 @@ impl NativeRuntime {
         }
         File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         noteline(emit, "stdout", "Applying database migrations...");
-        let sandbox_python = if self.manifest.files.contains_key(SANDBOX_LAUNCHER)
-            && msix::package_full_name().is_some()
-        {
-            Some(sandbox_runtime::prepare(
+        let sandbox_python = if msix && self.manifest.files.contains_key(SANDBOX_LAUNCHER) {
+            Some(runtime_subset::sandbox_python(
                 &self.edition,
-                &state,
+                &state.join("sandbox-python"),
                 &self.manifest,
             )?)
         } else {
@@ -518,6 +529,7 @@ impl NativeRuntime {
         Ok(Services {
             job,
             postgres: pg_process,
+            postgres_control,
             gateway,
             worker,
             port,
@@ -566,7 +578,7 @@ impl NativeRuntime {
         };
         let state = self.state_directory();
         if matches!(services.postgres.wait(Duration::ZERO), Ok(None)) {
-            let mut stop = Command::new(self.edition.join(PG_CTL));
+            let mut stop = Command::new(&services.postgres_control);
             stop.args(["stop", "-D"])
                 .arg(state.join("postgres-data"))
                 .args(["-m", "fast", "-w", "-t", "20"])
@@ -599,6 +611,9 @@ impl NativeRuntime {
             self.stop()?;
             if msix::package_full_name().is_some() {
                 remove_directory_if_present(&self.state_directory().join("sandbox-python"))?;
+                remove_directory_if_present(
+                    &self.state_directory().join("private/postgres-runtime"),
+                )?;
             }
             if saved.is_some() {
                 self.save(port, Phase::Retained)?;

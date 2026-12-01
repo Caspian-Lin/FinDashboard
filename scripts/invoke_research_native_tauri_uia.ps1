@@ -369,7 +369,8 @@ try {
         & $PythonExe $sandbox --launcher (Join-Path $edition 'runtime/finboard-research-sandbox.exe') `
             --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
             --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
-            --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') > $sandboxOutput
+            --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
+            --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') > $sandboxOutput
         if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
     }
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
