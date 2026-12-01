@@ -1,4 +1,4 @@
-"""Complete a frozen research run through a clean MSI installation and its MCP bridge."""
+"""Verify code registration and a frozen research run through the installed MCP bridge."""
 
 from __future__ import annotations
 
@@ -14,8 +14,13 @@ from typing import Any, cast
 
 from scripts import smoke_research_distribution as research
 
-_CLIENT = "msi-clean-e2e"
-_TOPIC = "Native MSI clean installation verification"
+_CLIENT = "native-clean-e2e"
+_TOPIC = "Native research clean installation verification"
+_FACTOR = "installed_smoke_factor"
+_FACTOR_FILES = {
+    "manifest.toml": '[manifest]\nentry = "factor.compute"\n',
+    "factor.py": "def compute(data):\n    return data\n",
+}
 
 
 class Bridge:
@@ -55,10 +60,16 @@ class Bridge:
         return self.state / "generic-clients" / f"client-{_CLIENT}.json"
 
     def prepare_client(self, edition: Path, env: dict[str, str]) -> None:
-        subprocess.run([
+        operator_env = {**env, "FINBOARD_DESKTOP_NATIVE_STATE": str(self.state)}
+        if (self.state / "private/service-runtime/python/python.exe").is_file():
+            operator_env["FINBOARD_RESEARCH_INSTALLED_EDITION"] = str(edition)
+        result = subprocess.run([
             *self.shell, str(edition / "finboard.ps1"), "desktop-client-config", "--name", _CLIENT,
-        ], env={**env, "FINBOARD_DESKTOP_NATIVE_STATE": str(self.state)},
-            cwd=edition, capture_output=True, check=True, timeout=60)
+        ], env=operator_env, cwd=edition, capture_output=True, check=False, timeout=60)
+        if result.returncode:
+            code = re.search(rb"\bdesktop_[a-z_]+(?=:)", result.stderr)
+            reason = code[0].decode() if code else f"exit {result.returncode}"
+            raise RuntimeError(f"The installed MCP client could not be configured ({reason})")
 
 
 def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
@@ -91,9 +102,17 @@ def complete_sample(base: str, bridge: Bridge) -> tuple[str, str]:
     raise TimeoutError("Frozen research job did not finish")
 
 
-def snapshot(bridge: Bridge, topic_id: str, run_id: str) -> dict[str, Any]:
+def snapshot(bridge: Bridge, topic_id: str, run_id: str, code_commit: str) -> dict[str, Any]:
     assert re.fullmatch(r"RT-[0-9a-f]+", topic_id)
     assert re.fullmatch(r"RR-[0-9a-f]+", run_id)
+    assert re.fullmatch(r"[0-9a-f]{40}", code_commit)
+    code = bridge.tool("finboard_research_code_list", {
+        "kind": "factor", "name": _FACTOR, "commit": code_commit, "include_files": True,
+    })
+    artifact, = code["artifacts"]
+    assert artifact["commit"] == code_commit
+    assert artifact["status"] == "draft"
+    assert code["files"] == _FACTOR_FILES
     topic = bridge.tool("finboard_topic_read", {"topic_id": topic_id})
     assert topic["topic_id"] == topic_id
     assert topic["title"] == _TOPIC
@@ -117,7 +136,7 @@ def snapshot(bridge: Bridge, topic_id: str, run_id: str) -> dict[str, Any]:
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in checksums.values())
     return {
         "topic_id": topic_id, "run_id": run_id, "mcp_client_id": bridge.client_id(),
-        "artifact_count": len(artifacts), **checksums,
+        "artifact_count": len(artifacts), "code_commit": code_commit, **checksums,
     }
 
 
@@ -133,9 +152,14 @@ def research_evidence(
     assert hello["serverInfo"]["name"] == "finboard"
     assert hello["serverInfo"]["version"] == runtime["version"] == version
     if before_restart is None:
+        code = bridge.tool("finboard_research_code_submit", {
+            "kind": "factor", "name": _FACTOR, "files": _FACTOR_FILES,
+        })
         topic_id, run_id = complete_sample(base, bridge)
-        return snapshot(bridge, topic_id, run_id)
-    after = snapshot(bridge, before_restart["topic_id"], before_restart["run_id"])
+        return snapshot(bridge, topic_id, run_id, code["commit"])
+    after = snapshot(
+        bridge, before_restart["topic_id"], before_restart["run_id"], before_restart["code_commit"],
+    )
     if after != before_restart:
         mismatched = sorted(
             key for key in after.keys() | before_restart.keys() if after.get(key) != before_restart.get(key)

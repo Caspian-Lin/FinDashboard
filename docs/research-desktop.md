@@ -7,7 +7,7 @@ MSIX 携带 Python 3.12、PostgreSQL 16、研究 Web 和合成入门包。系统
 
 Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 worker。数据库及
 网关仅监听本机回环。系统进程列表中可见这些子进程，系统服务列表里无需新增 PostgreSQL 服务。
-MSIX 首次启动会在实例私有目录复制并校验 PostgreSQL 运行时，供数据库限制权限的子进程使用。
+MSIX 首次启动会在实例私有目录复制并校验 PostgreSQL 和 Git 运行时，供数据库和研究代码登记使用。
 开发仓库通过 `make dev` 独立启动并使用自己的数据库与工作区。独立 Docker 研究服务采用自己的 Compose 项目、服务镜像和数据卷。 [Docker 服务部署](research-edition.md)
 
 启用自定义研究代码时，宿主以安装包清单校验并复制一份共享 Python 运行时，供 Windows AppContainer 使用。

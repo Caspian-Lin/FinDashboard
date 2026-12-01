@@ -47,7 +47,8 @@ def _configure_runtime() -> dict[str, str]:
     temporary.mkdir(exist_ok=True)
     os.environ["TMP"] = os.environ["TEMP"] = str(temporary)
 
-    git = runtime / "git" / "cmd"
+    # In MSIX the service and its executables run under the private service runtime.
+    git = app.parent / "git" / "cmd"
     os.environ["PATH"] = os.pathsep.join((str(git), os.environ.get("PATH", "")))
     token = state / "private" / "tushare"
     if token.is_file():

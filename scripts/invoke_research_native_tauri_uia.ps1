@@ -376,6 +376,21 @@ function Stop-ResearchGateway {
     } 60)
 }
 
+function Invoke-InstalledResearchProbe([string[]]$Arguments, [string]$LogName) {
+    $probeLog = Join-Path (Split-Path -Parent $ResearchEvidence) $LogName
+    $savedPreference = $ErrorActionPreference
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = & $PythonExe @Arguments 2> $probeLog
+        if ($LASTEXITCODE -ne 0) { throw "The installed research/MCP probe failed with code $LASTEXITCODE. See $LogName." }
+        $output | ConvertFrom-Json
+    } finally {
+        $ErrorActionPreference = $savedPreference
+        Pop-Location
+    }
+}
+
 try {
     $management = Wait-Uia 'the candidate window that exposes the management theme control' {
         foreach ($candidate in Get-CandidateWindows) {
@@ -404,35 +419,27 @@ try {
                 --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
                 --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `
                 --private-path (Join-Path $StateDirectory 'private/service-runtime/python/python.exe') `
+                --private-path (Join-Path $StateDirectory 'private/service-runtime/git/cmd/git.exe') `
                 --private-path (Join-Path $StateDirectory 'private/service-runtime/app/native_entrypoint.py') 2>&1 |
                 ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $sandboxOutput -Encoding UTF8
             if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
         } finally { $ErrorActionPreference = $savedPreference }
     }
+    $action = 'register research code and complete a sample run through installed MCP'
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
-    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-    try {
-        $smoke = & $PythonExe @arguments
-        if ($LASTEXITCODE -ne 0) { throw "The installed research/MCP probe failed with code $LASTEXITCODE." }
-        $research = $smoke | ConvertFrom-Json
-        @{ start_seconds=$startSeconds; research=$research } |
-            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
-    } finally { Pop-Location }
+    $research = Invoke-InstalledResearchProbe $arguments 'installed-research.log'
+    @{ start_seconds=$startSeconds; research=$research } |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the gateway before restarting'
     Stop-ResearchGateway
     $action = 'restart the gateway and check readiness'
     $restartSeconds = Start-ResearchGateway
     $action = 'read the frozen research evidence through the same MCP client after restarting'
-    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-    try {
-        $afterRestart = & $PythonExe @arguments --before-restart $ResearchEvidence
-        if ($LASTEXITCODE -ne 0) { throw "The MCP restart verification failed with code $LASTEXITCODE." }
-        $research = $afterRestart | ConvertFrom-Json
-        @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
-            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
-    } finally { Pop-Location }
+    $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'
+    @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the restarted gateway and check the listener'
     Stop-ResearchGateway

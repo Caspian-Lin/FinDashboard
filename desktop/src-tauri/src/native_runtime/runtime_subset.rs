@@ -40,6 +40,15 @@ pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) 
         "runtime/app/",
         private_directory::create,
         error,
+    )?;
+    // The Git wrapper also launches sibling executables from its distribution.
+    copy(
+        edition,
+        &root.join("git"),
+        manifest,
+        "runtime/git/",
+        private_directory::create,
+        "desktop_native_git_runtime_unavailable",
     )
 }
 
