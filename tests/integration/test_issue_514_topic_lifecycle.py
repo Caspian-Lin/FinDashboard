@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -820,7 +821,7 @@ async def test_context_reports_dangling_refs_has_more(db_session: AsyncSession) 
     assert {item["status"] for item in context["dangling_refs"]} == {"missing"}
 
 
-async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) -> None:
+async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession, readonly_mcp: Callable[[], None]) -> None:
     from types import SimpleNamespace
     from typing import cast
 
@@ -835,7 +836,6 @@ async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) 
     app = cast(
         McpAppContext,
         SimpleNamespace(
-            write_tools_enabled=True,
             audit=AuditRecorder(),
             session_maker=session_factory(engine),
             settings=SimpleNamespace(research_docs_dir="docs/research"),
@@ -903,10 +903,11 @@ async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) 
     assert refs.status == "ok"
     assert refs.data["total"] == 0
 
+    readonly_mcp()
     readonly = cast(
         McpAppContext,
         SimpleNamespace(
-            **{**vars(app), "write_tools_enabled": False},
+            **vars(app),
         ),
     )
     denied = await call(

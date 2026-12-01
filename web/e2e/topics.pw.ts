@@ -49,16 +49,19 @@ test("create and activate a manual topic without starting work", async ({ page }
   ]);
 });
 
-test("agent handoff opens the original topic from the old workspace link", async ({ page }, info) => {
-  test.skip(info.project.name !== "research", "Exercise the old agent handoff under the research edition.");
+test("topic handoff copies context from a direct topic link", async ({ page, context }) => {
   await preferences(page, "zh", "dark");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const wire = await mockApi(page, ({ url }) => {
-    if (url.pathname.endsWith("/coverage")) return { status: 404, json: { detail: "No fixture coverage yet" } };
+    if (url.pathname.endsWith("/coverage")) {
+      return { status: 404, json: { detail: "Fixture coverage has not been recorded." } };
+    }
   });
-  await page.goto(`/research/workbench?topic=${topicId}#handoff`);
-  await expect(page.getByText(/finboard_topic_read\(topic_id=/)).toContainText(topicId);
-  await page.getByRole("link", { name: /回到课题/ }).click();
-  await expect(page).toHaveURL(`/research/topics?topic=${topicId}`);
+  await page.goto(`/research/topics?topic=${topicId}`);
   await expect(page.getByText(activeTopic.title, { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "复制课题交接指令" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    'finboard_topic_read(topic_id="' + topicId + '", view="context")',
+  );
   expect(wire.writes()).toEqual([]);
 });

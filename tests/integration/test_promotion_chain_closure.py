@@ -210,7 +210,6 @@ def _make_app(engine: AsyncEngine, *, sandbox_enabled: bool = False) -> McpAppCo
         settings=Settings(research_sandbox_enabled=sandbox_enabled),
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

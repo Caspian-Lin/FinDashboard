@@ -2376,8 +2376,7 @@ class McpClientModel(Base, IdMixin):
     审计,已吊销的凭据不再更新。
 
     ``scopes`` 是 JSON 数组,取值 ``research.read`` / ``research.write`` /
-    ``research.run`` / ``data.write`` / ``audit.read``。``FINBOARD_MCP_AUTH_TOKEN``
-    旧共享 token 不落库(启动时合成 ``MC-legacy``,下一版本移除)。
+    ``research.run`` / ``data.write`` / ``audit.read``。
     """
 
     __tablename__ = "mcp_clients"

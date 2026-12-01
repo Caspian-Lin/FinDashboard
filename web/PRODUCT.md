@@ -32,7 +32,6 @@ product。面向用户复核外置agent的量化研究；沿用现有双主题�
 顶栏「研究流程」帮助弹层在 8 步主流程之外单列探索工具，避免把探索动作误读为晋级步骤：
 
 - **回测** `/backtest`：快速探索，单次运行看结果，不产生可晋级的验证结论
-- **Agent 接入** `/research/agent-connect`：外部 Harness 经 MCP 接入研究域（旧 `/research/workbench` 永久跳转至此并保留 `?topic=`）
 - **研究记录** `/research/docs`：仓库 `docs/research/`（ROADMAP / FINDINGS / rounds）的只读展示，canonical 在仓库、经 PR 维护
 
 ### AI 辅助流程
@@ -43,10 +42,9 @@ product。面向用户复核外置agent的量化研究；沿用现有双主题�
 Agent 分析 → 创建验证实验 / 因子实验 → 机器验证
 ```
 
-「Agent 接入」页展示 MCP 端点、按客户端凭据预设、`RT-` 深链交接、续等 `BJ-`、
-引用 `RR-` 与收尾协议；内置 OpenCode 工作台（iframe）与 `/api/opencode` 网关已于
-#520 退役，旧深链自动跳转且不丢 `?topic=`。Agent 行为审计可查
-`GET /api/mcp/audit`（`mcp_audit_persist` 开启时持久化）。
+Windows 研究版在原生管理台接入 Agent。独立服务通过 CLI 签发客户端凭据。
+课题页提供 `RT-` 交接指令。续接时等待原 `BJ-` 并引用原 `RR-`。
+`GET /api/mcp/audit` 提供 Agent 工具调用记录（`mcp_audit_persist` 开启时持久化）。
 
 ## 三区边界
 

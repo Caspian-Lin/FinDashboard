@@ -35,14 +35,6 @@ __all__ = ["register"]
 # --------------------------------------------------------------------------- #
 # 内部辅助
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _map_sim_error(exc: Exception) -> McpToolError:
     """把模拟域异常映射为 ``McpToolError``(与 API ``_raise_http`` 一致)。"""
     from finboard_simulation import (
@@ -148,7 +140,6 @@ async def sim_account_create(
     currency: str = "CNY",
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from decimal import Decimal
 
         from finboard_api.simulation_schemas import SimulationAccountCreateIn, SimulationAccountOut
@@ -259,7 +250,6 @@ async def sim_session_create(
     actor: str,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
 
         from finboard_api.simulation_schemas import (
             SimulationSessionCreateIn,
@@ -340,7 +330,6 @@ async def _session_transition(
     target_enum = SimulationSessionStatus(target)
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         _validate_id("session", session_id)
         async with app.session_maker() as session:
             try:
@@ -396,7 +385,6 @@ async def sim_session_reset(
     initial_cash: str | None = None,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from decimal import Decimal
 
         from finboard_api.simulation_schemas import (
@@ -444,7 +432,6 @@ async def sim_decision_submit(
     decision: dict[str, Any],
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.simulation_schemas import (
             SimulationDecisionIn,
             SimulationDecisionOut,
@@ -496,7 +483,6 @@ async def sim_market_event(
 ) -> ToolEnvelope:
     """投递单条 OHLCV K 线驱动撮合(#139,仅 running 会话接受)。"""
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.simulation_schemas import SimulationBarIn, SimulationProcessOut
         from finboard_simulation import SimulationRepository, SimulationService
 
@@ -537,7 +523,6 @@ async def sim_session_evaluate(
 ) -> ToolEnvelope:
     """模拟晋级评估(#139,仅 stopped 会话,automatic_live_promotion 恒 False)。"""
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.simulation_schemas import SimulationEvaluateIn
         from finboard_simulation import SimulationRepository, SimulationService
 
@@ -583,7 +568,6 @@ async def sim_order_cancel(
     actor: str,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.simulation_schemas import SimulationOrderOut
         from finboard_simulation import SimulationRepository, SimulationService
 

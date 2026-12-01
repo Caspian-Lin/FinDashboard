@@ -630,7 +630,7 @@ async def test_mcp_audit_read_scope_enforced() -> None:
         client_id="MC-auditor", name="auditor", scopes=frozenset({"audit.read"})
     )
     try:
-        arm_scope_enforcement(readonly_only=False, default_identity=readonly)
+        arm_scope_enforcement(default_identity=readonly)
         denied = await run_tool(
             audit=AuditRecorder(),
             tool_name="finboard.audit.query",
@@ -641,7 +641,7 @@ async def test_mcp_audit_read_scope_enforced() -> None:
         assert denied.error is not None
         assert denied.error.kind == "permission_denied"
 
-        arm_scope_enforcement(readonly_only=False, default_identity=auditor)
+        arm_scope_enforcement(default_identity=auditor)
         allowed = await run_tool(
             audit=AuditRecorder(),
             tool_name="finboard.audit.query",
@@ -845,7 +845,6 @@ async def test_cancel_terminal_job_mcp_is_noop_with_audit(
 
     job_id = await _insert_job(engine, status="succeeded")
     app = SimpleNamespace(
-        write_tools_enabled=True,
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
     )
@@ -1132,7 +1131,6 @@ async def test_research_code_submit_audit_smoke(
     monkeypatch.setattr(research_code, "_service", lambda _app: _FakeService())
     monkeypatch.setattr(research_code, "ResearchCodeArtifactRepository", _FakeRepo)
     app = SimpleNamespace(
-        write_tools_enabled=True,
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
         settings=SimpleNamespace(

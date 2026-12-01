@@ -20,7 +20,7 @@ L3 沙箱路线第二环:把已提交的因子代码提交到一次性研究沙�
 (detail 附 scores 预览与失败 error.json)。
 
 权限:run 是研究写操作(agent 可自主执行,#122 先例),受
-``mcp_readonly_only`` 守卫;get 只读。容器无网络无凭证,不触实盘。
+run_tool 按工具作用域校验,get 只读。容器无网络无凭证,不触实盘。
 """
 
 from __future__ import annotations
@@ -56,14 +56,6 @@ _AGENT_ACTOR = "agent:mcp"
 _SCORES_PREVIEW_ROWS = 20
 
 
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _parse_decision_at(raw: str) -> datetime:
     try:
         value = datetime.fromisoformat(raw)
@@ -91,7 +83,6 @@ async def run_enqueue(
     """预检通过后入队 ``kind=research_code_run``,返回 {job_id, run_hint}。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         settings = app.settings
         if not getattr(settings, "research_sandbox_enabled", False):
             raise McpToolError(

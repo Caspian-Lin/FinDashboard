@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -396,14 +397,13 @@ def _mock_sm() -> async_sessionmaker[AsyncSession]:
 
 
 def _make_app(
-    tmp_path, *, write: bool = True
+    tmp_path
 ) -> McpAppContext:
     settings = Settings(research_code_repo_path=str(tmp_path / "code.git"))
     return McpAppContext(
         settings=settings,
         session_maker=_mock_sm(),
         audit=AuditRecorder(),
-        write_tools_enabled=write,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -433,8 +433,9 @@ class TestMcpTools:
         assert env.error.kind == "invalid_argument"
         assert "import_not_whitelisted" in env.error.message
 
-    async def test_submit_readonly_denied(self, tmp_path) -> None:
-        app = _make_app(tmp_path, write=False)
+    async def test_submit_readonly_denied(self, tmp_path, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app(tmp_path)
         env = await research_code.submit(
             app, kind="factor", name="momentum", files=_FACTOR_FILES
         )
@@ -464,8 +465,9 @@ class TestMcpTools:
         assert env.status == "ok"
         assert env.data["count"] == 1
 
-    async def test_rollback_readonly_denied(self, tmp_path) -> None:
-        app = _make_app(tmp_path, write=False)
+    async def test_rollback_readonly_denied(self, tmp_path, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app(tmp_path)
         env = await research_code.rollback(
             app, kind="factor", name="momentum", commit="a" * 40
         )

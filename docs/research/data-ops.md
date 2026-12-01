@@ -860,19 +860,8 @@ fingerprint / 数据集清单,不记录完整 symbols。
 
 - 导航放在「研究」组**首位**(条目「数据基座」,`/data` 精确匹配 `end`);
   原「高级研究工具 → 数据与标的」入口移除,避免重复。
-- 旧 `/research/data` **永久重定向**到 `/data` 并保全查询参数;旧页签映射:
-
-  | 旧 `?tab=` | 新地址 |
-  |---|---|
-  | `bars` / `fetch` / `releases` | `/data?tab=datasets&dataset=bars` |
-  | `metrics` | `dataset=daily_metrics` |
-  | `financial` | `dataset=financial_indicators` |
-  | `income` / `balance` / `cashflow` / `dividends` | `dataset=income_statements` / `balance_sheets` / `cashflow_statements` / `dividends` |
-  | `convertible` | `dataset=convertible_metrics` |
-  | `instruments` | `dataset=profiles&view=ops&sub=instruments`(标的生命周期在旧操作面板) |
-  | `release=<id>` | 任何情况下原样保留;缺 `tab` 时落 `tab=datasets` 并直接打开该发布抽屉 |
-
-- 旧能力(行情拉取、财务/指标、三表、分红、转债、标的与生命周期、ETF 复核、
+- 使用 `/data?tab=datasets&dataset=bars` 直达指定数据集。使用 `/data?release=<id>` 直达发布详情，未指定页签时打开「数据集」。
+- 现有数据操作(行情拉取、财务/指标、三表、分红、转债、标的与生命周期、ETF 复核、
   发布向导)在「数据集 → 分类操作」中**原样**保留
   (`web/src/components/data/ResearchDataOps.tsx`,逻辑未改写,只换了挂载点与
   `sub` 页签参数)。

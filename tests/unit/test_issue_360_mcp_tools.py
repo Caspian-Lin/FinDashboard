@@ -8,6 +8,7 @@ detail 含全量 / 未知视图。
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -120,7 +121,6 @@ def _fake_active(artifact: Any):
 def _make_app(
     *,
     sandbox_enabled: bool = True,
-    write: bool = True,
     artifact: Any = _ArtifactRow(),
 ) -> McpAppContext:
     settings = Settings(
@@ -135,7 +135,6 @@ def _make_app(
         settings=settings,
         session_maker=cm,
         audit=AuditRecorder(),
-        write_tools_enabled=write,
         engine=MagicMock(),
         feature_snapshot_jobs=MagicMock(),
     )
@@ -151,12 +150,13 @@ _ARGS: dict[str, Any] = {
 
 
 class TestBuildEnqueueGuards:
-    async def test_readonly_mode_denied(self) -> None:
-        app = _make_app(write=False)
+    async def test_readonly_mode_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await factor_series.build_enqueue(app, **_ARGS)
         assert env.status == "denied"
         assert env.error is not None
-        assert "只读" in env.error.message
+        assert "research.run" in env.error.message
 
     async def test_sandbox_disabled(self) -> None:
         app = _make_app(sandbox_enabled=False)

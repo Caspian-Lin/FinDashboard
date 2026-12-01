@@ -20,7 +20,7 @@
 * **ETF 元数据闭环(4)** —— ``etf_sync``(默认 dry_run 预览)/ ``etf_batch_confirm``
   / ``etf_update``(人工覆盖,写审计流水)/ ``etf_review_queue``(只读)。
 
-权限:写工具受 ``_require_write_enabled``(``mcp_readonly_only`` 开关)守卫;
+写入权限由 run_tool 根据工具作用域校验。
 ``config_get`` / ``etf_review_queue`` 只读,自动允许。不触及交易安全红线
 (不连 broker / 账户 / 订单 / 持仓)。
 """
@@ -68,16 +68,6 @@ _CACHE_DIR = "data_cache"
 _SYMBOLS_FILE = "symbols.yaml"
 _CONFIG_FILE = DEFAULT_CONFIG_FILE
 _SUPPORTED_BAR_PROVIDERS = {"akshare", "tushare", "yfinance"}
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _payload_checksum(payload: dict[str, Any]) -> str:
@@ -308,7 +298,6 @@ async def data_fetch(
     source: str | None = None,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_data.cache import ParquetCache, make_symbol
         from finboard_shared.types import BarPeriod
 
@@ -407,7 +396,6 @@ async def data_sync_universe(app: McpAppContext) -> ToolEnvelope:
     """登记全市场标的同步任务,返回 202 + job_id(不等待执行)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         payload: dict[str, Any] = {"as_of": date.today().isoformat()}
         idempotency_key = f"data_sync:{date.today().isoformat()}"
         return await _enqueue_data_job(
@@ -451,7 +439,6 @@ async def data_bulk_download_start(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.background_jobs.payload_contracts import (
             PayloadContractError,
             validate_job_payload,
@@ -528,7 +515,6 @@ async def data_quality_repair(
     """登记批量缓存异常 bar 修复任务,返回 202 + job_id(不等待执行)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if not symbols:
             raise McpToolError("invalid_argument", "至少指定一个标的代码")
         deduped = list(dict.fromkeys(symbols))
@@ -610,7 +596,6 @@ async def dataset_release_publish(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.schemas import ResearchDatasetReleaseCreate
 
         normalized_symbols = [
@@ -747,7 +732,6 @@ async def data_config_update(
     expected_revision: str | None = None,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         updates = {
             "sync_enabled": sync_enabled,
             "sync_time": sync_time,
@@ -801,7 +785,6 @@ async def etf_sync(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_data.assets import (
             AkShareEtfMetadataSource,
             EtfClassifier,
@@ -879,7 +862,6 @@ async def etf_batch_confirm(
     """批量确认待复核 ETF(needs_review → manually_confirmed)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if not codes:
             raise McpToolError("invalid_argument", "至少指定一个 ETF 代码")
         async with app.session_maker() as session:
@@ -915,7 +897,6 @@ async def etf_update(
     """人工修正研究用 ETF 多维分类(写审计流水,设 manual_override=True)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_shared.types import EtfExecutionProfile
 
         normalized = code.strip().upper()
@@ -1008,7 +989,7 @@ def register(mcp: MCPServer) -> None:
             "fallback_source, lifecycle_events, lifecycle_sync_failed, "
             "lifecycle_sync_error}。"
             "主源及备用源均不可用返回 unavailable。同步执行,不进队列。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _data_fetch(
@@ -1040,7 +1021,7 @@ def register(mcp: MCPServer) -> None:
             " fut_trade_cal → trade_cal 表 CFFEX 行集),"
             "返回 202 + job_id。实际执行由 worker 消费 kind=data_sync 任务;"
             "进度/状态/取消用 finboard_job_get(job_id) 轮询。无参数。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _data_sync_universe(
@@ -1075,7 +1056,7 @@ def register(mcp: MCPServer) -> None:
             "tushare x etf 等非法参数秒级 invalid_argument;部分标的失败"
             "仍 succeeded,失败标的与原因看 finboard_job_get 的 error_summary"
             "(phase 形如 bulk_download:partial N failed)。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _data_bulk_download_start(
@@ -1106,7 +1087,7 @@ def register(mcp: MCPServer) -> None:
             "实际执行由 worker 消费 kind=quality_repair 任务(读缓存→质量检查→"
             "拉取修复→重写);进度/状态/取消用 finboard_job_get(job_id) 轮询。"
             "参数:symbols(标的代码列表,必填)/ source(默认 akshare)/ "
-            "adjust(默认 qfq)。写操作,mcp_readonly_only=true 时拒绝。"
+            "adjust(默认 qfq)。写操作需要对应客户端作用域。"
         ),
     )
     async def _data_quality_repair(
@@ -1162,7 +1143,7 @@ def register(mcp: MCPServer) -> None:
             "分红送股进展(先跑 dataset_sync 同名数据集摄取)。"
             "研究数据发布建议带 baseline=同区间 bars 主发布 + fail_on_mismatch=true,"
             "标的集用 symbols_from_release 复制该 bars 主发布。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _dataset_release_publish(
@@ -1227,7 +1208,7 @@ def register(mcp: MCPServer) -> None:
             "非空字段)。参数:sync_enabled / sync_time / download_enabled / "
             "download_time / download_lookback_days / download_markets(列表)/ "
             "download_types(列表),均可选。expected_revision 可选,版本冲突时重读。返回完整配置。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _data_config_update(
@@ -1260,7 +1241,7 @@ def register(mcp: MCPServer) -> None:
             "参数:dry_run(默认 True 只预览不写入,显式 False 才写库)/ "
             "enrich_codes(额外拉单基金档案补充的标的列表)。"
             "返回 {total, to_insert, to_update, skipped_override, needs_review, "
-            "auto_adopted, dry_run}。写操作,mcp_readonly_only=true 时拒绝。"
+            "auto_adopted, dry_run}。写操作需要对应客户端作用域。"
         ),
     )
     async def _etf_sync(
@@ -1277,7 +1258,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "[写] 批量确认待复核 ETF(needs_review → manually_confirmed)。"
             "参数:codes(ETF 代码列表,1-2000)/ reason(可选)。"
-            "返回 {confirmed: 确认数量}。写操作,mcp_readonly_only=true 时拒绝。"
+            "返回 {confirmed: 确认数量}。写操作需要对应客户端作用域。"
         ),
     )
     async def _etf_batch_confirm(
@@ -1299,7 +1280,7 @@ def register(mcp: MCPServer) -> None:
             "commodity_etf)/ underlying_market(domestic|hk|overseas|global)/ "
             "strategy_type(index|active)/ underlying_index。"
             "未找到标的 → not_found;非 ETF → conflict。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _etf_update(

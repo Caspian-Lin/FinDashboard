@@ -169,7 +169,7 @@ async def api(_api_engine: Any) -> AsyncIterator[ApiTestApp]:
         db_url=TEST_DB_URL,
         risk_allow_market_order=True,
         # 集成测试不得继承本机 .env 的外置研究 MCP 开关(#520:不再有 OpenCode
-        # 托管配置,旧 FINBOARD_OPENCODE_* 键由 API 启动时告警忽略)。
+        # 托管配置)。
         mcp_enabled=False,
     )
     app = create_app(settings)

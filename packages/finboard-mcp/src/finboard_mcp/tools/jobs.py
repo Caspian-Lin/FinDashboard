@@ -5,7 +5,7 @@
 
 * 只读(3):list / get / wait(#443 有界阻塞等待)—— 直接调
   :class:`~finboard_persistence.BackgroundJobRepository`;
-* 写(4):enqueue / cancel / archive / unarchive —— 受 ``_require_write_enabled`` 守卫。
+* 写(4):enqueue / cancel / archive / unarchive。
 
 ``enqueue`` 复用 ``JobIn`` schema 校验(kind / queue / idempotency_key / payload /
 priority / max_attempts / requested_by),kind 白名单只放研究 / 数据 / 回测域
@@ -19,8 +19,7 @@ priority / max_attempts / requested_by),kind 白名单只放研究 / 数据 / �
 (``archived=exclude``)隐藏但**不删除**,``archived=only|all`` 与 get 始终可达,
 可取消归档;仅终态任务可归档,归档后 worker 维护路径不再触碰(冻结)。
 
-权限:写操作尊重 ``settings.mcp_readonly_only`` / ``app.write_tools_enabled``
-开关;只读工具自动允许。不触及交易安全红线(不连 broker / 账户 / 订单 / 持仓)。
+写入权限由 run_tool 根据工具作用域校验。
 """
 
 from __future__ import annotations
@@ -75,16 +74,6 @@ _ALLOWED_KINDS: frozenset[str] = frozenset(
         "validation_experiment",
     }
 )
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _job_out(row: Any) -> dict[str, Any]:
@@ -394,7 +383,6 @@ async def job_enqueue(
     """登记一个 queued 后台任务并立即返回 202 + job_id(不等待执行)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_api.job_schemas import JobIn
@@ -471,7 +459,6 @@ async def job_cancel(
     """请求协作式取消(running → cancel_requested);终态任务返回当前状态不报错。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
             row = await repo.get(job_id)
@@ -559,7 +546,6 @@ async def job_archive(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         finished_at = _parse_finished_before(finished_before)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
@@ -618,7 +604,6 @@ async def job_unarchive(app: McpAppContext, job_id: str) -> ToolEnvelope:
     """取消归档:任务重新出现在默认列表;幂等(未归档原样返回)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
             try:
@@ -776,7 +761,7 @@ def register(mcp: MCPServer) -> None:
             "instrument_type: 'stock'(可选)}。未知键(如误把 datasets 写成 "
             "data_types)入队即拒,不会被静默忽略。"
             "返回 JobOut + created(首次提交 true / 幂等命中 false)。"
-            "实盘交易内核任务不进入队列。写操作,mcp_readonly_only=true 时拒绝。"
+            "实盘交易内核任务不进入队列。写操作需要对应客户端作用域。"
         ),
     )
     async def _enqueue(
@@ -807,7 +792,7 @@ def register(mcp: MCPServer) -> None:
             "executor checkpoint 时退出)。"
             "已在终态(succeeded/failed/cancelled/interrupted)的任务返回当前"
             "状态不报错。未找到返回 not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _cancel(
@@ -829,7 +814,7 @@ def register(mcp: MCPServer) -> None:
             "仅终态(succeeded/failed/cancelled/interrupted)任务可归档,"
             "statuses 只接受终态子集(空=全部终态);归档即冻结,"
             "worker 不再自动重排该任务。未找到返回 not_found,"
-            "非终态返回 conflict。写操作,mcp_readonly_only=true 时拒绝。"
+            "非终态返回 conflict。写操作需要对应客户端作用域。"
         ),
     )
     async def _archive(
@@ -856,7 +841,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "[写] 取消归档单个后台任务:任务重新出现在默认列表;幂等"
             "(未归档任务原样返回)。未找到返回 not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _unarchive(

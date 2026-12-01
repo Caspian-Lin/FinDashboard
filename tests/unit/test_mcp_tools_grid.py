@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -54,14 +55,11 @@ def _session_maker() -> async_sessionmaker[AsyncSession]:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     return McpAppContext(
         settings=Settings(),
         session_maker=session_maker or _session_maker(),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -204,8 +202,9 @@ def _no_existing_grid(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestGridSubmitValidation:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await grid_tools.backtest_grid_submit(app, **_submit_kwargs())
         assert env.status == "denied"
         assert env.error is not None

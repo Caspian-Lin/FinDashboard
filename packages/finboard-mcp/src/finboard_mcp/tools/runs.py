@@ -5,7 +5,7 @@
 replay(复制 completed;interrupted 即事故恢复通道,#305)/
 lineage(artifact 血缘)。
 
-写工具在 ``mcp_readonly_only=false`` 时由 agent 自主执行(#122),不执行回测本身
+授权后 agent 可自主执行写工具(#122),提交工具只负责入队
 (回测执行由离线 worker 调 ``ResearchRunCoordinator`` 完成)。
 """
 
@@ -282,14 +282,6 @@ async def list_artifacts(app: McpAppContext, run_id: str) -> ToolEnvelope:
 # --------------------------------------------------------------------------- #
 # 写工具(issue #127):queue / cancel / replay / lineage
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _mcp_error(exc: ResearchOperationError) -> McpToolError:
     """统一业务错误 -> MCP ``McpToolError``(kind 取自错误类,retryable 透传)。
 
@@ -355,7 +347,6 @@ async def queue_run(
     """复用提交门控预览生效输入或登记 queued 运行。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         body = ResearchRunSubmitInput.from_json_payload(payload)
         if preview_only:
             async with app.session_maker() as session:
@@ -381,7 +372,6 @@ async def queue_run(
 
 async def cancel_run(app: McpAppContext, run_id: str) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_app.research_run_store import SqlAlchemyResearchRunStore
         from finboard_backtest.research_run import (
             ResearchRunConflictError,
@@ -440,7 +430,6 @@ async def replay_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         body = ResearchRunReplayInput(
             idempotency_key=idempotency_key,
             requested_by=requested_by,

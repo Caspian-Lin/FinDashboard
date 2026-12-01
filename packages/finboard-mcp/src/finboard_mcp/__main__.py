@@ -2,8 +2,7 @@
 
 默认以 stdio 传输启动(供本地 host 以子进程方式接入)。设置
 ``FINBOARD_MCP_TRANSPORT=streamable-http`` 可切换为 HTTP 传输 —— 此时必须至少
-有一种服务端凭据(``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token 或 ``mcp_clients``
-表里的有效客户端),否则具名拒绝启动(防裸奔)。
+有一个有效的客户端凭据,否则拒绝启动。
 
 启动门禁(issue #517):
 
@@ -11,7 +10,7 @@
   (未设置时默认启用);
 * HTTP 非 loopback 绑定 → 必须 ``FINBOARD_MCP_ALLOW_REMOTE=true``,并打印
   TLS / 反向代理要求警告;
-* HTTP 无凭据(无 env token 且无有效客户端)→ 具名拒绝;
+* HTTP 无有效客户端→ 具名拒绝;
 * stdio 默认作用域 ``FINBOARD_MCP_STDIO_SCOPES``(默认 ``research.read``),
   需要写操作必须显式配置(收紧行为变更,PR 已声明)。
 
@@ -63,17 +62,11 @@ def main() -> None:
             "设置 FINBOARD_MCP_ENABLED=true 后重试。"
         )
     # #517:服务开始前必须装配作用域强制(自检失败即具名退出,不静默 fail-open)。
-    if settings.mcp_transport == "stdio":
-        stdio_identity = build_stdio_identity(settings.mcp_stdio_scopes)
-        arm_scope_enforcement(
-            readonly_only=settings.mcp_readonly_only,
-            default_identity=stdio_identity,
-        )
-    else:
-        # HTTP 无进程级默认身份:每请求由 Bearer 中间件解析,未解析即拒绝。
-        arm_scope_enforcement(
-            readonly_only=settings.mcp_readonly_only, default_identity=None
-        )
+    stdio_identity = (
+        build_stdio_identity(settings.mcp_stdio_scopes)
+        if settings.mcp_transport == "stdio" else None
+    )
+    arm_scope_enforcement(default_identity=stdio_identity)
     try:
         require_scope_enforcement_armed()
     except RuntimeError as exc:  # pragma: no cover - 防御性自检
@@ -81,13 +74,12 @@ def main() -> None:
 
     mcp = build_mcp_server()
     # stdio 传输:本机子进程接入,无 HTTP 请求,身份由配置的默认作用域决定。
-    if settings.mcp_transport == "stdio":
-        identity = build_stdio_identity(settings.mcp_stdio_scopes)
+    if stdio_identity is not None:
         _logger.warning(
             "mcp.stdio_scopes",
-            scopes=sorted(identity.scopes),
+            scopes=sorted(stdio_identity.scopes),
             message=(
-                "stdio 不再等价全权:默认作用域已收紧,写操作需显式设置 "
+                "stdio 默认使用 research.read,写操作需要显式设置 "
                 "FINBOARD_MCP_STDIO_SCOPES(如 research.read,research.write,research.run)"
             ),
         )
@@ -105,7 +97,6 @@ def _configure_windows_asyncio() -> None:
 def _run_http(mcp: Any, settings: Settings) -> None:
     """以 HTTP 传输启动,在外层包裹按客户端凭据鉴权中间件后交给 uvicorn。"""
     transport = settings.mcp_transport
-    legacy_token = settings.mcp_auth_token
     host = settings.mcp_host
     port = settings.mcp_port
 
@@ -126,10 +117,6 @@ def _run_http(mcp: Any, settings: Settings) -> None:
                 "MCP 自身不终结 TLS,也不提供多用户隔离。"
             ),
         )
-    if legacy_token:
-        # 弃用 warning 由 MCP server lifespan 统一打印一次(此处不重复)。
-        _logger.info("mcp.legacy_token_enabled", note="旧共享 token 兼容期")
-
     engine = create_async_engine(
         settings.db_url,
         pool_size=1,
@@ -137,14 +124,10 @@ def _run_http(mcp: Any, settings: Settings) -> None:
     )
     smaker = session_factory(engine)
     try:
-        if not legacy_token and not asyncio.run(
-            _has_active_clients(settings.db_url)
-        ):
+        if not asyncio.run(_has_active_clients(settings.db_url)):
             _exit_named(
-                "HTTP 传输没有可用凭据:FINBOARD_MCP_AUTH_TOKEN 未设置,且 "
-                "mcp_clients 表中没有未吊销/未过期的客户端。先运行 "
-                "`finboard mcp client create --name <n> --preset readonly`,"
-                "或设置 FINBOARD_MCP_AUTH_TOKEN(旧共享 token,已弃用)。"
+                "HTTP 传输没有可用凭据,mcp_clients 表中没有有效客户端。请先运行 "
+                "finboard mcp client create --name <n> --preset readonly。"
             )
         if transport == "streamable-http":
             starlette_app = mcp.streamable_http_app(host=host)
@@ -153,16 +136,13 @@ def _run_http(mcp: Any, settings: Settings) -> None:
         else:  # pragma: no cover — Settings Literal 已限定
             _exit_named(f"未支持的 mcp_transport: {transport}")
         resolver = DatabaseIdentityResolver(smaker)
-        wrapped = wrap_with_bearer_auth(
-            starlette_app, token=legacy_token, resolver=resolver
-        )
+        wrapped = wrap_with_bearer_auth(starlette_app, resolver=resolver)
         app = _dispose_engine_on_shutdown(wrapped, engine)
         _logger.info(
             "mcp.http_starting",
             host=host,
             port=port,
             transport=transport,
-            legacy_token=bool(legacy_token),
         )
         try:
             uvicorn.run(app, host=host, port=port, loop="none")

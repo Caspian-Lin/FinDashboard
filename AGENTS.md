@@ -91,11 +91,11 @@ LLM（包括本 agent 自身）**不允许**：直接连接实盘账户、直接
 
 ### FinBoard MCP Server 与外部 Agent 边界
 - **MCP Server（#108）**：研究能力以受控 MCP 工具暴露给外置 Agent，FinDashboard 仍是唯一事实来源；研究写操作（创建快照/策略/运行/发布/启动模拟盘）agent 可自主执行（#122）；实盘能力（下单/撤单/改持仓/Kill Switch/连接 broker/凭证探测）**永久不注册为工具**；工具返回统一信封 `ToolEnvelope`；入参 `sanitize_prompt` 脱敏 + 审计（structlog + `mcp_audit_events` 表，REST `GET /api/mcp/audit` 可查），不记录凭证与未脱敏内容。
-- **MCP 按客户端授权（#517）**：外部接入使用 `mcp_clients` 表签发的可撤销 Bearer 凭据（只存 `sha256` 摘要，`finboard mcp client create/list/revoke` 管理），作用域 `research.read` / `research.write` / `research.run` / `data.write` / `audit.read` 在唯一漏斗 `run_tool` 强制；`TOOL_SCOPES` 必须覆盖全部注册工具，未登记即拒绝（fail-closed）；stdio 默认仅 `research.read`（收紧行为变更），非 loopback HTTP 必须 `FINBOARD_MCP_ALLOW_REMOTE=true` 且置于 TLS 反向代理后；旧 `FINBOARD_MCP_AUTH_TOKEN` 与 `FINBOARD_MCP_READONLY_ONLY` 处于弃用兼容期。详见 `docs/mcp-client-auth.md`。
+- **MCP 按客户端授权（#517）**：外部接入使用 `mcp_clients` 表签发的可撤销 Bearer 凭据（只存 `sha256` 摘要，`finboard mcp client create/list/revoke` 管理），作用域 `research.read` / `research.write` / `research.run` / `data.write` / `audit.read` 在唯一漏斗 `run_tool` 强制；`TOOL_SCOPES` 必须覆盖全部注册工具，未登记即拒绝（fail-closed）；stdio 默认仅 `research.read`，非 loopback HTTP 必须 `FINBOARD_MCP_ALLOW_REMOTE=true` 且置于 TLS 反向代理后。详见 `docs/mcp-client-auth.md`。
 - **任务队列 MCP（#136）**：`finboard_job_*` 只覆盖研究/数据/回测类 kind（`background_jobs`，`BJ-` ID）；`job_cancel` 是研究域协作式取消，非实盘撤单。
 - **能力同步规范（#123，硬性）**：新增/修改研究功能必须同步 ①`finboard-mcp` 注册/更新工具 ②`server.py` 的 `_INSTRUCTIONS` ③Skill `.agents/skills/finboard-research/references/tools.md` ④（涉及新阶段时）`packages/finboard-mcp/ROADMAP.md`——否则外置 agent 认知与研究现实脱节。**工具清单唯一事实源 = `finboard_mcp.scopes.TOOL_SCOPES`（与注册表集合相等）**；文档不要写死工具总数（#519 起 `_INSTRUCTIONS` / Skill 都不再声明「共 N 个」）。
-- **外部 Harness 接入（#519）**：研究 Agent 一律是外部 Harness（Codex / DeepSeek Harness / ZCode / 外部 OpenCode），经 loopback MCP + 按客户端 Bearer 凭据接入，FinDashboard 不内置 LLM。通用 Skill = `.agents/skills/finboard-research/`（`SKILL.md` + `references/` + `presets/{read-only,research-write,data-operator}.md`），旧名 `.agents/skills/finboard-opencode-research/` 已由 #520 删除；逐客户端安装 / 配置 / 已验与待验见 `docs/agent-integration.md`，Web 入口 `/research/agent-connect`。交接语义：`RT-` 课题 + 深链 `/research/topics?topic=RT-…`、续等原 `BJ-`、引用原 `RR-`，收尾追加轮次 + `research-round` 记忆。
-- **内置 OpenCode 托管已退役（#520）**：`packages/finboard-opencode`、`/api/opencode` 网关、iframe 工作台、`opencode web` 容器托管、provider 模型同步与 `opencode-agent-image` 均已删除，不再有 `opencode_*` 配置项。旧 `/research/workbench` 永久跳转 `/research/agent-connect`（保留 `?topic=` 交接上下文）；旧 `FINBOARD_OPENCODE_*` 键启动时打一行弃用警告列出键名（不阻断启动）。命名卷 `opencode-data` / `opencode-config` **代码永不删除**，只提供只读导出备份说明（升级不删卷）。`.opencode/agent/*.md` 仅作为外部 OpenCode 的项目级客户端配置保留；其他 Harness 的 agent / 权限配置由客户端自己决定，服务端只按凭据作用域强制。
+- **外部 Harness 接入（#519）**：研究 Agent 一律是外部 Harness（Codex / DeepSeek Harness / ZCode / 外部 OpenCode），经 loopback MCP + 按客户端 Bearer 凭据接入，FinDashboard 不内置 LLM。通用 Skill = `.agents/skills/finboard-research/`（`SKILL.md` + `references/` + `presets/{read-only,research-write,data-operator}.md`），旧名 `.agents/skills/finboard-opencode-research/` 已由 #520 删除；逐客户端安装 / 配置 / 已验与待验见 `docs/agent-integration.md`。Windows 研究版在原生管理台接入，服务端使用 CLI 签发凭据。交接语义：`RT-` 课题 + 深链 `/research/topics?topic=RT-…`、续等原 `BJ-`、引用原 `RR-`，收尾追加轮次 + `research-round` 记忆。
+- **外部 OpenCode（#520）**：`.opencode/agent/*.md` 仅是外部 OpenCode 的项目级客户端配置。各 Harness 在客户端配置自身会话与本地权限，服务端按凭据作用域授权。
 - **研究记忆与知识沉淀（#110/#268）**：研究长期记忆持久化在 `research_memories` 表（`finboard.memory.*` 工具），只引用产物不修改，`created_by` 不可伪造；跨会话研究知识 canonical = `docs/research/`（ROADMAP / FINDINGS / rounds，PR 维护；外部客户端只读或按其配置），**文档与记忆冲突以文档为准**；会话启动/收尾协议与「未查结论索引禁止重测已证伪假设」禁令见 Skill `references/workflow.md` 与 `references/memory.md`。
 
 ## Git 工作流
@@ -137,7 +137,7 @@ scripts/create-worktree.sh <N> <feat分支名> [base=origin/m/<里程碑>]
 
 脚本依次完成：worktree add（主目录同级 `FinDashboard-wtN`）→ junction 共享
 `data_cache` / `data_releases` → 复制并改写 `.env`（独立库 + 端口 + 关闭
-MCP + 清理退役的 `FINBOARD_OPENCODE_*` 键）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
+MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
 `uv sync`（复用主目录 `.uv-cache`）→ `alembic upgrade head` → `web npm install`。
 
 **手工等价步骤与硬性规则**：
@@ -149,8 +149,7 @@ MCP + 清理退役的 `FINBOARD_OPENCODE_*` 键）→ 建库 `findashboard_wtN` 
 - **隔离配置**：pydantic 按 CWD 读 `.env`，每 worktree 一份——`FINBOARD_DB_URL` /
   `FINBOARD_TEST_DB_URL` 指向 `findashboard_wtN` / `findashboard_wtN_test`；
   `FINBOARD_MCP_ENABLED` 置 false——MCP / 研究运行时全局锚定主目录
-  （端口全局唯一，第二个实例会撞名）；旧 `FINBOARD_OPENCODE_*` 键已退役，
-  脚本复制 `.env` 时直接删除。
+  （端口全局唯一，第二个实例会撞名）。
 - **端口分配（wtN，N≥2）**：API `8000+N`、前端 `5172+N`、MCP（如启用）`8763+N`；
   启动用 `make dev API_PORT=8002 WEB_PORT=5174`（vite 端口 / API 代理目标支持
   `FINBOARD_WEB_PORT` / `FINBOARD_WEB_API_PORT` 覆盖；显式指定端口被占用即报错，

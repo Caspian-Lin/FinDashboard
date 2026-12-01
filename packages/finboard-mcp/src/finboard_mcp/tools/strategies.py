@@ -38,15 +38,6 @@ __all__ = ["register"]
 # --------------------------------------------------------------------------- #
 # 内部辅助
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _version_to_dict(row: Any) -> dict[str, Any]:
     """把 ``ResearchStrategySpecModel`` ORM 行映射为 JSON 可序列化字典。
 
@@ -502,7 +493,6 @@ async def strategy_validate(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.strategy_spec import ResearchStrategySpec
 
         try:
@@ -558,7 +548,6 @@ async def strategy_draft_create(
     """保存策略规格草稿版本(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.strategy_spec import ResearchStrategySpec
         from finboard_persistence import (
             ResearchStrategySpecRepository,
@@ -612,7 +601,6 @@ async def strategy_supersede(
     """为已存在的策略创建后继草稿版本(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.strategy_spec import ResearchStrategySpec
         from finboard_persistence import (
             ResearchStrategySpecRepository,
@@ -675,7 +663,6 @@ async def strategy_publish(
     """发布策略规格的指定版本(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.strategy_spec import ResearchStrategySpec
         from finboard_persistence import (
             ResearchStrategySpecRepository,
@@ -731,7 +718,6 @@ async def strategy_rollback(
     """回滚策略规格到指定版本(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.strategy_spec import ResearchStrategySpec
         from finboard_persistence import (
             ResearchStrategySpecRepository,
@@ -787,7 +773,6 @@ async def preset_create(
     """创建策略参数预设(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_persistence import StrategyPresetRepository
@@ -844,7 +829,6 @@ async def preset_update(
     """更新策略参数预设(写操作);仅传入的字段会被更新。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_persistence import StrategyPresetRepository
@@ -912,7 +896,6 @@ async def preset_delete(
     """删除策略参数预设(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_persistence import StrategyPresetRepository
 
         async with app.session_maker() as session:
@@ -1066,8 +1049,6 @@ def register(mcp: MCPServer) -> None:
     ) -> ToolEnvelope:
         return await preset_get(app_context(ctx), preset_id=preset_id)
 
-    # --- 写 ---
-
     @mcp.tool(
         name="finboard_strategy_validate",
         description=(
@@ -1092,6 +1073,8 @@ def register(mcp: MCPServer) -> None:
             spec=spec,
             disabled_factors=disabled_factors,
         )
+
+    # --- 写 ---
 
     @mcp.tool(
         name="finboard_strategy_draft_create",

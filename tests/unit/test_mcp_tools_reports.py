@@ -8,11 +8,12 @@
   导出目录尊重 FINBOARD_EXPORT_DIR;
 * 错误处理:不存在的 run_id / backtest_id → not_found,未知 kind / format /
   非整数回测 id → invalid_argument;
-* 只读工具在 mcp_readonly_only 下仍可用(不设写守卫)。
+* 只读客户端可读取报告,导出要有 research.write。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -118,8 +119,6 @@ async def _async_return(value: object) -> object:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -131,7 +130,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -262,9 +260,11 @@ class TestReportRun:
         assert env.error.kind == "not_found"
 
     async def test_read_allowed_in_readonly_mode(
-        self, monkeypatch: Any
+        self, monkeypatch: Any,
+        readonly_mcp: Callable[[], None],
     ) -> None:
-        app = _make_app(write_enabled=False)
+        readonly_mcp()
+        app = _make_app()
         _patch_run_repos(monkeypatch, _run_row(result={"strategy_return": 0.1}))
         env = await rp_tools.report_run(app, _RUN_ID)
         assert env.status == "ok"
@@ -334,9 +334,11 @@ class TestReportBacktest:
         assert env.error.kind == "not_found"
 
     async def test_read_allowed_in_readonly_mode(
-        self, monkeypatch: Any
+        self, monkeypatch: Any,
+        readonly_mcp: Callable[[], None],
     ) -> None:
-        app = _make_app(write_enabled=False)
+        readonly_mcp()
+        app = _make_app()
         _patch_backtest_repos(monkeypatch, _backtest_row())
         env = await rp_tools.report_backtest(app, 1)
         assert env.status == "ok"
@@ -485,15 +487,14 @@ class TestReportExport:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_export_read_allowed_in_readonly_mode(
-        self, monkeypatch: Any, tmp_path: Any
+    async def test_export_requires_write_scope(
+        self, monkeypatch: Any, tmp_path: Any, readonly_mcp: Callable[[], None],
     ) -> None:
         monkeypatch.setenv("FINBOARD_EXPORT_DIR", str(tmp_path))
-        app = _make_app(write_enabled=False)
-        _patch_backtest_repos(monkeypatch, _backtest_row())
-        env = await rp_tools.report_export(app, "backtest", "1", "csv")
-        assert env.status == "ok"
-        assert Path(env.data["path"]).is_file()  # noqa: ASYNC240
+        readonly_mcp()
+        env = await rp_tools.report_export(_make_app(), "backtest", "1", "csv")
+        assert env.status == "denied"
+        assert list(tmp_path.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

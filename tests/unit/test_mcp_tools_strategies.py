@@ -7,12 +7,13 @@
   preset list/get)—— monkeypatch repository 返回 duck-typed ORM 行;
 * 写操作(validate / draft_create / supersede / publish / rollback /
   preset create/update/delete)—— monkeypatch compiler / repository /
-  ``get_strategy_definition``,验证 ``write_tools_enabled=False`` 时拒绝;
+  ``get_strategy_definition``,验证 只读客户端 时拒绝;
 * registry / template 工具无 DB 依赖,直接验证注册表函数返回。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -113,8 +114,6 @@ def _plan() -> SimpleNamespace:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -126,7 +125,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -431,17 +429,9 @@ class TestPresetGet:
 
 
 class TestStrategyValidate:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
-        env = await strategy_tools.strategy_validate(
-            app, spec={"strategy_id": "mf_test"}
-        )
-        assert env.status == "denied"
-        assert env.error is not None
-        assert env.error.kind == "permission_denied"
-
-    async def test_invalid_spec(self) -> None:
-        """spec 缺少必填字段 → ValidationError → invalid_argument。"""
+    async def test_readonly_client_can_validate(self, readonly_mcp: Callable[[], None]) -> None:
+        """只读客户端能进入规格校验,错误入参仍返回 invalid_argument。"""
+        readonly_mcp()
         app = _make_app()
         env = await strategy_tools.strategy_validate(
             app, spec={"strategy_id": "mf_test"}  # 缺大量必填字段
@@ -480,8 +470,9 @@ class TestStrategyDraftCreate:
         }
         assert "spec" not in ack
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.strategy_draft_create(
             app, spec={"strategy_id": "mf_test"}
         )
@@ -500,8 +491,9 @@ class TestStrategyDraftCreate:
 
 
 class TestStrategySupersede:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.strategy_supersede(
             app,
             strategy_id="mf_test",
@@ -527,8 +519,9 @@ class TestStrategySupersede:
 
 
 class TestStrategyPublish:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.strategy_publish(
             app, strategy_id="mf_test", version=1, expected_version=1
         )
@@ -556,8 +549,9 @@ class TestStrategyPublish:
 
 
 class TestStrategyRollback:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.strategy_rollback(
             app, strategy_id="mf_test", target_version=1, expected_version=1
         )
@@ -593,8 +587,9 @@ class TestStrategyRollback:
 
 
 class TestPresetCreate:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.preset_create(
             app, name="p", strategy="ma_cross"
         )
@@ -640,8 +635,9 @@ class TestPresetCreate:
 
 
 class TestPresetUpdate:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.preset_update(app, preset_id=1)
         assert env.status == "denied"
         assert env.error is not None
@@ -665,8 +661,9 @@ class TestPresetUpdate:
 
 
 class TestPresetDelete:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await strategy_tools.preset_delete(app, preset_id=1)
         assert env.status == "denied"
         assert env.error is not None

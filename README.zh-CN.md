@@ -120,9 +120,7 @@ MCP 注册表不存在下单、撤单、改持仓、连接券商、探测凭证�
 - 外部 Harness（Codex / DeepSeek Harness / ZCode / 外部 OpenCode）经 loopback MCP +
   可撤销的按客户端 Bearer 凭据与作用域预设接入；客户端无关 Skill 位于
   `.agents/skills/finboard-research/`，逐客户端接入见
-  [docs/agent-integration.md](docs/agent-integration.md)。Web 入口
-  `/research/agent-connect`；内置 OpenCode 托管、iframe 工作台与 `/api/opencode`
-  网关已于 #520 退役。
+  [docs/agent-integration.md](docs/agent-integration.md)。桌面研究版在原生管理台接入，服务端用 CLI 签发凭据。
 
 ## 快速开始
 

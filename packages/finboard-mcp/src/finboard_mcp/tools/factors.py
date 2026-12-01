@@ -19,9 +19,8 @@ feature_snapshot 异步任务(issue #136 / #144):``job_start`` 登记一个
 ``job_status`` 读持久化 ``background_jobs`` 行返回 ``JobOut``。
 不再使用进程内 :class:`~finboard_backtest.FeatureSnapshotJobManager`(已下线)。
 
-权限:写操作依赖 #122 放开审批门(agent 可自主执行),但尊重
-``settings.mcp_readonly_only`` / ``app.write_tools_enabled`` 开关;只读工具自动
-允许。不触及交易安全红线(不创建订单 / 持仓 / 回测 / 模拟盘)。
+外部 agent 可自主执行获授权的研究写操作。run_tool 根据 TOOL_SCOPES
+校验作用域。本模块只操作因子和实验室数据。
 """
 
 from __future__ import annotations
@@ -90,16 +89,6 @@ def _max_concurrency(app: McpAppContext) -> int:
 def _process_workers(app: McpAppContext) -> int:
     configured = getattr(app.settings, "feature_snapshot_process_workers", 8)
     return max(0, min(64, int(configured)))
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _plan_date(value: object) -> date:
@@ -342,7 +331,6 @@ async def feature_snapshot_create(
     """同步构建并发布价格特征快照(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.factor_lab import (
             FactorAnalysisError,
             build_price_feature_snapshot,
@@ -418,7 +406,6 @@ async def feature_snapshot_job_start(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_api.job_schemas import JobOut
         from finboard_app.background_jobs import enqueue_job_core
         from finboard_persistence.background_job_repo import (
@@ -642,7 +629,6 @@ async def factor_experiment_create(
     """冻结因子实验注册(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_data.factor_lab import (
             ArtifactIntegrityError,
             FactorExperimentPlan,
@@ -720,7 +706,6 @@ async def factor_experiment_sync_validation(app: McpAppContext, experiment_id: s
     """同步因子实验的 #57 机器验证终态(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_data.factor_lab import ArtifactIntegrityError
         from finboard_persistence import FactorExperimentValidationService
 
@@ -833,7 +818,7 @@ def register(mcp: MCPServer) -> None:
             "必须在发布范围内且不晚于当前时间)。"
             "计算可能耗时较长(标的数 x 因子数);大发布建议用 "
             "finboard_feature_snapshot_job_start 异步模式。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _feature_snapshot_create(
@@ -858,7 +843,7 @@ def register(mcp: MCPServer) -> None:
             "或 finboard_job_get(job_id) 定期查询,直到 status 为 succeeded"
             "(result_ref=snapshot_id)或 failed(含 error_*)。"
             "同一时刻只允许一个 feature_snapshot 任务(worker 单并发),"
-            "幂等冲突返回 conflict。写操作,mcp_readonly_only=true 时拒绝。"
+            "幂等冲突返回 conflict。写操作需要对应客户端作用域。"
         ),
     )
     async def _feature_snapshot_job_start(
@@ -965,7 +950,7 @@ def register(mcp: MCPServer) -> None:
             "oos 区间 + trial_budget + benchmark_symbol + transaction_cost_bps + "
             "quantiles) / comparison_group / validation_experiment_id?(#57 实验 ID)。"
             "snapshot 与 release 必须匹配,否则 conflict。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _factor_experiment_create(
@@ -997,7 +982,7 @@ def register(mcp: MCPServer) -> None:
             "HYPOTHESIS/INTERRUPTED→RUNNING;VALIDATED_OOS→VALIDATED_OOS(含 result);"
             "REJECTED→REJECTED(含 trial_status_counts)。"
             "不接受调用者传入 passed_oos(#57 终态是唯一来源)。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _factor_experiment_sync_validation(

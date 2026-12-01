@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App, { LegacyResearchDataRedirect, LegacyStrategyPresetsRedirect } from "./App";
+import App from "./App";
 import { availableResearchTools, primaryNavigation } from "@/components/layout/nav-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
@@ -27,50 +27,6 @@ afterEach(() => {
   mocks.liveMount.mockClear();
   mocks.health.mockClear();
   localStorage.clear();
-});
-
-function DataLanding() {
-  const { search, hash } = useLocation();
-  return <div data-testid="data-page">{search + hash || "(no query)"}</div>;
-}
-
-function renderLegacy(path: string) {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route path="/research/data" element={<LegacyResearchDataRedirect />} />
-        <Route path="/data" element={<DataLanding />} />
-        <Route path="*" element={<div data-testid="not-found">404</div>} />
-      </Routes>
-    </MemoryRouter>,
-  );
-}
-
-describe("/research/data 旧深链跳转(#512)", () => {
-  it("旧页签映射为数据集 tab 并落到 /data(不 404)", () => {
-    renderLegacy("/research/data?tab=metrics");
-    expect(screen.getByTestId("data-page")).toHaveTextContent(
-      "?tab=datasets&dataset=daily_metrics",
-    );
-    expect(screen.queryByTestId("not-found")).toBeNull();
-  });
-
-  it("release 深链参数保全并直接打开发布详情", () => {
-    renderLegacy("/research/data?release=DR-777");
-    expect(screen.getByTestId("data-page")).toHaveTextContent("?tab=datasets&release=DR-777");
-  });
-
-  it("旧页签 + release 同时保留", () => {
-    renderLegacy("/research/data?tab=financial&release=DR-9");
-    expect(screen.getByTestId("data-page")).toHaveTextContent(
-      "?tab=datasets&dataset=financial_indicators&release=DR-9",
-    );
-  });
-
-  it("无参数时落 /data 概览", () => {
-    renderLegacy("/research/data");
-    expect(screen.getByTestId("data-page")).toHaveTextContent("(no query)");
-  });
 });
 
 describe("工作台导航与部署能力 (#521)", () => {
@@ -128,17 +84,15 @@ describe("工作台导航与部署能力 (#521)", () => {
     },
   );
 
-  it("策略预设旧 URL 跳到回测并保全查询和锚点", () => {
-    render(
-      <MemoryRouter initialEntries={["/strategies?preset=23#library"]}>
-        <Routes>
-          <Route path="/strategies" element={<LegacyStrategyPresetsRedirect />} />
-          <Route path="/backtest" element={<DataLanding />} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(screen.getByTestId("data-page")).toHaveTextContent("?preset=23#library");
-  });
+  it.each(["/research/workbench?topic=RT-example", "/research/agent-connect", "/research/data?tab=metrics", "/strategies?preset=23"])(
+    "移除的路由 %s 显示标准 404",
+    async (path) => {
+      renderApp(path);
+      const main = screen.getByRole("main");
+      expect(await screen.findByText("404")).toBeInTheDocument();
+      expect(main).toHaveTextContent(/不存在|已被移动/);
+    },
+  );
 
   it("英文界面提供有效的跳到正文链接和一级导航", async () => {
     mocks.researchEdition = true;

@@ -34,7 +34,7 @@ _READONLY_IDENTITY = McpClientIdentity(
 )
 #: 全权身份(等价旧共享 token;仅用于验证“作用域足够时不会被误拒”)。
 _FULL_IDENTITY = McpClientIdentity(
-    client_id="MC-full", name="full", scopes=frozenset({"*"})
+    client_id="MC-full", name="full", scopes=frozenset(VALID_SCOPES)
 )
 
 _EXPECTED_TOOLS = {
@@ -317,12 +317,12 @@ class TestCallToolContract:
     async def test_run_list_returns_envelope(self) -> None:
         mcp = build_mcp_server()
         async with Client(mcp) as client:
-            # #517:lifespan 已装配作用域强制;进程内测试显式给全权身份。
+            # lifespan 已装配作用域强制;进程内测试显式给最小读取权限。
             from finboard_mcp.scopes import set_default_identity
 
             set_default_identity(
                 McpClientIdentity(
-                    client_id="MC-pytest", name="pytest", scopes=frozenset({"*"})
+                    client_id="MC-pytest", name="pytest", scopes=frozenset({"research.read"})
                 )
             )
             result = await client.call_tool("finboard_run_list", {"limit": 1})
@@ -370,7 +370,7 @@ class TestPermissionMatrixRegression:
 
     async def test_readonly_identity_denied_for_every_privileged_tool(self) -> None:
         names = await _tool_names()
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
             for name in sorted(names):
                 required = TOOL_SCOPES[name]
@@ -400,7 +400,7 @@ class TestPermissionMatrixRegression:
     async def test_scope_sufficient_identity_is_not_falsely_denied(self) -> None:
         """作用域足够时不误拒(避免“全部拒绝”式的假绿)。"""
         names = await _tool_names()
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
             for name in sorted(names):
                 handler, hit = _spy_handler()
@@ -418,7 +418,7 @@ class TestPermissionMatrixRegression:
 
     async def test_unregistered_tool_is_fail_closed(self) -> None:
         """未登记 ``TOOL_SCOPES`` 的工具 = 契约错误 = 拒绝(不静默放行)。"""
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
             handler, hit = _spy_handler()
             envelope = await run_tool(
@@ -433,23 +433,6 @@ class TestPermissionMatrixRegression:
         assert envelope.status == "denied"
         assert envelope.error is not None
         assert envelope.error.kind == "permission_denied"
-        assert hit["called"] is False
-
-    async def test_legacy_readonly_only_still_blocks_writes(self) -> None:
-        """兼容期 ``FINBOARD_MCP_READONLY_ONLY`` 语义:全权身份也被降级为只读。"""
-        arm_scope_enforcement(readonly_only=True)
-        try:
-            handler, hit = _spy_handler()
-            envelope = await run_tool(
-                audit=AuditRecorder(),
-                tool_name="finboard_topic_write",
-                arguments={},
-                handler=handler,
-                identity=_FULL_IDENTITY,
-            )
-        finally:
-            reset_scope_policy()
-        assert envelope.status == "denied"
         assert hit["called"] is False
 
     async def test_presets_are_nested_and_readonly_smallest(self) -> None:

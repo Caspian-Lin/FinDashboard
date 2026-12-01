@@ -22,7 +22,7 @@ walk-forward 并一次性揭盲」登记为 ``kind=validation_experiment`` 后�
 边界:
 * 元数据 CRUD 工具不触发 ValidationRunner;执行只能经 #233 的后台任务。
 * 写操作(run / create / reject / add_trial / delete)受
-  ``_require_write_enabled`` 守卫(``mcp_readonly_only``);只读(list / get)
+  由 run_tool 校验工具作用域。只读(list / get)
   自动允许。
 * 不触及交易安全红线(不创建订单 / 持仓 / 回测 / 模拟盘)。
 """
@@ -54,16 +54,6 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # 辅助:参数 schema → 领域对象(与 REST 路由 `_to_plan` 等口径一致)
 # ---------------------------------------------------------------------------
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _build_version_stamp(raw: dict[str, Any]) -> VersionStamp:
@@ -273,7 +263,6 @@ async def validation_experiment_create(
     """创建 #57 验证实验 —— 假设 / 计划 / 门一次性冻结(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.validation.contracts import new_experiment
         from finboard_persistence.validation_repo import ResearchExperimentRepository
 
@@ -323,7 +312,6 @@ async def validation_experiment_reject(
     """主动拒绝 #57 验证实验(设置 REJECTED + 原因,写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.validation.contracts import (
             ExperimentStatus,
             transition_status,
@@ -380,7 +368,6 @@ async def validation_experiment_add_trial(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from uuid import uuid4
 
         from finboard_backtest.validation.contracts import (
@@ -447,7 +434,6 @@ async def validation_experiment_delete(app: McpAppContext, experiment_id: str) -
     """删除 #57 验证实验(级联删除 trial,写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_persistence.validation_repo import ResearchExperimentRepository
@@ -496,7 +482,6 @@ async def validation_experiment_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_backtest.validation.contracts import ExperimentStatus
@@ -660,7 +645,7 @@ def register(mcp: MCPServer) -> None:
             "thresholds?(min_in_sample_sharpe=1.0 等 10 项,全部有默认)/ "
             "robustness?(neighbourhood_steps=5 等 6 项,全部有默认)/ "
             "strategy_params_space?(候选参数空间)/ supersedes_id? / notes?。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_create(
@@ -732,7 +717,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 主动拒绝 #57 机器验证实验(设置 REJECTED + 原因,不可回退)。"
             "参数:experiment_id / reason(不能为空)。"
             "validated_oos / superseded 状态不可拒绝 → conflict(409 语义);"
-            "其他非法状态转换同样返回 conflict。写操作,mcp_readonly_only=true 时拒绝。"
+            "其他非法状态转换同样返回 conflict。写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_reject(
@@ -753,7 +738,7 @@ def register(mcp: MCPServer) -> None:
             "status?(candidate|running|selected|rejected|failed|skipped,"
             "默认 candidate)/ failure_reason?。"
             "预算耗尽或终态实验不可新增 → conflict(409 语义)。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_add_trial(
@@ -777,7 +762,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 删除 #57 机器验证实验(级联删除全部 trial,不可恢复)。"
             "参数:experiment_id。未找到返回 not_found;"
             "仍被因子实验引用(validation_experiment_id 外键)→ conflict。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_delete(
@@ -803,7 +788,7 @@ def register(mcp: MCPServer) -> None:
             "(result_ref=experiment_id,validated_oos → succeeded,rejected → "
             "failed 附阈值原因)。完成后把 experiment_id 传给 "
             "finboard_research_code_promote 补 OOS 门。写操作,"
-            "mcp_readonly_only=true 时拒绝。"
+            "需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_run(

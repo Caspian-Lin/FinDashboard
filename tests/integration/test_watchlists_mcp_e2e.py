@@ -11,6 +11,8 @@ db_session 提交的数据,反之亦然);级联删除在真实 DB 上生效
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -31,7 +33,6 @@ def _make_app(_engine: AsyncEngine) -> McpAppContext:
         settings=Settings(),
         session_maker=session_factory(_engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=_engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -50,6 +51,7 @@ async def _item_codes(session: AsyncSession, watchlist_id: int) -> list[str]:
 async def test_watchlist_mcp_full_lifecycle(
     _engine: AsyncEngine,  # noqa: PT019
     db_session: AsyncSession,
+    readonly_mcp: Callable[[], None],
 ) -> None:
     app = _make_app(_engine)
 
@@ -160,14 +162,14 @@ async def test_watchlist_mcp_full_lifecycle(
     assert update_env.error is not None
     assert update_env.error.kind == "not_found"
 
-    # 12) 全部写工具在只读模式(模拟 mcp_readonly_only)下拒绝
+    # 12) 全部写工具在只读模式(使用只读客户端作用域)下拒绝
     from finboard_mcp.context import McpAppContext as _McpAppContext
 
+    readonly_mcp()
     readonly_app = _McpAppContext(
         settings=app.settings,
         session_maker=app.session_maker,
         audit=AuditRecorder(),
-        write_tools_enabled=False,
         engine=_engine,
         feature_snapshot_jobs=app.feature_snapshot_jobs,
     )

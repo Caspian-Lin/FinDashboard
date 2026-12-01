@@ -69,7 +69,7 @@ def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
         setup_logging(settings)
         install_calendar_store(PgTradingCalendarStore(sessions))
         configure_research_audit_recorder(ResearchAuditRecorder(session_maker=sessions))
-        arm_scope_enforcement(readonly_only=settings.mcp_readonly_only, default_identity=None)
+        arm_scope_enforcement()
         try:
             async with mcp.router.lifespan_context(mcp):
                 yield

@@ -21,7 +21,7 @@
 ``finboard_backtest.research_code.factor_series``。
 
 权限:build 是研究写操作(agent 可自主执行,#122 先例),受
-``mcp_readonly_only`` 守卫;get 只读。纯离线研究域,不连 broker 不下单。
+run_tool 按工具作用域校验,get 只读。纯离线研究域,不连 broker 不下单。
 """
 
 from __future__ import annotations
@@ -72,14 +72,6 @@ _AGENT_ACTOR = "agent:mcp"
 #: detail 视图载荷硬上限(issue #458):逐日 values 全量返口的估计字节上限,
 #: 超过即具名 ``payload_too_large`` 拒绝(不静默截断);summary 不受影响。
 SERIES_DETAIL_MAX_ESTIMATED_BYTES = 64 * 1024 * 1024
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _parse_date_field(raw: str, field: str) -> date:
@@ -154,7 +146,6 @@ async def build_enqueue(
     """预检 + 缓存检查通过后入队 ``kind=factor_series_build``。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if kind not in (USER_FACTOR_KIND, PREDEFINED_FACTOR_KIND):
             raise McpToolError(
                 "invalid_argument",

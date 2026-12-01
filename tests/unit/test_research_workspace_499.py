@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -39,11 +40,12 @@ def test_actor_spoofing_and_goal_are_rejected():
         )
 
 
-async def test_mcp_readonly_denies_before_opening_session():
+async def test_mcp_readonly_denies_before_opening_session(readonly_mcp: Callable[[], None]):
     from types import SimpleNamespace
 
     from finboard_mcp.audit import AuditRecorder
 
-    app = SimpleNamespace(write_tools_enabled=False, audit=AuditRecorder())
+    readonly_mcp()
+    app = SimpleNamespace(audit=AuditRecorder())
     result = await call(cast(McpAppContext, app), "write", {"operation": "create", "payload": {}})
     assert result.status == "denied"

@@ -80,7 +80,6 @@ export const en: Dict = {
     researchRuns: "Research Runs",
     researchPortfolio: "Portfolio & Risk",
     researchSimulation: "Simulation",
-    researchWorkbench: "Agent Connect",
     researchReports: "Research Reports",
     groupLive: "Live Trading",
     dashboard: "Dashboard",

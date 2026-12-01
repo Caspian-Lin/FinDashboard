@@ -472,7 +472,7 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 
 数据写操作工具(2 只读 + 10 写)。补全 #124 只读数据查询之外的数据准备能力,
 打通「数据→因子→策略」闭环第一步:agent 能拉 K 线、发布数据集、修复质量缺陷、
-同步 ETF 元数据、读写调度器配置。写操作尊重 `mcp_readonly_only` 开关。
+同步 ETF 元数据、读写调度器配置。按客户端作用域授权。
 不连 broker / 账户 / 订单 / 持仓。
 
 任务化工具(sync_universe / bulk_download_start / quality_repair /
@@ -624,7 +624,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
 ## finboard_factor_* / finboard_feature_snapshot_*(✅ #125)
 
 因子实验室工具(8 只读 + 4 写)。写操作按客户端作用域校验(`research.write` /
-`research.run`);`FINBOARD_MCP_READONLY_ONLY` 只剩兼容期语义,新客户端不要依赖它。
+`research.run`)。
 
 ### finboard_factor_catalog
 查询因子目录(三源,`source` 参数选择,#427):`source` 缺省或 `"lab"` =
@@ -675,7 +675,7 @@ min_history_bars)——「公式即代码」的平台可信因子,**引用名 = 
 ### finboard_feature_snapshot_create **[写]**
 同步构建并发布价格特征快照(从冻结数据发布计算因子值)。
 - 参数:`dataset_release_id: str`、`decision_at: str`(ISO datetime,必须在发布范围内)
-- 写操作,`mcp_readonly_only=true` 时拒绝。大发布建议用异步 `job_start`。
+- 写操作需要对应客户端作用域。大发布建议用异步 `job_start`。
 - 返回:`{snapshot_id, ..., observations, checksum}`
 
 ### finboard_feature_snapshot_job_start **[写]**
@@ -737,7 +737,7 @@ min_history_bars)——「公式即代码」的平台可信因子,**引用名 = 
 任务化:`kind=validation_experiment` 后台任务由 worker 单并发执行
 ValidationRunner(IS → walk-forward → 一次性揭盲),`finboard_job_get`
 轮询(result_ref=experiment_id;validated_oos → succeeded,rejected → failed
-附阈值原因)。写操作尊重 `mcp_readonly_only` 开关。
+附阈值原因)。按客户端作用域授权。
 
 **结论语义(#310)**:list/get 返回派生 `oos_outcome`
 (supported|not_supported|inconclusive)—— `validated_oos` 只代表 **OOS
@@ -837,8 +837,7 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 
 ## finboard_strategy_* / finboard_preset_*(✅ #126)
 
-策略规格工具(8 只读 + 8 写)。无代码版本化规格生命周期,写操作尊重
-`mcp_readonly_only` 开关。**不接受 Python 源码 / 模块路径 / 可执行表达式**——
+策略规格工具(8 只读 + 8 写)。无代码版本化规格生命周期,写操作需要对应客户端作用域。**不接受 Python 源码 / 模块路径 / 可执行表达式**——
 规格由白名单组件组合而成,经 Pydantic schema 与编译器双重校验。
 
 ### finboard_strategy_registry
@@ -884,7 +883,7 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 - 参数:`preset_id: int`
 - 返回:预设 dict;未找到 → `not_found`
 
-### finboard_strategy_validate **[写]**
+### finboard_strategy_validate **[纯计算]**
 纯计算:编译/校验策略规格,**不持久化**。agent 反复修改规格 → validate 预览 →
 满意后 `draft_create`。
 - 参数:`spec: dict`、`disabled_factors?: list[str]`
@@ -1303,9 +1302,9 @@ research_run 管线轻路由(#174)。
 组合计算(纯计算,无 DB 写入,无副作用)。复用 `finboard_backtest.portfolio`
 (`build_portfolio` / `solve_sizing` / `evaluate_capital_tiers` /
 `compute_attribution`)。输入参数与 REST `POST /api/portfolio/*` 一致。
-归为研究写(经 `mcp_readonly_only` 门控),agent 可自主执行。
+需要 `research.read`。
 
-### finboard_portfolio_allocate **[写·纯计算]**
+### finboard_portfolio_allocate **[纯计算]**
 目标权重分配(equal_weight / inverse_volatility / erc / max_ir)+ 约束 +
 风险报告。对应 `POST /api/portfolio/allocate`,调 `build_portfolio`。
 **max_ir(#266)**:最大 IR(切点)组合 —— LW 协方差 + 信号强度代理预期
@@ -1340,7 +1339,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(signals 为空 / 日期非法 / 约束非法 /
   AllocationError / 协方差失败 fail_closed)、`permission_denied`(只读模式)
 
-### finboard_portfolio_sizing **[写·纯计算]**
+### finboard_portfolio_sizing **[纯计算]**
 离散手数 sizing(目标权重 → 可执行手数 + 费用 / 保证金 / 滑点)。
 对应 `POST /api/portfolio/sizing`,调 `solve_sizing`。
 - 参数:`weights: dict[str,float]`、`as_of: str`、`capital: float`、
@@ -1355,7 +1354,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(TargetWeight / SizingError,如权重非法 / 标的缺价格)、
   `permission_denied`(只读模式)
 
-### finboard_portfolio_feasibility **[写·纯计算]**
+### finboard_portfolio_feasibility **[纯计算]**
 固定资金档位(10万/20万/50万)可行性评估。
 对应 `POST /api/portfolio/feasibility`,调 `evaluate_capital_tiers`。
 - 参数:`weights: dict[str,float]`、`as_of: str`、
@@ -1367,7 +1366,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(TargetWeight / SizingError)、
   `permission_denied`(只读模式)
 
-### finboard_portfolio_attribution **[写·纯计算]**
+### finboard_portfolio_attribution **[纯计算]**
 绩效归因分解(需协方差)。
 对应 `POST /api/portfolio/attribution`,调 `compute_attribution`。
 - 参数:`weights_history: list[dict[str,float]]`、
@@ -1410,7 +1409,7 @@ convertible_profiles(#265)tushare cb_basic 条款快照 upsert 主数据
 并按确定性 dataset_version 断点续跑;预算耗尽退避重试,未配 token / 未装
 SDK fail-fast。
 
-写操作尊重 `mcp_readonly_only` 开关。
+按客户端作用域授权。
 
 ### finboard_job_list(只读)
 列出后台任务(最近优先)。
@@ -1533,7 +1532,7 @@ SDK fail-fast。
 无独立 service 层,MCP 与 REST 同层同行为)。`symbol_code` 是普通
 `String(20)` 代码(如 `000001.SZ`),无外键约束指向 instruments;删除级联
 (DB 外键 `ondelete=CASCADE`)。与 strategies / simulation 无关联,独立用户
-管理查找列表。写操作尊重 `mcp_readonly_only` 开关。
+管理查找列表。按客户端作用域授权。
 
 ### finboard_watchlist_list(只读)
 列出全部标的组(含成员数)。
@@ -1685,7 +1684,7 @@ active 版本。
   promotion_status=pending}`
 - 错误:`invalid_argument`(逐条列出可操作问题,如
   `[import_not_whitelisted] factor.py: import requests 不在白名单 [...]`)、
-  `denied`(mcp_readonly_only)
+  `denied`(缺少所需作用域)
 
 ### finboard_research_code_list(只读)
 列出代码产物登记(新→旧,可按 kind/name/status 过滤)。
@@ -2132,7 +2131,7 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
   大宇宙过滤器;`missing_ranges` 是冻结的缺口区间(执行器只补这些区间)
 
 ### finboard_data_backfill_submit(写)
-显式提交补数请求(只读模式 `mcp_readonly_only` 拒绝)。
+显式提交补数请求，需要 `data.write`。
 - 参数:`spec: object` / `expected_plan_checksum?` / `idempotency_key?`
   (缺省 `mcp:<fingerprint>`,等价重试回同一请求)
 - 返回:`request_id` / `job_id` / `status` / `created` / `reused` /

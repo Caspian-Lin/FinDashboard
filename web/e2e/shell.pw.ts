@@ -69,8 +69,8 @@ test("the desktop workbench adds its window controls to the Web toolbar", async 
   // An installed desktop may reconnect to the previous image's Web markup.
   await header.evaluate((row) => {
     row.removeAttribute("data-finboard-workbench-header");
-    const help = row.querySelector("[data-finboard-workbench-help]");
-    help?.removeAttribute("data-finboard-workbench-help");
+    const help = row.querySelector("[data-finboard-research-help]");
+    help?.removeAttribute("data-finboard-research-help");
     help?.removeAttribute("aria-label");
     const label = help?.querySelector("span");
     if (label) label.replaceWith(document.createTextNode(label.textContent ?? ""));
@@ -120,14 +120,24 @@ test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, i
     await expect(page).toHaveURL(/\/live$/);
   }
 
-  await page.goto(`/research/workbench?topic=${topicId}#handoff`);
-  await expect(page).toHaveURL(`/research/agent-connect?topic=${topicId}#handoff`);
-  await page.goto(`/research/data?tab=releases&release=${releaseId}#data`);
-  await expect(page).toHaveURL(/\/data\?/);
-  expect(new URL(page.url()).searchParams.get("release")).toBe(releaseId);
-  expect(new URL(page.url()).hash).toBe("#data");
-  await page.goto("/strategies?preset=example#saved");
+  await page.goto('/data?tab=datasets&dataset=bars&release=' + releaseId + '#data');
+  const data = new URL(page.url());
+  expect(data.searchParams.get("dataset")).toBe("bars");
+  expect(data.searchParams.get("release")).toBe(releaseId);
+  expect(data.hash).toBe("#data");
+
+  await page.goto("/backtest?preset=example#saved");
   await expect(page).toHaveURL(/\/backtest\?preset=example#saved$/);
+
+  for (const legacy of [
+    '/research/workbench?topic=' + topicId + '#handoff',
+    "/research/agent-connect",
+    "/research/data?tab=releases",
+    "/strategies?preset=example#saved",
+  ]) {
+    await page.goto(legacy);
+    await expect(page.getByRole("main").getByText("404", { exact: true })).toBeVisible();
+  }
   await page.goto("/fixture-route-missing");
   await expect(page.getByRole("heading", { level: 1 })).toContainText(research ? /does not exist|has been moved/i : /不存在|已被移动/);
   await expect(page.getByRole("main").getByRole("link", { name: research ? /Research/i : /研究/ })).toHaveAttribute("href", "/research");

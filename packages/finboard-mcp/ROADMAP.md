@@ -95,10 +95,9 @@ manifest 冻结 + coordinator 模式,不在 HTTP/MCP 请求内执行回测本身
 
 复用 `finboard_backtest.portfolio`(`build_portfolio` / `solve_sizing` /
 `evaluate_capital_tiers` / `compute_attribution`),输入参数与 REST
-`POST /api/portfolio/*` 一致。归为研究写(经 `mcp_readonly_only` 门控,
-与 `strategy_validate` 同级——纯计算但不属于只读查询类)。异常映射:
-`AllocationError` / `SizingError` / 协方差失败 / `ValueError` →
-`invalid_argument`;`permission_denied`(只读模式)。`to_jsonable` 对嵌套
+`POST /api/portfolio/*` 一致。组合计算使用 `research.read` 作用域。
+`AllocationError` / `SizingError` / 协方差失败 / `ValueError` 映射到
+`invalid_argument`。`to_jsonable` 对嵌套
 dataclass 列表逐元素序列化(顶层是 list 时 `dataclasses.asdict` 不递归)。
 
 ### ✅ #136 任务队列工具(已完成)
@@ -154,7 +153,7 @@ job_id 或按 kinds/statuses/finished_before 批量,批量只回 archived_count,
 不实现 `bulk_download_status` —— #117 已合并,REST 状态端点已下线,状态查询走
 `finboard_job_get`。
 
-边界:写工具受 `_require_write_enabled`(`mcp_readonly_only`)守卫;
+边界:由 `run_tool` 校验客户端作用域。
 `config_get` / `etf_review_queue` 只读自动允许。`requested_by` 统一用
 `mcp:<kind>` 前缀(审计区分入口,REST=`api:`,MCP=`mcp:`)。不连 broker /
 账户 / 订单 / 持仓。回滚:移除 `register_data_write_tools(mcp)` 调用 +
@@ -192,8 +191,7 @@ job_id 或按 kinds/statuses/finished_before 批量,批量只回 archived_count,
 单测调用,任何实验都到不了 `validated_oos + final_test_unsealed`,
 `finboard_research_code_promote` 的 validation 门永远不可满足:
 
-- 新增 `finboard_validation_experiment_run`(写,受 `mcp_readonly_only`
-  门控):入队 `kind=validation_experiment` 后台任务(worker 单并发)。
+- 新增 `finboard_validation_experiment_run`(`research.run`):入队 `kind=validation_experiment` 后台任务(worker 单并发)。
   入队预检秒级拒绝:实验不存在(not_found)/ 终态或已揭盲(conflict)/
   预算耗尽(invalid_argument);执行端重放同一组检查(双保险 fail-closed)。
 - `ValidationExperimentExecutor`:`run_in_sample`(候选来自
@@ -258,7 +256,7 @@ agent 现在能跑通完整生命周期:创建账户+会话 → start → 投 K 
 复用 `WatchlistRepository`(REST 路由直接调用 repository,无独立 service 层,
 MCP 与 REST 同层同行为);404 语义 → `not_found`;`symbol_code` 是普通
 `String(20)` 代码(如 `000001.SZ`),无外键约束指向 instruments。写工具受
-`_require_write_enabled`(`mcp_readonly_only`)守卫。自选股与 strategies /
+客户端作用域授权。自选股与 strategies /
 simulation 无关联,是独立用户管理查找列表,不触及交易安全红线。回滚:
 移除 `register_watchlist_tools(mcp)` 调用 + `watchlists.py` 即可,不影响
 REST 端点 / 既有工具。
@@ -434,7 +432,7 @@ MCP agent 通道开放受控代码提交**;本 issue 只做存储与版本化,**
   finboard_research_kit)、禁 subprocess/socket/os/sys/eval/exec/文件写模式
   open、文件数与单文件大小上限(settings 可调)、拒二进制。
 - MCP 工具 5 个:`finboard_research_code_submit` / `_rollback` /
-  `_promote`(写,受 `mcp_readonly_only` 门控)+ `_list` / `_get`(只读);
+  `_promote`(需要对应客户端作用域)+ `_list` / `_get`(只读);
   审计照常落
   mcp_audit_events。OpenCode allowlist 已是 `finboard_*: allow` 通配,
   新工具自动放行,无需改权限配置。
@@ -750,21 +748,8 @@ agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
   `opencode-agent-image` job、`opencode_*` settings、Makefile `opencode-*` 目标与
   镜像变量、`web/src/lib/opencode*.ts` + `ResearchWorkbench` 页面/测试、旧 Skill
   名 shim `.agents/skills/finboard-opencode-research/`。
-- **Web**:`/research/workbench` → `/research/agent-connect`(永久跳转,保留
-  `?topic=`);新页覆盖 MCP 端点、凭据预设、`RT-` / `BJ-` / `RR-` 交接与命名卷
-  只读备份。
 - **保留**:`docker/research-sandbox/`(研究代码执行安全边界)+ CI `sandbox-image`
   job;`mcp-serve*` / `mcp-client-*`(#517 独立入口)不变。
-- **迁移**:旧 `FINBOARD_OPENCODE_*` 启动打印一行 `api.opencode_settings_retired`
-  警告(列出键名,不阻断);命名卷 `opencode-data` / `opencode-config` 代码**永不
-  删除**,升级/回退都不删。
-- **测试**:`tests/unit/test_issue_520_opencode_retirement.py`(残留 / 卷删除守卫)、
-  `tests/integration/test_issue_520_opencode_retirement.py`(无 opencode 配置且无
-  Docker 启动 + 研究端点、旧键告警、网关 404)、Web `AgentConnect.test.tsx`
-  (渲染 + 旧路由跳转保参)。
-- **回滚**:回退本 issue 提交;命名卷仍在,旧版本可重新托管容器,本版本不会自动
-  启动或删除任何容器/卷。
-
 ### 冻结发布包（#559）
 
 `finboard_data_bundle_export` 需 `data.write`，返回专用目录文件的标识、checksum 和大小。`finboard_data_bundle_status` 对 `research.read` 开放脱敏索引及相关作业进度。导入由 CLI 或 Web 确认提交。
@@ -774,3 +759,8 @@ agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
 研究代码工具继续使用同一套作用域、静态校验、PIT 输入与产物契约。Windows 原生研究
 版通过 AppContainer 和 Job Object 执行一次性沙箱。开发和服务端可继续使用 Docker。
 Linux 与 macOS 的原生驱动由 #561 验收。驱动不可用时报告 `sandbox_unavailable`。
+
+
+### 首发接入（#611/#614）
+
+HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `research.read`，各工具经 `run_tool` 按 `TOOL_SCOPES` 授权。Windows 桌面管理台配置客户端。Web 课题详情可复制交接指令，服务端可通过 CLI 管理凭据。

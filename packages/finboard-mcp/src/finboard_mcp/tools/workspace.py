@@ -36,8 +36,6 @@ async def call(app: McpAppContext, operation: str, arguments: dict[str, Any]) ->
     args = sanitize(arguments)
 
     async def perform() -> dict[str, Any]:
-        if operation == "write" and not app.write_tools_enabled:
-            raise McpToolError("permission_denied", "MCP 只读模式不允许写课题")
         async with app.session_maker() as session:
             if operation == "write":
                 identity = getattr(app, "identity", None)

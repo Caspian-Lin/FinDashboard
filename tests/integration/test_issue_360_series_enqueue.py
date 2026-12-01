@@ -381,7 +381,6 @@ def _mcp_app(engine: AsyncEngine) -> Any:
         ),
         session_maker=smaker,
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=MagicMock(),
     )

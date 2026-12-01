@@ -1,12 +1,10 @@
 import * as React from "react";
-import { Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 import { AppShell } from "@/components/layout/AppShell";
 import { EditionUnavailable } from "@/pages/EditionUnavailable";
 import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
 import { Skeleton } from "@/components/ui/skeleton";
-import { legacyResearchDataTarget } from "@/lib/data-links";
 import { RESEARCH_EDITION } from "@/lib/edition";
-import { LegacyWorkbenchRedirect } from "@/pages/research/LegacyWorkbenchRedirect";
 
 const ResearchTopics = React.lazy(() => import("@/pages/research/ResearchTopics"));
 const StrategyExplanationPage = React.lazy(() => import("@/pages/research/StrategyExplanationPage"));
@@ -24,7 +22,6 @@ const ResearchRuns = React.lazy(() => import("@/pages/research/ResearchRuns"));
 const ResearchAudit = React.lazy(() => import("@/pages/research/ResearchAudit"));
 const PortfolioRisk = React.lazy(() => import("@/pages/research/PortfolioRisk"));
 const Simulation = React.lazy(() => import("@/pages/research/Simulation"));
-const AgentConnect = React.lazy(() => import("@/pages/research/AgentConnect"));
 const ResearchDocs = React.lazy(() => import("@/pages/research/ResearchDocs"));
 const Reports = React.lazy(() => import("@/pages/research/Reports"));
 
@@ -55,22 +52,6 @@ function PageLoader() {
   );
 }
 
-/**
- * 旧 `/research/data` → `/data` 参数保全跳转(issue #512)。
- *
- * `tab` 按 `legacyResearchDataTarget` 映射到新数据集 tab,`release` 等参数原样
- * 保留;不 404、不丢深链。
- */
-export function LegacyResearchDataRedirect() {
-  const { search, hash } = useLocation();
-  return <Navigate to={legacyResearchDataTarget(search) + hash} replace />;
-}
-
-export function LegacyStrategyPresetsRedirect() {
-  const { search, hash } = useLocation();
-  return <Navigate to={{ pathname: "/backtest", search, hash }} replace />;
-}
-
 export default function App() {
   return (
     <AppShell>
@@ -79,8 +60,6 @@ export default function App() {
           <Routes>
             {/* Shared data base(issue #512;一级入口,导航在「研究」组首位) */}
             <Route path="/data" element={<DataBase />} />
-            {/* 旧路由永久跳转,保全 tab/release 等查询参数 */}
-            <Route path="/research/data" element={<LegacyResearchDataRedirect />} />
 
             {/* Research */}
             <Route path="/research/topics" element={<ResearchTopics />} />
@@ -96,9 +75,6 @@ export default function App() {
               path="/research/simulation"
               element={RESEARCH_EDITION ? <EditionUnavailable capability="simulation" /> : <Simulation />}
             />
-            <Route path="/research/agent-connect" element={<AgentConnect />} />
-            {/* 旧内置工作台永久跳转到外部 Agent 接入页,保全 ?topic= 等参数 */}
-            <Route path="/research/workbench" element={<LegacyWorkbenchRedirect />} />
             <Route path="/research/docs" element={<ResearchDocs />} />
             <Route path="/research/reports" element={<Reports />} />
 
@@ -113,8 +89,6 @@ export default function App() {
 
             {/* Tools */}
             <Route path="/backtest" element={<Backtest />} />
-            {/* 策略预设已并入回测页的预设库面板 */}
-            <Route path="/strategies" element={<LegacyStrategyPresetsRedirect />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/research/audit" element={<ResearchAudit />} />
 

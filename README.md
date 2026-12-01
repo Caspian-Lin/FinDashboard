@@ -122,8 +122,8 @@ The MCP registry has no order placement, cancellation, position mutation, broker
   while DeepSeek Harness and ZCode remain pending (no verified config path yet). The
   client-agnostic Skill lives in `.agents/skills/finboard-research/`; per-client setup and
   the tested/pending table are in [docs/agent-integration.md](docs/agent-integration.md).
-  The Web entry is `/research/agent-connect`; built-in OpenCode hosting, the iframe
-  workbench and the `/api/opencode` gateway were retired in #520.
+  Configure desktop clients in the native manager. For server deployments, issue each
+  credential with the CLI.
 
 ## Quick start
 

@@ -115,8 +115,7 @@ web-lint: ## 前端 ESLint
 
 # --------------------------------------------------------------------------- MCP 研究工具服务(#108/#517)
 # HTTP 传输必须有服务端凭据(#517):推荐用 `make mcp-client-create` 签发
-# 按客户端凭据;旧共享 token 仅在兼容期通过 MCP_AUTH_TOKEN 显式传入(默认空)。
-MCP_AUTH_TOKEN ?=
+# 按客户端凭据。
 MCP_CLIENT_NAME ?= codex
 MCP_CLIENT_PRESET ?= readonly
 
@@ -132,11 +131,11 @@ mcp-client-revoke: ## 吊销 MCP 客户端(需 CLIENT_ID=MC-xxx)
 mcp-serve: ## 启动 finboard-mcp(stdio 传输,本机子进程接入;默认作用域 research.read)
 	FINBOARD_MCP_ENABLED=true $(UV) run python -m finboard_mcp
 
-mcp-serve-http: ## 启动 finboard-mcp(本机 loopback HTTP;凭据来自 mcp_clients,或兼容期 MCP_AUTH_TOKEN)
-	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=127.0.0.1 FINBOARD_MCP_PORT=8765 FINBOARD_MCP_AUTH_TOKEN="$(MCP_AUTH_TOKEN)" $(UV) run python -m finboard_mcp
+mcp-serve-http: ## 启动 finboard-mcp(本机 loopback HTTP;凭据来自 mcp_clients)
+	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=127.0.0.1 FINBOARD_MCP_PORT=8765 $(UV) run python -m finboard_mcp
 
 mcp-serve-http-remote: ## 非 loopback HTTP(容器/远程;须 TLS 反向代理 + 凭据;显式 ALLOW_REMOTE)
-	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=0.0.0.0 FINBOARD_MCP_ALLOW_REMOTE=true FINBOARD_MCP_PORT=8765 FINBOARD_MCP_AUTH_TOKEN="$(MCP_AUTH_TOKEN)" $(UV) run python -m finboard_mcp
+	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=0.0.0.0 FINBOARD_MCP_ALLOW_REMOTE=true FINBOARD_MCP_PORT=8765 $(UV) run python -m finboard_mcp
 
 # --------------------------------------------------------------------------- 后台任务队列
 worker: ## 启动后台任务 worker(消费研究/数据 job 队列;make dev 已默认附带)

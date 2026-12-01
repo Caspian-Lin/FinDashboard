@@ -11,7 +11,7 @@ agent 可管理「用户标的组」—— 保存常用回测标的集合,为回
 * REST 路由直接调用 ``WatchlistRepository``(无独立 service 层),MCP 复用同一
   repository,行为与 REST 一致(404 语义 → ``not_found``);
 * 7 个工具 = 2 只读(list / get)+ 5 写(create / update / delete / add_symbols /
-  remove_symbol),写工具受 ``_require_write_enabled``(``mcp_readonly_only``)守卫;
+  remove_symbol),由 run_tool 校验工具作用域。
 * schema 与 REST 一致:``WatchlistCreate{name, description?}`` /
   ``WatchlistUpdate{name?, description?}``(partial,只更新提供的字段)/
   ``WatchlistAddSymbols{symbols}``(输入按序去重 + 已存在跳过,不触发唯一约束冲突);
@@ -30,16 +30,6 @@ from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
 from finboard_mcp.tools._serde import to_jsonable
 from finboard_persistence import WatchlistRepository
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _watchlist_out(row: Any, item_count: int) -> dict[str, Any]:
@@ -136,7 +126,6 @@ async def watchlist_create(
     """创建标的组。写操作。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = WatchlistRepository(session)
             row = await repo.create(name, description)
@@ -166,7 +155,6 @@ async def watchlist_update(
     """更新标的组名称 / 描述(partial:只更新提供的字段)。写操作。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = WatchlistRepository(session)
             row = await repo.get(watchlist_id)
@@ -208,7 +196,6 @@ async def watchlist_delete(
     """删除标的组(DB 外键 ``ondelete=CASCADE`` 级联删除成员)。写操作。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = WatchlistRepository(session)
             ok = await repo.delete(watchlist_id)
@@ -239,7 +226,6 @@ async def watchlist_add_symbols(
     """向标的组添加标的(输入按序去重 + 已存在跳过)。写操作。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         deduped = list(dict.fromkeys(symbols))
         async with app.session_maker() as session:
             repo = WatchlistRepository(session)
@@ -274,7 +260,6 @@ async def watchlist_remove_symbol(
     """从标的组移除单个标的(不存在时为空操作,与 REST 一致)。写操作。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = WatchlistRepository(session)
             if await repo.get(watchlist_id) is None:
@@ -332,7 +317,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "[写] 创建标的组。参数:name(必填)/ description(可选)。"
             "返回 WatchlistOut(id/name/description/item_count/created_at)。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _watchlist_create(
@@ -350,7 +335,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 更新标的组名称/描述(partial:只更新提供的字段,不传的字段保持"
             "原值)。参数:watchlist_id(必填)/ name / description,均可选。"
             "返回 WatchlistOut。标的组不存在 → not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _watchlist_update(
@@ -371,7 +356,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "[写] 删除标的组(DB 外键级联删除成员)。参数:watchlist_id(必填)。"
             "返回 {deleted, watchlist_id}。标的组不存在 → not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _watchlist_delete(
@@ -389,7 +374,7 @@ def register(mcp: MCPServer) -> None:
             "(watchlist_id, symbol_code) 唯一约束冲突)。参数:watchlist_id(必填)/ "
             "symbols(标的代码列表,如 000001.SZ、510300.SH)。"
             "返回 WatchlistDetailOut(含最新 symbols)。标的组不存在 → not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _watchlist_add_symbols(
@@ -407,7 +392,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 从标的组移除单个标的(不存在时为空操作,与 REST 一致)。"
             "参数:watchlist_id(必填)/ symbol_code(必填,如 000001.SZ)。"
             "返回 WatchlistDetailOut(含最新 symbols)。标的组不存在 → not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _watchlist_remove_symbol(

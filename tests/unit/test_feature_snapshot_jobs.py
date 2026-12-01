@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from finboard_api.feature_snapshot_jobs import (
+from finboard_backtest.feature_snapshot_jobs import (
     FeatureSnapshotJobConflictError,
     FeatureSnapshotJobManager,
 )

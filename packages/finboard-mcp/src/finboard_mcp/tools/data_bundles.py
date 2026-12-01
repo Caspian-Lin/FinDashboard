@@ -21,7 +21,6 @@ from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
 from finboard_mcp.tools._audit import record_failure, record_success
-from finboard_mcp.tools.data_write import _require_write_enabled
 from finboard_persistence import BackgroundJobRepository
 
 
@@ -30,7 +29,6 @@ async def data_bundle_export(app: McpAppContext, release_ids: list[str]) -> Tool
     arguments = {"release_count": len(release_ids)}
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if (
             not 0 < len(release_ids) <= 32
             or len(set(release_ids)) != len(release_ids)

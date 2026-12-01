@@ -62,7 +62,7 @@
   只读聚合(ResearchRun result + artifacts;回测 metrics + equity_curve + fills),
   report_export 导出 CSV / Markdown 文件(纯标准库,返回绝对路径)。
 * 研究代码仓库(#215/#219)—— ``finboard.research_code.*``:submit / rollback /
-  promote(写,受 ``mcp_readonly_only`` 门控)+ list / get(只读)。agent 提交
+  promote(写,需要 research.write)+ list / get(只读)。agent 提交
   策略/因子 Python 代码到本地 bare git 仓库(``research_code_repo_path``),
   静态校验(manifest / 入口签名 / import 白名单 / 危险调用黑名单 / 上限 /
   拒二进制)后先登记 ``draft/pending``;必须绑定同一 artifact 的 screen 与
@@ -492,7 +492,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   gates.validation 同步携带 oos_outcome。
   与因子实验(登记簿)是两套独立但耦合的系统。
 - 自选股(7,✅ #140):watchlist list/get(只读)、create/update/delete/
-  add_symbols/remove_symbol(写,受 mcp_readonly_only 守卫)。标的组管理:
+  add_symbols/remove_symbol(写,需要 research.write)。标的组管理:
   创建标的集合(如回测候选池)→ 加 symbols(自动去重)→ 回测/研究复用,
   与 strategies/simulation 无关联(独立用户查找列表)。
 - 报告聚合与导出(3,✅ #141 + #172 + #206):report_run(聚合 ResearchRun:

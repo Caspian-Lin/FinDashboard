@@ -4,7 +4,7 @@
 方法,验证:
 
 * 只读查询(list / get)返回 JobOut 结构 + not_found 路径 + status 过滤校验;
-* 写操作(enqueue / cancel)在 ``write_tools_enabled=False`` 时拒绝;
+* 写操作(enqueue / cancel)在 只读客户端 时拒绝;
 * enqueue 非法 kind(白名单外)→ invalid_argument;成功返回 JobOut + created 标记;
 * cancel 终态幂等(request_cancel 抛 conflict 时返回当前状态不报错);
 * 幂等 / 审计记录。
@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -100,14 +101,11 @@ def _get_session(
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     return McpAppContext(
         settings=Settings(),
         session_maker=session_maker or _session_maker(),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -311,8 +309,9 @@ class TestJobGet:
 
 
 class TestJobEnqueue:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await job_tools.job_enqueue(
             app,
             kind="echo",
@@ -518,8 +517,9 @@ class TestJobEnqueue:
 
 
 class TestJobCancel:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await job_tools.job_cancel(app, "BJ-1")
         assert env.status == "denied"
         assert env.error is not None
@@ -589,8 +589,9 @@ class TestJobCancel:
 
 
 class TestJobArchive:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await job_tools.job_archive(app, job_id="BJ-1")
         assert env.status == "denied"
         assert env.error is not None
@@ -678,8 +679,9 @@ class TestJobArchive:
 
 
 class TestJobUnarchive:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await job_tools.job_unarchive(app, "BJ-1")
         assert env.status == "denied"
         assert env.error is not None

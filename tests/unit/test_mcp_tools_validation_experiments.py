@@ -5,13 +5,14 @@
 
 * 只读查询(list / get)—— monkeypatch repository 返回真实领域对象;
 * 写操作(create / reject / add_trial / delete)—— 验证
-  ``write_tools_enabled=False`` 时拒绝(permission_denied);
+  只读客户端 时拒绝(permission_denied);
 * 参数校验(plan 缺字段 / 非法状态 / 空 reason / 短 hypothesis);
 * 状态机约束(REST 409 语义 → ``conflict``:终态实验拒绝 / 预算耗尽)。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -94,8 +95,6 @@ def _experiment(status: str = "hypothesis") -> ResearchExperiment:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -107,7 +106,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -208,8 +206,9 @@ class TestValidationExperimentList:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         from finboard_persistence.validation_repo import (
             ResearchExperimentRepository,
         )
@@ -287,8 +286,9 @@ class TestValidationExperimentGet:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         from finboard_persistence.validation_repo import (
             ResearchExperimentRepository,
             ResearchTrialRepository,
@@ -395,8 +395,9 @@ class TestValidationExperimentCreate:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await ve_tools.validation_experiment_create(
             app, **_create_payload()
         )
@@ -526,8 +527,9 @@ class TestValidationExperimentReject:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await ve_tools.validation_experiment_reject(
             app, experiment_id="EXP-1", reason="x"
         )
@@ -698,8 +700,9 @@ class TestValidationExperimentAddTrial:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await ve_tools.validation_experiment_add_trial(
             app, experiment_id="EXP-1", parameters={}
         )
@@ -777,8 +780,9 @@ class TestValidationExperimentDelete:
         session = app.session_maker.return_value.__aenter__.return_value  # type: ignore[attr-defined]
         session.rollback.assert_awaited_once()
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await ve_tools.validation_experiment_delete(app, "EXP-1")
         assert env.status == "denied"
         assert env.error is not None

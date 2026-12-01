@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -105,7 +106,6 @@ def _make_app(session_maker: async_sessionmaker[AsyncSession]) -> McpAppContext:
         settings=Settings(),
         session_maker=session_maker,
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -276,7 +276,7 @@ class TestListArtifacts:
 # ---------------------------------------------------------------------------
 
 
-def _write_disabled_app() -> McpAppContext:
+def _mock_write_app() -> McpAppContext:
     session = AsyncMock()
     cm = MagicMock()
     cm.return_value.__aenter__ = AsyncMock(return_value=session)
@@ -285,15 +285,15 @@ def _write_disabled_app() -> McpAppContext:
         settings=Settings(),
         session_maker=cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=False,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
 
 
 class TestQueueRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.queue_run(app, payload={"idempotency_key": "x"})
         assert env.status == "denied"
         assert env.error is not None
@@ -426,8 +426,9 @@ class TestRunAck:
 
 
 class TestCancelRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.cancel_run(app, "RR-1")
         assert env.status == "denied"
 
@@ -451,8 +452,9 @@ class TestCancelRun:
 
 
 class TestReplayRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.replay_run(app, "RR-1", idempotency_key="newkey12345", requested_by="u")
         assert env.status == "denied"
 
