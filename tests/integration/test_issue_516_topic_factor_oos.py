@@ -84,6 +84,7 @@ from finboard_persistence.models import (
     ResearchTrialModel,
 )
 from tests.integration.conftest import clean_tables
+from tests.integration.test_research_code_repository import seed_promoted_artifact
 from tests.integration.test_research_run_submission_equivalence import (
     BARS_RELEASE,
     _payload,
@@ -277,18 +278,21 @@ async def _make_snapshot(engine: AsyncEngine) -> str:
 
 
 async def _make_artifact(
-    engine: AsyncEngine, *, status: str = "active", name: str = "momentum_factor"
+    engine: AsyncEngine, *, retired: bool = False, name: str = "momentum_factor"
 ) -> Any:
     async with session_factory(engine)() as session:
-        artifact = await ResearchCodeArtifactRepository(session).register(
+        repo = ResearchCodeArtifactRepository(session)
+        artifact = await seed_promoted_artifact(
+            repo,
             kind="factor",
             name=name,
             commit="a" * 40,
             path="factors/momentum.py",
             checksum="b" * 32,
             created_by="agent:test",
-            status=status,
         )
+        if retired:
+            artifact = await repo.retire(artifact.artifact_id)
         await session.commit()
     return artifact
 
@@ -686,7 +690,7 @@ async def test_code_run_execute_rejects_unknown_or_retired_artifact(
             )
     assert excinfo.value.code == "artifact_not_found"
 
-    artifact = await _make_artifact(engine, status="retired", name="retired_factor")
+    artifact = await _make_artifact(engine, retired=True, name="retired_factor")
     async with session_factory(engine)() as session:
         with pytest.raises(ResearchConflictError) as retired_exc:
             await run_topic_action(
