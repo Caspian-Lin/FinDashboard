@@ -1840,7 +1840,8 @@ Windows 原生研究版使用受限的 AppContainer，开发或服务端可选�
 因子序列(FS- 前缀,`research_factor_series`)把 u_ 因子观测从「绑定单一
 decision_at 的点快照」升级为**内容寻址派生工件**:`series_key` =
 sha256(代码 commit | bars 主发布 | 研究发布联合集(排序) | params(canonical
-json)| 窗口),`values` 为 `{date: {symbol: float|null}}` 逐决策日截面。
+json)| 窗口)。逐日观测唯一来源是 Parquet 工件，数据库保存相对路径与文件
+SHA-256。研究加载按决策日投影，读取损坏或缺失工件时拒绝执行。
 冻结时机移到 **run 入队**(入队 payload 新键 `factor_series_ids`,
 manifest 冻结 `{series_id, content_checksum}` 并入 `input_checksum`;
 未声明序列的旧 manifest checksum 零漂移)。声明序列的 run:加载器按

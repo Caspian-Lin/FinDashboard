@@ -16,7 +16,7 @@ ResearchRun 是冻结输入后执行的离线研究回放，不等同所有研�
 
 `GET /api/research/explanation?run_id=RR-...` 直接取冻结 manifest 的规格；也可指定 strategy_id 与精确 version 阅读版本规则，禁止默认用最新版本解释历史。响应包含 provenance、spec、factors、effective_policies、overrides、schedule、gaps、warnings、mechanism_hypotheses。组合/风险/费用解析复用执行端函数，仍是读侧派生，不构成历史执行复验；旧代码版本的生效情况需费用账本等执行证据。
 
-因子序列元数据按冻结 series ID/checksum 读取，不加载 values 或 parquet。p_ 因子只有冻结 code_commit 与当前目录实现锚匹配才展示公式、窗口和原始偏好；不匹配、缺失或歧义明确缺证据。图中 negate 与正负加权传播实际数值方向；非单调或相反路径混合不猜方向。有效分数方向还须结合买卖规则。经济机制标为来源明确的外部假设，日线不能识别交易对手；8%回撤触发不是最大回撤8%的保证。
+因子序列元数据按冻结 series ID 和文件校验和查询元数据。读侧解释使用数据库索引，工作进程按日读取 Parquet 工件。p_ 因子只有冻结 code_commit 与当前目录实现锚匹配才展示公式、窗口和原始偏好；不匹配、缺失或歧义明确缺证据。图中 negate 与正负加权传播实际数值方向；非单调或相反路径混合不猜方向。有效分数方向还须结合买卖规则。经济机制标为来源明确的外部假设，日线不能识别交易对手；8%回撤触发不是最大回撤8%的保证。
 
 `GET /api/research/explanation/{run_id}/decisions` 无 symbol 时列有界决策目录；指定 symbol 与 decision_id 或 business_date 时，投影该标的候选→特征→信号→目标→约束→风险→订单→成交证据，同时保留组合级约束。默认100、最多200、offset最多100000，每条投影16KiB护栏；SQL过滤与投影先于Python加载，statement_timeout120秒、客户端150秒。空阶段不猜成交或拒单原因；响应保留 trace_id/checksum。此处交付 #499 必需下钻；#501 的年度诊断、指标分段、可比性和其他扩展仍独立开发。
 
