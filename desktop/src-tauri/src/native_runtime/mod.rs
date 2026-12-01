@@ -43,6 +43,7 @@ const INITDB: &str = "runtime/postgres/bin/initdb.exe";
 const PG_CTL: &str = "runtime/postgres/bin/pg_ctl.exe";
 const PG_ISREADY: &str = "runtime/postgres/bin/pg_isready.exe";
 const SANDBOX_LAUNCHER: &str = "runtime/finboard-research-sandbox.exe";
+const SANDBOX_RUNTIME: &str = "private/sandbox-runtime";
 const CLIENT_BRIDGE: &str = "mcp-bridge.ps1";
 const CLIENT_FILES: [&str; 5] = [
     "finboard.ps1",
@@ -54,7 +55,7 @@ const CLIENT_FILES: [&str; 5] = [
 
 type HostResult<T> = Result<T, String>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Manifest {
     schema_version: u32,
     backend: String,
@@ -328,14 +329,16 @@ impl NativeRuntime {
         }
         self.refresh_client_bridge()?;
         self.stop()?;
-        self.sandbox_recovery_pending = match self.reclaim_sandbox_profiles(false) {
-            Ok(()) => false,
-            Err(code) => {
-                noteline(emit, "stderr", &code);
-                true
-            }
-        };
-        match self.start_services(port, emit) {
+        let sandbox_root = self.prepare_sandbox_root()?;
+        self.sandbox_recovery_pending =
+            match self.reclaim_sandbox_profiles(false, Some(&sandbox_root)) {
+                Ok(()) => false,
+                Err(code) => {
+                    noteline(emit, "stderr", &code);
+                    true
+                }
+            };
+        match self.start_services(port, &sandbox_root, emit) {
             Ok(services) => {
                 self.save(port, Phase::Ready)?;
                 self.services = Some(services);
@@ -344,7 +347,7 @@ impl NativeRuntime {
             }
             Err(code) => {
                 if let Some(old_port) = running_port.filter(|old_port| *old_port != port) {
-                    if let Ok(services) = self.start_services(old_port, emit) {
+                    if let Ok(services) = self.start_services(old_port, &sandbox_root, emit) {
                         self.services = Some(services);
                     }
                 }
@@ -372,7 +375,26 @@ impl NativeRuntime {
         Ok(())
     }
 
-    fn start_services(&self, port: u16, emit: &impl Fn(Progress)) -> HostResult<Services> {
+    fn prepare_sandbox_root(&self) -> HostResult<PathBuf> {
+        if msix::package_full_name().is_none()
+            || !self.manifest.files.contains_key(SANDBOX_LAUNCHER)
+        {
+            return Ok(self.edition.clone());
+        }
+        let state = self.state_directory();
+        private_directory::create(&state).map_err(|_| "desktop_native_state_permissions")?;
+        ensure_directory(&state.join("private")).map_err(|_| "desktop_native_state_unavailable")?;
+        let root = state.join(SANDBOX_RUNTIME);
+        runtime_subset::sandbox_launcher(&self.edition, &root, &self.manifest)?;
+        Ok(root)
+    }
+
+    fn start_services(
+        &self,
+        port: u16,
+        sandbox_root: &Path,
+        emit: &impl Fn(Progress),
+    ) -> HostResult<Services> {
         drop(loopback_listener(port).map_err(|_| "desktop_port_in_use")?);
         let state = self.state_directory();
         let private = state.join("private");
@@ -526,6 +548,7 @@ impl NativeRuntime {
                     "migrate-gateway",
                     &database,
                     port,
+                    sandbox_root,
                     sandbox_python.as_deref(),
                 ),
                 &gateway_log,
@@ -540,6 +563,7 @@ impl NativeRuntime {
                     "worker",
                     &database,
                     port,
+                    sandbox_root,
                     sandbox_python.as_deref(),
                 ),
                 &log,
@@ -565,6 +589,7 @@ impl NativeRuntime {
         mode: &str,
         database: &str,
         port: u16,
+        sandbox_root: &Path,
         sandbox_python: Option<&Path>,
     ) -> Command {
         let mut command = Command::new(service_runtime.join("python/python.exe"));
@@ -581,7 +606,7 @@ impl NativeRuntime {
             .env("FINBOARD_PORT", port.to_string())
             .env("FINBOARD_DB_URL", database)
             .env("FINBOARD_RESEARCH_SANDBOX_DRIVER", "win_native")
-            .env("FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT", &self.edition)
+            .env("FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT", sandbox_root)
             .env(
                 "FINBOARD_RESEARCH_SANDBOX_NATIVE_PROFILE_LEDGER",
                 self.root.join("sandbox-profiles"),
@@ -626,7 +651,7 @@ impl NativeRuntime {
             }
             self.client_operation(&Invocation::UninstallPurge, &mut empty_reply(), emit)?;
             self.stop()?;
-            self.reclaim_sandbox_profiles(true)?;
+            self.reclaim_sandbox_profiles(true, None)?;
             remove_directory_if_present(&self.state_directory())?;
             profile_cleanup::schedule(&self.root, self.manifest.channel)
                 .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
@@ -635,6 +660,7 @@ impl NativeRuntime {
             self.stop()?;
             if msix::package_full_name().is_some() {
                 remove_directory_if_present(&self.state_directory().join("sandbox-python"))?;
+                remove_directory_if_present(&self.state_directory().join(SANDBOX_RUNTIME))?;
                 remove_directory_if_present(
                     &self.state_directory().join("private/postgres-runtime"),
                 )?;
@@ -652,7 +678,11 @@ impl NativeRuntime {
         Ok(())
     }
 
-    fn reclaim_sandbox_profiles(&self, uninstalling: bool) -> HostResult<()> {
+    fn reclaim_sandbox_profiles(
+        &self,
+        uninstalling: bool,
+        sandbox_root: Option<&Path>,
+    ) -> HostResult<()> {
         let ledger = self.root.join("sandbox-profiles");
         match check_directory(&ledger) {
             Ok(()) => {}
@@ -666,9 +696,19 @@ impl NativeRuntime {
         {
             return finish_ledger_cleanup(&ledger, uninstalling);
         }
-        verify_file(&self.edition, &self.manifest, SANDBOX_LAUNCHER)
+        let prepared;
+        let sandbox_root = match sandbox_root {
+            Some(root) => root,
+            None => {
+                prepared = self
+                    .prepare_sandbox_root()
+                    .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
+                &prepared
+            }
+        };
+        verify_file(sandbox_root, &self.manifest, SANDBOX_LAUNCHER)
             .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;
-        let mut launcher = Command::new(self.edition.join(SANDBOX_LAUNCHER));
+        let mut launcher = Command::new(sandbox_root.join(SANDBOX_LAUNCHER));
         launcher.arg("--reclaim-profiles").current_dir(&self.root);
         let request = serde_json::to_vec(&serde_json::json!({"profile_ledger": ledger}))
             .map_err(|_| "desktop_native_sandbox_cleanup_pending")?;

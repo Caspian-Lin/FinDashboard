@@ -7,7 +7,7 @@ use std::{
 
 use super::{
     ensure_directory, locate_file, private_directory, regular_file, remove_directory_if_present,
-    verify_hash, HostResult, Manifest,
+    verify_file, verify_hash, HostResult, Manifest, MANIFEST, SANDBOX_LAUNCHER,
 };
 
 pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
@@ -73,6 +73,22 @@ pub(super) fn sandbox_python(
         "desktop_native_sandbox_runtime_unavailable",
     )?;
     Ok(root.join("python.exe"))
+}
+
+pub(super) fn sandbox_launcher(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+    let error = "desktop_native_sandbox_runtime_unavailable";
+    remove_directory_if_present(root)?;
+    private_directory::create(root).map_err(|_| error)?;
+    ensure_directory(&root.join("runtime")).map_err(|_| error)?;
+    let (source, _) = locate_file(edition, SANDBOX_LAUNCHER, &mut BTreeSet::new())?;
+    // Create the launcher under the private DACL without inheriting WindowsApps ACLs.
+    let mut output = File::create_new(root.join(SANDBOX_LAUNCHER)).map_err(|_| error)?;
+    let mut input = File::open(source).map_err(|_| error)?;
+    io::copy(&mut input, &mut output).map_err(|_| error)?;
+    drop(output);
+    verify_file(root, manifest, SANDBOX_LAUNCHER)?;
+    let marker = File::create_new(root.join(MANIFEST)).map_err(|_| error)?;
+    serde_json::to_writer(marker, manifest).map_err(|_| error.into())
 }
 
 fn copy(

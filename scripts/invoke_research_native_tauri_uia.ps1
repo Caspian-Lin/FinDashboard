@@ -396,8 +396,10 @@ try {
         $savedPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            & $PythonExe $sandbox --launcher (Join-Path $edition 'runtime/finboard-research-sandbox.exe') `
+            $launcher = Join-Path $StateDirectory 'private/sandbox-runtime/runtime/finboard-research-sandbox.exe'
+            & $PythonExe $sandbox --launcher $launcher `
                 --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
+                --private-path $launcher `
                 --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
                 --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
                 --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `

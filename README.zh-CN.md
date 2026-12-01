@@ -124,7 +124,7 @@ MCP 注册表不存在下单、撤单、改持仓、连接券商、探测凭证�
 
 ## 快速开始
 
-Windows 离线 MSI 随包提供桌面管理、Codex 接入、研究工作台和合成入门数据。在线 ZIP 支持通过命令行接入 Codex、DSH 或 OpenCode。下载与安装见[桌面研究版指南](docs/research-desktop.md)、[Docker 研究版指南](docs/research-edition.md)和 [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases)。
+Windows 离线 MSIX 随包提供桌面管理、Codex 接入、研究工作台和合成入门数据。Docker 研究版支持通过命令行接入 Codex、DSH 或 OpenCode。下载与安装见[桌面研究版指南](docs/research-desktop.md)、[Docker 研究版指南](docs/research-edition.md)和 [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases)。
 
 前置条件：Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node.js 18+、PostgreSQL 16。
 

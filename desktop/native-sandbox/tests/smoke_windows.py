@@ -269,7 +269,9 @@ def check_installed_runtime(launcher: Path, base: Path, public: Path, private: l
     )
     # The synthetic factor uses only its inputs from the manifest. Bars are loaded lazily.
     (data_dir / "bars.parquet").touch()
-    request.update(mode="factor", memory_mb=768, timeout_seconds=30)
+    request["mode"] = "factor"
+    request["memory_mb"] = 768
+    request["timeout_seconds"] = 30
     report = run(launcher, request)
     if report["exit_code"] != 0:
         error_path = out / "error.json"
