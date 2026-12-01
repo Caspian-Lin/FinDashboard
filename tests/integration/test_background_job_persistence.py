@@ -464,6 +464,20 @@ class TestReclaimStale:
             await repo.checkpoint()
         assert reclaimed == []
 
+    async def test_reclaim_legacy_row_waits_for_heartbeat_to_expire(self, engine: AsyncEngine) -> None:
+        job_id = await _enqueue(engine)
+        now = datetime.now(UTC)
+        async with session_factory(engine).begin() as session:
+            repo = BackgroundJobRepository(session)
+            [row] = await repo.claim_next(worker_id="legacy", lease_until=_fresh_lease())
+            row.lease_until = None
+            row.heartbeat_at = now
+            await session.flush()
+            assert await repo.reclaim_stale(now, lease_active_seconds=10) == []
+            [expired] = await repo.reclaim_stale(now + timedelta(seconds=11), lease_active_seconds=10)
+            assert expired.job_id == job_id
+            assert expired.status == BackgroundJobStatus.INTERRUPTED.value
+
     async def test_private_restart_reuses_job_but_never_requeues_cancelled(
         self, engine: AsyncEngine,
     ) -> None:

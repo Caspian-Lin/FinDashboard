@@ -11,6 +11,7 @@ import shutil
 import time
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date
+from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
 from threading import Event
@@ -347,7 +348,7 @@ async def _recover_bundle_staging(
                     continue
                 info = final.stat()
                 if [info.st_dev, info.st_ino] == identity:
-                    await _complete_file_io(lambda final=final: shutil.rmtree(final))
+                    await _complete_file_io(partial(shutil.rmtree, final))
     await _complete_file_io(lambda: shutil.rmtree(staging))
 
 

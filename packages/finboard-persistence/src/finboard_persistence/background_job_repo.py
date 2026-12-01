@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, case, desc, func, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, case, desc, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -481,12 +481,13 @@ class BackgroundJobRepository:
 
     # ---------------------------------------------------------- reclaim / cancel
     async def reclaim_stale(
-        self, now: datetime, *, private_database_startup: bool = False
+        self, now: datetime, *, private_database_startup: bool = False,
+        lease_active_seconds: float = 600.0,
     ) -> list[BackgroundJobModel]:
         """回收停止的 worker。已请求取消的任务进入取消终态。
 
         宿主确认原进程树已退出后, 可在私有数据库的网关开放前回收所有遗留
-        租约。其他部署只回收已经过期或缺失的租约。
+        租约。其他部署只回收已经过期的租约。旧记录缺少租约时以心跳判断。
         """
 
         stmt = (
@@ -502,9 +503,17 @@ class BackgroundJobRepository:
             .with_for_update(skip_locked=True)
         )
         if not private_database_startup:
-            stmt = stmt.where(
-                or_(BackgroundJobModel.lease_until.is_(None), BackgroundJobModel.lease_until < now)
-            )
+            heartbeat_cutoff = now - timedelta(seconds=max(lease_active_seconds, 0.0))
+            stmt = stmt.where(or_(
+                BackgroundJobModel.lease_until < now,
+                and_(
+                    BackgroundJobModel.lease_until.is_(None),
+                    or_(
+                        BackgroundJobModel.heartbeat_at.is_(None),
+                        BackgroundJobModel.heartbeat_at < heartbeat_cutoff,
+                    ),
+                ),
+            ))
         rows = list((await self._session.execute(stmt)).scalars().all())
         for row in rows:
             cancelled = row.status == BackgroundJobStatus.CANCEL_REQUESTED.value
@@ -549,11 +558,12 @@ class BackgroundJobRepository:
         return rows
 
     async def _completed_run_id(self, job_id: str) -> str | None:
-        return await self._session.scalar(
+        result = await self._session.execute(
             select(ResearchRunModel.run_id)
             .where(ResearchRunModel.job_id == job_id, ResearchRunModel.status == "completed")
             .limit(1)
         )
+        return result.scalar_one_or_none()
 
     async def reconcile_cancelled_research_runs(self, job_id: str | None = None) -> None:
         """在独立于任务状态写入的事务中收敛已取消任务关联的研究运行。"""

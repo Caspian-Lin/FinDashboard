@@ -1741,7 +1741,9 @@ async def _recover_stale(settings: Settings) -> None:
     components = build_kernel_components(settings)
     async with components.session_maker() as session:
         repo = BackgroundJobRepository(session)
-        rows = await repo.reclaim_stale(datetime.now(UTC))
+        rows = await repo.reclaim_stale(
+            datetime.now(UTC), lease_active_seconds=settings.worker_lease_timeout_seconds,
+        )
         await repo.checkpoint()
         await components.engine.dispose()
     typer.echo(f"回收过期 lease 任务: {len(rows)}")

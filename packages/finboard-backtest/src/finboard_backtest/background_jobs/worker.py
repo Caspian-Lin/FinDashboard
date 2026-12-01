@@ -372,7 +372,9 @@ class BackgroundWorker:
 
         async with self._session_maker() as session:
             repo = BackgroundJobRepository(session)
-            reclaimed = await repo.reclaim_stale(datetime.now(UTC))
+            reclaimed = await repo.reclaim_stale(
+                datetime.now(UTC), lease_active_seconds=self._config.lease_timeout_seconds,
+            )
             if reclaimed:
                 await repo.checkpoint()
                 logger.info("background_worker.reclaim count=%d", len(reclaimed))
