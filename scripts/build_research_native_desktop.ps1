@@ -230,6 +230,12 @@ try {
     if ($Offline) { $args += '--offline' }
     if ($Preview) { $args += '--preview' }
     Invoke-Checked $PythonExe $args
+    $manifestPath = Join-Path $edition 'native-runtime.json'
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $manifestHash = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($manifestPath))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha256.Dispose() }
 
     $npm = (Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
     $fallbackMsi = Join-Path $scratch 'local-preview.msi'
@@ -278,13 +284,11 @@ try {
     Move-Item -LiteralPath $built[0].FullName -Destination $msi
     $starter = Join-Path $scratch 'synthetic-starter-v1.zip'
     Copy-Item -LiteralPath (Join-Path $edition 'starter.zip') -Destination $starter
-    $manifestPath = Join-Path $edition 'native-runtime.json'
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     $receipt = Join-Path $scratch 'desktop-native-candidate.json'
     @{
         schema_version = 1; channel = $manifest.channel; backend = $manifest.backend
         checkout_commit = $manifest.source_revision; msi_version = $Version
-        runtime_manifest_sha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        runtime_manifest_sha256 = $manifestHash
         sources = $manifest.sources; lock_sha256 = $manifest.lock_sha256
         sandbox_launcher_included = [bool]$SandboxLauncher
         wix_ice_validation = if ($iceSkipped) { 'unavailable' } else { 'passed' }
