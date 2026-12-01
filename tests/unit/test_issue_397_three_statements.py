@@ -574,10 +574,10 @@ class TestReleaseWhitelist:
             assert ResearchDataset(name).value == name
 
 
-class TestFourWaySchemaConsistency:
-    """领域记录 ↔ 发布白名单 ↔ ORM 列 ↔ 迁移列 四方一致(#401 先例)。
+class TestSchemaConsistency:
+    """领域记录 ↔ 发布白名单 ↔ ORM 列一致(#401 先例)。
 
-    任何一处单独加列/改名都会在此具名失败,防四处白名单漂移。
+    首发迁移的列在 ``test_release_schema_migration`` 校验。
     """
 
     _META_FIELDS = frozenset({"symbol", "source", "observed_at", "available_at"})
@@ -613,38 +613,3 @@ class TestFourWaySchemaConsistency:
             columns = {c.name for c in models[table].__table__.columns}
             missing = [name for name in whitelist if name not in columns]
             assert not missing, f"{table} 缺列: {missing}"
-
-    def test_migration_columns_match_models(self) -> None:
-        import re
-        from pathlib import Path
-
-        from finboard_persistence.models import (
-            ResearchBalanceSheetModel,
-            ResearchCashflowStatementModel,
-            ResearchDividendModel,
-            ResearchIncomeStatementModel,
-        )
-
-        migration = (
-            Path(__file__).resolve().parents[2]
-            / "migrations"
-            / "versions"
-            / "c159fcd63f94_three_statements_dividends_397.py"
-        )
-        source = migration.read_text(encoding="utf-8")
-        models = {
-            "research_income_statements": ResearchIncomeStatementModel,
-            "research_balance_sheets": ResearchBalanceSheetModel,
-            "research_cashflow_statements": ResearchCashflowStatementModel,
-            "research_dividends": ResearchDividendModel,
-        }
-        for table, model in models.items():
-            block = source[source.index(f'"{table}"') :]
-            block = block[: block.index("op.create_index")]
-            declared = set(
-                re.findall(r'sa\.Column\(\s*"?([a-z0-9_]+)"?', block)
-            )
-            columns = {c.name for c in model.__table__.columns}
-            assert declared == columns, f"{table} 迁移与 ORM 列不一致"
-            down_block = source[source.index("def downgrade") :]
-            assert f'drop_table("{table}")' in down_block, table
