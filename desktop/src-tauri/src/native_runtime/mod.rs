@@ -6,7 +6,7 @@ mod profile_cleanup;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     mem::size_of,
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     os::windows::fs::MetadataExt,
@@ -275,6 +275,20 @@ impl NativeRuntime {
                 .then(|| "desktop_native_sandbox_cleanup_pending".into()),
             ..Status::default()
         })
+    }
+
+    pub(crate) fn active_job_count(&self) -> io::Result<usize> {
+        let Some(services) = &self.services else {
+            return Ok(0);
+        };
+        if !owns_listener(services.gateway.id, services.port) {
+            return Err(io::Error::other("research gateway unavailable"));
+        }
+        let stream = local_gateway_request(
+            services.port,
+            "/api/jobs?limit=1&archived=all&status=queued&status=running&status=cancel_requested&status=retry_waiting",
+        )?;
+        parse_active_job_count(BufReader::new(stream.take(8192)))
     }
 
     fn start(&mut self, port: u16, emit: &impl Fn(Progress)) -> HostResult<()> {
@@ -1177,15 +1191,43 @@ fn owns_listener(pid: u32, port: u16) -> bool {
     })
 }
 
+fn local_gateway_request(port: u16, path: &str) -> io::Result<TcpStream> {
+    let timeout = Duration::from_millis(500);
+    let mut stream =
+        TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )?;
+    Ok(stream)
+}
+
+fn parse_active_job_count(mut headers: impl BufRead) -> io::Result<usize> {
+    let unavailable = || io::Error::other("research job count unavailable");
+    let mut line = String::new();
+    headers.read_line(&mut line)?;
+    if !line.starts_with("HTTP/1.1 200 ") {
+        return Err(unavailable());
+    }
+    loop {
+        line.clear();
+        if headers.read_line(&mut line)? == 0 || line == "\r\n" {
+            return Err(unavailable());
+        }
+        if let Some((_, value)) = line
+            .split_once(':')
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-total-count"))
+        {
+            return value.trim().parse().map_err(|_| unavailable());
+        }
+    }
+}
+
 fn health(port: u16) -> bool {
     fn request(port: u16) -> io::Result<bool> {
-        let mut stream = TcpStream::connect_timeout(
-            &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-            Duration::from_millis(500),
-        )?;
-        stream.set_read_timeout(Some(Duration::from_millis(500)))?;
-        stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-        stream.write_all(b"GET /api/research-edition/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+        let stream = local_gateway_request(port, "/api/research-edition/health")?;
         let mut response = String::new();
         stream.take(16 * 1024).read_to_string(&mut response)?;
         let Some((headers, body)) = response.split_once("\r\n\r\n") else {
@@ -1365,6 +1407,21 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exit_check_accepts_only_a_successful_job_count_header() {
+        for count in [0, 12] {
+            let headers = format!("HTTP/1.1 200 OK\r\nX-Total-Count: {count}\r\n\r\n[]");
+            assert_eq!(parse_active_job_count(headers.as_bytes()).unwrap(), count);
+        }
+        for response in [
+            "HTTP/1.1 503 Unavailable\r\nx-total-count: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\nx-total-count: 0\r\n",
+            "HTTP/1.1 200 OK\r\nx-total-count: invalid\r\n\r\n",
+        ] {
+            assert!(parse_active_job_count(response.as_bytes()).is_err());
         }
     }
 

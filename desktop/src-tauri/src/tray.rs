@@ -132,13 +132,55 @@ fn request_quit(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
         let worker_app = app.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || stop_instance(&worker_app)).await;
-        if matches!(result, Ok(Ok(()))) {
-            app.exit(0);
-        } else {
-            notify_failure(&app, "stop_failed");
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            if !confirm_quit(&worker_app) {
+                return Ok(false);
+            }
+            stop_instance(&worker_app)?;
+            Ok::<bool, String>(true)
+        })
+        .await;
+        match result {
+            Ok(Ok(true)) => app.exit(0),
+            Ok(Ok(false)) => {}
+            _ => notify_failure(&app, "stop_failed"),
         }
     });
+}
+
+#[cfg(windows)]
+fn confirm_quit(app: &AppHandle) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    };
+
+    let message = match crate::desktop_active_research_jobs(app) {
+        Some(0) => return true,
+        Some(count) => format!(
+            "还有 {count} 个后台任务在执行或排队。退出会停止本机研究服务。重新启动后可在任务中心查看恢复结果。\n\n确定退出吗？"
+        ),
+        None => "无法确认后台任务状态。退出会停止本机研究服务。\n\n确定退出吗？".to_owned(),
+    };
+    show_manager(app);
+    let owner = app
+        .get_webview_window("management")
+        .and_then(|window| window.hwnd().ok());
+    let title: Vec<u16> = "退出 FinDashboard".encode_utf16().chain([0]).collect();
+    let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    let answer = unsafe {
+        MessageBoxW(
+            owner.map_or(std::ptr::null_mut(), |window| window.0),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
+#[cfg(not(windows))]
+fn confirm_quit(_app: &AppHandle) -> bool {
+    true
 }
 
 fn stop_instance(app: &AppHandle) -> Result<(), String> {

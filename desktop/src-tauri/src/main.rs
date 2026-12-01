@@ -135,6 +135,13 @@ fn desktop_native_root(app: &AppHandle) -> Option<std::path::PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn desktop_active_research_jobs(app: &AppHandle) -> Option<usize> {
+    let state = app.state::<DesktopRuntime>();
+    let runtime = state.0.as_ref().ok()?.lock().ok()?;
+    runtime.active_job_count().ok()
+}
+
 fn with_local_webview_profile<'a, M: Manager<tauri::Wry>>(
     builder: WebviewWindowBuilder<'a, tauri::Wry, M>,
     app: &AppHandle,
