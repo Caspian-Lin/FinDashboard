@@ -163,6 +163,7 @@ MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
   Windows ACL 约定）；PR / issue 流程与单工作区完全一致。
 - **回收**：先 `cmd //c rmdir` 两个 junction，再 `git worktree remove
   ../FinDashboard-wtN`；数据主体在主目录，删除 worktree 不影响缓存与发布数据。
+- **收尾**：任务完成后清理本次生成的临时文件和不再使用的 worktree，保留仍在使用的工作区及需留存的数据。
 
 ### 提交信息
 - 格式：`<分类>: <修改点描述>`，分类如 `feat` / `fix` / `refactor` / `docs` / `chore` 等
