@@ -277,6 +277,8 @@ def smoke(
     assert run["status"] == "completed", run
     assert _RELEASE in json.dumps(run)
     assert run["manifest"]["strategy_spec"]["validation_plan"]["benchmark_symbol"] == "FBDEMOIDX.SH"
+    checksums = {key: run[key] for key in ("manifest_checksum", "result_checksum")}
+    assert all(checksums.values()), checksums
     metrics = json.dumps(
         {
             name: run["result"][name]
@@ -297,6 +299,7 @@ def smoke(
         assert run_id in json.dumps(restored)
         restored_run = call(base, read_only, "finboard_run_get", {"run_id": run_id, "view": "detail"})
         assert restored_run["status"] == "completed"
+        assert {key: restored_run[key] for key in checksums} == checksums
         assert release["checksum"] in json.dumps(restored_run)
     else:
         restarted = None
@@ -319,6 +322,7 @@ def smoke(
         "environment": platform.platform(),
         "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": bundle.stat().st_size,
         "release_checksum": release["checksum"], "topic_id": topic_id, "run_id": run_id,
+        **checksums,
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         "ready_s": ready, "import_s": imported, "submit_s": queued, "readable_s": readable,
         "queue_s": (started_at - created_at).total_seconds(), "worker_s": worker_duration,

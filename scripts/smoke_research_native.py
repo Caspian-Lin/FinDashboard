@@ -155,8 +155,20 @@ class NativeProbe:
             client.settimeout(0.2)
             assert client.connect_ex(("127.0.0.1", port)) != 0
 
-    def verify_offline_client_revocation(self) -> None:
+    def verify_restart_recovery(self) -> None:
         revoked, preserved = (research.credential("readonly") for _ in range(2))
+        cancel_job = f"BJ-{secrets.token_hex(10)}"
+        self.pg(
+            "psql", "-h", "127.0.0.1", "-p", str(self.db_port), "-U", "findashboard", "-d", "findashboard",
+            "-v", "ON_ERROR_STOP=1", "-c",
+            "INSERT INTO background_jobs (job_id, kind, queue, status, priority, payload, "
+            "payload_checksum, idempotency_key, progress_total, progress_done, attempt, max_attempts, "
+            "requested_by, worker_id, started_at, lease_until) VALUES "
+            f"('{cancel_job}', 'release_bundle', 'data', 'cancel_requested', 0, '{{}}', "
+            f"'{hashlib.sha256(b'{}').hexdigest()}', '{cancel_job}', 2, 1, 1, 3, "
+            "'native-smoke', 'exited-native-worker', now(), now() + interval '1 day')",
+            auth=True,
+        )
         self.stop()
         pending = self.state / "pending-client-revokes"
         pending.mkdir(exist_ok=True)
@@ -168,6 +180,10 @@ class NativeProbe:
         payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
         research.request(self.base, "/mcp", payload, token=revoked, expected=401)
         assert research.rpc(self.base, preserved, "tools/list", {})["tools"]
+        job = research.request(self.base, f"/api/jobs/{cancel_job}")
+        assert (job["status"], job["attempt"]) == ("cancelled", 1), job
+        observed = research.call(self.base, preserved, "finboard_job_get", {"job_id": cancel_job})
+        assert observed["status"] == job["status"], observed
 
     def stop(self) -> None:
         for process in self.processes:
@@ -268,7 +284,7 @@ def main() -> None:
                 probe.base, edition / "starter.zip", restart=True, preinstalled_release=release,
                 enforce_reference_worker_budget=False,
             )
-            probe.verify_offline_client_revocation()
+            probe.verify_restart_recovery()
         worker_build = json.dumps({"event": "native_worker_build", **runtime})
         assert worker_build in (evidence / "worker.log").read_text(encoding="utf-8").splitlines()
         report.update(
@@ -281,6 +297,7 @@ def main() -> None:
         probe.verify_migration_failure()
         report["migration_failure_stays_offline"] = True
         report["offline_client_revocation_verified"] = True
+        report["cancelled_job_stays_cancelled_on_restart"] = True
         (evidence / "evidence.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if args.sandbox_tests:
             probe.sandbox_acceptance(edition)
