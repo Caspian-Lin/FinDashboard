@@ -88,13 +88,18 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_port(port: int, *, timeout: float = 40.0) -> bool:
+def _wait_http(port: int, *, timeout: float = 40.0) -> bool:
+    """覆盖同端口重启后 MCP 鉴权层就绪前的连接过渡。"""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+    with httpx2.Client(timeout=1.0, trust_env=False) as client:
+        while time.monotonic() < deadline:
+            try:
+                response = client.post(f"http://127.0.0.1:{port}/mcp", json={})
+            except httpx2.TransportError:
+                time.sleep(0.1)
+                continue
+            if response.status_code == 401:
                 return True
-        except OSError:
             time.sleep(0.1)
     return False
 
@@ -556,7 +561,7 @@ class TestHttpEndToEnd:
             "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env) as proc:
-            assert await asyncio.to_thread(_wait_port, port), "MCP HTTP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "MCP HTTP server 未就绪"
             assert proc.poll() is None, "MCP HTTP server 提前退出"
             async with _http_session(
                 f"http://127.0.0.1:{port}/mcp", token
@@ -612,7 +617,7 @@ class TestHttpEndToEnd:
 
         # 重启后使用数据库中的原凭据完成接入。
         with _server_process(tmp_path, **env):
-            assert await asyncio.to_thread(_wait_port, port)
+            assert await asyncio.to_thread(_wait_http, port), "MCP HTTP server 重启后未就绪"
             async with _http_session(f"http://127.0.0.1:{port}/mcp", token) as session:
                 result = await session.call_tool("finboard_run_list", {"limit": 1})
                 assert result.structured_content is not None
@@ -643,7 +648,7 @@ class TestHttpEndToEnd:
             "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env):
-            assert await asyncio.to_thread(_wait_port, port), "首个 MCP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "首个 MCP server 未就绪"
             second = await asyncio.to_thread(
                 subprocess.run,
                 [sys.executable, "-m", "finboard_mcp"],
@@ -675,7 +680,7 @@ class TestHttpEndToEnd:
             "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env) as proc:
-            assert await asyncio.to_thread(_wait_port, port), "非 loopback MCP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "非 loopback MCP server 未就绪"
             assert proc.poll() is None
 
 
