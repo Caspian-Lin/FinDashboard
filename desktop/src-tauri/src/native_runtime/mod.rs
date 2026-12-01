@@ -236,7 +236,9 @@ impl NativeRuntime {
         }
         reply.elapsed_seconds = started.elapsed().as_secs_f64();
         let mut status = self.status()?;
-        if !matches!(invocation, Invocation::UninstallPurge) {
+        if !matches!(invocation, Invocation::UninstallPurge)
+            && !(result.is_ok() && matches!(invocation, Invocation::UninstallPreserve))
+        {
             if let Ok(inventory) = self.client_capture(&Invocation::Status) {
                 if inventory.exit_code == 0 {
                     if let Some(local) = json_line::<Status>(&inventory.stdout) {
@@ -685,8 +687,10 @@ impl NativeRuntime {
     }
 
     fn client_capture(&self, invocation: &Invocation) -> HostResult<process::Capture> {
-        if matches!(invocation, Invocation::WorkspaceSave(_)) {
-            private_directory::create(&self.state_directory())
+        let state = self.state_directory();
+        let msix = msix::package_full_name().is_some();
+        if msix || matches!(invocation, Invocation::WorkspaceSave(_)) {
+            private_directory::create(&state)
                 .map_err(|_| "desktop_native_state_permissions")?;
         }
         for file in CLIENT_FILES {
@@ -707,8 +711,19 @@ impl NativeRuntime {
             .args(invocation.args())
             .current_dir(&self.edition)
             .env_remove("FINBOARD_DB_URL")
-            .env("FINBOARD_DESKTOP_NATIVE_STATE", self.state_directory())
-            .env("FINBOARD_RESEARCH_STATE_DIR", self.state_directory());
+            .env_remove("FINBOARD_RESEARCH_INSTALLED_EDITION")
+            .env("FINBOARD_DESKTOP_NATIVE_STATE", &state)
+            .env("FINBOARD_RESEARCH_STATE_DIR", &state);
+        if msix {
+            let private = state.join("private");
+            ensure_directory(&private).map_err(|_| "desktop_native_state_unavailable")?;
+            runtime_subset::ensure_client_python(
+                &self.edition,
+                &private.join("service-runtime"),
+                &self.manifest,
+            )?;
+            command.env("FINBOARD_RESEARCH_INSTALLED_EDITION", &self.edition);
+        }
         if let Some(services) = self.services.as_ref().filter(|services| services.running()) {
             command
                 .env("FINBOARD_DB_URL", &services.database)

@@ -1,13 +1,13 @@
 use std::{
     collections::BTreeSet,
-    fs::File,
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
 };
 
 use super::{
-    ensure_directory, locate_file, private_directory, remove_directory_if_present, verify_hash,
-    HostResult, Manifest,
+    ensure_directory, locate_file, private_directory, regular_file, remove_directory_if_present,
+    verify_hash, HostResult, Manifest,
 };
 
 pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
@@ -41,6 +41,22 @@ pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) 
         private_directory::create,
         error,
     )
+}
+
+pub(super) fn ensure_client_python(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+    let error = "desktop_native_service_python_unavailable";
+    private_directory::create(root).map_err(|_| error)?;
+    let python = root.join("python");
+    if regular_file(&python.join("python.exe")).is_ok() {
+        private_directory::create(&python).map_err(|_| error)?;
+        return Ok(());
+    }
+
+    // Inventory and detach also read Codex configuration before the services start.
+    let staging = root.join("python-staging");
+    copy(edition, &staging, manifest, "runtime/python/", private_directory::create, error)?;
+    remove_directory_if_present(&python)?;
+    fs::rename(staging, python).map_err(|_| error.into())
 }
 
 pub(super) fn sandbox_python(

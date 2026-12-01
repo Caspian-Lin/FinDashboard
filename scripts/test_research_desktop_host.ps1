@@ -98,6 +98,42 @@ function Revoke-Client {
     [IO.File]::Delete($DesktopCredentialPath)
 }
 
+function Test-NativeCodexRuntime {
+    $oldEdition = $env:FINBOARD_RESEARCH_INSTALLED_EDITION
+    $oldCodex = $env:CODEX_HOME
+    $oldDatabase = $env:FINBOARD_DB_URL
+    try {
+        $DesktopNative = $true
+        $DesktopProject = $fixtureProject
+        $Root = $instanceRoot
+        $env:CODEX_HOME = Join-Path $fixtureRoot "codex-config-fixture"
+        $env:FINBOARD_DB_URL = "operator-fixture"
+        Write-File (Join-Path $env:CODEX_HOME "config.toml") "# isolated config"
+        function Invoke-DesktopNative([string]$Program, [string[]]$Arguments) {
+            $expected = if ($env:FINBOARD_RESEARCH_INSTALLED_EDITION) { Join-Path $Root "private/service-runtime" }
+                else { Join-Path $DesktopResourceRoot "runtime" }
+            Require ($Program -ceq (Join-Path $expected "python/python.exe")) "Wrong interpreter for native client operations."
+            if ($Arguments[2] -ceq "-c") {
+                Require ($Arguments[3] -match 'import tomllib') "Codex configuration must use the bundled TOML parser."
+                $output = @{name = $DesktopProject; root = (Join-Path $Root "codex-marketplace")} | ConvertTo-Json -Compress
+                return Result $output
+            }
+            Require ($Arguments[3] -ceq (Join-Path $expected "app/native_entrypoint.py")) "The native operator must load the matching app modules."
+            Require (($Arguments | Select-Object -Last 2) -join ' ' -ceq 'operator client-register') "Wrong native operator command."
+            return Result '{"registered":true}'
+        }
+        foreach ($edition in @($null, $DesktopResourceRoot)) {
+            $env:FINBOARD_RESEARCH_INSTALLED_EDITION = $edition
+            Require ([bool](Get-DesktopCodexMarketplace)) "The native Codex status must find the owned marketplace."
+            Require ((Invoke-DesktopNativeOperator "client-register").exitCode -eq 0) "The private operator must be usable for Codex credentials."
+        }
+    } finally {
+        $env:FINBOARD_RESEARCH_INSTALLED_EDITION = $oldEdition
+        $env:CODEX_HOME = $oldCodex
+        $env:FINBOARD_DB_URL = $oldDatabase
+    }
+}
+
 function Invoke-DesktopCodex {
     if ($args[1] -ceq "marketplace" -and $args[2] -ceq "list") {
         $markets = @()
@@ -345,6 +381,7 @@ function Run-Desktop([string]$Name, [hashtable]$Arguments = @{}) {
 }
 
 try {
+    Test-NativeCodexRuntime
     [void][IO.Directory]::CreateDirectory($DesktopResourceRoot)
     Write-File $archivePath "test-image-archive"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../docker/research/mcp-bridge.ps1") -Destination $DesktopResourceRoot

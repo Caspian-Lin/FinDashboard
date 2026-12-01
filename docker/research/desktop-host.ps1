@@ -1,4 +1,4 @@
-# Windows host operations for the MSI. The research WebView never runs these commands.
+# Windows host operations for the desktop package. The research WebView never runs these commands.
 $DesktopOwnerLabel = "io.findashboard.desktop.instance"
 $DesktopDockerHost = "npipe:////./pipe/dockerDesktopLinuxEngine"
 $DesktopResourceRoot = $PSScriptRoot
@@ -226,9 +226,21 @@ function Invoke-DesktopNativeOperator([string]$Command, [IO.Stream]$InputData) {
     if (!$env:FINBOARD_DB_URL -or $Command -cnotin @("client-register", "client-revoke", "source-status", "source-configure")) {
         throw "desktop_gateway_unavailable: Start the native research service before continuing."
     }
-    $python = Join-Path $DesktopResourceRoot "runtime/python/python.exe"
-    $entry = Join-Path $DesktopResourceRoot "runtime/app/native_entrypoint.py"
-    Invoke-DesktopNative $python @("-I", "-B", "-u", $entry, "operator", $Command) 180 $InputData
+    $runtime = Get-DesktopNativeServiceRuntime
+    $python = Join-Path $runtime "python/python.exe"
+    $entry = Join-Path $runtime "app/native_entrypoint.py"
+    Assert-DesktopPath $entry
+    try { Invoke-DesktopNative $python @("-I", "-B", "-u", $entry, "operator", $Command) 180 $InputData }
+    catch [ComponentModel.Win32Exception] {
+        throw "desktop_native_operator: Windows could not start the private research operator. Restart the service and retry."
+    }
+}
+
+function Get-DesktopNativeServiceRuntime {
+    $runtime = if ($env:FINBOARD_RESEARCH_INSTALLED_EDITION) { Join-Path $Root "private/service-runtime" }
+        else { Join-Path $DesktopResourceRoot "runtime" }
+    Assert-DesktopPath (Join-Path $runtime "python/python.exe")
+    return $runtime
 }
 
 function Invoke-DesktopSource([bool]$Configure, [int]$Port, [IO.Stream]$InputData) {
@@ -412,7 +424,7 @@ function Read-DesktopCodexMarketplaceRegistration {
     $config = Join-Path (Get-DesktopCodexHome) "config.toml"
     Assert-DesktopPath $config
     if (!(Test-Path -LiteralPath $config -PathType Leaf)) { return }
-    $python = Join-Path $DesktopResourceRoot "runtime/python/python.exe"
+    $python = Join-Path (Get-DesktopNativeServiceRuntime) "python/python.exe"
     $reader = @'
 import json
 import sys
@@ -426,7 +438,10 @@ else:
     root = market.get('source') if market.get('source_type') == 'local' else None
     print(json.dumps({'name': sys.argv[2], 'root': root}))
 '@
-    $result = Invoke-DesktopNative $python @("-I", "-B", "-c", $reader, $config, $DesktopProject)
+    try { $result = Invoke-DesktopNative $python @("-I", "-B", "-c", $reader, $config, $DesktopProject) }
+    catch [ComponentModel.Win32Exception] {
+        throw "desktop_codex_config: Windows could not start the bundled Codex configuration reader. Restart the service and retry."
+    }
     if ($result.exitCode -ne 0) {
         throw "desktop_codex_config: Codex configuration could not be read. Check the local config.toml and retry."
     }
