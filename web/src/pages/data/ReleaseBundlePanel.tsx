@@ -84,7 +84,7 @@ function useStoredBundleJob(action: "import" | "export") {
   return [id, remember] as const;
 }
 
-function BundleActivity({ job, jobId }: { job?: JobOut; jobId: string }) {
+function BundleActivity({ job, jobId, error }: { job?: JobOut; jobId: string; error: Error | null }) {
   const { tl } = useT();
   const queryClient = useQueryClient();
   const cancellation = useMutation({
@@ -107,7 +107,10 @@ function BundleActivity({ job, jobId }: { job?: JobOut; jobId: string }) {
   };
   const status = job?.status;
   let message = tl({ zh: "已提交任务", en: "Job submitted" });
-  if (status === "succeeded") message = labels.bundle_complete;
+  if (error instanceof ApiError && error.status === 404)
+    message = tl({ zh: "找不到该任务", en: "Job no longer available" });
+  else if (error) message = tl({ zh: "无法读取任务状态", en: "Could not load job status" });
+  else if (status === "succeeded") message = labels.bundle_complete;
   else if (status === "failed") message = tl({ zh: "任务失败", en: "Job failed" });
   else if (status === "cancelled") message = tl({ zh: "已取消", en: "Cancelled" });
   else if (status === "cancel_requested") message = tl({ zh: "正在取消", en: "Cancelling" });
@@ -124,7 +127,7 @@ function BundleActivity({ job, jobId }: { job?: JobOut; jobId: string }) {
       <Link className="underline" to={`/jobs?job=${encodeURIComponent(jobId)}`}>
         {tl({ zh: "查看任务", en: "View job" })}
       </Link>
-      {(isJobRunning(job) || isJobRecovering(job)) && status !== "cancel_requested" && (
+      {!error && (isJobRunning(job) || isJobRecovering(job)) && status !== "cancel_requested" && (
         <Button type="button" size="sm" variant="outline" disabled={cancellation.isPending}
           onClick={() => cancellation.mutate()}>
           {tl({ zh: "取消", en: "Cancel" })}
@@ -258,7 +261,7 @@ export function ReleaseBundlePanel({
             {tl({ zh: "提交导出", en: "Export bundle" })}
           </Button>
           {submitExport.isError && <p role="alert" className="text-sm text-destructive">{tl({ zh: "导出提交失败，请重试。", en: "Export submission failed. Try again." })}</p>}
-          {exportId && <BundleActivity job={exportJob.data} jobId={exportId} />}
+          {exportId && <BundleActivity job={exportJob.data} jobId={exportId} error={exportJob.error} />}
           {verifiedExport && <Button asChild size="sm" className="h-11 sm:h-8" variant="outline"><a href={`/api/data/bundles/${encodeURIComponent(verifiedExport)}/download`} download>{tl({ zh: "下载发布包", en: "Download bundle" })}</a></Button>}
         </div>
         <div className="space-y-3">
@@ -319,7 +322,7 @@ export function ReleaseBundlePanel({
             </div>
           )}
           {submitImport.isError && <p role="alert" className="text-sm text-destructive">{tl({ zh: "导入提交失败，请重新预览或重试。", en: "Import submission failed. Preview again or retry." })}</p>}
-          {importId && <BundleActivity job={importJob.data} jobId={importId} />}
+          {importId && <BundleActivity job={importJob.data} jobId={importId} error={importJob.error} />}
         </div>
       </div>
     </section>
