@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { mockApi, preferences, releaseId, topicId } from "./fixtures";
+import { failedJob, mockApi, preferences, releaseId, topicId } from "./fixtures";
 
 test("the desktop workbench adds its window controls to the Web toolbar", async ({ page }, info) => {
   test.skip(info.project.name !== "research", "The desktop workbench runs the research edition.");
@@ -165,6 +165,39 @@ test("settings guides empty research instances and resumes after an import", asy
   await page.getByRole("button", { name: "Refresh Diagnostics" }).click();
   await expect(page.getByRole("link", { name: "Open Research Topics" })).toHaveAttribute("href", "/research/topics");
   await expect(page.getByRole("link", { name: "Open Strategy Studio" })).toHaveAttribute("href", "/research/strategy");
+});
+
+test("bundle cancellation survives a reload while the worker is cleaning up", async ({ page }, info) => {
+  test.skip(info.project.name !== "research", "Exercise the installed workbench layout.");
+  await preferences(page, "zh", "dark");
+  const importId = "BJ-fixture-bundle-import";
+  const path = `/api/jobs/${importId}`;
+  const job = {
+    ...failedJob, job_id: importId, kind: "release_bundle", queue: "data", status: "running",
+    phase: "bundle_extract", attempt: 1, finished_at: null, archived_at: null,
+    error_code: null, error_summary: null,
+  };
+  await page.addInitScript((id) => localStorage.setItem("finboard-release-bundle-import-job", id), importId);
+  const wire = await mockApi(page, ({ method, url }) => {
+    if (url.pathname === `${path}/cancel` && method === "POST") {
+      job.status = "cancel_requested";
+      return { json: job };
+    }
+    if (url.pathname === path) return { json: job };
+  });
+  await page.goto("/data?tab=sync#release-bundles");
+  const panel = page.getByRole("region", { name: "冻结发布包" });
+  await expect(panel.getByRole("status")).toContainText("正在解包并校验文件");
+  await panel.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(panel.getByRole("status")).toContainText("正在取消");
+  await page.reload();
+  await expect(panel.getByRole("status")).toContainText("正在取消");
+  job.status = "cancelled";
+  await expect(panel.getByRole("status")).toContainText("已取消");
+  await page.reload();
+  await expect(panel.getByRole("status")).toContainText("已取消");
+  await expect(panel.getByRole("button", { name: "取消", exact: true })).toHaveCount(0);
+  expect(wire.writes().map(({ method, url }) => [method, url.pathname])).toEqual([["POST", `${path}/cancel`]]);
 });
 
 test("live pages only read fixtures and dismiss a cancellation confirmation", async ({ page }, info) => {
