@@ -39,8 +39,60 @@ function Resolve-BuildPath([string]$Path) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 }
 
+function Initialize-MsiToolchain {
+    $localTools = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FinDashboard/DesktopBuild/tools'
+    $managedCargo = Join-Path $localTools 'cargo'
+    $cargo = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$cargo) {
+        $cargoHomes = @(
+            $env:CARGO_HOME
+            (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cargo')
+            $managedCargo
+        )
+        foreach ($cargoHome in $cargoHomes) {
+            if (!$cargoHome) { continue }
+            $cargoBin = Join-Path $cargoHome 'bin'
+            if (Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe') -PathType Leaf) {
+                $env:Path = "$cargoBin;$env:Path"
+                $cargo = Get-Command cargo.exe -CommandType Application | Select-Object -First 1
+                break
+            }
+        }
+    }
+    if (!$cargo) { throw 'Rust Cargo was not found. Install an x64 Rust MSVC toolchain or set CARGO_HOME to the existing installation.' }
+
+    if ((Split-Path -Parent $cargo.Source) -ieq (Join-Path $managedCargo 'bin')) {
+        if (!$env:CARGO_HOME) { $env:CARGO_HOME = $managedCargo }
+        $managedRustup = Join-Path $localTools 'rustup'
+        if (!$env:RUSTUP_HOME -and (Test-Path -LiteralPath $managedRustup -PathType Container)) {
+            $env:RUSTUP_HOME = $managedRustup
+        }
+    }
+    Invoke-Checked $cargo.Source @('--version')
+
+    if ((Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue) -and
+        $env:VSCMD_ARG_TGT_ARCH -in @('', $null, 'x64', 'amd64')) { return }
+
+    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $install = Invoke-Checked $vswhere @('-latest', '-products', '*', '-requires',
+            'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath')
+        if ($install) {
+            $devShell = Join-Path $install 'Common7/Tools/Launch-VsDevShell.ps1'
+            if (Test-Path -LiteralPath $devShell -PathType Leaf) {
+                & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+            }
+        }
+    }
+    if (!(Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue) -or
+        $env:VSCMD_ARG_TGT_ARCH -notin @('x64', 'amd64')) {
+        throw 'The x64 C++ compiler was not found. Install the Visual Studio C++ Build Tools and a Windows SDK, or use an existing x64 Developer PowerShell.'
+    }
+}
+
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 
+if ($needsMsi) { Initialize-MsiToolchain }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo '.tmp/desktop-native-msi' }
 if (!$CacheDirectory) { $CacheDirectory = Join-Path $repo '.tmp/desktop-native-cache' }
 $cache = Resolve-BuildPath $CacheDirectory
@@ -114,13 +166,19 @@ $stage = Join-Path $scratch 'desktop'
 $tauri = Join-Path $stage 'src-tauri'
 $edition = Join-Path $tauri 'resources/edition'
 $config = Join-Path $tauri 'tauri.offline.conf.json'
-$null = New-Item -ItemType Directory -Path $cargoTarget, $tauri -Force
+$buildTemp = Join-Path $scratch 'temp'
+$null = New-Item -ItemType Directory -Path $cargoTarget, $tauri, $buildTemp -Force
 $oldTarget = $env:CARGO_TARGET_DIR
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
 $lock = $null
 
 try {
     $lock = [IO.File]::Open((Join-Path $cargoTarget '.finboard-native-msi.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $env:CARGO_TARGET_DIR = $cargoTarget
+    # MSVC and WiX create temporary files in child processes. Keep them with the build scratch files.
+    $env:TEMP = $buildTemp
+    $env:TMP = $buildTemp
     if (!$SkipSandbox -and !$SandboxLauncher) {
         $sandboxManifest = Join-Path $repo 'desktop/native-sandbox/Cargo.toml'
         $args = @('build', '--manifest-path', $sandboxManifest, '--target', 'x86_64-pc-windows-msvc', '--release', '--locked')
@@ -203,6 +261,8 @@ try {
 } finally {
     if ($lock) { $lock.Dispose() }
     $env:CARGO_TARGET_DIR = $oldTarget
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
     if (!$KeepResources) {
         $resolved = (Resolve-Path -LiteralPath $scratch).Path
         $work = (Resolve-Path -LiteralPath $scratchRoot).Path

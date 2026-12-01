@@ -109,6 +109,8 @@ make research-desktop PRODUCTS=starter
 
 `make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时，从本地预览构建的最新版本递增。显式版本使用尚未产出的三段 Windows Installer 版本号。可用 `PRODUCTS` 选择 `msi`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 复用本地下载、npm 和 Cargo 缓存。默认产物位于 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
 
+可从普通 PowerShell 执行。脚本优先使用当前环境中的 Cargo，再查找 `CARGO_HOME`、用户默认的 Rust 安装目录和 FinDashboard 的本地构建工具。需要时通过 Visual Studio Installer 定位 x64 C++ 工具链，并在本次构建进程中载入环境。
+
 正式发行由 `research-vX.Y.Z` 定版。GitHub Release 附件包含 Windows 原生 MSI、`SHA256SUMS` 和发布清单，也可提供可单独导入的合成样例 ZIP。
 
 验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读和彻底卸载。使用同一个 MSI 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)
