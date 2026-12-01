@@ -393,14 +393,19 @@ try {
         $action = 'verify the installed MSIX sandbox runtime and private files'
         $sandbox = Join-Path $PSScriptRoot '../desktop/native-sandbox/tests/smoke_windows.py'
         $sandboxOutput = Join-Path (Split-Path -Parent $ResearchEvidence) 'msix-sandbox.log'
-        & $PythonExe $sandbox --launcher (Join-Path $edition 'runtime/finboard-research-sandbox.exe') `
-            --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
-            --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
-            --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
-            --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `
-            --private-path (Join-Path $StateDirectory 'private/service-runtime/python/python.exe') `
-            --private-path (Join-Path $StateDirectory 'private/service-runtime/app/native_entrypoint.py') > $sandboxOutput
-        if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
+        $savedPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $PythonExe $sandbox --launcher (Join-Path $edition 'runtime/finboard-research-sandbox.exe') `
+                --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
+                --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
+                --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
+                --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `
+                --private-path (Join-Path $StateDirectory 'private/service-runtime/python/python.exe') `
+                --private-path (Join-Path $StateDirectory 'private/service-runtime/app/native_entrypoint.py') 2>&1 |
+                ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $sandboxOutput -Encoding UTF8
+            if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
+        } finally { $ErrorActionPreference = $savedPreference }
     }
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)

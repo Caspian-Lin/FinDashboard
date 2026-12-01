@@ -127,6 +127,29 @@ else:
     raise ValueError("unknown synthetic test")
 """
 
+INSTALLED_FACTOR = """
+import sys
+from pathlib import Path
+
+
+def compute(ctx):
+    for file in ctx.params["private_paths"]:
+        try:
+            Path(file).read_bytes()
+        except (PermissionError, FileNotFoundError):
+            continue
+        raise RuntimeError("The installed sandbox could read a private runtime file")
+
+    marker = Path(sys.executable).parent / "finboard-sandbox-write-probe"
+    try:
+        with marker.open("x"):
+            pass
+    except PermissionError:
+        return {symbol: 0.5 for symbol in ctx.symbols}
+    marker.unlink()
+    raise RuntimeError("The installed sandbox could write to its shared runtime")
+"""
+
 
 class SandboxRequest(TypedDict):
     python: str
@@ -229,6 +252,34 @@ def run(launcher: Path, request: SandboxRequest) -> SandboxReport:
     return cast(SandboxReport, json.loads(result.stdout))
 
 
+def check_installed_runtime(launcher: Path, base: Path, public: Path, private: list[Path]) -> None:
+    if not private or any(not path.is_file() for path in private):
+        raise RuntimeError("Expected existing private files for the installed sandbox probe")
+    out, request = prepare(base, public, "installed")
+    code_dir = Path(request["code_dir"])
+    data_dir = Path(request["data_dir"])
+    (code_dir / "manifest.toml").write_text('entry = "factor.compute"\n', encoding="utf-8")
+    (code_dir / "factor.py").write_text(INSTALLED_FACTOR, encoding="utf-8")
+    (code_dir / "params.json").write_text(
+        json.dumps({"private_paths": [str(path) for path in private]}), encoding="utf-8",
+    )
+    (data_dir / "mount_manifest.json").write_text(
+        json.dumps({"decision_at": "2026-01-05T15:00:00+08:00", "symbols": ["FBDEMO01.SH"]}),
+        encoding="utf-8",
+    )
+    # The synthetic factor uses only its inputs from the manifest. Bars are loaded lazily.
+    (data_dir / "bars.parquet").touch()
+    request.update(mode="factor", memory_mb=768, timeout_seconds=30)
+    report = run(launcher, request)
+    if report["exit_code"] != 0:
+        error_path = out / "error.json"
+        reason = json.loads(error_path.read_text(encoding="utf-8"))["message"] if error_path.is_file() else report
+        raise RuntimeError(f"The installed sandbox factor failed: {reason}")
+    assert (out / "scores.parquet").is_file()
+    assert reclaim(launcher, request["profile_ledger"])["active"] == 0
+    print("The installed research sandbox ran its real factor entry point and kept private files isolated")
+
+
 def launcher_environment() -> dict[str, str]:
     keys = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "APPDATA", "LOCALAPPDATA",
             "USERPROFILE", "TEMP", "TMP", "COMSPEC")
@@ -319,16 +370,18 @@ def main() -> None:
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(prefix="finboard-native-smoke-", dir=args.scratch.resolve()) as staging:
         base = Path(staging)
-        public = args.public_runtime.resolve(strict=True) if args.public_runtime else base / "public"
-        if not args.public_runtime:
-            clone_python(args.python.resolve(), public)
+        launcher = args.launcher.resolve(strict=True)
+        if args.public_runtime:
+            check_installed_runtime(launcher, base, args.public_runtime.resolve(strict=True), args.private_path)
+            return
+        public = base / "public"
+        clone_python(args.python.resolve(), public)
         private = base / "private"
         private.mkdir()
         for name in ("app.py", "postgres.dat", "tushare.txt", "mcp.txt"):
             (private / name).write_text("synthetic private data", encoding="utf-8")
         # A regular AppContainer can read an AAP grant. LPAC must exclude it.
         grant_read_execute(private, "S-1-15-2-1")
-        launcher = args.launcher.resolve()
         host_ipv4s = ["127.0.0.1"]
         local_address = args.local_address
         if local_address is None:
