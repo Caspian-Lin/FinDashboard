@@ -189,13 +189,17 @@ function Get-StartupLogEvidence {
     $gatewayExists = [bool]($gatewayItem -and !$gatewayItem.PSIsContainer -and
         !($gatewayItem.Attributes -band [IO.FileAttributes]::ReparsePoint))
     $runtimeStages = if ($runtimeExists) {
-        Get-Content -LiteralPath $runtime -Tail 12 | Where-Object {
-            $_ -cmatch '^native-startup (sandbox_python_copy|gateway_spawn|gateway_spawned)$'
+        foreach ($line in (Get-Content -LiteralPath $runtime -Tail 12)) {
+            if ($line -cmatch '^native-startup (service_python_copy|sandbox_python_copy|gateway_spawn|gateway_spawned)$') {
+                $Matches[1]
+            }
         }
     }
     $gatewayStages = if ($gatewayExists -and $gatewayItem.Length -gt 0) {
-        Get-Content -LiteralPath $gateway -TotalCount 12 | Where-Object {
-            $_ -cmatch '^\{"event":"native_gateway_(entrypoint|configured|schema_ready)"\}$'
+        foreach ($line in (Get-Content -LiteralPath $gateway -TotalCount 12)) {
+            if ($line -cmatch '^\{"event":"(native_gateway_(?:entrypoint|configured|schema_ready))"\}$') {
+                $Matches[1]
+            }
         }
     }
     return @{
@@ -385,7 +389,8 @@ try {
             --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
             --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
             --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
-            --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') > $sandboxOutput
+            --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `
+            --private-path (Join-Path $StateDirectory 'private/service-python/python.exe') > $sandboxOutput
         if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
     }
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,

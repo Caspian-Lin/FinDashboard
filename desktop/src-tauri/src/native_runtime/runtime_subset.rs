@@ -21,6 +21,22 @@ pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> Host
     )
 }
 
+pub(super) fn service_python(
+    edition: &Path,
+    root: &Path,
+    manifest: &Manifest,
+) -> HostResult<PathBuf> {
+    copy(
+        edition,
+        root,
+        manifest,
+        "runtime/python/",
+        private_directory::create,
+        "desktop_native_service_python_unavailable",
+    )?;
+    Ok(root.join("python.exe"))
+}
+
 pub(super) fn sandbox_python(
     edition: &Path,
     root: &Path,

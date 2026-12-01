@@ -495,6 +495,17 @@ impl NativeRuntime {
             fs::remove_file(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         }
         File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
+        let service_python = if msix {
+            noteline(emit, "stdout", "Preparing the research service runtime...");
+            record_startup_stage(&log, "service_python_copy");
+            runtime_subset::service_python(
+                &self.edition,
+                &private.join("service-python"),
+                &self.manifest,
+            )?
+        } else {
+            self.edition.join(PYTHON)
+        };
         let sandbox_python = if msix && self.manifest.files.contains_key(SANDBOX_LAUNCHER) {
             noteline(emit, "stdout", "Preparing the research sandbox runtime...");
             record_startup_stage(&log, "sandbox_python_copy");
@@ -511,6 +522,7 @@ impl NativeRuntime {
         let gateway = job
             .spawn(
                 &self.python(
+                    &service_python,
                     "migrate-gateway",
                     &database,
                     port,
@@ -523,7 +535,13 @@ impl NativeRuntime {
         await_migrating_gateway(&gateway, port, &gateway_log, emit)?;
         let worker = job
             .spawn(
-                &self.python("worker", &database, port, sandbox_python.as_deref()),
+                &self.python(
+                    &service_python,
+                    "worker",
+                    &database,
+                    port,
+                    sandbox_python.as_deref(),
+                ),
                 &log,
             )
             .map_err(|_| "desktop_native_worker_start_failed")?;
@@ -543,12 +561,13 @@ impl NativeRuntime {
 
     fn python(
         &self,
+        executable: &Path,
         mode: &str,
         database: &str,
         port: u16,
         sandbox_python: Option<&Path>,
     ) -> Command {
-        let mut command = Command::new(self.edition.join(PYTHON));
+        let mut command = Command::new(executable);
         let sandbox_enabled =
             self.manifest.files.contains_key(SANDBOX_LAUNCHER) && !self.sandbox_recovery_pending;
         command
@@ -617,6 +636,9 @@ impl NativeRuntime {
                 remove_directory_if_present(&self.state_directory().join("sandbox-python"))?;
                 remove_directory_if_present(
                     &self.state_directory().join("private/postgres-runtime"),
+                )?;
+                remove_directory_if_present(
+                    &self.state_directory().join("private/service-python"),
                 )?;
             }
             if saved.is_some() {
