@@ -59,10 +59,10 @@
 - 重放来源 `replay_of_run_id`。
 
 API 会从已发布策略规格补齐验证、组合、退出风控、成交费用和基准默认值，再保存
-显式 overrides。执行模式由 `parameters.rebalance_frequency` 决定（issue #183，
+显式 overrides。执行模式由 `parameters.decision_schedule` 决定（issue #183，
 措辞经 #203 澄清）：
 
-- **multi_period**：必须显式声明 `rebalance_frequency=monthly|quarterly`，
+- **multi_period**：必须显式声明 `decision_schedule`，支持日、周、月、季与自定义日期，
   决策日由冻结发布交易日历推导（每期期末之后须存在下一成交日），每期重算
   价格因子（momentum/volatility 等）。「不要求预建因子快照」**仅限**决策日
   推导与价格因子——基本面因子（pb/ROE 等）仍 PIT 取自冻结快照 / 研究数据
@@ -252,8 +252,6 @@ futures_tsmom、validation 统计）统一委托 `finboard_backtest.metrics` 的
 §3.4 1-2 的券商连接、真实账户资金和真实持仓不属于本模块。恢复实盘验证必须仍按
 AGENTS.md 的 QMT 门槛和安全红线执行。
 
-## 数据库与回滚
+## 数据库
 
-迁移 `d41e7b9c2a80` 只创建 `research_runs` 和 `research_run_artifacts`。两表没有
-账户字段，也不引用任何实盘表。回滚可执行 `alembic downgrade c29d8e3f0a79`，
-只会删除离线研究运行和 artifact 历史，不影响旧 `backtest_runs` 或实盘数据。
+`research_runs` 和 `research_run_artifacts` 随首发基线建立。两表使用独立的研究标识，也不引用任何实盘表。研究历史随研究数据库备份和恢复。

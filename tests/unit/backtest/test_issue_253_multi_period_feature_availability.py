@@ -21,6 +21,8 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import pytest
+
 from finboard_backtest.factors.extract import extract_factor_matrix
 from finboard_backtest.research_run.signal_engine import multi_period_feature_gate_error
 from finboard_backtest.strategy_spec.universe_precheck import (
@@ -234,7 +236,7 @@ class TestMultiPeriodFeatureGate:
         """引用 pb 但只挂 bars 发布:具名缺失特征与所需发布 kind。"""
         error = multi_period_feature_gate_error(
             identity_sources={"pb", "momentum", "close"},
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS],
         )
         assert error is not None
@@ -249,7 +251,7 @@ class TestMultiPeriodFeatureGate:
         """引用 roe 但缺 financial_indicators 发布:具名指向。"""
         error = multi_period_feature_gate_error(
             identity_sources={"roe"},
-            parameters={"rebalance_frequency": "quarterly"},
+            parameters={"decision_schedule": {"kind": "quarterly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS, ReleaseDatasetKind.DAILY_METRICS],
         )
         assert error is not None
@@ -259,7 +261,7 @@ class TestMultiPeriodFeatureGate:
         """非标准 / 无提供者的特征:明说无发布 kind 可提供并给修复路径。"""
         error = multi_period_feature_gate_error(
             identity_sources={"volume", "my_custom_factor"},
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS],
         )
         assert error is not None
@@ -280,7 +282,7 @@ class TestMultiPeriodFeatureGate:
                     "volatility_20d",
                     "close",
                 },
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=[
                     ReleaseDatasetKind.BARS,
                     ReleaseDatasetKind.DAILY_METRICS,
@@ -295,7 +297,7 @@ class TestMultiPeriodFeatureGate:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={"my_snapshot_factor"},
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=[ReleaseDatasetKind.BARS],
                 snapshot_feature_names=["my_snapshot_factor"],
             )
@@ -313,20 +315,15 @@ class TestMultiPeriodFeatureGate:
             is None
         )
 
-    def test_invalid_frequency_not_gated(self) -> None:
-        """非法频率值不在本门控拦截(schema 与 fail-closed 读取负责)。
-
-        issue #361:weekly 已成为合法多期频率(legacy 扩展),非法值改用
-        "yearly";weekly 与 decision_schedule 声明同样进入本门控判定。
-        """
-        assert (
+    def test_invalid_frequency_rejected(self) -> None:
+        with pytest.raises(ValueError, match=r"decision_schedule\.kind"):
             multi_period_feature_gate_error(
                 identity_sources={"pb"},
-                parameters={"rebalance_frequency": "yearly"},
+                parameters={"decision_schedule": {"kind": "yearly"}},
                 research_release_kinds=[ReleaseDatasetKind.BARS],
             )
-            is None
-        )
+
+    def test_weekly_schedule_supported(self) -> None:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={},
@@ -341,7 +338,7 @@ class TestMultiPeriodFeatureGate:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={"pb"},
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=["daily_metrics"],
             )
             is None

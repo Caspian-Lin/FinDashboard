@@ -117,6 +117,8 @@ cp .env.example .env
 
 ### 3. 应用迁移 + 跑测试
 
+首发使用空 PostgreSQL 数据库。`alembic upgrade head` 直接建立首发结构 `d32a17e8b649`，后续 schema 演进继续通过 Alembic。遇到旧预览库时迁移会停止，请保留原库并为首发创建并配置独立数据库。
+
 ```bash
 make migrate          # alembic upgrade head
 make lint             # ruff check
@@ -281,7 +283,8 @@ docker build -f docker/research-sandbox/Dockerfile -t finboard-research-sandbox:
 # .env: FINBOARD_RESEARCH_SANDBOX_ENABLED=true
 ```
 
-启用研究沙箱后，`make dev` 在 Docker 确认镜像缺失时自动构建。若镜像检查因
+开发环境默认使用 `FINBOARD_RESEARCH_SANDBOX_DRIVER=docker`。启用研究沙箱后，
+`make dev` 在 Docker 确认镜像缺失时自动构建。若镜像检查因
 Docker 未启动或访问受限而失败，启动器会显示 Docker 返回的错误并跳过构建，
 开发服务继续启动。Windows 上，若终端可以访问 Docker，但 `uv run` 报命名管道
 或 Buildx 锁文件权限错误，请检查工作区的 Python 执行环境是否继承了低完整性标签。
@@ -291,6 +294,17 @@ Docker 未启动或访问受限而失败，启动器会显示 Docker 返回的�
 ```bash
 FINBOARD_SANDBOX_E2E=1 uv run pytest tests/integration/test_research_sandbox_docker_e2e.py -v
 ```
+
+Windows 原生研究版由宿主设置 `FINBOARD_RESEARCH_SANDBOX_DRIVER=win_native`，并传入
+`FINBOARD_RESEARCH_SANDBOX_NATIVE_ROOT` 指向已安装的 `edition` 目录。它与开发版各用
+自己的数据库、端口和工作目录。原生路径使用同一份 `SandboxRunSpec` 和冻结输出契约。
+代码和数据在低权限 AppContainer 内读取，运行限额由 Windows Job Object 施加。
+公共 Python 运行时共享只读，应用代码、凭据和数据库保持私有。
+
+后续 macOS 和 Linux 适配见 #561。分别通过同一驱动接口评估系统原生隔离。
+Linux 需验证命名空间、只读挂载、网络和资源上限。macOS 需验证受支持的沙箱
+或虚拟化边界。选择尚未实现或当前宿主不可用的驱动时，研究代码执行返回
+`sandbox_unavailable`。历史运行保留原校验和。
 
 ### 研究代码验证门与晋级链路(issue #219)
 
@@ -659,21 +673,22 @@ finboard-mcp(受控 MCP 工具;唯一漏斗 run_tool 强制作用域,#517)
 FinDashboard service / repository(唯一事实来源)
 ```
 
-研究工作台入口 = Web `/research/agent-connect`。旧 `/research/workbench`
-永久跳转到该页并保留 `?topic=RT-…` 交接上下文(#520)。
+Windows 研究版在原生管理台配置 Agent 接入。源码开发和服务端使用 CLI 签发凭据。
 
 ### 启动与接入
 
 ```bash
-# 1) 独立 MCP HTTP server(不依赖交易内核 / Docker / OpenCode)
+# 1) 先签发客户端凭据，明文令牌只显示一次
+uv run finboard mcp client create --name codex --preset topic-writer
+
+# 2) 启动独立 MCP HTTP 服务
 FINBOARD_MCP_ENABLED=true \
 FINBOARD_MCP_TRANSPORT=streamable-http \
 FINBOARD_MCP_HOST=127.0.0.1 \
 FINBOARD_MCP_PORT=8765 \
 uv run python -m finboard_mcp
 
-# 2) 为每个客户端签发可撤销凭据(明文 token 只打印一次)
-uv run finboard mcp client create --name codex --preset topic-writer
+# 客户端凭据管理
 uv run finboard mcp client list
 uv run finboard mcp client revoke MC-xxxxxxxxxxxx
 ```
@@ -711,40 +726,6 @@ Makefile 等价入口:`make mcp-serve-http`(loopback)、
 | 精确证据分页 | `finboard_topic_read(view="refs")` / `finboard_memory_page` / `finboard_decision_projection` |
 | 收尾 | `finboard_topic_write(operation="append")` 追加轮次 + `finboard_memory_remember(tags=["research-round"])`;canonical 结论仍写 `docs/research/` 经 PR 维护 |
 
-### 升级 / 回退 / 迁移(#520)
-
-**演练状态(2026-11-10)**:实际演练了「legacy `FINBOARD_OPENCODE_*` 环境变量启动
-(告警 + 不崩溃)」「无 OpenCode 配置且无 Docker 时启动并服务研究端点」
-「`/research/workbench` 深链跳转保留 `?topic=`」「`/api/opencode/*` 返回 404」。
-**升级(已有容器/卷)与回退未演练**——本机 Docker daemon 不可用
-(`npipe://./pipe/dockerDesktopLinuxEngine` 不存在),无法创建/验证旧容器与卷;
-回归只覆盖「代码路径不再创建/删除任何容器或卷」的静态守卫。完整记录见
-`docs/research/rounds/2026-11-10-retire-opencode-520/`。
-
-- **命名卷不自动删除**:旧版本可能留下 `opencode-data`(会话 + `auth.json`)与
-  `opencode-config`。FinDashboard 代码**永不删除**这两个卷,升级/回退都不删
-  (由 `test_issue_520_opencode_retirement.py` 守卫);需要清理时先只读导出备份:
-
-  ```bash
-  docker run --rm -v opencode-data:/d:ro -v "$PWD:/out" alpine \
-    sh -c 'cp -a /d /out/opencode-data-backup'
-  docker run --rm -v opencode-config:/d:ro -v "$PWD:/out" alpine \
-    sh -c 'cp -a /d /out/opencode-config-backup'
-  ```
-
-  外部 OpenCode 可自行把数据目录指向解压后的备份(或直接挂载同一命名卷)继续
-  使用原会话 / auth;FinDashboard 不再代管该运行时。
-
-- **旧配置键**:`FINBOARD_OPENCODE_*` 已全部退役。升级时 API 启动打印一行
-  `api.opencode_settings_retired` 警告并列出仍存在的键名(不阻断启动),随后从
-  `.env` / 环境变量删除即可。`FINBOARD_OPENCODE_IMAGE` 等键不再影响任何行为。
-- **旧深链**:`/research/workbench?topic=RT-…` → `/research/agent-connect?...`,
-  参数原样保留;不存在 404 或空白页。
-- **回退(预期行为,未演练)**:回退到 #520 之前的版本时,旧托管容器会按旧配置
-  重新创建,卷内会话预期仍在;本版本不会自动启动或删除容器/卷。研究与手工流程
-  不依赖任何 OpenCode 进程 —— 缺席时 Web 全功能可用。回退未实跑(本机 Docker
-  daemon 不可用),不能当作已验证结论。
-
 ### 研究代码沙箱(保留)
 
 `docker/research-sandbox/` 与其 CI job(`sandbox-image`)是研究代码执行的**安全
@@ -767,10 +748,6 @@ Makefile 等价入口:`make mcp-serve-http`(loopback)、
 ### 回退
 
 - 关闭 MCP 入口:`FINBOARD_MCP_ENABLED=false`(未设置时默认启用,#517)
-- 回退 MCP 凭据迁移:`alembic downgrade -1` 删除 `mcp_clients`,可临时回退
-  `FINBOARD_MCP_AUTH_TOKEN` 旧共享 token
-- 内置 OpenCode 托管已删除,没有可回退的 `opencode_*` 开关;如确需旧工作台,
-  回退到 #520 之前的版本(预期可用,未演练;命名卷不会被本版本删除)
 - 审计持久化:`FINBOARD_MCP_AUDIT_PERSIST=false`(默认)+ 迁移 downgrade
 - 均不影响现有 REST 入口与研究产物。
 

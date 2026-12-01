@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -105,7 +106,6 @@ def _make_app(session_maker: async_sessionmaker[AsyncSession]) -> McpAppContext:
         settings=Settings(),
         session_maker=session_maker,
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -197,7 +197,7 @@ class TestGetRun:
         assert data["fills"] == {"total": 1, "by_decision": {"D-1": 1}}
         assert data["artifact_count"] == 2
         assert data["metrics"] == {"nav": [1.0]}
-        # issue #183:单快照(未设置 rebalance_frequency)标注 single_shot。
+        # issue #183:单快照(未设置 decision_schedule)标注 single_shot。
         assert data["execution_mode"] == "single_shot"
 
     async def test_detail_view_keeps_full_payload(self) -> None:
@@ -218,7 +218,7 @@ class TestGetRun:
 
     async def test_returns_detail_multi_period(self, monkeypatch: Any) -> None:
         row = _run_model()
-        row.manifest = {"parameters": {"rebalance_frequency": "monthly"}}
+        row.manifest = {"parameters": {"decision_schedule": {"kind": "monthly"}}}
         row.result = {
             "strategy_return": 0.5,
             "equity_curve": [{"date": "2026-01-01", "equity": 1.0}] * 3,
@@ -276,7 +276,7 @@ class TestListArtifacts:
 # ---------------------------------------------------------------------------
 
 
-def _write_disabled_app() -> McpAppContext:
+def _mock_write_app() -> McpAppContext:
     session = AsyncMock()
     cm = MagicMock()
     cm.return_value.__aenter__ = AsyncMock(return_value=session)
@@ -285,15 +285,15 @@ def _write_disabled_app() -> McpAppContext:
         settings=Settings(),
         session_maker=cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=False,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
 
 
 class TestQueueRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.queue_run(app, payload={"idempotency_key": "x"})
         assert env.status == "denied"
         assert env.error is not None
@@ -357,7 +357,7 @@ class TestQueueRun:
             assert "decision_schedule" in (env.error.message or ""), label
 
     async def test_decision_schedule_with_legacy_frequency_rejected(self) -> None:
-        """issue #361:decision_schedule 与 legacy rebalance_frequency 不可同时声明。"""
+        """同时声明现行日历与旧频率字段也会拒绝。"""
         app = _make_app(_session_maker())
         env = await runs.queue_run(
             app,
@@ -379,16 +379,16 @@ class TestQueueRun:
         assert env.error.kind == "invalid_argument"
         message = env.error.message or ""
         assert "decision_schedule" in message
-        assert "不可同时声明" in message
+        assert "已退役" in message
 
-    async def test_decision_schedule_accepts_daily_and_legacy_weekly(self) -> None:
-        """issue #361:daily schedule 与 legacy weekly 通过 schema 形状校验
+    async def test_decision_schedule_accepts_daily_and_weekly(self) -> None:
+        """issue #361:daily 与 weekly 决策日历 通过 schema 形状校验
         (后续门控因 strategy 不存在先拒,不得因参数形状失败)。"""
         for index, parameters in enumerate(
             (
                 {"decision_schedule": {"kind": "daily"}},
                 {"decision_schedule": {"kind": "custom", "dates": ["2024-01-02"]}},
-                {"rebalance_frequency": "weekly"},
+                {"decision_schedule": {"kind": "weekly"}},
             )
         ):
             app = _make_app(_session_maker())
@@ -426,8 +426,9 @@ class TestRunAck:
 
 
 class TestCancelRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.cancel_run(app, "RR-1")
         assert env.status == "denied"
 
@@ -451,8 +452,9 @@ class TestCancelRun:
 
 
 class TestReplayRun:
-    async def test_write_disabled(self) -> None:
-        app = _write_disabled_app()
+    async def test_readonly_client_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _mock_write_app()
         env = await runs.replay_run(app, "RR-1", idempotency_key="newkey12345", requested_by="u")
         assert env.status == "denied"
 

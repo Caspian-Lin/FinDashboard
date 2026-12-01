@@ -51,10 +51,10 @@ from finboard_backtest.research_sandbox.errors import (
 )
 from finboard_backtest.research_sandbox.mount_retention import use_mount
 from finboard_backtest.research_sandbox.runner import (
-    ResearchSandboxRunner,
+    SandboxDriver,
     SandboxRunResult,
     SandboxRunSpec,
-    SubprocessDockerDriver,
+    build_sandbox_driver,
 )
 
 USER_CODE_STRATEGY_KIND = "user_code"
@@ -97,7 +97,7 @@ class StrategySandboxCaller:
     artifact_name: str
     image: str
     image_digest: str
-    runner: ResearchSandboxRunner
+    runner: SandboxDriver
     run_dir: Path
     providers: list[Any]
     timeout_seconds: float
@@ -122,8 +122,7 @@ class StrategySandboxCaller:
         if not getattr(settings, "research_sandbox_enabled", False):
             raise UserCodeExecutionError(
                 "sandbox_disabled",
-                "研究沙箱未启用(research_sandbox_enabled=false);user_code 策略"
-                "执行需要本机 Docker Desktop 与已构建镜像 docker/research-sandbox",
+                "研究沙箱未启用(research_sandbox_enabled=false);请检查当前研究宿主的沙箱配置",
             )
         service = ResearchCodeService.from_path(settings.research_code_repo_path)
         if commit is None:
@@ -159,11 +158,10 @@ class StrategySandboxCaller:
                 + "\n".join(issue.render() for issue in issues[:20])
             )
             raise UserCodeExecutionError("static_validation_failed", summary)
-        docker_bin = getattr(settings, "research_sandbox_docker_bin", "docker")
-        runner = ResearchSandboxRunner(SubprocessDockerDriver(docker_bin))
         image = settings.research_sandbox_image
         try:
-            digest = await SubprocessDockerDriver(docker_bin).image_digest(image)
+            runner = build_sandbox_driver(settings)
+            digest = await runner.image_digest(image)
         except SandboxError as exc:
             raise UserCodeExecutionError(SANDBOX_UNAVAILABLE, str(exc), retryable=True) from exc
         run_dir = Path(settings.research_sandbox_workspace_root) / run_id
@@ -232,20 +230,25 @@ class StrategySandboxCaller:
                 )
             except SandboxMountError as exc:
                 raise UserCodeExecutionError("sandbox_mount_failed", str(exc)) from exc
-            result = await self.runner.run(
-                SandboxRunSpec(
-                    image=self.image,
-                    code_dir=self.run_dir / "code",
-                    data_dir=decision_dir / "data",
-                    out_dir=decision_dir / "out",
-                    timeout_seconds=self.timeout_seconds,
-                    memory_mb=self.memory_mb,
-                    cpus=self.cpus,
-                    pids_limit=self.pids_limit,
-                    user=self.user,
-                    mode="strategy",
+            try:
+                result = await self.runner.run(
+                    SandboxRunSpec(
+                        image=self.image,
+                        code_dir=self.run_dir / "code",
+                        data_dir=decision_dir / "data",
+                        out_dir=decision_dir / "out",
+                        timeout_seconds=self.timeout_seconds,
+                        memory_mb=self.memory_mb,
+                        cpus=self.cpus,
+                        pids_limit=self.pids_limit,
+                        user=self.user,
+                        mode="strategy",
+                    )
                 )
-            )
+            except SandboxError as exc:
+                raise UserCodeExecutionError(
+                    exc.code, exc.summary, retryable=exc.retryable,
+                ) from exc
             _archive_logs(decision_dir, result, self.image)
             weights, metrics = _read_targets(decision_dir / "out")
             error = _classify_strategy(result, decision_dir / "out")

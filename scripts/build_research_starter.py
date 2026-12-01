@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
-import json
 import random
 import tempfile
-import zipfile
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -25,8 +22,8 @@ from finboard_app.starter_data import (
 )
 from finboard_data import trading_calendar
 from finboard_data.cache import ParquetCache
+from finboard_data.release_bundle import BundleCalendarDay, export_release_bundle
 from finboard_data.releases import (
-    RELEASE_MANIFEST_FILENAME,
     DatasetReleaseSpec,
     FrozenDatasetReleaseBuilder,
     ReleaseInstrumentSpec,
@@ -34,6 +31,7 @@ from finboard_data.releases import (
     _write_manifest,
     default_execution_metadata,
 )
+from finboard_persistence.trade_calendar_repo import DEFAULT_EXCHANGES
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import AssetClass, BarPeriod, InstrumentType, ListingStatus, Market
 
@@ -98,20 +96,12 @@ async def build(output: Path) -> None:
         folder = release_root / STARTER_ID
         _write_manifest(folder, release)
 
-        content = {
-            f"{STARTER_ID}/{path}": (folder / path).read_bytes()
-            for path in [RELEASE_MANIFEST_FILENAME, *(item.artifact_path for item in release.instruments)]
-        }
-        index = {
-            "format": STARTER_ID,
-            "release_checksum": release.release_checksum,
-            "trading_days": [day.isoformat() for day in days],
-            "files": {name: hashlib.sha256(data).hexdigest() for name, data in content.items()},
-        }
-        content["starter.json"] = json.dumps(index, sort_keys=True).encode()
-        with zipfile.ZipFile(output, "w") as archive:
-            for name, data in sorted(content.items()):
-                archive.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+        bundle_calendar = [
+            BundleCalendarDay(exchange, day, True, STARTER_SOURCE)
+            for exchange in DEFAULT_EXCHANGES
+            for day in days
+        ]
+        export_release_bundle(output, release_root, [release], bundle_calendar)
 
 
 if __name__ == "__main__":

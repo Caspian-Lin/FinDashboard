@@ -118,7 +118,7 @@ async def main() -> None:
                 "dataset_release_ids": [r["artifact_id"] for r in source["dataset_releases"]],
                 "factor_series_ids": [r["artifact_id"] for r in source["factor_series"]],
                 "parameters": {"decision_schedule": {"kind": "custom", "dates": dates},
-                    "fee_policy_version": "explicit_overrides_v1", "research_window": {"warmup_start": warmup,
+                    "fee_policy_version": "explicit_overrides_v2", "research_window": {"warmup_start": warmup,
                         "decision_start": "2024-01-01", "decision_end": dates[-1], "valuation_end": "2024-12-31"}},
                 "portfolio_config": {"max_risk_contribution": 1}, "fee_config": {"commission_rate": .0003, "minimum_commission": 5, "sell_tax_rate": .0005},
                 "benchmark_config": {"symbol": "000852.SH"}, "initial_capital": "300000",

@@ -7,12 +7,13 @@
   ``SimulationRepository`` 方法返回 duck-typed ORM 行;
 * 写(11):account_create / session_create / start / pause / stop / archive /
   reset / decision_submit / market_event / session_evaluate / order_cancel ——
-  monkeypatch ``SimulationService`` 方法,验证 ``write_tools_enabled=False``
+  monkeypatch ``SimulationService`` 方法,验证 只读客户端
   时拒绝、ID 前缀校验、conflict 映射。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -43,8 +44,6 @@ async def _async_raise(exc: Exception) -> object:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -56,7 +55,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -172,8 +170,9 @@ class TestSimAccountGet:
 
 
 class TestSimAccountCreate:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_account_create(
             app, name="x", initial_cash="100", actor="u"
         )
@@ -257,8 +256,9 @@ class TestSimSessionGet:
 
 
 class TestSimSessionCreate:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_session_create(
             app,
             simulation_account_id="SIM-A-1",
@@ -289,8 +289,9 @@ class TestSimSessionCreate:
 
 
 class TestSimSessionTransition:
-    async def test_start_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_start_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_session_start(app, "SIM-S-1", actor="u")
         assert env.status == "denied"
 
@@ -325,8 +326,9 @@ class TestSimSessionTransition:
 
 
 class TestSimDecisionSubmit:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_decision_submit(
             app, "SIM-S-1", decision={}
         )
@@ -343,8 +345,9 @@ class TestSimDecisionSubmit:
 
 
 class TestSimOrderCancel:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_order_cancel(
             app, "SIM-S-1", "SIM-O-1", actor="u"
         )
@@ -497,8 +500,9 @@ class TestSimReport:
 
 
 class TestSimSessionArchive:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_session_archive(app, "SIM-S-1", actor="u")
         assert env.status == "denied"
 
@@ -579,8 +583,9 @@ def _process_result(
 
 
 class TestSimMarketEvent:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_market_event(app, "SIM-S-1", bar={})
         assert env.status == "denied"
 
@@ -703,8 +708,9 @@ class TestSimMarketEvent:
 
 
 class TestSimSessionEvaluate:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await sim_tools.sim_session_evaluate(app, "SIM-S-1", actor="u")
         assert env.status == "denied"
 

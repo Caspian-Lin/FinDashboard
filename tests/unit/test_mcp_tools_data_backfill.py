@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -166,7 +167,7 @@ class _FakeRepo:
         return [], 0
 
 
-def _make_app(*, write: bool = True) -> McpAppContext:
+def _make_app() -> McpAppContext:
     session = AsyncMock()
     cm = MagicMock()
     cm.return_value.__aenter__ = AsyncMock(return_value=session)
@@ -175,7 +176,6 @@ def _make_app(*, write: bool = True) -> McpAppContext:
         settings=Settings(),
         session_maker=cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -253,9 +253,10 @@ class TestPreview:
 
 
 class TestSubmit:
-    async def test_submit_denied_when_readonly(self) -> None:
+    async def test_submit_denied_when_readonly(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
         envelope = await backfill_tools.data_backfill_submit(
-            _make_app(write=False), spec=_spec().model_dump(mode="json")
+            _make_app(), spec=_spec().model_dump(mode="json")
         )
         assert envelope.status == "denied"
         assert envelope.error is not None
@@ -315,9 +316,10 @@ class TestQueryAndCancel:
         assert envelope.data["status"] == "queued"
         assert len(envelope.data["items"]) == 1
 
-    async def test_cancel_denied_when_readonly(self) -> None:
+    async def test_cancel_denied_when_readonly(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
         envelope = await backfill_tools.data_backfill_cancel(
-            _make_app(write=False), request_id="BF-AAAA1111BBBB2222"
+            _make_app(), request_id="BF-AAAA1111BBBB2222"
         )
         assert envelope.status == "denied"
 

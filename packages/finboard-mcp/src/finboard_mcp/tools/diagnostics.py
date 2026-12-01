@@ -17,8 +17,6 @@ async def call(app: McpAppContext, operation: str, args: dict[str, Any]) -> Tool
     args = sanitize(args)
 
     async def perform() -> dict[str, Any]:
-        if operation == "stress" and args.get("operation") == "queue" and not app.write_tools_enabled:
-            raise McpToolError("permission_denied", "只读模式禁止压力运行入队")
         async with app.session_maker() as session:
             try:
                 if operation == "stress":

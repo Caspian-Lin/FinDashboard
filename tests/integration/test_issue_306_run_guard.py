@@ -745,7 +745,7 @@ def _load_phase_manifest(suffix: str) -> ResearchRunManifest:
                 capabilities=("stock",),
             ),
         ),
-        parameters={"rebalance_frequency": "monthly"},
+        parameters={"decision_schedule": {"kind": "monthly"}},
         code_version="abcdef0123456789",
         initial_capital=Decimal("200000"),
         requested_by="issue-306-test",
@@ -854,11 +854,11 @@ class TestLoadPhaseInterrupt:
     async def test_job_cancel_during_load_promptly_cancels(
         self, engine: AsyncEngine
     ) -> None:
-        """加载期 request_cancel → 探针感知 → run INTERRUPTED + job 秒级 cancelled。
+        """加载期 request_cancel → 秒级 cancelled 并收敛关联 run。
 
         协作式取消在 progress 回调处中止执行器;worker 将其立即收口为
         cancelled 终态(不再把孤儿 cancel_requested 行留给 lease 回收后被
-        reclaim+requeue 原样重放)。run 落在可恢复的 INTERRUPTED(#305 通道)。
+        reclaim+requeue 原样重放)。同一 run 保留此前已写入的 checkpoint。
         """
 
         manifest = _load_phase_manifest("cancel")
@@ -892,11 +892,10 @@ class TestLoadPhaseInterrupt:
             timeout_seconds=10.0,
             message="加载期取消未秒级收口 cancelled",
         )
+        await _drain_worker(worker)
         run_row = await _get_run(engine, run_id)
         assert run_row is not None
-        # run 落在可恢复的 INTERRUPTED(replay 通道),而非悬挂 RUNNING。
-        assert run_row.status == ResearchRunStatus.INTERRUPTED.value
-        await _drain_worker(worker)
+        assert run_row.status == ResearchRunStatus.CANCELLED.value
 
 
 # ---- 验收 3:僵尸无进展检测 ----------------------------------------------------

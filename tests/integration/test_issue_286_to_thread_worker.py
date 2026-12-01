@@ -12,10 +12,9 @@ B 会在 A 的租约过期后把它回收成 interrupted —— 旧实现下重�
 因此对照组用独立线程 + 独立事件循环扮演「进程 B 的维护循环」(每 50ms 调
 ``reclaim_stale``),这正是 ``--workers N`` 多进程部署下必然并存的形态:
 
-* 卸载(offload=True):A 的循环空闲、心跳正常续约 → B 永远看不到过期租约 →
-  succeeded;
-* 不卸载(offload=False):A 的循环被 2.5s 忙等冻结(lease 2.0s)→ B 在
-  ~2.0s 回收 → interrupted(旧行为缺陷,固化对照)。
+* 卸载 CPU 段:A 的循环可续租, B 在执行期间不会回收这条任务。
+* 阻塞 A 的事件循环, 等 B 提交租约过期的回收判定后再让执行段返回。
+  这样能核验任务进入 interrupted 且旧执行体无法覆盖状态。
 
 单进程孤立部署时维护循环与执行段同处一个被冻结的循环,反而观察不到该竞态
 —— 这正是 issue #286 要求「to_thread 卸载先于 / 随 --workers N 落地」的
@@ -56,9 +55,9 @@ from finboard_shared.background_jobs import (
     generate_background_job_id,
 )
 
-#: 模拟 CPU 密集段的时长(秒):必须显著大于 lease_timeout 以复现「不卸载即被回收」。
+#: 卸载的 CPU 段时长必须超过初始租约, 验证持续续约。
 CPU_SEGMENT_SECONDS = 2.5
-#: lease 时长(秒):旧实现(阻塞循环)下 2.5s 计算段必然跨过该租约。
+#: 两个场景的租约时长(秒)。
 LEASE_TIMEOUT_SECONDS = 2.0
 #: 心跳间隔(秒)。
 HEARTBEAT_INTERVAL_SECONDS = 0.05
@@ -78,18 +77,18 @@ def _burn(seconds: float) -> None:
 
 
 class CpuBurnExecutor(JobExecutor):
-    """执行段可切换卸载模式的 stub 执行器(#286 模式 vs 旧行为对照)。"""
+    """执行器模拟卸载 CPU 工作或阻塞事件循环。"""
 
-    def __init__(self, *, offload: bool = True) -> None:
-        self._offload = offload
+    def __init__(self, *, wait_for_reclaim: threading.Event | None = None) -> None:
+        self._wait_for_reclaim = wait_for_reclaim
 
     async def execute(self, job: JobRecord, progress: ProgressCallback) -> JobResult:
         await progress(0, 1, "cpu_burn:compute")
-        if self._offload:
+        if self._wait_for_reclaim is None:
             await asyncio.to_thread(_burn, CPU_SEGMENT_SECONDS)
         else:
-            # 旧模式对照:直接在事件循环线程阻塞(心跳被饿死)。
-            _burn(CPU_SEGMENT_SECONDS)
+            # 旧模式对照:在 worker 的事件循环线程阻塞, 直到外部维护者提交回收。
+            assert self._wait_for_reclaim.wait(timeout=15), "其他 worker 未回收已过期的任务"
         await progress(1, 1, "cpu_burn:done")
         return JobResult(status="succeeded")
 
@@ -99,12 +98,16 @@ class _ReclaimActor:
 
     def __init__(self, db_url: str) -> None:
         self._db_url = db_url
+        self.ready = threading.Event()
+        self.reclaimed = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def __enter__(self) -> _ReclaimActor:
         self._thread = threading.Thread(
-            target=_run_reclaim_actor, args=(self._db_url, self._stop), daemon=True
+            target=_run_reclaim_actor,
+            args=(self._db_url, self._stop, self.ready, self.reclaimed),
+            daemon=True,
         )
         self._thread.start()
         return self
@@ -115,7 +118,9 @@ class _ReclaimActor:
             self._thread.join(timeout=10)
 
 
-def _run_reclaim_actor(db_url: str, stop: threading.Event) -> None:
+def _run_reclaim_actor(
+    db_url: str, stop: threading.Event, ready: threading.Event, reclaimed: threading.Event,
+) -> None:
     """独立循环里每 50ms 回收一次过期租约(等价 worker._recover_stale)。"""
 
     async def _main() -> None:
@@ -124,9 +129,11 @@ def _run_reclaim_actor(db_url: str, stop: threading.Event) -> None:
             while not stop.is_set():
                 async with session_factory(engine)() as session:
                     repo = BackgroundJobRepository(session)
-                    reclaimed = await repo.reclaim_stale(datetime.now(UTC))
-                    if reclaimed:
+                    rows = await repo.reclaim_stale(datetime.now(UTC))
+                    if rows:
                         await repo.checkpoint()
+                        reclaimed.set()
+                ready.set()
                 # 轮询间隔即回收延迟上界;stop 由主线程置位后线程在下一 tick 退出。
                 await asyncio.sleep(0.05)
         finally:
@@ -206,7 +213,8 @@ async def _run_one_job_to_terminal(
             lease_timeout_seconds=LEASE_TIMEOUT_SECONDS,
             heartbeat_interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
             maintenance_interval_seconds=0.1,
-            retry_backoff_seconds=0.2,
+            # 保留首个 attempt 的终态供测试读取。
+            retry_backoff_seconds=60.0,
         ),
     )
     rows = await _read_background_job_ids(engine)
@@ -264,9 +272,11 @@ class TestLeaseRenewalDuringCpuSegment:
 
         await _enqueue_cpu_burn(engine)
         registry = JobExecutorRegistry()
-        registry.register("cpu_burn", CpuBurnExecutor(offload=True))
-        with _ReclaimActor(reclaim_db_url):
+        registry.register("cpu_burn", CpuBurnExecutor())
+        with _ReclaimActor(reclaim_db_url) as peer:
+            assert await asyncio.to_thread(peer.ready.wait, 10), "维护循环未启动"
             status, attempt, span = await _run_one_job_to_terminal(engine, registry)
+            assert not peer.reclaimed.is_set()
 
         assert status == BackgroundJobStatus.SUCCEEDED.value, (
             "长 CPU 段期间任务被回收/失败 —— 心跳续约未生效"
@@ -280,18 +290,15 @@ class TestLeaseRenewalDuringCpuSegment:
     async def test_blocking_executor_gets_reclaimed_by_peer_maintenance(
         self, engine: AsyncEngine, reclaim_db_url: str
     ) -> None:
-        """负面对照:不卸载(阻塞循环)时,外部维护循环必然回收成 interrupted。
-
-        锁定测试灵敏度与旧行为缺陷:worker 自身循环被 2.5s 忙等冻结、心跳无法
-        调度,lease(2.0s)过期后由独立循环的维护方(多进程部署下的进程 B)
-        回收 —— succeeded 只有在「卸载 → 心跳可调度」时才可能成立。
-        """
+        """worker 的事件循环被阻塞后, 独立维护循环可回收失效租约。"""
 
         await _enqueue_cpu_burn(engine)
         registry = JobExecutorRegistry()
-        registry.register("cpu_burn", CpuBurnExecutor(offload=False))
-        with _ReclaimActor(reclaim_db_url):
+        with _ReclaimActor(reclaim_db_url) as peer:
+            assert await asyncio.to_thread(peer.ready.wait, 10), "维护循环未启动"
+            registry.register("cpu_burn", CpuBurnExecutor(wait_for_reclaim=peer.reclaimed))
             status, attempt, _span = await _run_one_job_to_terminal(engine, registry)
+            assert peer.reclaimed.is_set()
 
         assert status == BackgroundJobStatus.INTERRUPTED.value, (
             "阻塞执行段应当跨过 lease 被外部维护循环回收(旧行为),实际终态: "

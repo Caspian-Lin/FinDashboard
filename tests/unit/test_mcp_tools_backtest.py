@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -36,8 +37,6 @@ async def _async_return(value: object) -> object:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -49,7 +48,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -167,8 +165,9 @@ class TestBacktestStrategyList:
 
 
 class TestBacktestRun:
-    async def test_write_disabled_returns_permission_denied(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_returns_permission_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await backtest_tools.backtest_run(
             app,
             strategy="ma_cross",
@@ -180,8 +179,9 @@ class TestBacktestRun:
         assert env.error is not None
         assert env.error.kind == "permission_denied"
 
-    async def test_write_disabled_strategy_spec_also_denied(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_strategy_spec_also_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await backtest_tools.backtest_run(
             app,
             strategy_spec={"strategy_id": "mf_test", "version": 1},
@@ -648,8 +648,9 @@ class TestBacktestHistoryGet:
 
 
 class TestBacktestHistoryDelete:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await backtest_tools.backtest_history_delete(app, run_id=1)
         assert env.status == "denied"
 

@@ -27,6 +27,7 @@ from sqlalchemy import CursorResult, Select, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_persistence.models import (
+    BackgroundJobModel,
     DataBackfillRequestItemModel,
     DataBackfillRequestModel,
 )
@@ -393,6 +394,36 @@ class DataBackfillRepository:
         )
         result = await self._session.execute(stmt)
         return int(cast(CursorResult[Any], result).rowcount or 0)
+
+    async def reconcile_stopped_jobs(self, job_id: str | None = None) -> None:
+        """收敛取消或耗尽重试预算的补数请求。保留已成功的明细与批次。"""
+        job = BackgroundJobModel
+        for status, code, message in (
+            ("cancelled", "backfill_cancelled", "执行期取消"),
+            ("failed", "max_retries_exceeded", "后台任务重试次数已达上限"),
+        ):
+            stopped = select(job.job_id).where(job.kind == "data_backfill", job.status == status)
+            if status == "failed":
+                stopped = stopped.where(job.error_code == code)
+            if job_id is not None:
+                stopped = stopped.where(job.job_id == job_id)
+            request = DataBackfillRequestModel
+            item = DataBackfillRequestItemModel
+            now = datetime.now(UTC)
+            await self._session.execute(
+                update(request)
+                .where(request.job_id.in_(stopped), request.status.in_(("queued", "running")))
+                .values(status=status, error_code=code, error_summary=message,
+                        completed_at=now, updated_at=now)
+            )
+            await self._session.execute(
+                update(item)
+                .where(
+                    item.request_id.in_(select(request.request_id).where(request.job_id.in_(stopped))),
+                    item.status.in_(("pending", "running")),
+                )
+                .values(status=status, error_code=code, error_summary=message, updated_at=now)
+            )
 
 
 __all__ = ["DataBackfillRepository"]

@@ -11,11 +11,7 @@
   审计客户端。
 
 **默认拒绝**:``TOOL_SCOPES`` 必须覆盖全部已注册工具;``run_tool`` 查不到
-条目时直接 ``denied`` 并记录契约错误,不允许「未声明 = 放行」。``"*"`` 只由
-``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token 合成,CLI 签发的客户端不能获得。
-
-``FINBOARD_MCP_READONLY_ONLY=true`` 保留一个版本:等价于把所有写工具降级为
-只允许 ``research.read``(启动时打印 deprecation warning)。
+条目时直接 ``denied`` 并记录契约错误,不允许「未声明 = 放行」。
 
 ``FINBOARD_MCP_STDIO_SCOPES``(默认 ``research.read``)是本机 stdio 子进程的
 默认作用域。此前 stdio 等价于全权;收紧后需要写操作必须显式配置——这是
@@ -291,11 +287,11 @@ def preset_scopes(name: str) -> frozenset[Scope]:
         ) from None
 
 
-def parse_scopes(values: object, *, allow_wildcard: bool = False) -> frozenset[Scope]:
+def parse_scopes(values: object) -> frozenset[Scope]:
     """校验并归一化作用域集合(CLI / 测试用)。
 
     ``values`` 接受逗号分隔字符串或字符串序列;空值 / 未知 scope 抛
-    ``ValueError``。``"*"`` 仅在 ``allow_wildcard=True`` 时接受。
+    ``ValueError``。
     """
     if isinstance(values, str):
         raw_items: list[str] = values.split(",")
@@ -305,10 +301,6 @@ def parse_scopes(values: object, *, allow_wildcard: bool = False) -> frozenset[S
     for raw in raw_items:
         item = raw.strip()
         if not item:
-            continue
-        if item == "*":
-            if not allow_wildcard:
-                raise ValueError("通配作用域 '*' 只用于 FINBOARD_MCP_AUTH_TOKEN 兼容")
             continue
         if item not in VALID_SCOPES:
             raise ValueError(
@@ -337,8 +329,6 @@ def identity_has_scopes(
     """身份是否满足所需作用域;``None``(未解析)一律拒绝。"""
     if identity is None:
         return False
-    if identity.has_wildcard():
-        return True
     return required <= identity.scopes
 
 
@@ -348,8 +338,6 @@ class ScopePolicy:
 
     #: 是否启用强制。未装配(直接调用 helper 的单元测试)保持旧行为。
     enforce: bool = False
-    #: 只读兼容开关(下一版本删除):任何写作用域工具都拒绝。
-    readonly_only: bool = False
     #: stdio / 进程内调用的默认身份(HTTP 每请求由中间件覆盖)。
     default_identity: McpClientIdentity | None = None
 
@@ -362,7 +350,7 @@ def scope_policy() -> ScopePolicy:
 
 
 def arm_scope_enforcement(
-    *, readonly_only: bool, default_identity: McpClientIdentity | None = None
+    *, default_identity: McpClientIdentity | None = None
 ) -> None:
     """装配强制策略(server lifespan / ``__main__`` 启动时调用)。
 
@@ -373,20 +361,18 @@ def arm_scope_enforcement(
     _policy = replace(
         _policy,
         enforce=True,
-        readonly_only=readonly_only,
         default_identity=default_identity,
     )
 
 
-def arm_scope_enforcement_preserving_identity(*, readonly_only: bool) -> None:
+def arm_scope_enforcement_preserving_identity() -> None:
     """装配强制策略但保留已设置的默认身份(server lifespan 使用)。
 
     ``__main__`` 在 stdio 启动前已装配 ``FINBOARD_MCP_STDIO_SCOPES`` 身份;
-    lifespan 只补 ``readonly_only``,不得把 stdio 默认身份覆盖成 ``None``,也
-    不得把 stdio 身份带进 HTTP(HTTP 无默认身份,未解析即拒绝)。
+    lifespan 保留入口配置的默认身份。HTTP 入口不设置默认身份。
     """
     global _policy
-    _policy = replace(_policy, enforce=True, readonly_only=readonly_only)
+    _policy = replace(_policy, enforce=True)
 
 
 def require_scope_enforcement_armed() -> None:

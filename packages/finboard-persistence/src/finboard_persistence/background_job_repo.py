@@ -14,11 +14,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, case, desc, func, or_, select, text
+from sqlalchemy import ColumnElement, and_, case, desc, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_persistence.models import BackgroundJobModel, ResearchTopicLinkModel
+from finboard_persistence.models import (
+    BackgroundJobModel,
+    ResearchAuditEventModel,
+    ResearchRunModel,
+    ResearchTopicLinkModel,
+)
 from finboard_shared.background_jobs import (
     ARCHIVE_FILTER_VALUES,
     TERMINAL_STATUSES,
@@ -171,7 +176,9 @@ class BackgroundJobRepository:
     ) -> BackgroundJobModel | None:
         stmt = select(BackgroundJobModel).where(BackgroundJobModel.job_id == job_id)
         if for_update:
-            stmt = stmt.with_for_update()
+            # 调用方可能先读过同一行以建立审计上下文。获得锁后须用数据库
+            # 当前状态更新 ORM 快照, 避免覆盖并发终态。
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
     async def get_by_idempotency_key(
@@ -393,6 +400,9 @@ class BackgroundJobRepository:
             row.heartbeat_at = now
             row.attempt += 1
             row.updated_at = now
+            row.finished_at = None
+            row.error_code = None
+            row.error_summary = None
             if row.started_at is None:
                 row.started_at = now
         await self._session.flush()
@@ -411,7 +421,9 @@ class BackgroundJobRepository:
                 BackgroundJobModel.kind,
                 func.count(BackgroundJobModel.id),
             )
-            .where(BackgroundJobModel.status == BackgroundJobStatus.RUNNING.value)
+            .where(BackgroundJobModel.status.in_((
+                BackgroundJobStatus.RUNNING.value, BackgroundJobStatus.CANCEL_REQUESTED.value,
+            )))
             .where(BackgroundJobModel.kind.in_(kinds))
             .group_by(BackgroundJobModel.kind)
         )
@@ -469,13 +481,13 @@ class BackgroundJobRepository:
 
     # ---------------------------------------------------------- reclaim / cancel
     async def reclaim_stale(
-        self, now: datetime, *, target: str = BackgroundJobStatus.INTERRUPTED.value
+        self, now: datetime, *, private_database_startup: bool = False,
+        lease_active_seconds: float = 600.0,
     ) -> list[BackgroundJobModel]:
-        """把 lease 已过期的 running / cancel_requested 任务回收为 interrupted。
+        """回收停止的 worker。已请求取消的任务进入取消终态。
 
-        worker 崩溃或断电后,其持有的 lease 会自然过期;下次启动 / 由其他 worker
-        调本方法即可把它们标记为 interrupted,供重新入队或人工介入。``target``
-        可由调用方覆盖(例如直接重置为 queued 做自动重排,但默认保守地停在 interrupted)。
+        宿主确认原进程树已退出后, 可在私有数据库的网关开放前回收所有遗留
+        租约。其他部署只回收已经过期的租约。旧记录缺少租约时以心跳判断。
         """
 
         stmt = (
@@ -487,30 +499,107 @@ class BackgroundJobRepository:
                         BackgroundJobStatus.CANCEL_REQUESTED.value,
                     )
                 ),
-                BackgroundJobModel.lease_until.is_not(None),
-                BackgroundJobModel.lease_until < now,
             )
             .with_for_update(skip_locked=True)
         )
+        if not private_database_startup:
+            heartbeat_cutoff = now - timedelta(seconds=max(lease_active_seconds, 0.0))
+            stmt = stmt.where(or_(
+                BackgroundJobModel.lease_until < now,
+                and_(
+                    BackgroundJobModel.lease_until.is_(None),
+                    or_(
+                        BackgroundJobModel.heartbeat_at.is_(None),
+                        BackgroundJobModel.heartbeat_at < heartbeat_cutoff,
+                    ),
+                ),
+            ))
         rows = list((await self._session.execute(stmt)).scalars().all())
         for row in rows:
-            row.status = target
+            cancelled = row.status == BackgroundJobStatus.CANCEL_REQUESTED.value
+            row.status = (
+                BackgroundJobStatus.CANCELLED.value if cancelled
+                else BackgroundJobStatus.INTERRUPTED.value
+            )
+            row.error_code = None if cancelled else "worker_interrupted"
+            row.error_summary = None if cancelled else "工作进程已退出。等待恢复"
+            if row.kind == "research_run":
+                completed = await self._completed_run_id(row.job_id)
+                if completed is not None:
+                    row.status = BackgroundJobStatus.SUCCEEDED.value
+                    row.result_ref = completed
+                    row.progress_done = row.progress_total
+                    row.phase = "research_run:completed"
+                    row.error_code = row.error_summary = None
+            if row.kind == "release_bundle" and row.payload.get("action") == "import":
+                audit = ResearchAuditEventModel
+                bundle_id = row.payload.get("bundle_id")
+                committed = await self._session.scalar(
+                    select(audit.id).where(
+                        audit.operation == "bundle.import",
+                        audit.outcome == "succeeded",
+                        audit.trust == "server_observed",
+                        audit.entity_type == "release_bundle",
+                        audit.entity_id == bundle_id,
+                        audit.correlation["job_id"].as_string() == row.job_id,
+                    ).limit(1)
+                )
+                if committed is not None and isinstance(bundle_id, str):
+                    # 较早版本的导入成功审计已和发布同事务提交, 补此前独立的任务收口。
+                    row.status = BackgroundJobStatus.SUCCEEDED.value
+                    row.result_ref = bundle_id
+                    row.progress_done = row.progress_total = 2
+                    row.phase = "bundle_complete"
+                    row.error_code = row.error_summary = None
+            row.lease_until = None
             row.finished_at = now
             row.updated_at = now
         await self._session.flush()
         return rows
 
+    async def _completed_run_id(self, job_id: str) -> str | None:
+        result = await self._session.execute(
+            select(ResearchRunModel.run_id)
+            .where(ResearchRunModel.job_id == job_id, ResearchRunModel.status == "completed")
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def reconcile_cancelled_research_runs(self, job_id: str | None = None) -> None:
+        """在独立于任务状态写入的事务中收敛已取消任务关联的研究运行。"""
+        cancelled = (
+            select(BackgroundJobModel.job_id)
+            .where(
+                BackgroundJobModel.kind == "research_run",
+                BackgroundJobModel.status == BackgroundJobStatus.CANCELLED.value,
+            )
+        )
+        if job_id is not None:
+            cancelled = cancelled.where(BackgroundJobModel.job_id == job_id)
+        now = datetime.now(UTC)
+        await self._session.execute(
+            update(ResearchRunModel)
+            .where(
+                ResearchRunModel.job_id.in_(cancelled),
+                ResearchRunModel.status.in_(("queued", "running", "interrupted")),
+            )
+            .values(status="cancelled", completed_at=now, updated_at=now,
+                    error_code=None, error_summary=None)
+        )
+
     async def request_cancel(self, job_id: str) -> BackgroundJobModel:
         """协作式取消请求。
 
         - running → cancel_requested(executor checkpoint 时退出);
-        - queued / retry_waiting → cancelled(还没被 worker 领取,直接置终态);
-        - 其余状态(终态 / interrupted)拒绝。
+        - queued / retry_waiting / interrupted → cancelled(无主执行,直接置终态);
+        - 其余状态返回冲突并由接口回读当前状态。
         """
 
         row = await self.get(job_id, for_update=True)
         if row is None:
             raise BackgroundJobPersistenceConflictError(f"后台任务不存在: {job_id}")
+        if row.archived_at is not None:
+            raise BackgroundJobPersistenceConflictError(f"任务 {job_id} 已归档")
         if row.status == BackgroundJobStatus.RUNNING.value:
             return await self.transition(
                 job_id,
@@ -520,6 +609,7 @@ class BackgroundJobRepository:
         if row.status in {
             BackgroundJobStatus.QUEUED.value,
             BackgroundJobStatus.RETRY_WAITING.value,
+            BackgroundJobStatus.INTERRUPTED.value,
         }:
             return await self.transition(
                 job_id,
@@ -527,6 +617,7 @@ class BackgroundJobRepository:
                     {
                         BackgroundJobStatus.QUEUED.value,
                         BackgroundJobStatus.RETRY_WAITING.value,
+                        BackgroundJobStatus.INTERRUPTED.value,
                     }
                 ),
                 target=BackgroundJobStatus.CANCELLED.value,
@@ -632,23 +723,50 @@ class BackgroundJobRepository:
         error_code: str | None = None,
         error_summary: str | None = None,
         timing: dict[str, object] | None = None,
+        owner: tuple[str, int] | None = None,
+        require_running: bool = False,
     ) -> BackgroundJobModel:
         """worker 在 executor 返回后统一收口(running → succeeded/failed/cancelled)。"""
 
+        row = await self.get(job_id, for_update=True)
+        if row is None or (owner is not None and (row.worker_id, row.attempt) != owner):
+            raise BackgroundJobPersistenceConflictError(f"任务 {job_id} 执行租约已转移")
+        if (
+            owner is not None and not require_running and row.status == target
+            and target == BackgroundJobStatus.SUCCEEDED.value and row.result_ref == result_ref
+        ):
+            # 导入已与业务同事务收口。执行体退出后只补测量结果。
+            row.timing = timing
+            await self._session.flush()
+            return row
+        if (
+            row.status == BackgroundJobStatus.CANCEL_REQUESTED.value
+            and not require_running and target != BackgroundJobStatus.SUCCEEDED.value
+        ):
+            completed = await self._completed_run_id(job_id) if row.kind == "research_run" else None
+            if completed is not None:
+                target = BackgroundJobStatus.SUCCEEDED.value
+                result_ref = completed
+                row.progress_done = row.progress_total
+                row.phase = "research_run:completed"
+                await self._session.flush()
+            else:
+                target = BackgroundJobStatus.CANCELLED.value
+            error_code = error_summary = None
+        expected = {BackgroundJobStatus.RUNNING.value}
+        if not require_running:
+            expected.add(BackgroundJobStatus.CANCEL_REQUESTED.value)
         row = await self.transition(
             job_id,
-            expected=frozenset(
-                {
-                    BackgroundJobStatus.RUNNING.value,
-                    BackgroundJobStatus.CANCEL_REQUESTED.value,
-                }
-            ),
+            expected=frozenset(expected),
             target=target,
             error_code=error_code,
             error_summary=error_summary,
         )
         if result_ref is not None:
             row.result_ref = result_ref
+        if target == BackgroundJobStatus.CANCELLED.value:
+            row.lease_until = None
         if timing is not None:
             # job 级耗时/IO 聚合(issue #383);成功与失败路径都可携带。
             row.timing = timing
@@ -675,6 +793,7 @@ class BackgroundJobRepository:
         *,
         backoff_seconds: float,
         limit: int = 50,
+        interrupted_only: bool = False,
     ) -> tuple[list[BackgroundJobModel], list[BackgroundJobModel]]:
         """自动重排进入重试态已超过退避窗口的任务(issue #161)。
 
@@ -691,15 +810,13 @@ class BackgroundJobRepository:
         """
 
         cutoff = now - timedelta(seconds=max(backoff_seconds, 0.0))
+        statuses = [BackgroundJobStatus.INTERRUPTED.value]
+        if not interrupted_only:
+            statuses.append(BackgroundJobStatus.RETRY_WAITING.value)
         stmt = (
             select(BackgroundJobModel)
             .where(
-                BackgroundJobModel.status.in_(
-                    (
-                        BackgroundJobStatus.INTERRUPTED.value,
-                        BackgroundJobStatus.RETRY_WAITING.value,
-                    )
-                ),
+                BackgroundJobModel.status.in_(statuses),
                 BackgroundJobModel.archived_at.is_(None),
                 BackgroundJobModel.updated_at <= cutoff,
             )
@@ -720,6 +837,10 @@ class BackgroundJobRepository:
                 exhausted.append(row)
             else:
                 row.status = BackgroundJobStatus.QUEUED.value
+                row.finished_at = None
+                if row.kind != "research_run":
+                    row.progress_done = 0
+                    row.phase = None
                 requeued.append(row)
         await self._session.flush()
         return requeued, exhausted

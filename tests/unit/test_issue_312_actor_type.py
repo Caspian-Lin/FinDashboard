@@ -381,7 +381,6 @@ def _mcp_app() -> McpAppContext:
         settings=Settings(),
         session_maker=_session_maker(),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

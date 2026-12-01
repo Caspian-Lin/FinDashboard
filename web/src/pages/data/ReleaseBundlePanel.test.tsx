@@ -52,7 +52,7 @@ function preview(releaseId: string, conflicts: string[] = []) {
 function show() {
   vi.stubGlobal("XMLHttpRequest", PreviewRequest);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ReleaseBundlePanel entries={[]} onImported={vi.fn()} />
@@ -63,6 +63,7 @@ function show() {
 
 afterEach(() => {
   requests.length = 0;
+  localStorage.removeItem("finboard-release-bundle-import-job");
   vi.unstubAllGlobals();
 });
 
@@ -97,6 +98,31 @@ describe("importing a frozen bundle", () => {
       }) }),
     ));
     expect(await screen.findByRole("link", { name: "View job" })).toHaveAttribute("href", "/jobs?job=BJ-bundle");
+  });
+
+  it("reloads a cancelled import using the stored job ID and server state", async () => {
+    localStorage.setItem("finboard-release-bundle-import-job", "BJ-bundle");
+    let status = "running";
+    const fetchMock = vi.fn(async (path: string) => {
+      if (path.endsWith("/starter")) return Response.json({ available: false });
+      if (path.endsWith("/cancel")) status = "cancel_requested";
+      return Response.json({ job_id: "BJ-bundle", status, phase: "bundle_extract" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const page = show();
+    expect(await screen.findByText("Extracting and verifying files")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Cancelling")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/jobs/BJ-bundle/cancel", expect.objectContaining({ method: "POST" }),
+    );
+
+    page.unmount();
+    status = "cancelled";
+    show();
+    expect(await screen.findByText("Cancelled")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
   });
 
   it("blocks confirmation when a release conflicts", async () => {

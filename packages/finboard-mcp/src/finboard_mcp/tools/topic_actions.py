@@ -27,7 +27,6 @@ from finboard_mcp.tools._serde import to_jsonable
 from finboard_mcp.tools.runs import (
     _mcp_error,
     _mcp_operation_context,
-    _require_write_enabled,
 )
 
 
@@ -44,7 +43,6 @@ async def topic_action(
     """Run one whitelisted action inside the service's single transaction."""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             try:
                 context = _mcp_operation_context(app, operation_id)

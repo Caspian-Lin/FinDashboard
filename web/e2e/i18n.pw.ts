@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }, info) => {
   await preferences(page, "en", "dark");
 });
 
-test("English topic creation and Agent handoff preserve authored text", async ({ page }) => {
+test("English topic creation and topic handoff preserve authored text", async ({ page }) => {
   const draftId = "RT-english-manual";
   const title = "核对组合敞口";
   const criteria = "保留这段作者原文";
@@ -52,8 +52,8 @@ test("English topic creation and Agent handoff preserve authored text", async ({
   await expect(page.getByText(`Current goal v1: ${criteria}`, { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/Beijing time/).first()).toBeVisible();
 
-  await page.goto(`/research/workbench?topic=${topicId}#handoff`);
-  await page.getByRole("link", { name: /Back to topic/ }).press("Enter");
+  await page.goto(`/research/topics?topic=${topicId}`);
+  await expect(page.getByRole("button", { name: "Copy topic handoff" })).toBeVisible();
   await expect(page).toHaveURL(`/research/topics?topic=${topicId}`);
   await expect(page.getByText(activeTopic.title, { exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Run one-time holdout" }).press("Enter");

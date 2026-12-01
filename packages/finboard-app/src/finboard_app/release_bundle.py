@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
 import time
-import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
+from threading import Event
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -20,7 +22,6 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
-from finboard_app.starter_data import convert_starter_bundle
 from finboard_data.release_bundle import (
     MAX_BUNDLE_BYTES,
     BundleCalendarDay,
@@ -32,22 +33,27 @@ from finboard_data.release_bundle import (
     unpack_release_bundle,
     verify_release_directory,
 )
-from finboard_persistence import ResearchDatasetReleaseRepository
+from finboard_persistence import BackgroundJobRepository, ResearchDatasetReleaseRepository
 from finboard_persistence.models import (
     InstrumentModel,
     ResearchDatasetReleaseModel,
     TradeCalModel,
 )
+from finboard_shared.background_jobs import BackgroundJobStatus
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from finboard_app.research_operation import ResearchOperationContext
+    from finboard_backtest.background_jobs.contracts import ProgressCallback
     from finboard_data.releases import ResearchDatasetRelease
 
 _ID = re.compile(r"RB-[a-f0-9]{32}")
 _PREVIEW_TTL_SECONDS = 24 * 60 * 60
 _PREVIEW_BUDGET_BYTES = 2 * MAX_BUNDLE_BYTES
+_STAGING_NAME = re.compile(r"\.bundle-import-[a-z0-9_]{8}")
+_RELEASE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,159}")
+_ACTIVATION_JOURNAL = ".activated.json"
 
 
 def release_root() -> Path:
@@ -89,6 +95,7 @@ def available_preview_bytes(directory: Path) -> int:
         entry = path.stat()
         if entry.st_mtime < cutoff:
             path.unlink()
+            path.with_suffix(".sha256").unlink(missing_ok=True)
         else:
             used += entry.st_size
     return max(0, min(_PREVIEW_BUDGET_BYTES - used, shutil.disk_usage(directory).free))
@@ -99,25 +106,38 @@ def bundle_file_checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-async def _complete_file_io[T](func: Callable[[], T]) -> T:
+async def _complete_file_io[T](func: Callable[[], T], *, stop: Event | None = None) -> T:
     """取消等待方后让正在写入暂存目录的线程先收敛。"""
     task = asyncio.create_task(asyncio.to_thread(func))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
+        if stop is not None:
+            stop.set()
         await asyncio.gather(task, return_exceptions=True)
         raise
 
 
-async def stage_starter_bundle(source: Path, destination: Path, *, budget: int) -> tuple[int, str]:
-    def write() -> tuple[int, str]:
-        convert_starter_bundle(source, destination)
-        count = destination.stat().st_size
-        if count > budget:
-            raise ReleaseBundleError("bundle_preview_capacity")
-        return count, bundle_file_checksum(destination)
+async def _cancellable_file_io[T](func: Callable[[Callable[[], None]], T]) -> T:
+    stop = Event()
 
-    return await _complete_file_io(write)
+    def checkpoint() -> None:
+        if stop.is_set():
+            raise asyncio.CancelledError()
+
+    return await _complete_file_io(lambda: func(checkpoint), stop=stop)
+
+
+def _check_bundle_checksum(
+    path: Path, expected: str, checkpoint: Callable[[], None],
+) -> None:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while block := source.read(1024 * 1024):
+            checkpoint()
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise ReleaseBundleError("bundle_preview_changed")
 
 
 async def _calendar(
@@ -149,8 +169,10 @@ async def export_registered_bundle(
     repository = ResearchDatasetReleaseRepository(session)
     releases = [await repository.require_usable(release_id) for release_id in ids]
     calendar = await _calendar(session, releases)
-    return await _complete_file_io(
-        lambda: export_release_bundle(destination, root, releases, calendar)
+    return await _cancellable_file_io(
+        lambda checkpoint: export_release_bundle(
+            destination, root, releases, calendar, checkpoint=checkpoint,
+        )
     )
 
 
@@ -194,7 +216,10 @@ async def _calendar_conflicts(
     return False
 
 
-def _existing_conflicts(root: Path, releases: Iterable[ResearchDatasetRelease]) -> list[str]:
+def _existing_conflicts(
+    root: Path, releases: Iterable[ResearchDatasetRelease],
+    checkpoint: Callable[[], None] | None = None,
+) -> list[str]:
     result = []
     for release in releases:
         final = root / release.release_id
@@ -202,7 +227,7 @@ def _existing_conflicts(root: Path, releases: Iterable[ResearchDatasetRelease]) 
             result.append(release.release_id)
         elif final.exists():
             try:
-                verify_release_directory(root, release)
+                verify_release_directory(root, release, checkpoint=checkpoint)
             except (OSError, ReleaseBundleError):
                 result.append(release.release_id)
     return result
@@ -257,20 +282,84 @@ async def _add_metadata(session: AsyncSession, bundle: ReleaseBundle) -> None:
         )
 
 
-def _staging_directory(root: Path) -> tuple[Path, TemporaryDirectory[str]]:
+def _staging_directory(root: Path) -> tuple[Path, Path]:
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    temporary = TemporaryDirectory(prefix=".bundle-import-", dir=root)
-    if Path(temporary.name).resolve().parent != root:
+    staging = Path(mkdtemp(prefix=".bundle-import-", dir=root))
+    if staging.resolve() != staging:
         raise ReleaseBundleError("bundle_unsafe_staging")
-    return root, temporary
+    return root, staging
 
 
 def _activate_files(root: Path, staging: Path, bundle: ReleaseBundle) -> None:
+    pending: dict[str, tuple[int, int]] = {}
     for release in bundle.releases:
         final = root / release.release_id
         if not final.exists():
-            (staging / release.release_id).rename(final)
+            info = (staging / release.release_id).stat()
+            pending[release.release_id] = (info.st_dev, info.st_ino)
+    if not pending:
+        return
+    # 先固化将移动的目录身份。进程在任意 rename 或事务提交中强退后,
+    # 恢复只会回收本次移动且没有登记的目录。
+    journal = staging / _ACTIVATION_JOURNAL
+    temporary = journal.with_suffix(".tmp")
+    with temporary.open("x", encoding="utf-8") as stream:
+        json.dump(pending, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(journal)
+    for release_id in pending:
+        (staging / release_id).rename(root / release_id)
+
+
+async def _lock_releases(session: AsyncSession, release_ids: Iterable[str]) -> None:
+    for release_id in sorted(release_ids):
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:release_id))"),
+            {"release_id": release_id},
+        )
+
+
+async def _recover_bundle_staging(
+    sessions: async_sessionmaker[AsyncSession], root: Path, staging: Path,
+) -> None:
+    journal = staging / _ACTIVATION_JOURNAL
+    if journal.is_file():
+        if journal.resolve() != journal or journal.stat().st_size > 8192:
+            raise ReleaseBundleError("bundle_invalid_activation_journal")
+        active = json.loads(journal.read_text(encoding="utf-8"))
+        if not isinstance(active, dict) or any(
+            not _RELEASE_NAME.fullmatch(release_id)
+            or not isinstance(identity, list) or len(identity) != 2
+            or not all(type(value) is int for value in identity)
+            for release_id, identity in active.items()
+        ):
+            raise ReleaseBundleError("bundle_invalid_activation_journal")
+        async with sessions.begin() as session:
+            await _lock_releases(session, active)
+            registered = set((await session.scalars(
+                select(ResearchDatasetReleaseModel.release_id)
+                .where(ResearchDatasetReleaseModel.release_id.in_(active))
+            )).all())
+            for release_id, identity in active.items():
+                final = root / release_id
+                if release_id in registered or final.resolve() != final or not final.is_dir():
+                    continue
+                info = final.stat()
+                if [info.st_dev, info.st_ino] == identity:
+                    await _complete_file_io(partial(shutil.rmtree, final))
+    await _complete_file_io(lambda: shutil.rmtree(staging))
+
+
+async def recover_private_bundle_imports(
+    sessions: async_sessionmaker[AsyncSession], *, root: Path,
+) -> None:
+    """桌面宿主启动网关前清扫已停止进程的解包和发布暂存目录。"""
+    root = await asyncio.to_thread(root.resolve)
+    for staging in root.glob(".bundle-import-*"):
+        if _STAGING_NAME.fullmatch(staging.name) and staging.resolve() == staging and staging.is_dir():
+            await _recover_bundle_staging(sessions, root, staging)
 
 
 async def import_registered_bundle(
@@ -282,25 +371,30 @@ async def import_registered_bundle(
     context: ResearchOperationContext | None = None,
     bundle_id: str | None = None,
     job_id: str | None = None,
+    job_owner: tuple[str, int] | None = None,
+    progress: ProgressCallback | None = None,
 ) -> ReleaseBundle:
-    """完整校验后发布目录, 随后一次提交目录索引、日历与标的登记。"""
-    root, temporary = _staging_directory(root)
+    """校验后一次提交发布、元数据、审计及对应的任务结果。"""
+    root, staging = _staging_directory(root)
+    committed = False
     try:
-        staging = Path(temporary.name)
-        if expected_checksum is not None and (
-            await asyncio.to_thread(bundle_file_checksum, path)
-        ) != expected_checksum:
-            raise ReleaseBundleError("bundle_preview_changed")
-        bundle = await _complete_file_io(lambda: unpack_release_bundle(path, staging))
+        if expected_checksum is not None:
+            await _cancellable_file_io(
+                lambda checkpoint: _check_bundle_checksum(path, expected_checksum, checkpoint)
+            )
+        if progress is not None:
+            await progress(2, 4, "bundle_extract")
+        bundle = await _cancellable_file_io(
+            lambda checkpoint: unpack_release_bundle(path, staging, checkpoint=checkpoint),
+        )
+        if progress is not None:
+            await progress(3, 4, "bundle_register")
         async with sessions.begin() as session:
-            # 对共享 release 统一排序, 允许同包并发幂等重试。
-            for release_id in sorted(release.release_id for release in bundle.releases):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:release_id))"),
-                    {"release_id": release_id},
-                )
+            await _lock_releases(session, (release.release_id for release in bundle.releases))
             mismatched = await _release_conflicts(session, bundle)
-            mismatched += await asyncio.to_thread(_existing_conflicts, root, bundle.releases)
+            mismatched += await _cancellable_file_io(
+                lambda checkpoint: _existing_conflicts(root, bundle.releases, checkpoint)
+            )
             if mismatched:
                 raise ReleaseBundleError(f"bundle_release_conflict:{','.join(sorted(set(mismatched)))}")
             if await _calendar_conflicts(session, bundle.calendar):
@@ -321,15 +415,18 @@ async def import_registered_bundle(
                         params_summary={"release_count": len(bundle.releases)},
                     ),
                 )
+            if job_id is not None and job_owner is not None:
+                jobs = BackgroundJobRepository(session)
+                await jobs.finish(
+                    job_id, target=BackgroundJobStatus.SUCCEEDED.value, result_ref=bundle_id,
+                    owner=job_owner, require_running=True,
+                )
+                await jobs.update_progress(job_id, done=4, total=4, phase="bundle_complete")
             await _complete_file_io(lambda: _activate_files(root, staging, bundle))
+        committed = True
         return bundle
     finally:
-        await _complete_file_io(temporary.cleanup)
-
-
-def is_legacy_starter(path: Path) -> bool:
-    try:
-        with zipfile.ZipFile(path) as archive:
-            return "starter.json" in archive.namelist()
-    except zipfile.BadZipFile as exc:
-        raise ReleaseBundleError("bundle_unreadable_archive") from exc
+        if committed:
+            await _complete_file_io(lambda: shutil.rmtree(staging))
+        else:
+            await _recover_bundle_staging(sessions, root, staging)

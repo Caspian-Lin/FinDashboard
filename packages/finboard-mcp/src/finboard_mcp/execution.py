@@ -9,8 +9,7 @@
 * 身份来自显式 ``identity`` 参数 → ``contextvars``(工具入口
   ``app_context(ctx)`` 写入)→ 进程级 stdio 默认身份;
 * ``TOOL_SCOPES`` 查不到工具条目 = 契约错误 = **拒绝**(fail-closed),不会
-  「未声明即放行」;``"*"`` 仅由旧 ``FINBOARD_MCP_AUTH_TOKEN`` 合成;
-* ``FINBOARD_MCP_READONLY_ONLY`` 兼容期:任何需要写作用域的工具一律拒绝;
+  「未声明即放行」。
 * 只有 server lifespan / ``__main__`` 装配了策略后才强制。**未装配的进程内
   调用不设作用域边界,仅供测试直接调用 helper**;生产入口(stdio / HTTP /
   内嵌)启动时装配并在装配失败时具名退出。
@@ -85,7 +84,7 @@ async def run_tool(
     operation_id = new_operation_id()
     summary = summarize_arguments(arguments, sensitive=sensitive)
     policy = scope_policy()
-    effective_identity = identity or current_identity() or policy.default_identity
+    effective_identity = identity or current_identity(policy.default_identity)
     audit_caller = caller or (
         effective_identity.client_id if effective_identity is not None else None
     )
@@ -112,22 +111,12 @@ async def run_tool(
                 "工具未登记作用域,已按默认拒绝处理(契约错误)",
                 operation_id=operation_id,
             )
-        if policy.readonly_only:
-            # 兼容期开关:无论身份是否全权,写作用域工具一律拒绝。
-            permitted = required <= frozenset({"research.read"})
-        else:
-            permitted = identity_has_scopes(effective_identity, required)
-        if not permitted:
-            if policy.readonly_only:
-                message = (
-                    "MCP 处于只读兼容模式(FINBOARD_MCP_READONLY_ONLY),写作用域工具被拒绝"
-                )
-            else:
-                granted = sorted(effective_identity.scopes) if effective_identity else []
-                message = (
-                    f"客户端缺少所需作用域:{', '.join(sorted(required))}"
-                    f"(已授予:{', '.join(granted) or '无'})"
-                )
+        if not identity_has_scopes(effective_identity, required):
+            granted = sorted(effective_identity.scopes) if effective_identity else []
+            message = (
+                f"客户端缺少所需作用域:{', '.join(sorted(required))}"
+                f"(已授予:{', '.join(granted) or '无'})"
+            )
             await _record_denied(
                 audit,
                 operation_id=operation_id,

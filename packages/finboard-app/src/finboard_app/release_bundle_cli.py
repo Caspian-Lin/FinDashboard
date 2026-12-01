@@ -15,13 +15,11 @@ from finboard_app.release_bundle import (
     bundle_file_checksum,
     export_registered_bundle,
     import_registered_bundle,
-    is_legacy_starter,
     preview_registered_bundle,
     release_root,
 )
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
 from finboard_app.research_operation import OperationSource, ResearchOperationContext
-from finboard_app.starter_data import import_starter_bundle
 from finboard_backtest.research_run import ResearchActorType
 from finboard_data.release_bundle import ReleaseBundleError
 from finboard_data.releases import DatasetReleaseError
@@ -100,21 +98,15 @@ def preview_command(path: Path) -> None:
 
 @bundle_cli.command("import")
 def import_command(path: Path) -> None:
-    """显式导入已确认的发布包, 兼容原有合成样例。"""
+    """显式导入已确认的冻结发布包。"""
     async def run() -> None:
         engine = create_async_engine(load_settings().db_url)
         sessions = session_factory(engine)
         try:
-            if await asyncio.to_thread(is_legacy_starter, path):
-                release = await import_starter_bundle(
-                    path, root=release_root(), sessions=sessions, audit=_CLI_CONTEXT,
-                )
-                _output({"release_id": release.release_id, "release_checksum": release.release_checksum})
-            else:
-                bundle = await import_registered_bundle(
-                    sessions, path, root=release_root(), context=_CLI_CONTEXT,
-                )
-                _output(bundle.summary())
+            bundle = await import_registered_bundle(
+                sessions, path, root=release_root(), context=_CLI_CONTEXT,
+            )
+            _output(bundle.summary())
         except Exception as exc:
             await ResearchAuditRecorder(session_maker=sessions).record_detached(ResearchAuditEvent(
                 operation="bundle.import", outcome="failed" if isinstance(exc, OSError) else "rejected",

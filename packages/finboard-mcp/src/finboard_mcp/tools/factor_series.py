@@ -21,7 +21,7 @@
 ``finboard_backtest.research_code.factor_series``。
 
 权限:build 是研究写操作(agent 可自主执行,#122 先例),受
-``mcp_readonly_only`` 守卫;get 只读。纯离线研究域,不连 broker 不下单。
+run_tool 按工具作用域校验,get 只读。纯离线研究域,不连 broker 不下单。
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -75,14 +74,6 @@ _AGENT_ACTOR = "agent:mcp"
 SERIES_DETAIL_MAX_ESTIMATED_BYTES = 64 * 1024 * 1024
 
 
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _parse_date_field(raw: str, field: str) -> date:
     try:
         return date.fromisoformat(raw)
@@ -99,26 +90,16 @@ def _payload_checksum(payload: dict[str, Any]) -> str:
 
 
 def _series_summary(record: Any, *, artifact_root: Path) -> dict[str, Any]:
-    """series 头部投影(#206 瘦身:不含逐日 values)。
-
-    工件行(#463)的标的集走 symbol 列投影(不物化全量 values),并附
-    工件路径与字节数;行内旧行沿 values 遍历。
-    """
-    if getattr(record, "artifact_relpath", None):
-        symbols = set(
-            read_series_symbols(
-                artifact_root,
-                str(record.artifact_relpath),
-                str(record.content_checksum),
-            )
-        )
-        artifact_info: dict[str, Any] | None = {
-            "relpath": str(record.artifact_relpath),
-            "bytes": artifact_file_size(artifact_root, str(record.artifact_relpath)),
-        }
-    else:
-        symbols = {symbol for day in record.values.values() for symbol in day}
-        artifact_info = None
+    """用工件标的列投影计算头部统计。"""
+    if not record.artifact_relpath:
+        raise ValueError("factor_series_artifact_required")
+    symbols = set(read_series_symbols(
+        artifact_root, record.artifact_relpath, record.content_checksum,
+    ))
+    artifact_info = {
+        "relpath": record.artifact_relpath,
+        "bytes": artifact_file_size(artifact_root, record.artifact_relpath),
+    }
     return cast(
         dict[str, Any],
         to_jsonable(
@@ -165,7 +146,6 @@ async def build_enqueue(
     """预检 + 缓存检查通过后入队 ``kind=factor_series_build``。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if kind not in (USER_FACTOR_KIND, PREDEFINED_FACTOR_KIND):
             raise McpToolError(
                 "invalid_argument",
@@ -182,7 +162,7 @@ async def build_enqueue(
             raise McpToolError(
                 "invalid_argument",
                 "研究沙箱未启用(research_sandbox_enabled=false);"
-                "启用前置:Docker Desktop 运行 + 构建镜像 docker/research-sandbox",
+                "请在研究宿主上配置可用的 Windows 原生或 Docker 沙箱",
             )
         if kind == PREDEFINED_FACTOR_KIND and (
             commit is not None or artifact_id is not None or params
@@ -412,14 +392,10 @@ def _series_payload(
     data = _series_summary(record, artifact_root=artifact_root)
     data["view"] = view
     if view == "detail":
-        if getattr(record, "artifact_relpath", None):
-            values: Mapping[str, Mapping[str, float | None]] = read_series_values(
-                artifact_root,
-                str(record.artifact_relpath),
-                str(record.content_checksum),
-            )
-        else:
-            values = record.values
+        assert record.artifact_relpath is not None
+        values = read_series_values(
+            artifact_root, record.artifact_relpath, record.content_checksum,
+        )
         estimated = len(str(values))
         if estimated > SERIES_DETAIL_MAX_ESTIMATED_BYTES:
             estimated_mb = estimated / (1024 * 1024)

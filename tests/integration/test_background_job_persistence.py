@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from finboard_backtest.background_jobs import JobExecutorRegistry
+from finboard_backtest.background_jobs.contracts import JobRecord, JobResult, ProgressCallback
 from finboard_backtest.background_jobs.executors import EchoExecutor
 from finboard_backtest.background_jobs.worker import BackgroundWorker, WorkerConfig
 from finboard_persistence import (
@@ -463,6 +464,50 @@ class TestReclaimStale:
             await repo.checkpoint()
         assert reclaimed == []
 
+    async def test_reclaim_legacy_row_waits_for_heartbeat_to_expire(self, engine: AsyncEngine) -> None:
+        job_id = await _enqueue(engine)
+        now = datetime.now(UTC)
+        async with session_factory(engine).begin() as session:
+            repo = BackgroundJobRepository(session)
+            [row] = await repo.claim_next(worker_id="legacy", lease_until=_fresh_lease())
+            row.lease_until = None
+            row.heartbeat_at = now
+            await session.flush()
+            assert await repo.reclaim_stale(now, lease_active_seconds=10) == []
+            [expired] = await repo.reclaim_stale(now + timedelta(seconds=11), lease_active_seconds=10)
+            assert expired.job_id == job_id
+            assert expired.status == BackgroundJobStatus.INTERRUPTED.value
+
+    async def test_private_restart_reuses_job_but_never_requeues_cancelled(
+        self, engine: AsyncEngine,
+    ) -> None:
+        resumed = await _enqueue(engine)
+        cancelled = await _enqueue(engine)
+        sessions = session_factory(engine)
+        async with sessions.begin() as session:
+            repo = BackgroundJobRepository(session)
+            await repo.claim_next(worker_id="prior-desktop", lease_until=_fresh_lease(), limit=2)
+            await repo.update_progress(resumed, done=6, total=10, phase="old-attempt")
+            await repo.request_cancel(cancelled)
+        async with sessions.begin() as session:
+            repo = BackgroundJobRepository(session)
+            now = datetime.now(UTC)
+            assert await repo.reclaim_stale(now) == []
+            assert len(await repo.reclaim_stale(now, private_database_startup=True)) == 2
+            requeued, exhausted = await repo.requeue_due(now, backoff_seconds=0)
+            assert [row.job_id for row in requeued] == [resumed]
+            assert exhausted == []
+        async with sessions.begin() as session:
+            repo = BackgroundJobRepository(session)
+            [next_attempt] = await repo.claim_next(worker_id="next-desktop", lease_until=_fresh_lease())
+            assert (next_attempt.job_id, next_attempt.attempt) == (resumed, 2)
+            assert (next_attempt.progress_done, next_attempt.phase) == (0, None)
+            stopped = await repo.get(cancelled)
+            assert stopped is not None
+            assert stopped.status == "cancelled"
+            with pytest.raises(BackgroundJobPersistenceConflictError):
+                await repo.finish(resumed, target="failed", owner=("prior-desktop", 1))
+
 
 # ---------------------------------------------------------------- cancel / progress
 
@@ -527,6 +572,24 @@ class TestRequestCancel:
             repo = BackgroundJobRepository(session)
             with pytest.raises(BackgroundJobPersistenceConflictError):
                 await repo.request_cancel(job_id)
+
+    async def test_cancel_rereads_state_after_initial_observation(self, engine: AsyncEngine) -> None:
+        job_id = await _enqueue(engine)
+        sessions = session_factory(engine)
+        async with sessions.begin() as session:
+            await BackgroundJobRepository(session).claim_next(worker_id="w1", lease_until=_fresh_lease())
+        async with sessions.begin() as session:
+            repo = BackgroundJobRepository(session)
+            before = await repo.get(job_id)
+            assert before is not None
+            assert before.status == "running"
+            async with sessions.begin() as concurrent:
+                await BackgroundJobRepository(concurrent).finish(
+                    job_id, target="succeeded", owner=("w1", 1),
+                )
+            with pytest.raises(BackgroundJobPersistenceConflictError):
+                await repo.request_cancel(job_id)
+            assert before.status == "succeeded"
 
 
 async def _age_status_entry(engine: AsyncEngine, job_id: str, seconds: int = 60) -> None:
@@ -849,6 +912,41 @@ class TestUpdateProgress:
 
 
 class TestBackgroundWorkerEndToEnd:
+    async def test_idle_executor_cancels_before_next_renewal(self, engine: AsyncEngine) -> None:
+        started = asyncio.Event()
+
+        class IdleExecutor:
+            async def execute(self, job: JobRecord, progress: ProgressCallback) -> JobResult:
+                started.set()
+                await asyncio.Event().wait()
+                raise AssertionError("executor should be cancelled")
+
+        job_id = await _enqueue(engine)
+        sessions = session_factory(engine)
+        registry = JobExecutorRegistry()
+        registry.register("echo", IdleExecutor())
+        worker = BackgroundWorker(
+            engine=engine, session_maker=sessions, registry=registry,
+            config=WorkerConfig(
+                worker_id="w-idle", poll_interval_seconds=0.05, max_concurrent=1,
+                lease_timeout_seconds=60, heartbeat_interval_seconds=30.0,
+            ),
+        )
+        await worker._fill_concurrency()
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            async with sessions.begin() as session:
+                await BackgroundJobRepository(session).request_cancel(job_id)
+            await asyncio.wait_for(asyncio.gather(*worker._inflight), 4)
+        finally:
+            await worker._drain()
+        async with sessions() as session:
+            row = await BackgroundJobRepository(session).get(job_id)
+        assert row is not None
+        assert row.status == "cancelled"
+        assert row.finished_at is not None
+        assert row.lease_until is None
+
     async def test_echo_job_succeeds_end_to_end(self, engine: AsyncEngine) -> None:
         echo_payload: dict[str, object] = {"steps": 2}
         job_id = await _enqueue(engine, payload=echo_payload)

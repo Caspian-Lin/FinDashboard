@@ -10,7 +10,6 @@
 | `/research` | 研究总览 | 研究总览 | 保留旧入口 |
 | `/research/topics` | 课题与研究记忆 | 课题与研究记忆 | 保留 `topic`、`memory`、`source_kind`、`source_id` |
 | `/data` | 数据基座 | 数据基座 | 保留 `tab`、`dataset`、`release`、`topic` 和补数回执 `backfill` |
-| `/research/data` | 跳转数据基座 | 跳转数据基座 | 映射旧页签，保留发布参数与锚点 |
 | `/research/tools` | 高级工具 | 高级工具 | 仅展示当前部署支持的工具 |
 | `/research/factors` | 因子实验室 | 因子实验室 | 保留项目范围、已冻结因子和相关结果链接 |
 | `/research/strategy` | 策略 Studio | 策略 Studio | 保留精确策略版本与 diff 入口 |
@@ -21,10 +20,7 @@
 | `/research/reports` | 研究报告 | 研究报告 | 支持 `run` 和 `session` 定位，保留既有导出入口 |
 | `/research/strategy-explanation` | 策略说明书 | 策略说明书 | 保留冻结策略／运行版本和来源 |
 | `/research/docs` | 研究资料 | 研究资料 | 保留正式文档路径 |
-| `/research/agent-connect` | Agent 接入 | Agent 接入 | 保留 `topic` 交接上下文 |
-| `/research/workbench` | 跳转 Agent 接入 | 跳转 Agent 接入 | 原样带上查询字符串及锚点 |
 | `/backtest` | 探索回测与预设 | 探索回测与预设 | 保留 `preset` 和历史运行入口 |
-| `/strategies` | 跳转探索回测 | 跳转探索回测 | 原样带上查询字符串及锚点 |
 | `/jobs` | 任务中心 | 任务中心 | 保留 `job`、筛选、分页和归档详情 |
 | `/research/audit` | 研究审计 | 研究审计 | 支持 `job`、`run`、`topic` 反查，需要 `audit.read` |
 | `/settings` | 界面和调度偏好 | 本地偏好及研究设置指引 | 保留原设置入口 |
@@ -50,9 +46,8 @@
 | 研究报告 | 阅读结论、基准、口径和证据限制 | 图表、决策详情、CSV／Markdown | 研究者，只读与导出 |
 | 策略说明书 | 查同一冻结输入的生效规则 | 精确版本、缺失条目和证据来源 | 研究者，只读 |
 | 研究资料 | 查正式结论和支持证据 | 历史轮次、版本及来源 | 研究者，只读 |
-| Agent 接入 | 核对端点、能力范围与课题续接 | 可复制接入步骤与一次性凭据处理说明 | 研究者，宿主管理凭据 |
 | 任务与审计 | 确认执行阶段、停滞和失败原因 | attempts、时序、日志、归档与产物 | 研究者；审计读依独立权限，任务取消须显式触发 |
-| 设置 | 核对当前偏好、配置作用域和生效时间 | Data Base、Agent 接入、脱敏诊断 | 当前用户或实例操作员，写宿主凭据使用控制台或 CLI |
+| 设置 | 核对当前偏好、配置作用域和生效时间 | 数据基座、脱敏诊断 | 当前用户或实例操作员，写宿主凭据使用控制台或 CLI |
 | 实盘仪表盘、持仓、成交 | 核对真实账户、内核和数据来源 | 时间戳、成交及核对详情 | 实盘操作者；监控操作只读 |
 | 实盘订单与控制台 | 查询订单及 Kill Switch 实际状态 | 订单、核对差异与实盘审计 | 实盘操作者；下单、撤单、档位切换沿用现有确认 |
 | 部署能力提示及 404 | 恢复有效访问 | 原 URL 可浏览器复制 | 所有用户，只读 |
@@ -70,7 +65,7 @@
 
 ## 浏览器验收
 
-在 `web/` 执行 `npm ci`、`npm exec playwright -- install chromium` 和 `npm run test:e2e`。测试启动完整版和研究版 Vite，使用桌面与 390 像素触屏配置运行 Chromium。GitHub Actions 的 **Web usability / Chromium** 在对应 PR 保留失败截图和 trace，可从工作流构件查看。样例替换了浏览器 API 和 WebSocket 响应，针对真实服务的补数并发、质量失败和幂等由 Python 集成测试验证。研究版部署、初始化和 Codex 接入另见研究 Docker 验证及 Windows 预览安装包。
+在 `web/` 执行 `npm ci`、`npm exec playwright -- install chromium` 和 `npm run test:e2e`。测试启动完整版和研究版 Vite，使用桌面与 390 像素触屏配置运行 Chromium。GitHub Actions 的 **Web usability / Chromium** 在对应 PR 保留失败截图和 trace，可从工作流构件查看。样例替换了浏览器 API 和 WebSocket 响应，针对真实服务的补数并发、质量失败和幂等由 Python 集成测试验证。 [Windows 原生 MSI 验收](../docs/research-desktop-e2e.md) · [独立 Docker 服务验证](../docs/research-edition.md#构建与复测)
 
 浏览器回归对简体中文和 English 检查课题创建与激活、研究预检、OOS 入口、任务审计和补数。切换界面语言后，标题、表单、确认和应用状态提示使用当前语言。用户撰写的课题、项目文档与记忆，服务端原始诊断、数据集名称和冻结标识保留原文。具时区的研究时间统一以北京时间显示，旧记录缺少时区时保留原始值并提示。
 

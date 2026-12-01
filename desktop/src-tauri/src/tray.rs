@@ -6,7 +6,7 @@ use tauri::{
     App, AppHandle, Manager, Window, WindowEvent,
 };
 
-use crate::{execute, operator_path, Invocation, Operations};
+use crate::{desktop_native_root, execute_desktop, Invocation, Operations};
 
 pub(crate) struct ClosePreference {
     path: PathBuf,
@@ -53,7 +53,11 @@ impl ClosePreference {
 }
 
 pub(crate) fn setup(app: &App) -> tauri::Result<()> {
-    let preference = ClosePreference::load(app.path().app_config_dir()?.join("close-behavior"));
+    let root = match desktop_native_root(app.handle()) {
+        Some(root) => root,
+        None => app.path().app_config_dir()?,
+    };
+    let preference = ClosePreference::load(root.join("close-behavior"));
     app.manage(preference);
 
     let show = MenuItem::with_id(app, "show-manager", "打开 FinDashboard", true, None::<&str>)?;
@@ -128,18 +132,59 @@ fn request_quit(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
         let worker_app = app.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || stop_instance(&worker_app)).await;
-        if matches!(result, Ok(Ok(()))) {
-            app.exit(0);
-        } else {
-            notify_failure(&app, "stop_failed");
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            if !confirm_quit(&worker_app) {
+                return Ok(false);
+            }
+            stop_instance(&worker_app)?;
+            Ok::<bool, String>(true)
+        })
+        .await;
+        match result {
+            Ok(Ok(true)) => app.exit(0),
+            Ok(Ok(false)) => {}
+            _ => notify_failure(&app, "stop_failed"),
         }
     });
 }
 
+#[cfg(windows)]
+fn confirm_quit(app: &AppHandle) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+    };
+
+    let message = match crate::desktop_active_research_jobs(app) {
+        Some(0) => return true,
+        Some(count) => format!(
+            "还有 {count} 个后台任务在执行或排队。退出会停止本机研究服务。重新启动后可在任务中心查看恢复结果。\n\n确定退出吗？"
+        ),
+        None => "无法确认后台任务状态。退出会停止本机研究服务。\n\n确定退出吗？".to_owned(),
+    };
+    show_manager(app);
+    let owner = app
+        .get_webview_window("management")
+        .and_then(|window| window.hwnd().ok());
+    let title: Vec<u16> = "退出 FinDashboard".encode_utf16().chain([0]).collect();
+    let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    let answer = unsafe {
+        MessageBoxW(
+            owner.map_or(std::ptr::null_mut(), |window| window.0),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
+#[cfg(not(windows))]
+fn confirm_quit(_app: &AppHandle) -> bool {
+    true
+}
+
 fn stop_instance(app: &AppHandle) -> Result<(), String> {
-    let script = operator_path(app)?;
-    let result = execute(&script, &Invocation::Status, |_| {})?;
+    let result = execute_desktop(app, &Invocation::Status, |_| {})?;
     let state = result
         .status
         .filter(|_| result.exit_code == 0)
@@ -147,13 +192,7 @@ fn stop_instance(app: &AppHandle) -> Result<(), String> {
     if !state.installed {
         return Ok(());
     }
-    if state.docker == "missing" || state.docker == "wrong_engine" {
-        return Ok(());
-    }
-    if state.docker != "linux" {
-        return Err("无法确认本机研究服务是否已停止。".into());
-    }
-    let result = execute(&script, &Invocation::Stop, |_| {})?;
+    let result = execute_desktop(app, &Invocation::Stop, |_| {})?;
     if result.exit_code == 0 {
         Ok(())
     } else {

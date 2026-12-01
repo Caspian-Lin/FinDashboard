@@ -98,6 +98,42 @@ function Revoke-Client {
     [IO.File]::Delete($DesktopCredentialPath)
 }
 
+function Test-NativeCodexRuntime {
+    $oldEdition = $env:FINBOARD_RESEARCH_INSTALLED_EDITION
+    $oldCodex = $env:CODEX_HOME
+    $oldDatabase = $env:FINBOARD_DB_URL
+    try {
+        $DesktopNative = $true
+        $DesktopProject = $fixtureProject
+        $Root = $instanceRoot
+        $env:CODEX_HOME = Join-Path $fixtureRoot "codex-config-fixture"
+        $env:FINBOARD_DB_URL = "operator-fixture"
+        Write-File (Join-Path $env:CODEX_HOME "config.toml") "# isolated config"
+        function Invoke-DesktopNative([string]$Program, [string[]]$Arguments) {
+            $expected = if ($env:FINBOARD_RESEARCH_INSTALLED_EDITION) { Join-Path $Root "private/service-runtime" }
+                else { Join-Path $DesktopResourceRoot "runtime" }
+            Require ($Program -ceq (Join-Path $expected "python/python.exe")) "Wrong interpreter for native client operations."
+            if ($Arguments[2] -ceq "-c") {
+                Require ($Arguments[3] -match 'import tomllib') "Codex configuration must use the bundled TOML parser."
+                $output = @{name = $DesktopProject; root = (Join-Path $Root "codex-marketplace")} | ConvertTo-Json -Compress
+                return Result $output
+            }
+            Require ($Arguments[3] -ceq (Join-Path $expected "app/native_entrypoint.py")) "The native operator must load the matching app modules."
+            Require (($Arguments | Select-Object -Last 2) -join ' ' -ceq 'operator client-register') "Wrong native operator command."
+            return Result '{"registered":true}'
+        }
+        foreach ($edition in @($null, $DesktopResourceRoot)) {
+            $env:FINBOARD_RESEARCH_INSTALLED_EDITION = $edition
+            Require ([bool](Get-DesktopCodexMarketplace)) "The native Codex status must find the owned marketplace."
+            Require ((Invoke-DesktopNativeOperator "client-register").exitCode -eq 0) "The private operator must be usable for Codex credentials."
+        }
+    } finally {
+        $env:FINBOARD_RESEARCH_INSTALLED_EDITION = $oldEdition
+        $env:CODEX_HOME = $oldCodex
+        $env:FINBOARD_DB_URL = $oldDatabase
+    }
+}
+
 function Invoke-DesktopCodex {
     if ($args[1] -ceq "marketplace" -and $args[2] -ceq "list") {
         $markets = @()
@@ -115,6 +151,96 @@ function Invoke-DesktopCodex {
     if ($args[1] -ceq "remove") { $fixture.installedPlugin = $false; return "{}" }
     if ($args[1] -ceq "marketplace" -and $args[2] -ceq "remove") { $fixture.marketplace = $false; return "{}" }
     throw "Unexpected Codex command."
+}
+
+function Test-CodexDesktopLifecycle {
+    $previousLocalAppData = $env:LOCALAPPDATA
+    $previousCodexHome = $env:CODEX_HOME
+    $env:LOCALAPPDATA = Join-Path $fixtureRoot "local-app-data"
+    $env:CODEX_HOME = Join-Path $fixtureRoot "codex-home"
+    try {
+        $DesktopNative = $true
+        $DesktopProject = "finboard-research-native-preview"
+        $Client = "codex"
+        $Options = @{"--preset" = "topic-writer"}
+        $Endpoint = "http://127.0.0.1:18198"
+        $Root = Join-Path $env:LOCALAPPDATA "FinDashboard/ResearchDesktopPreview/state"
+        $legacyProject = "finboard-research-desktop-preview"
+        $legacyRoot = Join-Path $env:LOCALAPPDATA "FinDashboard/DesktopPreview"
+        $currentMarket = Join-Path $Root "codex-marketplace"
+        $legacyMarket = Join-Path $legacyRoot "codex-marketplace"
+        $zipMarket = Join-Path $fixtureRoot "zip-install/state/codex-marketplace"
+        $BridgeArgs = @("-NoProfile", "-File", (Join-Path $Root "mcp-bridge.ps1"), "-InstallRoot", $Root, "-Client", "codex")
+        $markets = @{
+            $legacyProject = @{name = $legacyProject; root = '\\?\' + $legacyMarket}
+            $DesktopProject = @{name = $DesktopProject; root = '\\?\' + $currentMarket}
+            "finboard-local" = @{name = "finboard-local"; root = $zipMarket}
+        }
+        $installed = @{
+            $legacyProject = $true; $DesktopProject = $true; "finboard-local" = $true
+        }
+        $operations = [System.Collections.Generic.List[string]]::new()
+        function Read-DesktopCodexMarketplaceRegistration { return $markets[$DesktopProject] }
+        function Invoke-DesktopCodex {
+            $identity = $args[2] -replace '^finboard-research@', ''
+            if ($args[1] -ceq "add") { $installed[$identity] = $true; return "{}" }
+            if ($args[1] -ceq "remove") {
+                $operations.Add("plugin:$identity")
+                $installed.Remove($identity)
+                $cache = Join-Path $env:CODEX_HOME "plugins/cache/$identity/finboard-research/1.0.0/.mcp.json"
+                if (Test-Path -LiteralPath $cache -PathType Leaf) { [IO.File]::Delete($cache) }
+                return "{}"
+            }
+            if ($args[1] -ceq "marketplace" -and $args[2] -ceq "add") {
+                $markets[$DesktopProject] = @{name = $DesktopProject; root = $args[3]}
+                return "{}"
+            }
+            if ($args[1] -ceq "marketplace" -and $args[2] -ceq "remove") {
+                $operations.Add("market:$($args[3])")
+                $markets.Remove($args[3])
+                return "{}"
+            }
+            throw "Unexpected Codex fixture command."
+        }
+        Set-ClientCredential
+        Set-ClientCredential
+        Require ($installed.Count -eq 3 -and $installed[$DesktopProject] -and $operations.Count -eq 0) "Reconnect must keep one native plugin and leave other installations registered."
+
+        $manifestPath = Join-Path $currentMarket "plugins/finboard-research/.codex-plugin/plugin.json"
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        Require ($manifest.interface.displayName -ceq "FinDashboard Research Desktop (Preview)") "Codex must distinguish the native preview plugin in the UI."
+
+        # Codex cannot list a registered marketplace if its original manifest has been removed.
+        [IO.File]::Delete((Join-Path $currentMarket ".agents/plugins/marketplace.json"))
+        Unregister-DesktopCodex
+        Require (!$installed[$DesktopProject] -and !$markets[$DesktopProject] -and
+            ($operations -join ",") -ceq "plugin:$DesktopProject,market:$DesktopProject") "Detach must clean the current plugin before removing its marketplace."
+        Set-ClientCredential
+
+        # A marketplace removed before its plugin may never appear in Codex's plugin list.
+        $markets.Remove($DesktopProject)
+        [IO.File]::Delete((Join-Path $Root "codex.json"))
+        $mcpPath = Join-Path $currentMarket "plugins/finboard-research/.mcp.json"
+        $cachePath = Join-Path $env:CODEX_HOME "plugins/cache/$DesktopProject/finboard-research/1.0.0/.mcp.json"
+        $cacheJson = Get-Content -LiteralPath $mcpPath -Raw
+        $foreignCache = $cacheJson | ConvertFrom-Json
+        $foreignCache.mcpServers.$DesktopProject.args[-3] = $legacyRoot
+        Write-File $cachePath ($foreignCache | ConvertTo-Json -Depth 8)
+        Unregister-DesktopCodex
+        Require ($installed[$DesktopProject] -and (Test-Path -LiteralPath $cachePath)) "Detach removed an orphan cache with a foreign bridge."
+        Write-File $cachePath $cacheJson
+        $status = Get-DesktopHarnessStatus "codex" $false
+        Require ($status.configured -and $status.repair_required) "The management console must expose an owned orphan cache for cleanup."
+        Unregister-DesktopCodex
+        $count = $operations.Count
+        Unregister-DesktopCodex
+        Require (!$installed[$DesktopProject] -and !(Test-Path -LiteralPath $cachePath) -and $operations.Count -eq $count) "Detach must remove the owned orphan cache and be safe to retry."
+        Require ($installed["finboard-local"] -and $installed[$legacyProject] -and
+            $markets["finboard-local"].root -ceq $zipMarket -and $markets[$legacyProject].root -ceq ('\\?\' + $legacyMarket)) "Detach touched a different connection."
+    } finally {
+        $env:LOCALAPPDATA = $previousLocalAppData
+        $env:CODEX_HOME = $previousCodexHome
+    }
 }
 
 function Result([string]$Stdout = "", [int]$ExitCode = 0, [string]$Stderr = "") {
@@ -255,6 +381,7 @@ function Run-Desktop([string]$Name, [hashtable]$Arguments = @{}) {
 }
 
 try {
+    Test-NativeCodexRuntime
     [void][IO.Directory]::CreateDirectory($DesktopResourceRoot)
     Write-File $archivePath "test-image-archive"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../docker/research/mcp-bridge.ps1") -Destination $DesktopResourceRoot
@@ -357,6 +484,11 @@ try {
     Install-Dsh
     $profileText = [IO.File]::ReadAllText($profilePath)
     Require ($profileText.Contains($otherDsh) -and $profileText.Contains("# BEGIN FINDASHBOARD $fixtureProject")) "DSH setup overwrote an unrelated setting."
+    Require ($profileText.Contains("transport: stdio") -and !$profileText.Contains($Endpoint) -and
+        !$profileText.Contains("-PrintToken")) "DSH Desktop must resolve the current instance through the stdio bridge."
+    Require (Test-DesktopDshBridge $profilePath) "The current DSH bridge should be recognized."
+    Write-File $profilePath ($profileText.Replace("transport: stdio", "transport: streamable-http"))
+    Require (!(Test-DesktopDshBridge $profilePath)) "A DSH profile using a fixed HTTP endpoint needs repair."
     Install-Dsh
     Require ([IO.File]::ReadAllText($profilePath) -ceq $profileText) "DSH setup must be repeatable."
     $replacementPatch = Join-Path $env:DSH_HOME "profiles/desk-new/cordis.patch.yml"
@@ -386,6 +518,16 @@ try {
     $zcodeServer.enabled = $false
     Write-File $zcodeFile ($zcodeConfig | ConvertTo-Json -Depth 8)
     Require (!(Test-DesktopManualHarness "zcode" $manualHome)) "A disabled ZCode configuration cannot count as active."
+    $zcodeConfig.mcp.servers['another-instance'] = @{command = "other.exe"; args = @()}
+    Write-File $zcodeFile ("// Keep these user settings`r`n" + ($zcodeConfig | ConvertTo-Json -Depth 8))
+    $cursorFile = Join-Path $manualHome ".cursor/mcp.json"
+    $foreign = "{""mcpServers"":{""$fixtureProject"":{""command"":""other.exe"",""args"":[]}}}"
+    Write-File $cursorFile $foreign
+    Remove-DesktopKnownManualHarnesses @("zcode", "cursor") $manualHome
+    $manualRemaining = Read-DesktopJsonc $zcodeFile
+    Require (!$manualRemaining.config.mcp.servers.$fixtureProject -and $manualRemaining.config.mcp.servers.'another-instance' -and
+        $manualRemaining.content.StartsWith("// Keep these user settings")) "Manual cleanup must remove even a disabled instance entry while preserving other servers and comments."
+    Require ([IO.File]::ReadAllText($cursorFile) -ceq $foreign) "Manual cleanup removed a same-name server for another root."
     $defaultWorkspace = Join-Path $instanceRoot "documents-workspace"
     $customWorkspace = Join-Path $fixtureRoot "custom workspace"
     $settings = Run-Desktop "status" | ConvertFrom-Json
@@ -399,8 +541,25 @@ try {
     Run-Desktop "attach" @{"--client" = "dsh"; "--preset" = "readonly"; "--profile" = "desk-test"}
     Run-Desktop "detach" @{"--client" = "dsh"}
     Require ([IO.File]::ReadAllText($profilePath).TrimEnd() -ceq $otherDsh) "Revocation must only remove the active instance's DSH configuration."
+    $dshDesktop = Join-Path $env:DSH_HOME "profiles/desktop/package.json"
+    $dshBundle = Join-Path $instanceRoot "dsh-bundle"
+    Write-File $dshDesktop (@{dependencies = @{$fixtureProject = "link:$dshBundle"; "other-bundle" = "1.0.0"}
+        dsh = @{profile = @{bundles = @($fixtureProject, "other-bundle")}}} | ConvertTo-Json -Depth 8)
+    & {
+        function Find-DesktopDshPlugin { return }
+        Revoke-DesktopHarness "dsh" -LocalOnly
+    }
+    $dshConfig = Read-DesktopJson $dshDesktop "Cannot read the DSH fixture."
+    Require (!$dshConfig.dependencies.$fixtureProject -and $dshConfig.dependencies.'other-bundle' -ceq "1.0.0" -and
+        ($dshConfig.dsh.profile.bundles -join ',') -ceq "other-bundle") "DSH Desktop cleanup must remove only the verified link even if DSH and its credential have already been removed."
     $versionShim = Join-Path $fixtureRoot "bin/opencode.cmd"
     $openCodePath = Join-Path $customWorkspace "opencode.jsonc"
+    $oldOpenCodePath = Join-Path $instanceRoot "opencode-workspace/opencode.jsonc"
+    $openCodeRecord = Join-Path $instanceRoot "opencode.json"
+    Write-File $oldOpenCodePath "{}"
+    Write-File $openCodeRecord "{}"
+    Require ((Get-DesktopClientWorkspace "opencode") -ceq $customWorkspace) "OpenCode must not discover an earlier workspace layout."
+    [IO.File]::Delete($openCodeRecord)
     $previousPath = $env:PATH
     $previousSelection = $DesktopSelectedInstallation
     $DesktopSelectedInstallation = @{name = "opencode"; surface = "cli"; path = $versionShim; program = $versionShim}
@@ -417,6 +576,32 @@ try {
         Install-OpenCode
         $openCodeConfig = (Get-Content -LiteralPath $openCodePath | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json
         Require ($openCodeConfig.mcp.servers.$fixtureProject.type -ceq "local") "OpenCode 2 needs an instance-specific stdio server."
+        $ownedEntry = $openCodeConfig.mcp.servers.$fixtureProject | ConvertTo-Json -Compress
+        $extended = @"
+// FinDashboard Desktop $fixtureProject
+{
+  // Keep the model and project MCP settings
+  "model": "custom",
+  "mcp": { "servers": {
+    "$fixtureProject": $ownedEntry,
+    "other": { "type": "local", "command": ["other.exe"] },
+  } },
+}
+"@
+        Write-File $openCodePath $extended
+        Write-File $oldOpenCodePath $extended
+        Revoke-DesktopHarness "opencode" -LocalOnly
+        $remaining = Read-DesktopJsonc $openCodePath
+        Require (!$remaining.config.mcp.servers.$fixtureProject -and $remaining.config.mcp.servers.other.command[0] -ceq "other.exe" -and
+            $remaining.config.model -ceq "custom" -and $remaining.content.Contains("// Keep the model")) "OpenCode detach must preserve unrelated JSONC settings."
+        Require ([IO.File]::ReadAllText($oldOpenCodePath) -ceq $extended) "OpenCode detach must leave an earlier workspace layout for manual cleanup."
+        Run-Desktop "workspace-set" @{"--path" = $customWorkspace}
+        Install-OpenCode
+        Require (Test-DesktopManagedOpenCode $openCodePath) "OpenCode must reconnect to a workspace that retained its other settings."
+        $foreignOpenCode = $extended.Replace($ownedEntry, '{"type":"local","command":["other.exe"]}')
+        Write-File $openCodePath $foreignOpenCode
+        Remove-DesktopOpenCodeConfiguration $openCodePath
+        Require ([IO.File]::ReadAllText($openCodePath) -ceq $foreignOpenCode) "OpenCode detach must preserve a same-name MCP entry using another bridge."
         Write-File $openCodePath "// FinDashboard Desktop $fixtureProject`r`n{""model"":""custom""}"
         Require-Failure { Install-OpenCode } "desktop_opencode_config"
     } finally {
@@ -438,6 +623,7 @@ try {
     Run-Desktop "install"
     Require ($fixture.loads -eq 1) "The same archived image on another Docker storage engine should be reused."
 
+    Test-CodexDesktopLifecycle
     $receipt = Run-Desktop "import" | ConvertFrom-Json
     Require ($receipt.release_id -ceq "synthetic-starter-v1" -and $fixture.operator[-1] -ceq "synthetic-bundle") "The included starter was not imported."
     $fixture.port = 18199
@@ -489,6 +675,35 @@ try {
     Require (!(Test-Path -LiteralPath $stateFile) -and !$fixture.volume.ContainsKey("$($fixtureProject)_research") -and
         $fixture.volume.ContainsKey("$($secondProject)_research")) "Purge did not obey instance ownership."
     Require ($fixture.images.ContainsKey($legacy.tag)) "An old tag with unverified identity was removed."
+
+    $Root = $instanceRoot
+    $Script:DesktopProject = $fixtureProject
+    $StatePath = $stateFile
+    $Client = "codex"
+    $DesktopNative = $true
+    $DesktopDefaultPort = 18198
+    $savedDatabase = $env:FINBOARD_DB_URL
+    $env:FINBOARD_DB_URL = $null
+    try { & {
+        function Read-DesktopCodexMarketplaceRegistration {
+            if ($fixture.marketplace) { @{name = $DesktopProject; root = (Join-Path $Root 'codex-marketplace')} }
+        }
+        function Remove-DesktopKnownManualHarnesses { }
+        Write-File $StatePath '{"schema_version":1,"port":18198,"phase":"retained"}'
+        Write-File $credentialFile '{"client_id":"MC-123456789abc","pending_revoke_id":"MC-0123456789ab","sealed":"fixture"}'
+        $Action = "desktop-detach"
+        Invoke-NativeDesktopClientAction
+        $pending = Join-Path $Root 'pending-client-revokes'
+        Require (!(Test-Path -LiteralPath $credentialFile)) "Offline native detach left its local credential."
+        Require (@(Get-ChildItem -LiteralPath $pending -File).Count -eq 2) "Offline native detach lost a pending revocation."
+        $fixture.marketplace = $true
+        $fixture.installedPlugin = $true
+        $Action = "desktop-uninstall"
+        $Options = @{"--mode" = "preserve"}
+        Invoke-NativeDesktopClientAction
+        Require (!$fixture.marketplace -and !$fixture.installedPlugin -and (Test-Path -LiteralPath $StatePath)) `
+            "Native preserve left an orphaned Codex registration or deleted its saved state."
+    } } finally { $env:FINBOARD_DB_URL = $savedDatabase }
     Write-Host "Desktop host faults, offline installation and ownership checks passed."
 } finally {
     $env:DSH_HOME = $previousDshHome

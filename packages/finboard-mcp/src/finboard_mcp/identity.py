@@ -2,10 +2,9 @@
 
 ``McpClientIdentity`` 是 #518(统一研究操作审计)依赖的跨议题共享契约:
 
-* ``client_id`` —— ``MC-<12hex>``(CLI 创建)或 ``MC-legacy`` / ``local:stdio``;
+* ``client_id`` —— ``MC-<12hex>``(CLI 创建)或 ``local:stdio``;
 * ``name`` —— 人类可读客户端名;
-* ``scopes`` —— 授权集合,取值见 :mod:`finboard_mcp.scopes`;``"*"`` 是
-  仅用于 ``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token 的兼容通配。
+* ``scopes`` —— 授权集合,取值见 :mod:`finboard_mcp.scopes`。
 
 身份如何到达工具(设计选择):**HTTP 由 ASGI 中间件把解析出的身份写进
 ``scope["state"]["mcp_identity"]``,工具入口 ``app_context(ctx)`` 再把它写入
@@ -31,9 +30,6 @@ from typing import Final
 #: 服务端签发 token 的固定前缀(便于日志/配置中辨认,不含秘密)。
 TOKEN_PREFIX: Final[str] = "fbmc"
 
-#: ``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token 合成的客户端 ID(下一版本移除)。
-LEGACY_CLIENT_ID: Final[str] = "MC-legacy"
-
 #: stdio 本机子进程的客户端 ID(无 HTTP 请求上下文)。
 STDIO_CLIENT_ID: Final[str] = "local:stdio"
 
@@ -44,11 +40,8 @@ class McpClientIdentity:
 
     client_id: str
     name: str
-    #: 授权集合;元素是 ``Scope`` 字面量或 ``"*"``(仅 legacy 兼容)。
+    #: 授权集合,元素为已登记的作用域。
     scopes: frozenset[str]
-
-    def has_wildcard(self) -> bool:
-        return "*" in self.scopes
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,13 +78,13 @@ def hash_client_token(token: str) -> str:
 #: 当前调用上下文中的客户端身份。由 ``app_context(ctx)`` 在工具调用所在任务
 #: 写入;``run_tool`` 读取。缺省 None = 未解析(scope 强制开启时按拒绝处理)。
 _current_identity: ContextVar[McpClientIdentity | None] = ContextVar(
-    "finboard_mcp_identity", default=None
+    "finboard_mcp_identity"
 )
 
 
-def current_identity() -> McpClientIdentity | None:
-    """读取当前工具调用的客户端身份(未解析返回 ``None``)。"""
-    return _current_identity.get()
+def current_identity(default: McpClientIdentity | None = None) -> McpClientIdentity | None:
+    """读取调用身份,只有尚未绑定请求身份时使用默认值。"""
+    return _current_identity.get(default)
 
 
 def set_current_identity(identity: McpClientIdentity | None) -> Token[McpClientIdentity | None]:
@@ -104,7 +97,6 @@ def reset_current_identity(token: Token[McpClientIdentity | None]) -> None:
 
 
 __all__ = [
-    "LEGACY_CLIENT_ID",
     "STDIO_CLIENT_ID",
     "TOKEN_PREFIX",
     "GeneratedClientToken",

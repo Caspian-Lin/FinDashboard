@@ -6,7 +6,7 @@
 # =============================================================================
 .PHONY: help install sync lint format typecheck test test-unit test-integration \
         db-up db-down db-logs migrate migrate-new run serve \
-        web-install web-dev web-build web-lint research-desktop \
+        web-install web-dev web-build web-lint research-desktop research-desktop-native research-desktop-native-runtime \
         mcp-serve mcp-serve-http mcp-serve-http-remote \
         mcp-client-create mcp-client-list mcp-client-revoke \
         worker dev clean
@@ -14,7 +14,7 @@
 PYTHON ?= python3.12
 UV ?= uv
 DESKTOP_POWERSHELL ?= powershell.exe
-PRODUCTS ?= msi,starter,bundle,zip
+PRODUCTS ?= msix,starter,bundle
 
 # Windows 上 Node 可能通过安装器安装但未加入 PATH;允许命令行用 NPM=... 覆盖。
 ifeq ($(OS),Windows_NT)
@@ -27,8 +27,16 @@ endif
 help: ## 显示所有可用目标
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-research-desktop: ## Windows 本地打包 MSI、入门数据、完整产物 ZIP 和运行模式 ZIP
-	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/build_research_desktop_local.ps1 -Products "$(PRODUCTS)" $(if $(strip $(VERSION)),-Version "$(VERSION)") $(if $(strip $(APP_IMAGE)),-AppImage "$(APP_IMAGE)") $(if $(strip $(DESKTOP_PYTHON)),-PythonExe "$(DESKTOP_PYTHON)") $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)") $(if $(strip $(DESKTOP_CACHE)),-CacheDirectory "$(DESKTOP_CACHE)")
+research-desktop: research-desktop-native ## Windows 本地打包原生研究版
+
+NATIVE_EDITION ?= .tmp/desktop-native-resources/edition
+NATIVE_CONFIG ?= .tmp/desktop-native-resources/tauri.native.conf.json
+
+research-desktop-native-runtime: ## 构建 Windows 原生 MSIX 的 edition 资源，指定 VERSION
+	$(if $(strip $(DESKTOP_PYTHON)),"$(DESKTOP_PYTHON)","$(UV)" run --no-project --python 3.12) scripts/package_research_native_runtime.py "$(NATIVE_EDITION)" --config "$(NATIVE_CONFIG)" --version "$(VERSION)" --preview --uv "$(UV)" $(if $(strip $(DESKTOP_CACHE)),--cache "$(DESKTOP_CACHE)") $(if $(strip $(WEB_DIST)),--web-dist "$(WEB_DIST)") $(if $(strip $(STARTER_ZIP)),--starter "$(STARTER_ZIP)") $(if $(strip $(SANDBOX_LAUNCHER)),--sandbox-launcher "$(SANDBOX_LAUNCHER)") $(if $(filter 1,$(OFFLINE)),--offline)
+
+research-desktop-native: ## Windows 本地打包原生 MSIX、入门数据和完整产物 ZIP，可指定 VERSION
+	"$(DESKTOP_POWERSHELL)" -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/build_research_native_desktop.ps1 -Products "$(PRODUCTS)" -UvExe "$(UV)" $(if $(strip $(VERSION)),-Version "$(VERSION)") -Preview $(if $(strip $(DESKTOP_PYTHON)),-PythonExe "$(DESKTOP_PYTHON)") $(if $(strip $(DESKTOP_OUTPUT)),-OutputDirectory "$(DESKTOP_OUTPUT)") $(if $(strip $(DESKTOP_CACHE)),-CacheDirectory "$(DESKTOP_CACHE)") $(if $(strip $(CARGO_TARGET_DIR)),-CargoTargetDirectory "$(CARGO_TARGET_DIR)") $(if $(strip $(WEB_DIST)),-WebDist "$(WEB_DIST)") $(if $(strip $(STARTER_ZIP)),-StarterZip "$(STARTER_ZIP)") $(if $(strip $(SANDBOX_LAUNCHER)),-SandboxLauncher "$(SANDBOX_LAUNCHER)") $(if $(filter 1,$(OFFLINE)),-Offline)
 
 
 install: sync ## 安装/同步依赖(等同于 sync)
@@ -107,8 +115,7 @@ web-lint: ## 前端 ESLint
 
 # --------------------------------------------------------------------------- MCP 研究工具服务(#108/#517)
 # HTTP 传输必须有服务端凭据(#517):推荐用 `make mcp-client-create` 签发
-# 按客户端凭据;旧共享 token 仅在兼容期通过 MCP_AUTH_TOKEN 显式传入(默认空)。
-MCP_AUTH_TOKEN ?=
+# 按客户端凭据。
 MCP_CLIENT_NAME ?= codex
 MCP_CLIENT_PRESET ?= readonly
 
@@ -124,11 +131,11 @@ mcp-client-revoke: ## 吊销 MCP 客户端(需 CLIENT_ID=MC-xxx)
 mcp-serve: ## 启动 finboard-mcp(stdio 传输,本机子进程接入;默认作用域 research.read)
 	FINBOARD_MCP_ENABLED=true $(UV) run python -m finboard_mcp
 
-mcp-serve-http: ## 启动 finboard-mcp(本机 loopback HTTP;凭据来自 mcp_clients,或兼容期 MCP_AUTH_TOKEN)
-	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=127.0.0.1 FINBOARD_MCP_PORT=8765 FINBOARD_MCP_AUTH_TOKEN="$(MCP_AUTH_TOKEN)" $(UV) run python -m finboard_mcp
+mcp-serve-http: ## 启动 finboard-mcp(本机 loopback HTTP;凭据来自 mcp_clients)
+	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=127.0.0.1 FINBOARD_MCP_PORT=8765 $(UV) run python -m finboard_mcp
 
 mcp-serve-http-remote: ## 非 loopback HTTP(容器/远程;须 TLS 反向代理 + 凭据;显式 ALLOW_REMOTE)
-	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=0.0.0.0 FINBOARD_MCP_ALLOW_REMOTE=true FINBOARD_MCP_PORT=8765 FINBOARD_MCP_AUTH_TOKEN="$(MCP_AUTH_TOKEN)" $(UV) run python -m finboard_mcp
+	FINBOARD_MCP_ENABLED=true FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=0.0.0.0 FINBOARD_MCP_ALLOW_REMOTE=true FINBOARD_MCP_PORT=8765 $(UV) run python -m finboard_mcp
 
 # --------------------------------------------------------------------------- 后台任务队列
 worker: ## 启动后台任务 worker(消费研究/数据 job 队列;make dev 已默认附带)

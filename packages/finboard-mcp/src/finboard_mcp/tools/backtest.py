@@ -39,15 +39,6 @@ __all__ = ["register"]
 # --------------------------------------------------------------------------- #
 # 内部辅助
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _validate_backtest_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
     """校验回测策略参数,要求 ``supports_backtest=True``。
 
@@ -323,7 +314,7 @@ async def _run_via_strategy_spec(
         "manifest_checksum": ack["checksum"],
         # issue #183:agent 据此区分单时点决策(single_shot)与全区间回放
         # (multi_period,由 queue_payload.parameters 的 decision_schedule /
-        # legacy rebalance_frequency 决定,issue #361)。
+        # decision_schedule 决定(issue #361)。
         "execution_mode": execution_mode_for(dict(body.parameters)).value,
         "execution_path": (
             "research_run 管线(已入队,异步执行;用 finboard_run_get 或 finboard_job_get 轮询进度)"
@@ -519,7 +510,6 @@ async def backtest_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if strategy_spec is not None:
             if preview_only:
                 raise McpToolError("invalid_argument", "正式规格预检请使用 finboard_run_queue(preview_only=true)")
@@ -914,7 +904,6 @@ async def backtest_history_delete(
     run_id: int,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_persistence import BacktestRunRepository
 
         async with app.session_maker() as session:
@@ -984,7 +973,7 @@ def register(mcp: MCPServer) -> None:
             "路由入队 research_run 管线(冻结 dataset_release_ids/因子快照后"
             "异步执行;single_shot 需 factor_snapshot_ids,多期在 queue_payload."
             "parameters 声明 decision_schedule(四频 + custom)或 legacy "
-            "rebalance_frequency,#203/#361),返回 run_id + job_id "
+            "decision_schedule,#203/#361),返回 run_id + job_id "
             "指针,不阻塞等待完成;其余入队字段"
             "经 queue_payload 传入(与 finboard_run_queue 同构,不含 "
             "strategy_id/strategy_version)。"
@@ -1102,7 +1091,7 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_backtest_history_delete",
-        description="删除一条回测历史记录(写操作,mcp_readonly_only=true 时拒绝)。",
+        description="删除一条回测历史记录(写操作需要对应客户端作用域)。",
     )
     async def _history_delete(
         run_id: int,

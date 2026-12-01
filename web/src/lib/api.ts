@@ -72,6 +72,11 @@ export function isJobRunning(job: Pick<JobOut, "status"> | undefined | null): bo
   return job.status === "queued" || job.status === "running" || job.status === "retry_waiting" || job.status === "cancel_requested";
 }
 
+export function isJobRecovering(job: JobOut | undefined | null): boolean {
+  return Boolean(job && job.status === "interrupted" && job.archived_at == null
+    && job.attempt < job.max_attempts);
+}
+
 export function isJobTerminal(job: Pick<JobOut, "status"> | undefined | null): boolean {
   return Boolean(job && TERMINAL_JOB_STATUSES.has(job.status));
 }
@@ -424,7 +429,7 @@ export const api = {
     }),
 
   // ---- Unified Job Queue (background_jobs) ----
-  getJob: (jobId: string) => fetchJSON<JobOut>(`/jobs/${encodeURIComponent(jobId)}`),
+  getJob: (jobId: string) => fetchJSON<JobOut>(`/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" }),
   // 服务端分页(issue #373):offset + X-Total-Count 响应头,total 为与过滤
   // 条件匹配的全量行数(翻页 total 不变,页面内轮询/操作刷新自然保页)。
   listJobs: async (params?: {
@@ -451,6 +456,7 @@ export const api = {
     if (params?.created_from) q.set("created_from", params.created_from);
     if (params?.created_before) q.set("created_before", params.created_before);
     const resp = await fetch(`${BASE}/jobs${q.toString() ? "?" + q : ""}`, {
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
     });
     if (!resp.ok) {

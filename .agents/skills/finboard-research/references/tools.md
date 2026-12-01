@@ -40,7 +40,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
 
 投影阶段：universe/features/signals/targets_before_constraints/constraints/targets_after_constraints/risk_exits/targets_after_risk/rebalance_plan/orders/fills/ledger。没有decisions/ranking通用阶段。字段取当前schema描述与服务端白名单，超限缩字段/limit或分页，不下载全量绕行。
-新版费用优先级explicit_overrides_v1冻结四项合并费率并进入可行性/手数/成交；免税资产保留零税。旧manifest维持资产规则优先，旧基线须先cost_x1控制，再做费用归因。
+首发研究统一冻结 explicit_overrides_v2，逐标的费率贯穿可行性、手数和成交，免税资产保留零税。成本倍率独立于滑点。既有不同版本的基线须先核对 cost_x1 控制。
 validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。当前multi_factor仅支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
 异步任务返回job_id后统一优先finboard_job_wait；超时继续同job，终态看error_summary/result_ref，缓存命中复用。job_get仅用于按需状态检查，旧轮询表述不授权重复入队或全量载荷。
 
@@ -113,16 +113,14 @@ issue #170 起 `multi_factor` 已发布规格可由 worker 端到端执行
 其余 strategy kind(etf_rotation / mean_reversion / convertible_double_low /
 futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
 可见 error_code / error_summary,`research_runs` 不停留在 QUEUED。
-issue #183 起 `parameters.rebalance_frequency`(monthly|quarterly)启用**多期
-再平衡回放**;issue #361 起决策频率泛化为日历服务
+**多期再平衡回放**通过决策日历声明
 `parameters.decision_schedule = {"kind": daily|weekly|monthly|quarterly|custom,
 "dates": [...]}`(weekly = 每周最后一个交易日;custom 必须显式声明
-`dates`,须 ⊆ 发布交易日且升序去重;legacy `rebalance_frequency` 扩展接受
-daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻结发布
+`dates`,须 ⊆ 发布交易日且升序去重):按冻结发布
 交易日历每期重算 universe/features/signals 与组合,
 决策间每日 mark-to-market 产出全区间权益曲线与绩效指标(总收益/年化/夏普/
 最大回撤),返回值与 report 标注 `execution_mode=multi_period`。**multi_period
-必须显式声明决策日历(`decision_schedule` 或 legacy `rebalance_frequency`)**;
+必须显式声明决策日历(`decision_schedule`)**;
 未声明即 single_shot,其决策时点**只能**
 来自冻结因子快照 —— 缺快照入队秒级 `invalid_argument`(报错附
 `execution_mode` 与缺失因子源,#203),非法声明值同样在入队时拒绝。
@@ -165,8 +163,7 @@ daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻�
   - `parameters`: `{}` —— 不声明即 single_shot(需冻结快照);声明
     `decision_schedule={"kind": daily|weekly|monthly|quarterly|custom}`
     触发多期回放(#361;custom 须给 `dates`,⊆ 发布交易日且升序去重);
-    legacy `rebalance_frequency=daily|weekly|monthly|quarterly` 仍接受
-    (等价同名 kind),非法值入队即拒
+    旧 `rebalance_frequency` 字段和非法日历值均在入队时拒绝
   - `validation_config` / `execution_config`: `{}` —— 留空;非空入队即拒
     (#482,死分区不接覆盖):验证门控 / timing 等执行语义须发布新规格版本调整
   - `fee_config`: `{}` —— 成交费用覆盖(#482 接线),overrides 按键名与规格
@@ -195,7 +192,7 @@ daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻�
   - `requested_by`*: 归属人(如 `user:xxx` / `agent:mcp`)
   - `actor_type`: `"agent"`(MCP 通道固定,#312 与 `requested_by` 对齐;
     llm 不能触发运行)
-  (`parameters` 声明 `decision_schedule` 或 legacy `rebalance_frequency` 时
+  (`parameters` 声明 `decision_schedule` 时
   multi_period,#361)
 - 返回:精简回执(#206)`{run_id, job_id, strategy_id, strategy_kind, status,
   checksum(manifest_checksum), execution_mode, created_at, view: "ack"}`;
@@ -475,7 +472,7 @@ daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻�
 
 数据写操作工具(2 只读 + 10 写)。补全 #124 只读数据查询之外的数据准备能力,
 打通「数据→因子→策略」闭环第一步:agent 能拉 K 线、发布数据集、修复质量缺陷、
-同步 ETF 元数据、读写调度器配置。写操作尊重 `mcp_readonly_only` 开关。
+同步 ETF 元数据、读写调度器配置。按客户端作用域授权。
 不连 broker / 账户 / 订单 / 持仓。
 
 任务化工具(sync_universe / bulk_download_start / quality_repair /
@@ -627,7 +624,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
 ## finboard_factor_* / finboard_feature_snapshot_*(✅ #125)
 
 因子实验室工具(8 只读 + 4 写)。写操作按客户端作用域校验(`research.write` /
-`research.run`);`FINBOARD_MCP_READONLY_ONLY` 只剩兼容期语义,新客户端不要依赖它。
+`research.run`)。
 
 ### finboard_factor_catalog
 查询因子目录(三源,`source` 参数选择,#427):`source` 缺省或 `"lab"` =
@@ -678,7 +675,7 @@ min_history_bars)——「公式即代码」的平台可信因子,**引用名 = 
 ### finboard_feature_snapshot_create **[写]**
 同步构建并发布价格特征快照(从冻结数据发布计算因子值)。
 - 参数:`dataset_release_id: str`、`decision_at: str`(ISO datetime,必须在发布范围内)
-- 写操作,`mcp_readonly_only=true` 时拒绝。大发布建议用异步 `job_start`。
+- 写操作需要对应客户端作用域。大发布建议用异步 `job_start`。
 - 返回:`{snapshot_id, ..., observations, checksum}`
 
 ### finboard_feature_snapshot_job_start **[写]**
@@ -740,7 +737,7 @@ min_history_bars)——「公式即代码」的平台可信因子,**引用名 = 
 任务化:`kind=validation_experiment` 后台任务由 worker 单并发执行
 ValidationRunner(IS → walk-forward → 一次性揭盲),`finboard_job_get`
 轮询(result_ref=experiment_id;validated_oos → succeeded,rejected → failed
-附阈值原因)。写操作尊重 `mcp_readonly_only` 开关。
+附阈值原因)。按客户端作用域授权。
 
 **结论语义(#310)**:list/get 返回派生 `oos_outcome`
 (supported|not_supported|inconclusive)—— `validated_oos` 只代表 **OOS
@@ -840,8 +837,7 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 
 ## finboard_strategy_* / finboard_preset_*(✅ #126)
 
-策略规格工具(8 只读 + 8 写)。无代码版本化规格生命周期,写操作尊重
-`mcp_readonly_only` 开关。**不接受 Python 源码 / 模块路径 / 可执行表达式**——
+策略规格工具(8 只读 + 8 写)。无代码版本化规格生命周期,写操作需要对应客户端作用域。**不接受 Python 源码 / 模块路径 / 可执行表达式**——
 规格由白名单组件组合而成,经 Pydantic schema 与编译器双重校验。
 
 ### finboard_strategy_registry
@@ -887,7 +883,7 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 - 参数:`preset_id: int`
 - 返回:预设 dict;未找到 → `not_found`
 
-### finboard_strategy_validate **[写]**
+### finboard_strategy_validate **[纯计算]**
 纯计算:编译/校验策略规格,**不持久化**。agent 反复修改规格 → validate 预览 →
 满意后 `draft_create`。
 - 参数:`spec: dict`、`disabled_factors?: list[str]`
@@ -1058,9 +1054,7 @@ research_run 管线轻路由(#174)。
     `queue_payload: dict`(与 `finboard_run_queue` payload 同构,不含
     strategy_id/strategy_version;必填 idempotency_key /
     dataset_release_ids / code_version / initial_capital / requested_by;
-    `queue_payload.parameters` 声明 `decision_schedule`(四频 + custom)或
-    legacy `rebalance_frequency ∈ {daily, weekly, monthly, quarterly}`
-    时为多期再平衡回放,#183/#361)
+    `queue_payload.parameters` 声明 `decision_schedule`(四频 + custom)时为多期再平衡回放,#183/#361)
   - 校验:规格版本存在且 `status == "published"`,否则 `invalid_argument`;
     入队时同样做 universe 候选池非空预检(issue #186,与 run_queue 一致),
     空池秒级 `invalid_argument` 并附排除统计与缺失字段
@@ -1308,9 +1302,9 @@ research_run 管线轻路由(#174)。
 组合计算(纯计算,无 DB 写入,无副作用)。复用 `finboard_backtest.portfolio`
 (`build_portfolio` / `solve_sizing` / `evaluate_capital_tiers` /
 `compute_attribution`)。输入参数与 REST `POST /api/portfolio/*` 一致。
-归为研究写(经 `mcp_readonly_only` 门控),agent 可自主执行。
+需要 `research.read`。
 
-### finboard_portfolio_allocate **[写·纯计算]**
+### finboard_portfolio_allocate **[纯计算]**
 目标权重分配(equal_weight / inverse_volatility / erc / max_ir)+ 约束 +
 风险报告。对应 `POST /api/portfolio/allocate`,调 `build_portfolio`。
 **max_ir(#266)**:最大 IR(切点)组合 —— LW 协方差 + 信号强度代理预期
@@ -1345,7 +1339,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(signals 为空 / 日期非法 / 约束非法 /
   AllocationError / 协方差失败 fail_closed)、`permission_denied`(只读模式)
 
-### finboard_portfolio_sizing **[写·纯计算]**
+### finboard_portfolio_sizing **[纯计算]**
 离散手数 sizing(目标权重 → 可执行手数 + 费用 / 保证金 / 滑点)。
 对应 `POST /api/portfolio/sizing`,调 `solve_sizing`。
 - 参数:`weights: dict[str,float]`、`as_of: str`、`capital: float`、
@@ -1360,7 +1354,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(TargetWeight / SizingError,如权重非法 / 标的缺价格)、
   `permission_denied`(只读模式)
 
-### finboard_portfolio_feasibility **[写·纯计算]**
+### finboard_portfolio_feasibility **[纯计算]**
 固定资金档位(10万/20万/50万)可行性评估。
 对应 `POST /api/portfolio/feasibility`,调 `evaluate_capital_tiers`。
 - 参数:`weights: dict[str,float]`、`as_of: str`、
@@ -1372,7 +1366,7 @@ research_run 管线轻路由(#174)。
 - 错误:`invalid_argument`(TargetWeight / SizingError)、
   `permission_denied`(只读模式)
 
-### finboard_portfolio_attribution **[写·纯计算]**
+### finboard_portfolio_attribution **[纯计算]**
 绩效归因分解(需协方差)。
 对应 `POST /api/portfolio/attribution`,调 `compute_attribution`。
 - 参数:`weights_history: list[dict[str,float]]`、
@@ -1415,7 +1409,7 @@ convertible_profiles(#265)tushare cb_basic 条款快照 upsert 主数据
 并按确定性 dataset_version 断点续跑;预算耗尽退避重试,未配 token / 未装
 SDK fail-fast。
 
-写操作尊重 `mcp_readonly_only` 开关。
+按客户端作用域授权。
 
 ### finboard_job_list(只读)
 列出后台任务(最近优先)。
@@ -1505,10 +1499,11 @@ SDK fail-fast。
     (batch 发布后 selection 可命中)
 
 ### finboard_job_cancel **[写]**
-请求协作式取消后台任务(running → cancel_requested,executor checkpoint 时退出)。
+请求协作式取消后台任务。运行中先返回 `cancel_requested`，清理完成后变为 `cancelled`。
+排队、等待重试或尚未归档的中断任务可直接取消。
 - 参数:`job_id: str`
 - 返回:更新后的 `JobOut`
-- 已在终态(succeeded/failed/cancelled/interrupted)的任务返回当前状态不报错。
+- 已成功、失败、取消或归档的任务返回当前状态。应用重启后沿用原 `BJ-` 查询，已收到取消请求的作业不会再次执行。
 - 错误:`permission_denied`(只读模式)、`not_found`
 
 ### finboard_job_archive **[写,#221]**
@@ -1538,7 +1533,7 @@ SDK fail-fast。
 无独立 service 层,MCP 与 REST 同层同行为)。`symbol_code` 是普通
 `String(20)` 代码(如 `000001.SZ`),无外键约束指向 instruments;删除级联
 (DB 外键 `ondelete=CASCADE`)。与 strategies / simulation 无关联,独立用户
-管理查找列表。写操作尊重 `mcp_readonly_only` 开关。
+管理查找列表。按客户端作用域授权。
 
 ### finboard_watchlist_list(只读)
 列出全部标的组(含成员数)。
@@ -1690,7 +1685,7 @@ active 版本。
   promotion_status=pending}`
 - 错误:`invalid_argument`(逐条列出可操作问题,如
   `[import_not_whitelisted] factor.py: import requests 不在白名单 [...]`)、
-  `denied`(mcp_readonly_only)
+  `denied`(缺少所需作用域)
 
 ### finboard_research_code_list(只读)
 列出代码产物登记(新→旧,可按 kind/name/status 过滤)。
@@ -1747,13 +1742,12 @@ artifact/name/kind/commit。
 - 错误:`invalid_argument`(证据缺失/门失败)、`not_found`(artifact 或实验
   不存在)、`conflict`(非 draft)、`denied`(只读模式)
 
-## 研究代码沙箱执行(#216,一次性 Docker 容器)
+## 研究代码沙箱执行(#216、#597)
 
-通过晋级门的 active 因子代码在一次性 Docker 容器内执行 `factor.compute(ctx) -> scores`
-(协议 v1 纯截面函数)。**前置条件**:`research_sandbox_enabled=true` +
-Docker Desktop + 已构建镜像 `docker/research-sandbox`(tag 与
-finboard-research-kit 版本绑定,默认 `finboard-research-sandbox:0.2.0`;
-仓库根 `docker build -f docker/research-sandbox/Dockerfile -t <tag> .`)。
+通过晋级门的 active 因子代码在一次性沙箱内执行 `factor.compute(ctx) -> scores`
+(协议 v1 纯截面函数)。执行需要 `research_sandbox_enabled=true` 和可用的隔离后端。
+Windows 原生研究版使用受限的 AppContainer，开发或服务端可选择 Docker 镜像。
+两种后端都提供断网、只读代码与 PIT 数据、资源限额和墙钟超时。
 
 ### 执行协议 v1(ctx / 输出)
 
@@ -1846,7 +1840,8 @@ finboard-research-kit 版本绑定,默认 `finboard-research-sandbox:0.2.0`;
 因子序列(FS- 前缀,`research_factor_series`)把 u_ 因子观测从「绑定单一
 decision_at 的点快照」升级为**内容寻址派生工件**:`series_key` =
 sha256(代码 commit | bars 主发布 | 研究发布联合集(排序) | params(canonical
-json)| 窗口),`values` 为 `{date: {symbol: float|null}}` 逐决策日截面。
+json)| 窗口)。逐日观测唯一来源是 Parquet 工件，数据库保存相对路径与文件
+SHA-256。研究加载按决策日投影，读取损坏或缺失工件时拒绝执行。
 冻结时机移到 **run 入队**(入队 payload 新键 `factor_series_ids`,
 manifest 冻结 `{series_id, content_checksum}` 并入 `input_checksum`;
 未声明序列的旧 manifest checksum 零漂移)。声明序列的 run:加载器按
@@ -1866,7 +1861,7 @@ research_factor_series 落库,引用名 = `p_<name>`(与 u_ 对称)。
 missing 具名拒绝 + 重建命令)。
 
 ### finboard_factor_series_build(写,入队)
-入队 `kind=factor_series_build` 后台任务(worker 并发 2;沙箱内存默认 4096MB,并发 x 4096MB 不得超 Docker Desktop 可用内存)。
+入队 `kind=factor_series_build` 后台任务(worker 并发 2;沙箱内存默认 4096MB,并发 x 4096MB 不得超当前沙箱宿主可用内存)。
 - 参数:`name: str`(因子产物名 / 预置因子目录裸名)、
   `release_id: str`(bars 主发布锚定,**自动进挂载**且必须为 bars 类发布,
   非 bars 秒拒 #371)、`window_start/window_end: ISO 日期`、
@@ -1947,8 +1942,7 @@ def decide(ctx):
   commit?}]` 显式绑定 → 编译期放行,入队按 DB 实绑校验并把
   commit + artifact_id 冻结进 manifest(code_artifact);screen RR 的
   `strategy_screen` + `sandbox_provenance` 即 promote 证据,四向校验兜底。
-- 执行:建议 `parameters.decision_schedule`(四频 + custom)或 legacy
-  `parameters.rebalance_frequency=daily|weekly|monthly|quarterly`
+- 执行:声明 `parameters.decision_schedule`(四频 + custom)走 multi_period
   (multi_period,决策日由发布日历推导);single_shot 需冻结快照提供决策
   时点。每个决策日一个一次性容器(`--network none` / 只读 / PIT 物理隔离,
   挂载清单含权重回显与约束视图)。
@@ -2139,7 +2133,7 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
   大宇宙过滤器;`missing_ranges` 是冻结的缺口区间(执行器只补这些区间)
 
 ### finboard_data_backfill_submit(写)
-显式提交补数请求(只读模式 `mcp_readonly_only` 拒绝)。
+显式提交补数请求，需要 `data.write`。
 - 参数:`spec: object` / `expected_plan_checksum?` / `idempotency_key?`
   (缺省 `mcp:<fingerprint>`,等价重试回同一请求)
 - 返回:`request_id` / `job_id` / `status` / `created` / `reused` /

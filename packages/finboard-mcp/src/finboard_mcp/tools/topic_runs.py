@@ -29,7 +29,6 @@ from finboard_mcp.tools._serde import to_jsonable
 from finboard_mcp.tools.runs import (
     _mcp_error,
     _mcp_operation_context,
-    _require_write_enabled,
 )
 
 
@@ -44,7 +43,6 @@ async def topic_run_start(
     """Start a run from an active topic inside the service's single transaction."""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             try:
                 result = await start_topic_run(
@@ -125,7 +123,6 @@ async def topic_run_retry(
     operation_id: str,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             try:
                 result = await retry_topic_run(
@@ -158,7 +155,6 @@ async def topic_run_cancel(
     app: McpAppContext, *, topic_id: str, run_id: str
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             try:
                 result = await cancel_topic_run(

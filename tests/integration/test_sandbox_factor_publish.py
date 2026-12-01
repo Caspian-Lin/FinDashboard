@@ -277,7 +277,6 @@ async def test_reopen_history_after_dev_mount_reclamation(
                 settings=settings,
                 session_maker=session_factory(engine),
                 audit=AuditRecorder(),
-                write_tools_enabled=False,
                 engine=engine,
                 feature_snapshot_jobs=MagicMock(),
             )

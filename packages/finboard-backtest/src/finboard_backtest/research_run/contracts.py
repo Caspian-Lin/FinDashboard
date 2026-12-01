@@ -34,15 +34,6 @@ MONEY_EPSILON = Decimal("0.01")
 
 JsonValue = None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 
-#: legacy 调仓频率(``parameters.rebalance_frequency``,issue #183)。
-#: 单快照(冻结因子快照)frozen 路径不设该参数,恒为 single_shot。
-#: issue #361 兼容扩展接受 daily / weekly(旧值 monthly/quarterly 零变化,
-#: 与 ``decision_schedule`` 同名 kind 互映射),决策频率的完整表达走
-#: ``parameters.decision_schedule``。
-REBALANCE_FREQUENCIES: frozenset[str] = frozenset(
-    {"daily", "weekly", "monthly", "quarterly"}
-)
-
 #: ``decision_schedule.kind`` 合法集合(issue #361):决策频率泛化为日历服务。
 #: ``custom`` 必须显式声明 ``dates``(升序去重,入队时校验 ⊆ 发布交易日)。
 DECISION_SCHEDULE_KINDS: frozenset[str] = frozenset(
@@ -656,8 +647,7 @@ class DecisionSchedule:
     * ``kind`` ∈ :data:`DECISION_SCHEDULE_KINDS`;
     * ``dates`` 仅 ``custom`` 必填(严格升序、去重;入队期另校验 ⊆ 发布
       交易日),其余 kind 恒为空(决策日由发布交易日历推导);
-    * legacy ``parameters.rebalance_frequency``(daily/weekly/monthly/
-      quarterly)解析为同名 kind 的 schedule,旧值语义零变化。
+    * 旧频率字段具名拒绝。
 
     manifest 冻结 ``parameters`` 原文(含 ``decision_schedule`` 原始 dict),
     归一化只发生在消费端(确定性重放,#183 语义不变)。
@@ -722,43 +712,17 @@ def parse_decision_schedule(raw: object) -> DecisionSchedule:
 def resolve_decision_schedule(
     parameters: Mapping[str, object],
 ) -> DecisionSchedule | None:
-    """从 run ``parameters`` 解析决策日历声明;未声明返回 ``None``。
-
-    优先 ``decision_schedule``;legacy ``rebalance_frequency`` 映射为同 kind
-    的 schedule(旧值零变化)。非法值 / 两键同时声明 fail-closed 抛
-    ``ValueError``(与既有执行期口径一致,入队侧 schema 先行拒绝)。
-    """
-    has_schedule = "decision_schedule" in parameters
-    has_frequency = parameters.get("rebalance_frequency") is not None
-    if has_schedule and has_frequency:
-        raise ValueError(
-            "parameters.decision_schedule 与 legacy rebalance_frequency"
-            " 不可同时声明(声明 decision_schedule 即 multi_period)"
-        )
-    if has_schedule:
+    """解析首发决策日历。旧频率字段及非法形状均拒绝。"""
+    if "rebalance_frequency" in parameters:
+        raise ValueError("parameters.rebalance_frequency 已退役。请使用 parameters.decision_schedule")
+    if "decision_schedule" in parameters:
         return parse_decision_schedule(parameters["decision_schedule"])
-    if not has_frequency:
-        return None
-    frequency = parameters["rebalance_frequency"]
-    if not isinstance(frequency, str) or frequency not in REBALANCE_FREQUENCIES:
-        raise ValueError(
-            f"rebalance_frequency 仅支持 {sorted(REBALANCE_FREQUENCIES)}: {frequency!r}"
-        )
-    return DecisionSchedule(kind=frequency)
+    return None
 
 
 def execution_mode_for(parameters: Mapping[str, object]) -> ResearchExecutionMode:
-    """按 ``parameters`` 的决策日历声明解析研究运行执行模式。
-
-    多期回放(multi_period)必须显式声明决策日历 —— ``decision_schedule``
-    (issue #361,含 custom)或 legacy ``rebalance_frequency``(daily/weekly/
-    monthly/quarterly);未声明或非法值一律按单时点(single_shot)处理,
-    与既有单快照路径保持一致(非法值在执行期由
-    :func:`resolve_decision_schedule` fail-closed)。
-    """
-    if isinstance(parameters.get("decision_schedule"), Mapping):
-        return ResearchExecutionMode.MULTI_PERIOD
-    if parameters.get("rebalance_frequency") in REBALANCE_FREQUENCIES:
+    """从有效决策日历声明读取执行模式。缺少声明时使用冻结快照。"""
+    if resolve_decision_schedule(parameters) is not None:
         return ResearchExecutionMode.MULTI_PERIOD
     return ResearchExecutionMode.SINGLE_SHOT
 
@@ -1512,7 +1476,6 @@ __all__ = [
     "DECISION_SCHEDULE_KINDS",
     "MAX_RESEARCH_CAPITAL",
     "MIN_RESEARCH_CAPITAL",
-    "REBALANCE_FREQUENCIES",
     "REPLAYABLE_SOURCE_STATUSES",
     "RESEARCH_PORTFOLIO_PIPELINE_VERSION",
     "RESEARCH_RUN_SCHEMA_VERSION",

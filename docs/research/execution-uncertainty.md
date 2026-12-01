@@ -24,7 +24,7 @@
 
 各资产的手数、价位、交易限制由冻结标的规则及消费端提供。股票 daily amount 为千元；期货 fut_daily amount 万元转元、vol 手转张；可转债 vol 手转张乘10。不能把不同原始单位直接用于容量比较，也不能把股票卖出税默认套给期货。期货主连与指数在当前正式管线中为 benchmark-only，不可撮合。
 
-#482 后 `fee_config.overrides` 合并到冻结 `strategy_spec.execution_model`，合法键为 commission_rate、minimum_commission、sell_tax_rate、slippage_bps；未覆盖字段继承规格。`portfolio_config` 是组合约束，`risk_config` 是退出规则，两者不能混用。`execution_config` 与 `validation_config` 非空覆盖入队即拒。merge 仅发生在消费端，历史 manifest/checksum 不修改。接线前的旧运行如有费用覆盖，不能仅用今天的派生摘要断言当时已经生效，须核对代码版本与费用账本。
+#482 后 `fee_config.overrides` 合并到冻结 `strategy_spec.execution_model`，合法键为 commission_rate、minimum_commission、sell_tax_rate、slippage_bps；逐标的应用显式覆盖，未覆盖字段保留资产默认值，缺失时使用冻结规格的成交假设。`portfolio_config` 是组合约束，`risk_config` 是退出规则，两者不能混用。`execution_config` 与 `validation_config` 非空覆盖入队即拒。merge 仅发生在消费端，历史 manifest/checksum 不修改。接线前的旧运行如有费用覆盖，不能仅用今天的派生摘要断言当时已经生效，须核对代码版本与费用账本。
 
 ## 压力能力与执行证据分开登记
 
@@ -38,7 +38,7 @@
 | 正式多期规格 OOS | 显式 runner.kind=research_spec | 复用冻结正式 PortfolioPipelineAdapter，IS/WF/final 均有子运行 | 缺覆盖、已用最终窗、非空参数网格拒绝；registry 不能代验正式规格 |
 | 精确订单簿队列 / 自身冲击 | 无 | unsupported | P6 边界与 #220，不提前开发 |
 
-核查点：`validation/runner.py`、`validation/execution.py`、`finboard_app/spec_validation.py`、`finboard_app/research_stress.py`。新研究费用采用 `parameters.fee_policy_version=explicit_overrides_v1`，显式覆盖进入可行性、手数与撮合，并保留免税资产；旧 manifest 保持资产规则优先级，须重跑 cost_x1 控制再归因。详细接口与边界见[正式验证契约](formal-validation-contract.md)。实验 `status=validated_oos` 表示流程状态，先读 `oos_outcome` 判断 supported / not_supported / inconclusive。
+核查点：`validation/runner.py`、`validation/execution.py`、`finboard_app/spec_validation.py`、`finboard_app/research_stress.py`。新研究费用采用 `parameters.fee_policy_version=explicit_overrides_v2`，显式覆盖进入可行性、手数与撮合，并保留免税资产；成本倍率应用到各标的实际生效的佣金率、最低佣金和卖出税率。历史 manifest 按冻结版本执行，压力归因使用现行口径的 cost_x1。详细接口与边界见[正式验证契约](formal-validation-contract.md)。实验 `status=validated_oos` 表示流程状态，先读 `oos_outcome` 判断 supported / not_supported / inconclusive。
 
 2026-10-02 API 审查记录：v12 基线 RR-e1976d09cb26576d4cd9fb9f，年化24.39%、最大回撤31.95%；同 v4 bars（a-share-cs-20260908-v4）与 daily_metrics 发布的 RR-a2f0ad6f035d7eada1538227，规格佣金率/最低佣金/卖出税/滑点同时加倍，年化17.79%、回撤32.17%。这是一个人工组合压力对照，不是仅佣金变化的单变量实验，更不是默认执行器自动完成的证明。v13 RR-e909662f7b2c9f7ad30e89c4 使用 v5 bars，不能直接移用此对照为其压力证据。本文没有启动新运行或认定策略可信。
 

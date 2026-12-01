@@ -22,9 +22,7 @@ FinDashboard 是事实来源；外置模型操作工具并解释来源，数值�
 | 新滚动 IC / 行业中性 alpha | 无新算法入口 | 优先复用 factor_screen，缺结果 insufficient_evidence；指数比较不能证明微盘alpha |
 
 工具清单以当前注册 schema 为准，不依赖文档里的固定工具/因子数量。
-新版正式验证/压力使用 `parameters.fee_policy_version=explicit_overrides_v1`，显式冻结
-spec+fee合并后的四项费用进入资金可行性、手数与成交；免税标的不被强加卖出税。
-旧manifest仍保持资产元数据优先；不能从旧spec覆盖回显推断账本已按该费率执行。
+常规研究、正式验证和压力档统一冻结 `parameters.fee_policy_version=explicit_overrides_v2`。显式覆盖与资产默认值合成为逐标的费率，贯穿资金可行性、手数与成交。成本倍率只缩放这些费率中的佣金与卖出税，免税标的保持零税。
 旧基线压力须先执行cost_x1控制，再比较新版同费率口径的成本/滑点/资金档。
 walk-forward最差窗口不等于参数邻域；新验证请求邻域但无参数扫描时unsupported。
 研究 Agent 权限由客户端配置 + 服务端凭据作用域共同决定;外部 OpenCode 的项目级

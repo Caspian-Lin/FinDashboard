@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod embedded_caption;
+#[cfg(windows)]
+mod native_runtime;
 mod operator;
 mod tray;
 mod window_frame;
@@ -11,9 +13,7 @@ use std::sync::{
     Arc,
 };
 
-use operator::{
-    execute, open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status,
-};
+use operator::{open_in_default_browser, Invocation, Operation, OperationResult, Progress, Status};
 use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::Channel, webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewUrl,
@@ -59,32 +59,95 @@ fn authorize(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-fn operator_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let path = app
-        .path()
-        .resource_dir()
-        .map_err(|_| "无法定位安装资源。")?
-        .join("edition/finboard.ps1");
-    if path.is_file() {
-        return Ok(path);
+#[cfg(windows)]
+struct DesktopRuntime(Result<std::sync::Mutex<native_runtime::NativeRuntime>, String>);
+
+#[cfg(windows)]
+impl DesktopRuntime {
+    fn discover(app: &AppHandle) -> Self {
+        let discover = || {
+            let edition = app
+                .path()
+                .resource_dir()
+                .map_err(|_| "desktop_native_edition_unavailable")?
+                .join("edition");
+            let local_data = app
+                .path()
+                .local_data_dir()
+                .map_err(|_| "desktop_native_state_unavailable")?;
+            #[cfg(debug_assertions)]
+            let edition = if edition.join("native-runtime.json").is_file() {
+                edition
+            } else {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition")
+            };
+            native_runtime::NativeRuntime::discover(&edition, &local_data)
+                .map(std::sync::Mutex::new)
+        };
+        Self(discover())
     }
-    #[cfg(debug_assertions)]
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        self.0
+            .as_ref()
+            .ok()?
+            .lock()
+            .ok()
+            .map(|runtime| runtime.root().to_path_buf())
+    }
+}
+
+#[cfg(windows)]
+fn execute_desktop(
+    app: &AppHandle,
+    invocation: &Invocation,
+    emit: impl Fn(Progress) + Sync,
+) -> Result<OperationResult, String> {
+    let state = app.state::<DesktopRuntime>();
+    let runtime = state.0.as_ref().map_err(|error| match error.as_str() {
+        "desktop_native_manifest_missing" => "研究版安装资源缺失，请重新安装研究版。".into(),
+        "desktop_native_manifest_invalid" => "研究版安装资源损坏，请重新安装研究版。".into(),
+        _ => error.clone(),
+    })?;
+    let result = runtime
+        .lock()
+        .map_err(|_| "desktop_native_host_unavailable".to_owned())?
+        .execute(invocation, emit);
+    result
+}
+
+#[cfg(not(windows))]
+fn execute_desktop(
+    _app: &AppHandle,
+    _invocation: &Invocation,
+    _emit: impl Fn(Progress) + Sync,
+) -> Result<OperationResult, String> {
+    Err("当前研究桌面版需要 Windows。".into())
+}
+
+fn desktop_native_root(app: &AppHandle) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return app.state::<DesktopRuntime>().root();
+    #[cfg(not(windows))]
     {
-        let development =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/edition/finboard.ps1");
-        if development.is_file() {
-            return Ok(development);
-        }
+        let _ = app;
+        None
     }
-    Err("研究版安装资源缺失，请重新安装 MSI。".into())
+}
+
+#[cfg(windows)]
+fn desktop_active_research_jobs(app: &AppHandle) -> Option<usize> {
+    let state = app.state::<DesktopRuntime>();
+    let runtime = state.0.as_ref().ok()?.lock().ok()?;
+    runtime.active_job_count().ok()
 }
 
 fn with_local_webview_profile<'a, M: Manager<tauri::Wry>>(
     builder: WebviewWindowBuilder<'a, tauri::Wry, M>,
+    app: &AppHandle,
 ) -> std::io::Result<WebviewWindowBuilder<'a, tauri::Wry, M>> {
-    if cfg!(feature = "standalone") {
-        let profile = std::env::current_exe()?.with_file_name("webview2-profile");
-        return Ok(builder.data_directory(dunce::simplified(&profile).to_owned()));
+    if let Some(root) = desktop_native_root(app) {
+        return Ok(builder.data_directory(root.join("WebView2")));
     }
     Ok(builder)
 }
@@ -100,19 +163,38 @@ async fn desktop_operation(
     authorize(&window)?;
     let _permit = operations.acquire()?;
     let invocation = Invocation::try_from(operation)?;
-    let path = operator_path(&app)?;
+    let host = app.clone();
     let closes_workbench = invocation.closes_workbench();
+    #[cfg(windows)]
+    let preserves_data = matches!(invocation, Invocation::UninstallPreserve);
+    let removes_native_profile =
+        matches!(invocation, Invocation::UninstallPurge) && desktop_native_root(&app).is_some();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        execute(&path, &invocation, |progress| {
+        let result = execute_desktop(&host, &invocation, |progress| {
             let _ = on_progress.send(progress);
-        })
+        })?;
+        #[cfg(windows)]
+        let removes_package = if result.exit_code == 0 && preserves_data {
+            native_runtime::msix::remove_current().map_err(|error| {
+                format!("Windows 无法移除应用包，可从 Windows 设置重试。{error}")
+            })?
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let removes_package = false;
+        Ok::<_, String>((result, removes_package))
     })
     .await
     .map_err(|_| "本机操作意外终止，可刷新状态后重试。")??;
+    let (result, removes_package) = result;
     if result.exit_code == 0 && closes_workbench {
         if let Some(workbench) = app.get_webview_window("research") {
             let _ = workbench.close();
         }
+    }
+    if result.exit_code == 0 && (removes_native_profile || removes_package) {
+        tauri::async_runtime::spawn(async move { app.exit(0) });
     }
     Ok(result)
 }
@@ -167,11 +249,12 @@ async fn desktop_open_workbench(
 ) -> Result<WorkbenchResult, String> {
     authorize(&window)?;
     let _permit = operations.acquire()?;
-    let path = operator_path(&app)?;
-    let status =
-        tauri::async_runtime::spawn_blocking(move || execute(&path, &Invocation::Status, |_| {}))
-            .await
-            .map_err(|_| "无法确认研究服务状态。")??;
+    let host = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        execute_desktop(&host, &Invocation::Status, |_| {})
+    })
+    .await
+    .map_err(|_| "无法确认研究服务状态。")??;
     let launch = async {
         let url = workbench_url(&status)?;
         match action {
@@ -184,13 +267,7 @@ async fn desktop_open_workbench(
             }
             WorkbenchAction::InApp => {}
         }
-        show_workbench(
-            &app,
-            &workbench_port,
-            url,
-            appearance.unwrap_or_default(),
-        )
-        .await?;
+        show_workbench(&app, &workbench_port, url, appearance.unwrap_or_default()).await?;
         Ok(None)
     }
     .await;
@@ -267,7 +344,7 @@ async fn show_workbench(
         })
         .on_new_window(|_, _| NewWindowResponse::Deny);
     let builder =
-        with_local_webview_profile(builder).map_err(|_| "无法确定 WebView2 配置目录。")?;
+        with_local_webview_profile(builder, app).map_err(|_| "无法确定 WebView2 配置目录。")?;
     workbench_port.set(port);
     let window = builder.build().map_err(|_| {
         workbench_port.set(0);
@@ -287,6 +364,14 @@ async fn show_workbench(
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(exit_code) = native_runtime::run_if_requested() {
+        std::process::exit(exit_code);
+    }
+    #[cfg(windows)]
+    if let Some(exit_code) = native_runtime::verify_if_requested() {
+        std::process::exit(exit_code);
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -303,9 +388,11 @@ fn main() {
             window_frame::desktop_window_action
         ])
         .setup(|app| {
+            #[cfg(windows)]
+            app.manage(DesktopRuntime::discover(app.handle()));
             tray::setup(app)?;
             let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
-            with_local_webview_profile(builder)?
+            with_local_webview_profile(builder, app.handle())?
                 .initialization_script(window_frame::initialization(
                     "management",
                     "https://tauri.localhost",
@@ -361,7 +448,7 @@ mod tests {
             workspace: None,
             status: Some(
                 serde_json::from_value(serde_json::json!({
-                    "docker": "linux", "installed": true, "has_instance": true,
+                    "runtime": "windows-native", "installed": true, "has_instance": true,
                     "phase": "ready", "running": true, "port": 8376
                 }))
                 .unwrap(),

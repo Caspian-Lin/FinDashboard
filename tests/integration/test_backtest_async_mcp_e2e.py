@@ -163,7 +163,6 @@ def app(engine: AsyncEngine) -> McpAppContext:
         settings=Settings(),
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -244,7 +243,6 @@ async def test_run_async_auto_threshold_switches(
         settings=Settings(backtest_auto_async_symbol_days=1),  # 任意规模即达标
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

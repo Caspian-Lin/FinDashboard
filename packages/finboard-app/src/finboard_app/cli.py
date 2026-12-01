@@ -345,7 +345,7 @@ def _ensure_sandbox_image(settings: Settings) -> bool:
     提前到启动期(与 CI 同源 Dockerfile,layer 缓存命中时秒级);docker
     不可用或构建失败仅警告,不阻断 dev 启动。返回是否执行了构建。
     """
-    if not settings.research_sandbox_enabled:
+    if not settings.research_sandbox_enabled or settings.research_sandbox_driver != "docker":
         return False
     docker_bin = settings.research_sandbox_docker_bin
     image = settings.research_sandbox_image
@@ -1616,9 +1616,8 @@ async def _run_worker(
         lease_active_seconds=settings.worker_lease_timeout_seconds,
     )
 
-    registry = build_executor_registry(
-        settings, sessions, worker_id=default_worker_id()
-    )
+    worker_id = default_worker_id()
+    registry = build_executor_registry(settings, sessions, worker_id=worker_id)
     # issue #518:worker 进程内的拒绝/失败审计走独立会话(成功写在各服务同事务)。
     from finboard_app.research_audit import (
         ResearchAuditRecorder as _AuditRecorder,
@@ -1632,7 +1631,7 @@ async def _run_worker(
         q.strip() for q in settings.worker_queues.split(",") if q.strip()
     ] or None
     config = WorkerConfig(
-        worker_id=default_worker_id(),
+        worker_id=worker_id,
         poll_interval_seconds=settings.worker_poll_interval_seconds,
         max_concurrent=settings.worker_max_concurrent,
         lease_timeout_seconds=settings.worker_lease_timeout_seconds,
@@ -1742,12 +1741,14 @@ async def _recover_stale(settings: Settings) -> None:
     components = build_kernel_components(settings)
     async with components.session_maker() as session:
         repo = BackgroundJobRepository(session)
-        rows = await repo.reclaim_stale(datetime.now(UTC))
+        rows = await repo.reclaim_stale(
+            datetime.now(UTC), lease_active_seconds=settings.worker_lease_timeout_seconds,
+        )
         await repo.checkpoint()
         await components.engine.dispose()
     typer.echo(f"回收过期 lease 任务: {len(rows)}")
     for row in rows:
-        typer.echo(f"  {row.job_id} kind={row.kind} -> interrupted")
+        typer.echo(f"  {row.job_id} kind={row.kind} -> {row.status}")
 
 
 app.add_typer(worker_app, name="worker")

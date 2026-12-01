@@ -18,7 +18,7 @@
 
 可以在预览中提供 `preview_window` 以选择冻结发布范围内的日期、预热交易日和尾部估值交易日。服务端按交易日历解析决策窗，并检查数据发布仍与策略锁定集合一致。提交时携带预览 `manifest.data_scope` 中的 `scope` 和 `resolution_id`，由服务端重算校验。
 
-确认后用原输入及 `expected_manifest_checksum` 单独提交。服务端再次执行预检，摘要变化返回 `409 run_preflight_drift`。用户核对新预览后再启动。旧调用可继续省略该字段。组合约束写入 `portfolio_config.overrides`，费用覆盖写入 `fee_config.overrides` 并选择 `fee_policy_version=explicit_overrides_v1`。
+确认后用原输入及 `expected_manifest_checksum` 单独提交。服务端再次执行预检，摘要变化返回 `409 run_preflight_drift`。用户核对新预览后再启动。旧调用可继续省略该字段。组合约束写入 `portfolio_config.overrides`，费用覆盖写入 `fee_config.overrides`。服务端冻结 `fee_policy_version=explicit_overrides_v2`，贯穿可行性、手数与成交。
 
 `finboard_run_queue` 可用 `preview_only=true` 执行同一预检。调用仍需既有 `research.run` 作用域。
 
@@ -52,14 +52,16 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 | `idempotency_key` | 8–128 字符；`RR-` 由它确定性派生（`RR-` + sha256 前 24 hex） |
 | `strategy_id` / `strategy_version` | 已发布规格 + 版本号 |
 | `dataset_release_ids` | 必须与策略验证计划的 `dataset_release_ids` 完全一致 |
-| `factor_snapshot_ids` | single_shot 的决策时点来源；被 factor series 覆盖的因子除外 |
-| `factor_series_ids` | 内容寻址 `FS-` 序列；锚定发布必须 ⊆ 本次冻结清单 |
-| `parameters` | `decision_schedule` / legacy `rebalance_frequency` 二选一，形状同源。可选 `covariance_policy_version=lazy_effective_v2` |
+| `factor_snapshot_ids` | single_shot 必须有冻结快照提供决策时点，即使因子观测由序列提供 |
+| `factor_series_ids` | 内容寻址 `FS-` 序列。冻结文件 SHA-256 和锚定发布，后者必须 ⊆ 本次冻结清单 |
+| `parameters` | `decision_schedule` 是多期运行的唯一声明。旧 `rebalance_frequency` 具名拒绝。可选 `covariance_policy_version=lazy_effective_v2` |
 | `validation_config` / `execution_config` | 死分区：非空即拒 |
 | `portfolio_config` / `risk_config` / `fee_config` / `benchmark_config` | 分区键位不可混 |
 | `data_scope` + `data_scope_resolution_id` | 成对出现；提交期重算比对，漂移即 409 |
 | `code_version` / `initial_capital` / `requested_by` | 冻结进 manifest |
 | `actor_type` | `human` \| `agent`；`llm` 在 schema 层拒绝 |
+
+无代码规格使用现行 `schema_version=v1`。服务端按版本具名拒绝 `v0` 和未知版本。
 
 #477 的协方差政策对 REST 与 `finboard_run_queue` 共用。新提交可在请求的
 `parameters` 中显式声明 `"covariance_policy_version": "lazy_effective_v2"`。

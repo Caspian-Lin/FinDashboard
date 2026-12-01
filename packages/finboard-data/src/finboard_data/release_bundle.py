@@ -24,7 +24,7 @@ from finboard_data.releases import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
     from typing import IO
 
@@ -168,7 +168,9 @@ def _directory_manifest(release_root: Path) -> bytes:
     return data
 
 
-def verify_release_directory(root: Path, expected: ResearchDatasetRelease) -> None:
+def verify_release_directory(
+    root: Path, expected: ResearchDatasetRelease, *, checkpoint: Callable[[], None] | None = None,
+) -> None:
     """既存目录只有清单和所有工件均通过原摘要校验才能复用。"""
     directory = root.resolve() / _valid_component(expected.release_id)
     if directory.resolve() != directory:
@@ -181,7 +183,12 @@ def verify_release_directory(root: Path, expected: ResearchDatasetRelease) -> No
         if path.resolve() != path or not path.is_file():
             raise ReleaseBundleError(f"bundle_file_missing_or_unsafe:{item.code}")
         with path.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != item.artifact_checksum:
+            digest = hashlib.sha256()
+            while block := source.read(_BLOCK_SIZE):
+                if checkpoint is not None:
+                    checkpoint()
+                digest.update(block)
+            if digest.hexdigest() != item.artifact_checksum:
                 raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{item.code}")
 
 
@@ -334,10 +341,14 @@ def verify_release_bundle(path: Path, *, limit: int = MAX_BUNDLE_BYTES) -> Relea
     return bundle
 
 
-def _copy_hashed(source: IO[bytes], output: IO[bytes], limit: int) -> tuple[int, str]:
+def _copy_hashed(
+    source: IO[bytes], output: IO[bytes], limit: int, checkpoint: Callable[[], None] | None,
+) -> tuple[int, str]:
     digest = hashlib.sha256()
     count = 0
     while block := source.read(_BLOCK_SIZE):
+        if checkpoint is not None:
+            checkpoint()
         count += len(block)
         if count > limit:
             raise ReleaseBundleError("bundle_quota_exceeded")
@@ -346,7 +357,9 @@ def _copy_hashed(source: IO[bytes], output: IO[bytes], limit: int) -> tuple[int,
     return count, digest.hexdigest()
 
 
-def _verify_parquet(staging: Path, bundle: ReleaseBundle) -> None:
+def _verify_parquet(
+    staging: Path, bundle: ReleaseBundle, checkpoint: Callable[[], None] | None,
+) -> None:
     for release in bundle.releases:
         columns = set(release.fields)
         if release.dataset_kind is ReleaseDatasetKind.BARS:
@@ -359,6 +372,8 @@ def _verify_parquet(staging: Path, bundle: ReleaseBundle) -> None:
                 else "trade_date"
             )
         for item in release.instruments:
+            if checkpoint is not None:
+                checkpoint()
             with pq.ParquetFile(staging / release.release_id / item.artifact_path) as parquet:
                 if (
                     parquet.metadata.num_rows != item.row_count
@@ -369,6 +384,7 @@ def _verify_parquet(staging: Path, bundle: ReleaseBundle) -> None:
 
 def unpack_release_bundle(
     path: Path, staging: Path, *, limit: int = MAX_BUNDLE_BYTES,
+    checkpoint: Callable[[], None] | None = None,
 ) -> ReleaseBundle:
     """在专用暂存目录逐块校验和解包。停牌与新上市等缺行沿用冻结清单。"""
     try:
@@ -377,14 +393,16 @@ def unpack_release_bundle(
             if bundle.unpacked_bytes > shutil.disk_usage(staging).free:
                 raise ReleaseBundleError("bundle_insufficient_disk")
             for name, digest in files.items():
+                if checkpoint is not None:
+                    checkpoint()
                 item = archive.getinfo(name)
                 target = staging.joinpath(*name.split("/"))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(item) as source, target.open("xb") as output:
-                    count, actual = _copy_hashed(source, output, item.file_size)
+                    count, actual = _copy_hashed(source, output, item.file_size, checkpoint)
                 if count != item.file_size or actual != digest:
                     raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{name}")
-        _verify_parquet(staging, bundle)
+        _verify_parquet(staging, bundle, checkpoint)
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise ReleaseBundleError("bundle_unreadable_archive") from exc
     return bundle
@@ -397,6 +415,7 @@ def export_release_bundle(
     calendar: Sequence[BundleCalendarDay],
     *,
     limit: int = MAX_BUNDLE_BYTES,
+    checkpoint: Callable[[], None] | None = None,
 ) -> ReleaseBundle:
     """从已登记发布导出, 流式复验文件并在成功后原子发布包。"""
     if not 0 < len(releases) <= _MAX_RELEASES:
@@ -413,6 +432,8 @@ def export_release_bundle(
         total = 0
         with zipfile.ZipFile(temporary, "w", allowZip64=True) as archive:
             for registered in releases:
+                if checkpoint is not None:
+                    checkpoint()
                 release_id = _valid_component(registered.release_id)
                 claim = _checksum(registered.release_checksum)
                 release_root = root / release_id
@@ -423,11 +444,13 @@ def export_release_bundle(
                 key = f"{release_id}/{RELEASE_MANIFEST_FILENAME}"
                 if key in files:
                     raise ReleaseBundleError("bundle_duplicate_release")
-                archive.writestr(key, manifest)
+                archive.writestr(zipfile.ZipInfo(key), manifest)
                 files[key] = hashlib.sha256(manifest).hexdigest()
                 total += len(manifest)
                 refs.append({"release_id": release_id, "release_checksum": claim})
                 for item in release.instruments:
+                    if checkpoint is not None:
+                        checkpoint()
                     relative = _relative_name(item.artifact_path)
                     path = (release_root / relative).resolve()
                     key = f"{release_id}/{relative}"
@@ -436,18 +459,20 @@ def export_release_bundle(
                     with path.open("rb") as source, archive.open(
                         key, "w", force_zip64=True,
                     ) as output:
-                        count, digest = _copy_hashed(source, output, limit - total)
+                        count, digest = _copy_hashed(source, output, limit - total, checkpoint)
                     if digest != item.artifact_checksum:
                         raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{key}")
                     files[key] = digest
                     total += count
-            archive.writestr(BUNDLE_INDEX, _json({
+            archive.writestr(zipfile.ZipInfo(BUNDLE_INDEX), _json({
                 "format": BUNDLE_FORMAT,
                 "releases": refs,
                 "calendar": [day.as_dict() for day in calendar],
                 "files": files,
             }))
         bundle = inspect_release_bundle(temporary, limit=limit)
+        if checkpoint is not None:
+            checkpoint()
         os.link(temporary, destination)
         return bundle
     finally:

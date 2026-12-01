@@ -12,7 +12,6 @@ import {
   ListOrdered,
   ListTodo,
   PlayCircle,
-  Plug,
   Scale,
   ScrollText,
   Settings,
@@ -75,10 +74,6 @@ export const researchTools: ResearchTool[] = [
   {
     to: "/research/docs", label: { zh: "研究资料", en: "Research records" }, icon: BookOpen,
     description: { zh: "阅读正式结论与历轮复核记录。", en: "Read published findings and review history." },
-  },
-  {
-    to: "/research/agent-connect", label: { zh: "Agent 接入", en: "Agent connection" }, icon: Plug,
-    description: { zh: "接入外部研究客户端，继续已有课题。", en: "Connect an external research client and resume an existing topic." },
   },
 ];
 

@@ -42,7 +42,6 @@ from finboard_backtest.strategy_spec.contracts import (
     UniverseSpec,
     ValidationMode,
     ValidationPlanSpec,
-    migrate_strategy_payload,
     reject_executable_payload,
 )
 from finboard_backtest.strategy_spec.registry import (
@@ -104,7 +103,6 @@ __all__ = [
     "explain_universe",
     "get_strategy_capability",
     "list_strategy_capabilities",
-    "migrate_strategy_payload",
     "reject_executable_payload",
     "strategy_spec_checksum",
     "structured_diff",

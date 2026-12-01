@@ -13,11 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finboard_app.research_diagnostics import bounded_read, frozen_input
 from finboard_app.research_run_store import SqlAlchemyResearchRunStore
 from finboard_app.spec_validation import (
-    explicit_fee_base,
     preflight_frozen_policies,
-    stress_fee_values,
+    stress_fee_configuration,
 )
-from finboard_backtest.research_run.config_overrides import merge_fee_overrides, section_overrides
+from finboard_backtest.research_run.config_overrides import (
+    FEE_POLICY_VERSION,
+    merge_fee_overrides,
+    section_overrides,
+)
 from finboard_backtest.research_run.contracts import (
     ResearchActorType,
     ResearchRunManifest,
@@ -41,7 +44,6 @@ def stress_manifests(
     count = len(cost_multipliers) + len(slippage_bps) + len(capitals) + len(execution_delay_bars)
     if not 1 <= count <= 24:
         raise ValueError("stress_budget_exceeded: 1-24 probes")
-    execution = merge_fee_overrides(source.strategy_spec.execution_model, section_overrides(source.fee_config))
     variants: list[tuple[str, dict[str, object], Decimal]] = []
     unsupported: list[dict[str, Any]] = []
     for multiplier in cost_multipliers:
@@ -66,14 +68,12 @@ def stress_manifests(
                                 "reason": "matching pipeline has no 2-bar execution delay; decision dates unchanged"})
     output = []
     for label, overrides, capital in variants:
-        fee = {**source.fee_config, "overrides": {
-            **explicit_fee_base(execution),
-            **section_overrides(source.fee_config), **stress_fee_values(execution, overrides)}}
+        fee = stress_fee_configuration(source, overrides)
         identity = stable_checksum({"baseline": source.input_checksum, "plan_key": plan_key,
                                     "label": label, "fee": fee, "capital": str(capital)})
         child = replace(source, run_id=f"RR-{identity[:24]}", idempotency_key=f"stress:{identity}",
                         fee_config=fee, initial_capital=capital,
-                        parameters={**source.parameters, "fee_policy_version": "explicit_overrides_v1", "stress_binding": {
+                        parameters={**source.parameters, "fee_policy_version": FEE_POLICY_VERSION, "stress_binding": {
                             "schema_version": "stress_v1", "baseline_run_id": source.run_id,
                             "baseline_input_checksum": source.input_checksum, "plan_key": plan_key,
                             "label": label, "overrides": to_json_value(overrides)}},
@@ -135,7 +135,7 @@ async def stress_matrix(
                          "input_checksum": child.input_checksum,
                          "overrides": child.parameters["stress_binding"],
                          "fee": {"spec": child.strategy_spec.execution_model.model_dump(mode="json"),
-                                 "override": section_overrides(child.fee_config), "effective":
+                                 "override": section_overrides(child.fee_config), "cost_multiplier": child.fee_config.get("cost_multiplier", 1), "effective":
                                  merge_fee_overrides(child.strategy_spec.execution_model, section_overrides(child.fee_config)).model_dump(mode="json")},
                          "capital": str(child.initial_capital)})
         if operation == "queue":
@@ -143,7 +143,7 @@ async def stress_matrix(
     return {"schema_version": "stress_v1", "baseline_run_id": baseline_run_id,
             "baseline_manifest_checksum": baseline["manifest_checksum"], "plan_key": plan_key,
             "operation": operation, "planned_count": len(rows) + len(unsupported),
-            "comparison_control": "source uses explicit_overrides_v1" if source.parameters.get("fee_policy_version") == "explicit_overrides_v1" else "legacy baseline: execute cost_x1 control before attributing stress effects",
+            "comparison_control": "source uses the same fee policy" if source.parameters.get("fee_policy_version") == FEE_POLICY_VERSION else "legacy baseline: execute cost_x1 control before attributing stress effects",
             "probes": rows + unsupported, "all_completed": not unsupported and all(r["status"] == "completed" for r in rows),
             "limitations": ["cost scales commission rate/minimum and sell tax; slippage stays fixed",
                             "capacity changes capital only; no order-book impact or exact capacity claim",

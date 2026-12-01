@@ -64,7 +64,7 @@ from finboard_api.routes.research_topics import router as research_topics_router
 from finboard_api.simulation_ws import SimulationConnectionManager
 from finboard_api.ws import ConnectionManager, setup_event_bridge, teardown_event_bridge
 from finboard_app.bootstrap import build_kernel_components
-from finboard_app.config import Settings, retired_opencode_env_keys
+from finboard_app.config import Settings
 from finboard_app.logging import setup_logging
 from finboard_shared.exceptions import FinboardError
 from finboard_shared.types import KillSwitchLevel
@@ -96,18 +96,6 @@ async def _commit_kernel_session_on_shutdown(
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     setup_logging(settings)
-    # #520:内置 OpenCode 托管已退役。旧 FINBOARD_OPENCODE_* 键不再生效,但
-    # pydantic extra=ignore 会让它们静默通过;启动时一次性列出以提示清理
-    # (不因旧键失败;迁移入口见 docs/agent-integration.md)。
-    retired_opencode_keys = retired_opencode_env_keys()
-    if retired_opencode_keys:
-        logger.warning(
-            "api.opencode_settings_retired",
-            keys=retired_opencode_keys,
-            removed_in="#520",
-            migration="docs/agent-integration.md",
-        )
-
     components = build_kernel_components(settings)
     # issue #518:研究审计的拒绝/失败补记走独立会话;成功写随业务事务。
     from finboard_app.research_audit import (

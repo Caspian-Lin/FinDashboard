@@ -1,0 +1,41 @@
+name: Windows desktop source checks
+
+on:
+  pull_request:
+    branches: [dev, main, "m/**"]
+    paths:
+      - desktop/**
+      - docker/research/*.ps1
+      - scripts/test_research_desktop_host.ps1
+      - scripts/test_research_installer.ps1
+      - .github/workflows/desktop-source-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-source-check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify the bounded host operations and WebView origins
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Check the desktop UI scripts
+        run: |
+          node --check desktop/ui/app.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check desktop/ui/preferences.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check desktop/ui/window-frame.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test desktop/tests/*.test.cjs
+      - name: Check Windows installer and Harness lifecycle without building images
+        shell: powershell
+        run: |
+          ./scripts/test_research_installer.ps1
+          ./scripts/test_research_desktop_host.ps1

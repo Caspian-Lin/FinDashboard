@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingState, ErrorState, EmptyState } from "@/components/ui/states";
@@ -1274,13 +1275,12 @@ export default function ResearchTopics() {
         <Button variant="outline" asChild>
           <Link to="/research/tools">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</Link>
         </Button>
-        <Button variant="outline" asChild>
-          <Link
-            to={`/research/agent-connect${topicId ? `?topic=${encodeURIComponent(topicId)}` : ""}`}
-          >
-            {tl({ zh: "继续与 agent 研究", en: "Continue research with an agent" })}
-          </Link>
-        </Button>
+        {topic.data && (
+          <CopyButton
+            text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
+            labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
+          />
+        )}
       </div>
       {params.get("source_kind") && params.get("source_id") && (
         <section className="rounded-md border border-border p-4">

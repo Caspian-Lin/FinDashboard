@@ -11,12 +11,22 @@ import pyarrow.parquet as pq
 import pytest
 from scripts.build_research_starter import build
 
-from finboard_app.starter_data import STARTER_ID, _read_bundle
+from finboard_app.starter_data import STARTER_ID
+from finboard_data.release_bundle import BUNDLE_INDEX, ReleaseBundleError, unpack_release_bundle
 from finboard_data.releases import (
     _release_checksum,
     _write_manifest,
     verify_dataset_release,
 )
+
+
+@pytest.mark.asyncio
+async def test_build_starter_is_byte_reproducible(tmp_path: Path) -> None:
+    first = tmp_path / "first.zip"
+    second = tmp_path / "second.zip"
+    await build(first)
+    await build(second)
+    assert first.read_bytes() == second.read_bytes()
 
 
 @pytest.mark.asyncio
@@ -28,7 +38,9 @@ async def test_rejects_duplicate_parquet_row_even_with_valid_file_checksums(tmp_
         archive.extractall(unpacked)
     folder = unpacked / STARTER_ID
     release = verify_dataset_release(folder)
-    _read_bundle(bundle, tmp_path / "valid")
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    assert unpack_release_bundle(bundle, valid).releases[0] == release
 
     item = release.instruments[0]
     parquet = folder / item.artifact_path
@@ -40,15 +52,17 @@ async def test_rejects_duplicate_parquet_row_even_with_valid_file_checksums(tmp_
     _write_manifest(folder, release)
     assert verify_dataset_release(folder).release_checksum == release.release_checksum
 
-    index_file = unpacked / "starter.json"
+    index_file = unpacked / BUNDLE_INDEX
     index = json.loads(index_file.read_bytes())
-    index["release_checksum"] = release.release_checksum
+    index["releases"][0]["release_checksum"] = release.release_checksum
     for name in index["files"]:
         index["files"][name] = hashlib.sha256((unpacked / name).read_bytes()).hexdigest()
     index_file.write_text(json.dumps(index), encoding="utf-8")
     with zipfile.ZipFile(bundle, "w") as archive:
-        for name in sorted([*index["files"], "starter.json"]):
+        for name in sorted([*index["files"], BUNDLE_INDEX]):
             archive.write(unpacked / name, name)
 
-    with pytest.raises(ValueError, match="starter_bundle_calendar_mismatch"):
-        _read_bundle(bundle, tmp_path / "invalid")
+    invalid = tmp_path / "invalid"
+    invalid.mkdir()
+    with pytest.raises(ReleaseBundleError, match="bundle_dataset_contract_mismatch"):
+        unpack_release_bundle(bundle, invalid)

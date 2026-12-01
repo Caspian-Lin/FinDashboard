@@ -5,7 +5,7 @@
 
 * 只读查询(list / get)—— monkeypatch repository 返回真实 ORM 行;
 * 写操作(create / update / delete / add_symbols / remove_symbol)—— 验证
-  ``write_tools_enabled=False`` 时拒绝(permission_denied);
+  只读客户端 时拒绝(permission_denied);
 * 自动去重(add_symbols 输入按序去重后再交给 repository);
 * 404 语义(不存在的 watchlist_id → ``not_found``);
 * partial 更新(update 只更新提供的字段)。
@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -62,8 +63,6 @@ async def _async_return(value: object) -> object:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -75,7 +74,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -110,8 +108,9 @@ class TestWatchlistList:
         assert env.data[0]["item_count"] == 2
         assert env.data[0]["created_at"]
 
-    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         from finboard_persistence import WatchlistRepository
 
         monkeypatch.setattr(
@@ -176,8 +175,9 @@ class TestWatchlistGet:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_read_allowed_in_readonly_mode(self, monkeypatch: Any, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         from finboard_persistence import WatchlistRepository
 
         monkeypatch.setattr(
@@ -233,8 +233,9 @@ class TestWatchlistCreate:
         assert env.status == "ok"
         assert env.data["description"] is None
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await wl_tools.watchlist_create(app, name="x")
         assert env.status == "denied"
         assert env.error is not None
@@ -361,8 +362,9 @@ class TestWatchlistUpdate:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await wl_tools.watchlist_update(app, watchlist_id=1, name="x")
         assert env.status == "denied"
         assert env.error is not None
@@ -404,8 +406,9 @@ class TestWatchlistDelete:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await wl_tools.watchlist_delete(app, watchlist_id=1)
         assert env.status == "denied"
         assert env.error is not None
@@ -496,8 +499,9 @@ class TestWatchlistAddSymbols:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await wl_tools.watchlist_add_symbols(
             app, watchlist_id=1, symbols=["510300.SH"]
         )
@@ -580,8 +584,9 @@ class TestWatchlistRemoveSymbol:
         assert env.error is not None
         assert env.error.kind == "not_found"
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await wl_tools.watchlist_remove_symbol(
             app, watchlist_id=1, symbol_code="510300.SH"
         )

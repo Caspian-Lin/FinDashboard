@@ -34,7 +34,7 @@ function element(id) {
 
 async function loadWorkbench({
   storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
-  profiles = [], clients = [], installations = [], docker = 'linux', repair,
+  profiles = [], clients = [], installations = [], repair, runtime = 'windows-native',
   manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
   const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
@@ -48,7 +48,7 @@ async function loadWorkbench({
   let onLanguageChange;
   let statusGate;
   const snapshot = () => ({
-    running, installed: true, docker, repair, port, dsh_profiles: profiles, clients,
+    running, installed: true, repair, runtime, port, dsh_profiles: profiles, clients,
     installed_harnesses: installations, manual_configured: manual, generic_clients: generic,
     workspace_default: defaultWorkspace, workspace_root: workspace,
   });
@@ -187,6 +187,17 @@ test('stopped services disable the workbench and native launch errors stay actio
   assert.equal(ready.nodes.get('service-state').textContent, '服务就绪');
 });
 
+test('native research can start without Docker and shows the native uninstall scope', async () => {
+  const session = await loadWorkbench({ running: false });
+  assert.equal(session.nodes.get('start').disabled, false);
+  assert.match(session.nodes.get('preserve-hint').textContent, /解除客户端接入，保留研究数据/);
+  assert.match(session.nodes.get('purge-hint').textContent, /管理台会关闭/);
+  session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(session.calls.some(([, args]) => args.operation?.kind === 'install'), true);
+  assert.match(session.nodes.get('service-detail').textContent, /Windows 原生服务/);
+});
+
 test('a failed live probe updates both panels and refresh clears the message on the same port', async () => {
   const session = await loadWorkbench();
   session.setRunning(false);
@@ -226,14 +237,13 @@ test('stop and restart clear the old address and use the new service port', asyn
   assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/research');
 });
 
-test('a blocked engine keeps its specific hint after switching languages without refreshing the host', async () => {
-  const repair = 'Start Docker Desktop in Linux containers mode and check access to the local engine.';
-  const session = await loadWorkbench({ running: false, docker: 'wrong_engine', repair });
-  assert.match(session.nodes.get('service-detail').textContent, /切换到 Linux 容器/);
+test('a native diagnostic retains its help text in both languages', async () => {
+  const repair = 'The selected port is already occupied.';
+  const session = await loadWorkbench({ running: false, repair });
+  assert.match(session.nodes.get('service-detail').textContent, /运行诊断/);
   session.setLanguage('en');
-  assert.match(session.nodes.get('service-detail').textContent, /Switch Docker Desktop to Linux containers/);
-  assert.match(session.nodes.get('log').textContent, /check access to the local engine/);
-  assert.equal(session.nodes.get('start').disabled, true);
+  assert.match(session.nodes.get('service-detail').textContent, /Open Diagnostics/);
+  assert.match(session.nodes.get('log').textContent, /selected port is already occupied/);
   assert.equal(session.calls.length, 1);
 });
 
@@ -302,7 +312,7 @@ test('the client table groups installation methods and opens the matching one-cl
   assert.match(row.children[2].textContent, /已接入/);
   assert.equal(row.children[1].children[0].children[1].children[0].textContent, 'D:/npm/codex.cmd');
   session.openClient('codex', 'disconnect');
-  assert.match(session.nodes.get('harness-guide').textContent, /Plugins.*移除/);
+  assert.match(session.nodes.get('harness-guide').textContent, /插件列表移除当前渠道/);
   assert.equal(session.nodes.get('detach').hidden, false);
   session.click('harness-close');
   session.openClient('dsh', 'connect');
@@ -346,8 +356,8 @@ test('manual setups distinguish a verified file from an unconfirmed client and s
   assert.equal(session.nodes.get('generic-connection').hidden, true);
 });
 
-test('the default workspace can be customized while Docker is stopped and restored', async () => {
-  const session = await loadWorkbench({ running: false, docker: 'unavailable' });
+test('the default workspace can be customized while the service is stopped and restored', async () => {
+  const session = await loadWorkbench({ running: false });
   const field = session.nodes.get('default-workspace');
   assert.match(field.value, /Documents/);
   field.value = 'D:/Research projects';

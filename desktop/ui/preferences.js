@@ -14,7 +14,7 @@
     "refresh": "Refresh status",
     "service": "Research service",
     "checking": "Checking",
-    "checkDetail": "Checking Docker Desktop and the research service.",
+    "checkDetail": "Checking the research service.",
     "port": "Local port",
     "install": "Install and start",
     "stop": "Stop",

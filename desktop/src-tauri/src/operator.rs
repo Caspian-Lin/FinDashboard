@@ -1,11 +1,8 @@
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::OnceLock,
-    thread,
-    time::Instant,
 };
 
 use regex::Regex;
@@ -200,7 +197,7 @@ impl Invocation {
         )
     }
 
-    fn args(&self) -> Vec<String> {
+    pub(crate) fn args(&self) -> Vec<String> {
         let words: &[&str] = match self {
             Self::Status => &["desktop-status"],
             Self::Install(_) => &["desktop-install", "--port"],
@@ -252,15 +249,12 @@ impl Invocation {
         }
         args
     }
-
-    fn source_diagnostic(&self) -> bool {
-        matches!(self, Self::SourceStatus | Self::SourceConfigure(_))
-    }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Status {
-    pub docker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     pub installed: bool,
     pub has_instance: bool,
     pub phase: String,
@@ -347,16 +341,6 @@ pub struct Connection {
     pub args: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct ConnectionReceipt {
-    connection: Connection,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceReceipt {
-    workspace: String,
-}
-
 #[derive(Deserialize, Serialize)]
 pub struct SourceDiagnostic {
     pub saved: bool,
@@ -395,25 +379,7 @@ pub enum SourceCheck {
     CoverageInsufficient,
 }
 
-#[derive(Clone, Copy)]
-enum OutputKind {
-    Log,
-    Status,
-    Source,
-    Connection,
-    Workspace,
-    Silent,
-}
-
-#[derive(Default)]
-struct ParsedOutput {
-    status: Option<Status>,
-    source: Option<SourceDiagnostic>,
-    connection: Option<Connection>,
-    workspace: Option<String>,
-}
-
-fn safe_line(raw: &str) -> String {
+pub(crate) fn safe_line(raw: &str) -> String {
     static SENSITIVE: OnceLock<Regex> = OnceLock::new();
     let sensitive = SENSITIVE.get_or_init(|| {
         Regex::new(concat!(
@@ -432,80 +398,7 @@ fn safe_line(raw: &str) -> String {
         .collect()
 }
 
-fn read_output(
-    pipe: impl Read,
-    stream: &'static str,
-    kind: OutputKind,
-    emit: &(impl Fn(Progress) + Sync),
-) -> ParsedOutput {
-    let mut output = ParsedOutput::default();
-    for (index, result) in BufReader::new(pipe).split(b'\n').enumerate() {
-        let Ok(line) = result else { break };
-        let decoded = String::from_utf8_lossy(&line);
-        let line = decoded.trim().trim_start_matches('\u{feff}');
-        if line.is_empty() {
-            continue;
-        }
-        if matches!(kind, OutputKind::Silent) {
-            continue;
-        }
-        if matches!(kind, OutputKind::Source) {
-            if let Ok(diagnostic) = serde_json::from_str(line) {
-                output.source = Some(diagnostic);
-            }
-            continue;
-        }
-        if matches!(kind, OutputKind::Connection) {
-            if let Ok(receipt) = serde_json::from_str::<ConnectionReceipt>(line) {
-                output.connection = Some(receipt.connection);
-            }
-            continue;
-        }
-        if matches!(kind, OutputKind::Workspace) {
-            if let Ok(receipt) = serde_json::from_str::<WorkspaceReceipt>(line) {
-                output.workspace = Some(receipt.workspace);
-            }
-            continue;
-        }
-        if matches!(kind, OutputKind::Status) {
-            if let Ok(parsed) = serde_json::from_str::<Status>(line) {
-                output.status = Some(Status {
-                    repair: parsed.repair.as_deref().map(safe_line),
-                    ..parsed
-                });
-                continue;
-            }
-        }
-        if index < 240 {
-            emit(Progress {
-                stream,
-                line: safe_line(line),
-            });
-        }
-    }
-    output
-}
-
-fn equivalent_command(script: &Path, args: &[String]) -> String {
-    format!(
-        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}' {}",
-        script.to_string_lossy().replace('\'', "''"),
-        args.iter()
-            .map(|arg| {
-                if arg.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
-                }) {
-                    arg.clone()
-                } else {
-                    format!("'{}'", arg.replace('\'', "''"))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
-}
-
-fn powershell() -> Result<std::path::PathBuf, String> {
+pub(crate) fn powershell() -> Result<std::path::PathBuf, String> {
     let system = std::env::var_os("SystemRoot").ok_or("无法定位 Windows PowerShell。")?;
     Ok(Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
 }
@@ -536,131 +429,9 @@ pub(crate) fn open_in_default_browser(url: &tauri::Url) -> Result<(), String> {
     }
 }
 
-pub fn execute(
-    script: &Path,
-    invocation: &Invocation,
-    emit: impl Fn(Progress) + Sync,
-) -> Result<OperationResult, String> {
-    // Tauri 可能返回扩展长度路径，Windows PowerShell 的文件提供程序不能用它解析 $PSScriptRoot。
-    let script = dunce::simplified(script);
-    let arguments = invocation.args();
-    let started = Instant::now();
-    let mut command = Command::new(powershell()?);
-    command
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(script)
-        .args(&arguments)
-        .env_remove("FINBOARD_DESKTOP_TEST_ROOT")
-        .env_remove("FINBOARD_DESKTOP_TEST_PROJECT")
-        .stdin(if matches!(invocation, Invocation::SourceConfigure(_)) {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = command.spawn().map_err(|error| {
-        format!(
-            "无法运行 Windows PowerShell。{}",
-            safe_line(&error.to_string())
-        )
-    })?;
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = child.stderr.take().expect("stderr is piped");
-    let parse_status = matches!(invocation, Invocation::Status);
-    let parse_source = invocation.source_diagnostic();
-    let stdout_kind = if parse_source {
-        OutputKind::Source
-    } else if parse_status {
-        OutputKind::Status
-    } else if matches!(invocation, Invocation::ClientConfig(..)) {
-        OutputKind::Connection
-    } else if matches!(invocation, Invocation::ClientWorkspace(..)) {
-        OutputKind::Workspace
-    } else {
-        OutputKind::Log
-    };
-    let stderr_kind = if parse_source || matches!(stdout_kind, OutputKind::Connection) {
-        OutputKind::Silent
-    } else {
-        OutputKind::Log
-    };
-    let (exit, output) = thread::scope(|scope| {
-        let output = scope.spawn(|| read_output(stdout, "stdout", stdout_kind, &emit));
-        let errors = scope.spawn(|| read_output(stderr, "stderr", stderr_kind, &emit));
-        if let Invocation::SourceConfigure(token) = invocation {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(token.as_bytes());
-            }
-        }
-        let exit = child.wait();
-        let output = output.join().unwrap_or_default();
-        let _ = errors.join();
-        (exit, output)
-    });
-    let exit_code = exit
-        .map_err(|_| "无法读取主机操作退出码。")?
-        .code()
-        .unwrap_or(-1);
-    if parse_status && exit_code == 0 && output.status.is_none() {
-        return Err("安装器没有返回可识别的状态，请重新安装同版本 MSI。".into());
-    }
-    if parse_source && output.source.is_none() {
-        return Err("无法确认 Tushare 操作结果。请检查服务是否就绪，再检查权限。".into());
-    }
-    if matches!(stdout_kind, OutputKind::Connection) && output.connection.is_none() {
-        return Err("未收到本机接入配置。请核对研究服务并重试。".into());
-    }
-    Ok(OperationResult {
-        exit_code,
-        elapsed_seconds: started.elapsed().as_secs_f64(),
-        command: equivalent_command(script, &arguments),
-        status: output.status,
-        source: output.source,
-        connection: output.connection,
-        workspace: output.workspace,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn powershell_resolves_resource_root_from_extended_install_path() {
-        use std::fs;
-
-        let directory =
-            std::env::temp_dir().join(format!("finboard operator {}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let script = directory.join("verify.ps1");
-        fs::write(
-            &script,
-            "$ErrorActionPreference = 'Stop'\n$fixture = Join-Path $PSScriptRoot 'verify.ps1'\nif (!(Test-Path -LiteralPath $fixture)) { exit 1 }\n",
-        )
-        .unwrap();
-        let extended = fs::canonicalize(&script).unwrap();
-        assert_ne!(&extended, dunce::simplified(&extended));
-        let result = execute(&extended, &Invocation::Stop, |_| {});
-        fs::remove_file(script).unwrap();
-        fs::remove_dir(directory).unwrap();
-        let result = result.unwrap();
-        assert_eq!(result.exit_code, 0);
-        assert!(!result.command.contains(r"\\?\"));
-    }
 
     #[test]
     fn operations_only_produce_fixed_arguments() {
@@ -680,10 +451,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(attach.args(), ["desktop-attach"]);
-        assert!(
-            equivalent_command(Path::new("C:/option 'test'/finboard.ps1"), &attach.args())
-                .contains("'C:/option ''test''/finboard.ps1'")
-        );
     }
 
     #[test]
@@ -705,10 +472,6 @@ mod tests {
                 path
             ]
         );
-        assert!(
-            equivalent_command(Path::new("finboard.ps1"), &attach.args())
-                .contains("--installation 'C:/Program Files/OpenCode'")
-        );
     }
 
     #[test]
@@ -723,21 +486,6 @@ mod tests {
             token: "first\nsecond".into(),
         })
         .is_err());
-
-        let report = format!(
-            "{}\n{}",
-            token,
-            r#"{"saved":false,"restart":"not_requested","capabilities":{"daily":"invalid_credentials"}}"#
-        );
-        let output = read_output(report.as_bytes(), "stdout", OutputKind::Source, &|_| {
-            panic!("source diagnostics must not return log lines")
-        });
-        let value = serde_json::to_string(&output.source.unwrap()).unwrap();
-        assert!(value.contains("invalid_credentials"));
-        assert!(!value.contains(token));
-        let _ = read_output(token.as_bytes(), "stderr", OutputKind::Silent, &|_| {
-            panic!("source diagnostics must not return stderr lines")
-        });
     }
 
     #[test]
@@ -758,17 +506,6 @@ mod tests {
             installation: None,
         })
         .is_err());
-        let response = br#"{"connection":{"name":"report-reader","server":"finboard-research-desktop","command":"powershell.exe","args":["-Client","generic-report-reader"]}}"#;
-        let parsed = read_output(
-            response.as_slice(),
-            "stdout",
-            OutputKind::Connection,
-            &|_| panic!("The local configuration must not enter progress logs"),
-        );
-        assert_eq!(
-            parsed.connection.unwrap().args,
-            ["-Client", "generic-report-reader"]
-        );
     }
 
     #[test]
@@ -780,8 +517,8 @@ mod tests {
             "\"password\": \"VALUENOTTOLOG\"",
             "token=VALUENOTTOLOG",
         ] {
-            let line = safe_line(&format!("Docker check failed: {input}"));
-            assert_eq!(line.find("Docker check failed"), Some(0));
+            let line = safe_line(&format!("Client check failed: {input}"));
+            assert_eq!(line.find("Client check failed"), Some(0));
             assert!(!line.contains("VALUENOTTOLOG"));
         }
     }

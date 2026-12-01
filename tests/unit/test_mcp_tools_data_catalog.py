@@ -183,7 +183,6 @@ def _make_app() -> McpAppContext:
         settings=Settings(),
         session_maker=cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

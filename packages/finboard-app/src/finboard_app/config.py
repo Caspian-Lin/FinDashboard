@@ -7,10 +7,7 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Mapping
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
@@ -167,10 +164,13 @@ class Settings(BaseSettings):
     factor_series_artifact_root: str = "data_cache/factor_series"
 
     # ---- 研究代码沙箱(issue #216)----
-    # 一次性 Docker 容器执行 agent 因子代码(单形态:开发/生产统一 Docker,
-    # 本机前置要求 Docker Desktop)。默认关闭 —— 回滚 = 关闭入口,已归档的
-    # run 记录与 workspace 文件不受影响。容器无网络无凭证,纯离线研究域。
+    # 一次性隔离进程执行 agent 因子代码。开发环境默认选择 Docker,
+    # Windows 原生研究版由宿主指定 win_native。关闭入口保留已归档运行。
     research_sandbox_enabled: bool = False
+    research_sandbox_driver: Literal["docker", "win_native", "linux_native", "macos_native"] = "docker"
+    research_sandbox_native_root: str | None = None
+    research_sandbox_native_python: str | None = None
+    research_sandbox_native_profile_ledger: str | None = None
     # 沙箱镜像(tag 与 finboard-research-kit 版本绑定,构建见
     # docker/research-sandbox/;run 记录同时归档镜像 digest)。
     research_sandbox_image: str = "finboard-research-sandbox:0.3.2"
@@ -211,20 +211,12 @@ class Settings(BaseSettings):
     mcp_transport: Literal["stdio", "streamable-http", "sse"] = "stdio"
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8765
-    # 旧共享 Bearer token(弃用期兼容,#517):设置时合成 MC-legacy / scopes=["*"],
-    # 启动打印一行 deprecation warning,下一版本移除。stdio 模式忽略。
-    # 外部客户端应改用 `finboard mcp client create` 签发的可撤销凭据
-    # (mcp_clients 表,只存 sha256 摘要)。敏感字段:不进入日志 / 审计 / Provenance。
-    mcp_auth_token: str = ""
     # 非 loopback 绑定必须显式放行(#517):外部访问须置于 TLS 反向代理之后。
     mcp_allow_remote: bool = False
     # stdio 本机子进程的默认作用域(逗号分隔,#517)。默认只读 —— 需要写操作
     # 必须显式配置(收紧行为变更)。合法值:research.read / research.write /
     # research.run / data.write / audit.read。
     mcp_stdio_scopes: str = "research.read"
-    # 只读模式(弃用期兼容):等价于所有客户端只保留 research.read 作用域,
-    # 启动打印 deprecation warning;下一版本移除,改用 readonly 预设客户端。
-    mcp_readonly_only: bool = False
     # 审计是否额外持久化到研究审计表(默认仅结构化日志 + 内存副本)。
     mcp_audit_persist: bool = False
 
@@ -263,39 +255,3 @@ def postgres_connect_args(db_url: str) -> dict[str, int]:
     from finboard_persistence.engine import postgres_connect_args as _impl
 
     return _impl(db_url)
-
-#: #520:内置 OpenCode 托管退役后不再有对应 settings;该前缀仅用于启动弃用提示。
-RETIRED_OPENCODE_ENV_PREFIX = "FINBOARD_OPENCODE_"
-
-
-def retired_opencode_env_keys(
-    *,
-    environ: Mapping[str, str] | None = None,
-    env_file: str | Path | None = ".env",
-) -> list[str]:
-    """列出仍然存在的 ``FINBOARD_OPENCODE_*`` 配置键(环境变量 + .env)。
-
-    #520 移除了全部内置 OpenCode 托管配置。旧键不会让启动失败
-    (pydantic ``extra="ignore"``),但会静默失效,所以 API 启动时一次性列出
-    以提示清理。只返回**键名**,不返回键值 —— 旧配置可能包含模型 API Key 等
-    敏感信息。
-    """
-    keys: set[str] = set()
-    source = os.environ if environ is None else environ
-    for key in source:
-        if key.upper().startswith(RETIRED_OPENCODE_ENV_PREFIX):
-            keys.add(key)
-    if env_file is not None:
-        path = Path(env_file)
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            lines = []
-        for raw in lines:
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key = line.split("=", 1)[0].strip()
-            if key.upper().startswith(RETIRED_OPENCODE_ENV_PREFIX):
-                keys.add(key)
-    return sorted(keys)

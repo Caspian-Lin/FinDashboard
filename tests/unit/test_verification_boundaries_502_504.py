@@ -1,5 +1,6 @@
 """冻结窗口拒绝、只读写守卫与评测fixture口径;CI无模型/真实研究库调用。"""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -46,8 +47,9 @@ async def test_malformed_used_windows_rejected_before_bounds_or_preflight(used):
         assert all("jsonb_array_elements" not in str(c.args[0]) for c in session.execute.call_args_list)
 
 
-async def test_readonly_stress_cannot_open_session_or_queue():
-    app = _make_app(write_enabled=False)
+async def test_readonly_stress_cannot_open_session_or_queue(readonly_mcp: Callable[[], None]):
+    readonly_mcp()
+    app = _make_app()
     with patch("finboard_mcp.tools.diagnostics.stress_matrix", new=AsyncMock()) as stress:
         result = await call(app, "stress", {"operation": "queue", "baseline_run_id": "RR-fixture", "plan_key": "readonly"})
         assert result.error is not None

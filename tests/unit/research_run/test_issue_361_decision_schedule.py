@@ -7,8 +7,7 @@
   custom 显式日期;统一「发布末尾之后无成交日不产决策」;周末(非交易日)
   天然跳过;custom 日期 ⊄ 交易日历 fail-closed;
 * 入队期校验 —— REST ``ResearchRunQueueIn`` schema(与 MCP 共用同一
-  pydantic 校验,#183/#203 同口径)对非法 schedule 入队即拒;legacy
-  ``rebalance_frequency`` 扩展 daily/weekly,旧值零变化;两键互斥;
+  pydantic 校验,#183/#203 同口径)对非法 schedule 与旧频率字段入队即拒。
 * 覆盖检查接线 —— ``enqueue_decision_dates`` 与执行期推导消费同一实现;
 * 日频冒烟 —— 合成 30 个交易日的 multi_period daily 端到端
   ``build_decision_inputs``(stub 冻结发布,照既有 multi_period 测试风格),
@@ -146,19 +145,17 @@ class TestDeriveDecisionDates:
 # ---- legacy 映射与 schema 入队校验 -------------------------------------------
 
 
-class TestLegacyFrequencyMapping:
-    def test_legacy_values_map_to_same_kind(self) -> None:
-        """legacy rebalance_frequency 四值映射为同名 kind schedule(旧值零变化)。"""
-        for frequency in ("daily", "weekly", "monthly", "quarterly"):
-            assert resolve_decision_schedule({"rebalance_frequency": frequency}) == (
-                DecisionSchedule(kind=frequency)
-            )
+class TestDecisionScheduleValidation:
+    @pytest.mark.parametrize("value", ["monthly", "yearly", None])
+    def test_rejects_legacy_frequency(self, value: str | None) -> None:
+        with pytest.raises(ValueError, match="rebalance_frequency 已退役"):
+            resolve_decision_schedule({"rebalance_frequency": value})
 
     def test_no_declaration_returns_none(self) -> None:
         assert resolve_decision_schedule({}) is None
 
     def test_both_keys_rejected(self) -> None:
-        with pytest.raises(ValueError, match="不可同时声明"):
+        with pytest.raises(ValueError, match="已退役"):
             resolve_decision_schedule(
                 {"decision_schedule": {"kind": "daily"}, "rebalance_frequency": "monthly"}
             )
@@ -200,16 +197,10 @@ class TestRestSchemaGate:
     """REST ``ResearchRunQueueIn`` 入队即拒(与 MCP ``finboard_run_queue``
     共用同一 schema,两口径一致;MCP 侧见 tests/unit/test_mcp_tools_runs.py)。"""
 
-    def test_daily_and_weekly_legacy_now_accepted(self) -> None:
-        """issue #361:legacy daily/weekly 放行(此前仅 monthly/quarterly)。"""
-        for parameters in (
-            {"rebalance_frequency": "daily"},
-            {"rebalance_frequency": "weekly"},
-            {"rebalance_frequency": "monthly"},
-            {"rebalance_frequency": "quarterly"},
-        ):
-            body = ResearchRunQueueIn.model_validate(_queue_payload(parameters))
-            assert body.parameters == parameters
+    @pytest.mark.parametrize("value", ["daily", "weekly", "monthly", "quarterly", None])
+    def test_legacy_frequency_rejected_at_submission(self, value: str | None) -> None:
+        with pytest.raises(ValueError, match="rebalance_frequency 已退役"):
+            ResearchRunQueueIn.model_validate(_queue_payload({"rebalance_frequency": value}))
 
     def test_decision_schedule_accepted_all_kinds(self) -> None:
         for schedule in (
@@ -250,7 +241,7 @@ class TestRestSchemaGate:
             )
 
     def test_legacy_with_schedule_conflict_rejected(self) -> None:
-        with pytest.raises(Exception, match="不可同时声明"):
+        with pytest.raises(Exception, match="已退役"):
             ResearchRunQueueIn.model_validate(
                 _queue_payload(
                     {

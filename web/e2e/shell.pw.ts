@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { mockApi, preferences, releaseId, topicId } from "./fixtures";
+import { failedJob, mockApi, preferences, releaseId, topicId } from "./fixtures";
 
 test("the desktop workbench adds its window controls to the Web toolbar", async ({ page }, info) => {
   test.skip(info.project.name !== "research", "The desktop workbench runs the research edition.");
@@ -69,8 +69,8 @@ test("the desktop workbench adds its window controls to the Web toolbar", async 
   // An installed desktop may reconnect to the previous image's Web markup.
   await header.evaluate((row) => {
     row.removeAttribute("data-finboard-workbench-header");
-    const help = row.querySelector("[data-finboard-workbench-help]");
-    help?.removeAttribute("data-finboard-workbench-help");
+    const help = row.querySelector("[data-finboard-research-help]");
+    help?.removeAttribute("data-finboard-research-help");
     help?.removeAttribute("aria-label");
     const label = help?.querySelector("span");
     if (label) label.replaceWith(document.createTextNode(label.textContent ?? ""));
@@ -120,14 +120,24 @@ test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, i
     await expect(page).toHaveURL(/\/live$/);
   }
 
-  await page.goto(`/research/workbench?topic=${topicId}#handoff`);
-  await expect(page).toHaveURL(`/research/agent-connect?topic=${topicId}#handoff`);
-  await page.goto(`/research/data?tab=releases&release=${releaseId}#data`);
-  await expect(page).toHaveURL(/\/data\?/);
-  expect(new URL(page.url()).searchParams.get("release")).toBe(releaseId);
-  expect(new URL(page.url()).hash).toBe("#data");
-  await page.goto("/strategies?preset=example#saved");
+  await page.goto('/data?tab=datasets&dataset=bars&release=' + releaseId + '#data');
+  const data = new URL(page.url());
+  expect(data.searchParams.get("dataset")).toBe("bars");
+  expect(data.searchParams.get("release")).toBe(releaseId);
+  expect(data.hash).toBe("#data");
+
+  await page.goto("/backtest?preset=example#saved");
   await expect(page).toHaveURL(/\/backtest\?preset=example#saved$/);
+
+  for (const legacy of [
+    '/research/workbench?topic=' + topicId + '#handoff',
+    "/research/agent-connect",
+    "/research/data?tab=releases",
+    "/strategies?preset=example#saved",
+  ]) {
+    await page.goto(legacy);
+    await expect(page.getByRole("main").getByText("404", { exact: true })).toBeVisible();
+  }
   await page.goto("/fixture-route-missing");
   await expect(page.getByRole("heading", { level: 1 })).toContainText(research ? /does not exist|has been moved/i : /不存在|已被移动/);
   await expect(page.getByRole("main").getByRole("link", { name: research ? /Research/i : /研究/ })).toHaveAttribute("href", "/research");
@@ -155,6 +165,39 @@ test("settings guides empty research instances and resumes after an import", asy
   await page.getByRole("button", { name: "Refresh Diagnostics" }).click();
   await expect(page.getByRole("link", { name: "Open Research Topics" })).toHaveAttribute("href", "/research/topics");
   await expect(page.getByRole("link", { name: "Open Strategy Studio" })).toHaveAttribute("href", "/research/strategy");
+});
+
+test("bundle cancellation survives a reload while the worker is cleaning up", async ({ page }, info) => {
+  test.skip(info.project.name !== "research", "Exercise the installed workbench layout.");
+  await preferences(page, "zh", "dark");
+  const importId = "BJ-fixture-bundle-import";
+  const path = `/api/jobs/${importId}`;
+  const job = {
+    ...failedJob, job_id: importId, kind: "release_bundle", queue: "data", status: "running",
+    phase: "bundle_extract", attempt: 1, finished_at: null, archived_at: null,
+    error_code: null, error_summary: null,
+  };
+  await page.addInitScript((id) => localStorage.setItem("finboard-release-bundle-import-job", id), importId);
+  const wire = await mockApi(page, ({ method, url }) => {
+    if (url.pathname === `${path}/cancel` && method === "POST") {
+      job.status = "cancel_requested";
+      return { json: job };
+    }
+    if (url.pathname === path) return { json: job };
+  });
+  await page.goto("/data?tab=sync#release-bundles");
+  const panel = page.getByRole("region", { name: "冻结发布包" });
+  await expect(panel.getByRole("status")).toContainText("正在解包并校验文件");
+  await panel.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(panel.getByRole("status")).toContainText("正在取消");
+  await page.reload();
+  await expect(panel.getByRole("status")).toContainText("正在取消");
+  job.status = "cancelled";
+  await expect(panel.getByRole("status")).toContainText("已取消");
+  await page.reload();
+  await expect(panel.getByRole("status")).toContainText("已取消");
+  await expect(panel.getByRole("button", { name: "取消", exact: true })).toHaveCount(0);
+  expect(wire.writes().map(({ method, url }) => [method, url.pathname])).toEqual([["POST", `${path}/cancel`]]);
 });
 
 test("live pages only read fixtures and dismiss a cancellation confirmation", async ({ page }, info) => {

@@ -6,7 +6,7 @@ agent 容器文件系统只读;提交只形成 draft,晋级需 screen + #57 OOS;
 **本工具集只做存储、版本化与晋级证据登记,不执行任何代码**(执行见沙箱 issue)。
 
 权限:submit/rollback/promote 是研究写操作(agent 可自主执行,#122 先例),仍尊重
-``mcp_readonly_only``;list/get 只读。每次调用照常审计(mcp_audit_events)。
+客户端作用域,list/get 只读。每次调用照常审计(mcp_audit_events)。
 
 静态校验(import 白名单/入口签名/manifest/上限/拒二进制)是纵深防御第一层,
 硬边界在后续沙箱容器。
@@ -62,15 +62,6 @@ def _service(app: McpAppContext) -> ResearchCodeService:
     return ResearchCodeService.from_path(app.settings.research_code_repo_path)
 
 
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _artifact_to_dict(a: Any) -> dict[str, Any]:
     return {
         "artifact_id": a.artifact_id,
@@ -100,18 +91,6 @@ async def submit(
     files: dict[str, str],
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        try:
-            await _require_write_enabled(app)
-        except McpToolError as exc:
-            await record_failure(
-                app,
-                operation="research_code.submit",
-                params_summary={"kind": kind, "name": name, "file_names": sorted(files)},
-                error=exc,
-                outcome="denied",
-                result_code=exc.kind,
-            )
-            raise
         service = _service(app)
         try:
             result = service.submit(
@@ -275,7 +254,6 @@ async def get(
 
 async def rollback(app: McpAppContext, *, kind: str, name: str, commit: str) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = ResearchCodeArtifactRepository(session)
             record = await repo.rollback_to_draft(kind=kind, name=name, commit=commit)
@@ -305,18 +283,6 @@ async def promote(
             "validation_experiment_id": validation_experiment_id,
             "screen_run_id": screen_run_id,
         }
-        try:
-            await _require_write_enabled(app)
-        except McpToolError as exc:
-            await record_failure(
-                app,
-                operation="research_code.promote",
-                params_summary=params,
-                error=exc,
-                outcome="denied",
-                result_code=exc.kind,
-            )
-            raise
         async with app.session_maker() as session:
             artifact_repo = ResearchCodeArtifactRepository(session)
             artifact = await artifact_repo.get(artifact_id)

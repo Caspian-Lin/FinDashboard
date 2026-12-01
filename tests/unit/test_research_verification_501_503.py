@@ -11,9 +11,11 @@ import pytest
 
 from finboard_app.research_diagnostics import interval_metrics
 from finboard_app.research_stress import stress_manifests, stress_matrix
-from finboard_app.spec_validation import child_manifest, stress_fee_values
+from finboard_app.spec_validation import child_manifest, stress_fee_configuration
+from finboard_backtest.portfolio.contracts import AssetLotInfo
 from finboard_backtest.research_run.config_overrides import merge_fee_overrides, section_overrides
 from finboard_backtest.research_run.contracts import ResearchActorType, to_json_value
+from finboard_backtest.research_run.portfolio_pipeline import _effective_research_lot_fees
 from finboard_backtest.research_run.window import research_window
 from finboard_backtest.strategy_spec import build_strategy_template
 from finboard_backtest.validation.execution import registry_stress_overrides
@@ -41,25 +43,38 @@ def test_illegal_overrides_fail_closed(override):
         registry_stress_overrides(override)
 
 
-def test_cost_and_slippage_are_isolated_and_consumed():
+def test_cost_and_slippage_are_isolated_and_consumed() -> None:
     manifest = _manifest(build_strategy_template("multi_factor", strategy_id="fixture", dataset_release_ids=("release-v1",)))
-    base = merge_fee_overrides(manifest.strategy_spec.execution_model, {})
-    cost = stress_fee_values(base, {"cost_multiplier": 2})
-    applied = merge_fee_overrides(base, cost)
-    assert applied.commission_rate == base.commission_rate * 2
-    assert applied.minimum_commission == base.minimum_commission * 2
-    assert applied.sell_tax_rate == base.sell_tax_rate * 2
-    assert applied.slippage_bps == base.slippage_bps
-    slip = merge_fee_overrides(base, stress_fee_values(base, {"slippage_bps": 20}))
-    assert slip.slippage_bps == 20
-    assert slip.commission_rate == base.commission_rate
+    execution = manifest.strategy_spec.execution_model
+    cost = stress_fee_configuration(manifest, {"cost_multiplier": 2})
+    assert cost["cost_multiplier"] == 2
+    assert not section_overrides(cost)
+
+    asset = AssetLotInfo(code="stock", commission_rate=0.001, commission_min=4,
+                         stamp_tax_rate=0.002, slippage_bps=7)
+    charged = _effective_research_lot_fees(asset, execution, section_overrides(cost), 2)
+    assert charged.commission_rate == 0.002
+    assert charged.commission_min == 8
+    assert charged.stamp_tax_rate == 0.004
+    assert charged.slippage_bps == 7
+    exempt = _effective_research_lot_fees(
+        replace(asset, stamp_tax_rate=0), execution, {"sell_tax_rate": 0.004}, 2,
+    )
+    assert exempt.stamp_tax_rate == 0
+
+    slip = stress_fee_configuration(manifest, {"slippage_bps": 20})
+    overrides = section_overrides(slip)
+    slippage_model = merge_fee_overrides(execution, overrides)
+    result = _effective_research_lot_fees(asset, slippage_model, overrides, 1)
+    assert result.slippage_bps == 20
+    assert result.commission_rate == asset.commission_rate
 
 
 @pytest.mark.parametrize("field", ["cost_multiplier", "slippage_bps"])
 def test_malformed_numeric_stress_is_named_invalid_argument(field):
     source = _manifest(build_strategy_template("multi_factor", strategy_id="fixture", dataset_release_ids=("release-v1",)))
     with pytest.raises(ValueError, match="invalid_"):
-        stress_fee_values(source.strategy_spec.execution_model, {field: "invalid"})
+        stress_fee_configuration(source, {field: "invalid"})
     with pytest.raises(ValueError, match="invalid_research_capital"):
         stress_manifests(source, cost_multipliers=[], slippage_bps=[], capitals=["invalid"],
                          execution_delay_bars=[], plan_key="bad-capital")
@@ -76,7 +91,8 @@ def test_stress_manifest_is_idempotent_and_keeps_dead_partitions():
     assert all(child.execution_config == manifest.execution_config for _, child in children)
     assert all(child.validation_config == manifest.validation_config for _, child in children)
     assert manifest.fee_config == {}
-    assert float(str(section_overrides(children[1][1].fee_config)["commission_rate"])) > 0
+    assert children[1][1].fee_config["cost_multiplier"] == 2
+    assert section_overrides(children[1][1].fee_config) == {}
 
 
 def test_spec_window_does_not_shift_decision_dates_and_warmup_is_not_performance():
@@ -103,12 +119,10 @@ def test_baseline_and_stress_materialize_same_fee_policy():
               "dates": [date(2026, 1, 9)]}
     baseline = child_manifest(source, **common, overrides={})
     cost = child_manifest(source, **common, overrides={"cost_multiplier": 2})
-    base_fee = section_overrides(baseline.fee_config)
-    cost_fee = section_overrides(cost.fee_config)
-    assert set(base_fee) == {"commission_rate", "minimum_commission", "sell_tax_rate", "slippage_bps"}
+    assert baseline.fee_config == source.fee_config
     assert baseline.parameters["fee_policy_version"] == cost.parameters["fee_policy_version"]
-    assert base_fee["slippage_bps"] == cost_fee["slippage_bps"]
-    assert float(str(cost_fee["minimum_commission"])) == float(str(base_fee["minimum_commission"])) * 2
+    assert section_overrides(cost.fee_config) == section_overrides(source.fee_config)
+    assert cost.fee_config["cost_multiplier"] == 2
 
 
 async def test_completed_stress_read_uses_stored_checksums_across_actors():

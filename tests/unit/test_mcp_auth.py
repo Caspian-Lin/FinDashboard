@@ -4,7 +4,7 @@
 * 正确 token 放行(200);
 * 错误 / 缺失 / 非 Bearer scheme → 401;
 * 健康端点 / lifespan 放行(不要求 token);
-* 常量时间比较(``secrets.compare_digest``)。
+* 解析的身份写入请求状态,无效身份拒绝访问。
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def wrapped() -> BearerTokenMiddleware:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
-    return BearerTokenMiddleware(_passthrough, token=TOKEN)
+    return BearerTokenMiddleware(_passthrough, resolver=_test_resolver)
 
 
 async def test_correct_token_passes_through(wrapped) -> None:
@@ -133,23 +133,11 @@ async def test_wrap_with_bearer_auth_factory() -> None:
     async def _app(scope, receive, send):
         pass
 
-    wrapped = wrap_with_bearer_auth(_app, token=TOKEN)
-    assert isinstance(wrapped, BearerTokenMiddleware)
-    assert wrapped._token == TOKEN
-
-
-async def test_empty_token_rejects_all(wrapped) -> None:
-    """配置 token 为空时(异常状态),所有受保护请求被拒绝。"""
-    wrapped._token = ""
-    scope = _make_scope("/mcp", [(b"authorization", b"Bearer anything")])
+    wrapped = wrap_with_bearer_auth(_app, resolver=_test_resolver)
+    scope = _make_scope("/mcp", [(b"authorization", f"Bearer {TOKEN}".encode())])
     responses, called = await _run_request(wrapped, scope)
-    assert called is False
-    assert responses[0]["status"] == 401
-
-
-# ---------------------------------------------------------------------------
-# issue #517:按客户端凭据解析身份(注入 resolver,不依赖 DB)
-# ---------------------------------------------------------------------------
+    assert called
+    assert responses[0]["status"] == 200
 
 
 def _identity(client_id: str = "MC-0123456789ab", scopes: tuple[str, ...] = ("research.read",)):
@@ -158,6 +146,10 @@ def _identity(client_id: str = "MC-0123456789ab", scopes: tuple[str, ...] = ("re
     return McpClientIdentity(
         client_id=client_id, name="pytest", scopes=frozenset(scopes)
     )
+
+
+async def _test_resolver(token: str):
+    return _identity() if token == TOKEN else None
 
 
 async def _run_capture(
@@ -204,7 +196,7 @@ async def test_resolver_identity_written_to_scope_state() -> None:
     assert captured["mcp_identity"] is expected
 
 
-async def test_resolver_miss_without_legacy_token_returns_401() -> None:
+async def test_resolver_miss_returns_401() -> None:
     async def resolver(token: str):
         return None
 
@@ -216,23 +208,6 @@ async def test_resolver_miss_without_legacy_token_returns_401() -> None:
     responses, _, called = await _run_capture(wrapped, scope)
     assert called is False
     assert responses[0]["status"] == 401
-
-
-async def test_legacy_token_identity_has_wildcard() -> None:
-    """旧 FINBOARD_MCP_AUTH_TOKEN 兼容:合成 MC-legacy / scopes=["*"]。"""
-    from finboard_mcp.identity import McpClientIdentity
-
-    async def _passthrough(scope, receive, send):
-        pass
-
-    wrapped = BearerTokenMiddleware(_passthrough, token=TOKEN)
-    scope = _make_scope("/mcp", [(b"authorization", f"Bearer {TOKEN}".encode())])
-    _responses, captured, called = await _run_capture(wrapped, scope)
-    assert called is True
-    identity = captured["mcp_identity"]
-    assert isinstance(identity, McpClientIdentity)
-    assert identity.client_id == "MC-legacy"
-    assert identity.scopes == frozenset({"*"})
 
 
 async def test_wrong_and_unknown_tokens_share_401_body() -> None:
@@ -324,16 +299,19 @@ def test_app_context_without_request_clears_identity() -> None:
         reset_current_identity(token)
 
 
-def test_app_context_http_without_identity_does_not_fall_back_to_default() -> None:
-    """HTTP 请求缺 mcp_identity → 写 None(拒绝),绝不回退进程默认身份。"""
+async def test_app_context_http_without_identity_does_not_fall_back_to_default() -> None:
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
+    from finboard_mcp.audit import AuditRecorder
     from finboard_mcp.context import app_context
-    from finboard_mcp.identity import current_identity
+    from finboard_mcp.execution import run_tool
+    from finboard_mcp.identity import current_identity, reset_current_identity, set_current_identity
     from finboard_mcp.scopes import arm_scope_enforcement, reset_scope_policy
 
-    # 模拟进程里残留了 stdio 默认身份(即使如此,HTTP 请求也不得使用它)。
-    arm_scope_enforcement(readonly_only=False, default_identity=_identity("*"))
+    # HTTP 请求缺少已验证身份时按拒绝处理。
+    arm_scope_enforcement(default_identity=_identity())
+    token = set_current_identity(_identity())
     try:
         fake_ctx = SimpleNamespace(
             request_context=SimpleNamespace(
@@ -343,35 +321,15 @@ def test_app_context_http_without_identity_does_not_fall_back_to_default() -> No
         )
         app_context(fake_ctx)  # type: ignore[arg-type]
         assert current_identity() is None
+        handler = AsyncMock()
+        result = await run_tool(
+            audit=AuditRecorder(),
+            tool_name="finboard_run_list",
+            arguments={},
+            handler=handler,
+        )
+        assert result.status == "denied"
+        handler.assert_not_awaited()
     finally:
+        reset_current_identity(token)
         reset_scope_policy()
-
-
-async def test_lifespan_warns_legacy_token_even_when_transport_is_stdio(
-    monkeypatch,
-) -> None:
-    """#517:独立 MCP 的 settings 可能仍是默认 stdio;legacy 告警不能按 transport 抑制。"""
-    from unittest.mock import MagicMock, patch
-
-    from finboard_app.config import Settings
-    from finboard_mcp import context as context_module
-
-    settings = Settings(mcp_transport="stdio", mcp_auth_token="legacy-token")
-    monkeypatch.setattr(context_module, "load_settings", lambda: settings)
-    with patch.object(context_module, "warn_legacy_auth_token") as warn:
-        async with context_module.app_lifespan(MagicMock()) as _app:
-            warn.assert_called_once()
-
-
-async def test_lifespan_does_not_warn_without_legacy_token(monkeypatch) -> None:
-    from unittest.mock import MagicMock, patch
-
-    from finboard_app.config import Settings
-    from finboard_mcp import context as context_module
-
-    settings = Settings(mcp_transport="stdio", mcp_auth_token="")
-    monkeypatch.setattr(context_module, "load_settings", lambda: settings)
-    with patch.object(context_module, "warn_legacy_auth_token") as warn:
-        async with context_module.app_lifespan(MagicMock()) as _app:
-            warn.assert_not_called()
-

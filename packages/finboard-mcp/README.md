@@ -62,15 +62,12 @@ FINBOARD_MCP_TRANSPORT=streamable-http FINBOARD_MCP_HOST=127.0.0.1 FINBOARD_MCP_
 启动门禁(#517):
 
 - `FINBOARD_MCP_ENABLED=false` → 打印具名原因,退出码 **2**;未设置时默认启用;
-- HTTP 必须至少有一种凭据:旧 `FINBOARD_MCP_AUTH_TOKEN`,或 `mcp_clients` 表中
-  未吊销 / 未过期的客户端;都没有 → 具名拒绝启动;
+- 独立 HTTP 启动要求 `mcp_clients` 已有未吊销、未过期的客户端。
 - `FINBOARD_MCP_HOST` 非 loopback → 必须 `FINBOARD_MCP_ALLOW_REMOTE=true`,
   否则具名拒绝;放行后启动日志打印 TLS / 反向代理要求(本服务不终结 TLS);
-- 独立启动不读取任何 `FINBOARD_OPENCODE_*` 变量(该前缀已于 #520 退役);仅需 `FINBOARD_DB_URL`(工具执行用)。
 
 配置项(`FINBOARD_` 前缀):`mcp_enabled` / `mcp_transport` / `mcp_host` /
-`mcp_port` / `mcp_allow_remote` / `mcp_stdio_scopes` / `mcp_auth_token`(弃用) /
-`mcp_readonly_only`(弃用) / `mcp_audit_persist`。
+`mcp_port` / `mcp_allow_remote` / `mcp_stdio_scopes` / `mcp_audit_persist`。
 
 ## 身份与作用域(#517)
 
@@ -110,14 +107,7 @@ uv run finboard mcp client revoke MC-xxxx
 混合工具(如 `finboard_research_stress` 的 plan/get 与 queue)按最高权限取并集,
 只读客户端不能调用其只读 operation —— 工具级强制点不接受参数级绕过。
 
-兼容期行为(下一版本移除):
-
-- `FINBOARD_MCP_AUTH_TOKEN` 设置时合成 `MC-legacy` / `scopes=["*"]`,启动打印
-  deprecation warning;
-- `FINBOARD_MCP_READONLY_ONLY=true` 等价于所有客户端只保留 `research.read`,
-  启动打印 deprecation warning;
-- stdio 默认作用域为 `research.read`(此前等价全权):需要写操作必须显式设置
-  `FINBOARD_MCP_STDIO_SCOPES`。这是**行为收紧**,已在本 issue 显式声明。
+stdio 默认作用域为 `research.read`。写操作需要显式设置 `FINBOARD_MCP_STDIO_SCOPES`。
 
 完整创建 / 吊销 / 预设 / TLS / 网络边界见 [`docs/mcp-client-auth.md`](../../docs/mcp-client-auth.md)。
 
@@ -128,8 +118,6 @@ uv run finboard mcp client revoke MC-xxxx
 可查询。入参先经 `summarize_arguments` 脱敏 / 截断;作用域拒绝同样进审计,
 `caller` 记录客户端 ID。
 
-## 回滚
+## 停止服务
 
-关闭 MCP 入口(不启动 server)即可;凭据迁移回滚为 `alembic downgrade` 删除
-`mcp_clients` 表,并临时回退到 `FINBOARD_MCP_AUTH_TOKEN` 旧共享 token。不影响
-现有 REST 入口与研究产物 / 审计历史。
+停止独立 MCP 进程，或设置 `FINBOARD_MCP_ENABLED=false` 并重新启动相关服务。单个客户端可用 `finboard mcp client revoke` 吊销。

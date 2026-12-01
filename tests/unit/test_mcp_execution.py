@@ -164,7 +164,7 @@ class TestScopePolicySelfCheck:
             require_scope_enforcement_armed,
         )
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         require_scope_enforcement_armed()  # 不抛异常
 
 
@@ -172,7 +172,7 @@ class TestScopeEnforcement:
     async def test_missing_identity_denied_when_enforced(self) -> None:
         from finboard_mcp.scopes import arm_scope_enforcement
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         handler, hit = _spy()
         env = await run_tool(
             audit=AuditRecorder(),
@@ -188,7 +188,7 @@ class TestScopeEnforcement:
     async def test_read_scope_allows_read_tool(self) -> None:
         from finboard_mcp.scopes import arm_scope_enforcement
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         handler, hit = _spy()
         env = await run_tool(
             audit=AuditRecorder(),
@@ -203,7 +203,7 @@ class TestScopeEnforcement:
     async def test_readonly_identity_denied_on_write_tool(self) -> None:
         from finboard_mcp.scopes import arm_scope_enforcement
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         handler, hit = _spy()
         audit = AuditRecorder()
         env = await run_tool(
@@ -219,10 +219,10 @@ class TestScopeEnforcement:
         assert audit.records[0].status == "denied"
         assert audit.records[0].caller == "MC-test"
 
-    async def test_wildcard_identity_allows_write(self) -> None:
+    async def test_wildcard_identity_does_not_grant_write(self) -> None:
         from finboard_mcp.scopes import arm_scope_enforcement
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         handler, hit = _spy()
         env = await run_tool(
             audit=AuditRecorder(),
@@ -231,50 +231,23 @@ class TestScopeEnforcement:
             handler=handler,
             identity=_identity("*"),
         )
-        assert env.status == "ok"
-        assert hit["called"] is True
+        assert env.status == "denied"
+        assert hit["called"] is False
 
-    async def test_unknown_tool_entry_fails_closed_even_for_wildcard(self) -> None:
+    async def test_unknown_tool_entry_fails_closed_even_with_all_scopes(self) -> None:
         from finboard_mcp.scopes import arm_scope_enforcement
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         handler, hit = _spy()
         env = await run_tool(
             audit=AuditRecorder(),
             tool_name="finboard.unregistered_tool",
             arguments={},
             handler=handler,
-            identity=_identity("*"),
+            identity=_identity("research.read", "research.write", "research.run", "data.write", "audit.read"),
         )
         assert env.status == "denied"
         assert hit["called"] is False
-
-    async def test_readonly_only_flag_denies_writes_for_wildcard(self) -> None:
-        """FINBOARD_MCP_READONLY_ONLY 兼容期:全权身份也只能读。"""
-        from finboard_mcp.scopes import arm_scope_enforcement
-
-        arm_scope_enforcement(readonly_only=True)
-        handler, hit = _spy()
-        env = await run_tool(
-            audit=AuditRecorder(),
-            tool_name="finboard.run.queue",
-            arguments={},
-            handler=handler,
-            identity=_identity("*"),
-        )
-        assert env.status == "denied"
-        assert hit["called"] is False
-
-        read_handler, read_hit = _spy()
-        read_env = await run_tool(
-            audit=AuditRecorder(),
-            tool_name="finboard.run.list",
-            arguments={},
-            handler=read_handler,
-            identity=_identity("*"),
-        )
-        assert read_env.status == "ok"
-        assert read_hit["called"] is True
 
     async def test_unarmed_policy_keeps_direct_helper_behavior(self) -> None:
         """未装配策略(直接调用 helper 的单元测试)保持旧行为。"""

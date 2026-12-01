@@ -365,17 +365,6 @@ export default function Settings({ research = RESEARCH_EDITION }: { research?: b
           </details>
         ) : <DataSchedule />}
       </section>
-      <section className={sectionClass} aria-labelledby="agent-settings-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="agent-settings-heading" className="text-lg font-semibold">{tl({ zh: "Agent 接入", en: "Agent Connection" })}</h2>
-          <Button asChild variant="outline">
-            <Link to="/research/agent-connect">{tl({ zh: "查看连接与权限", en: "View Connection and Permissions" })}</Link>
-          </Button>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          {tl({ zh: "按客户端分配权限和凭据。凭据变更后在对应客户端重连。", en: "Access and credentials are scoped to each client. Reconnect that client after a credential change." })}
-        </p>
-      </section>
       <section className={sectionClass} aria-labelledby="diagnostics-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="diagnostics-heading" className="text-lg font-semibold">{tl({ zh: "系统诊断", en: "System Diagnostics" })}</h2>

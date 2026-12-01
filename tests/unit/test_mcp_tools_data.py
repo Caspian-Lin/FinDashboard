@@ -146,7 +146,6 @@ def _make_app(session_maker: async_sessionmaker[AsyncSession] | None = None) -> 
         settings=Settings(),
         session_maker=session_maker or _session_maker_from_execute([]),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

@@ -105,7 +105,6 @@ describe("设置与首次研究", () => {
     expect(await screen.findByText(/当前没有可用发布/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "导入研究数据" })).toHaveAttribute("href", "/data?tab=sync#release-bundles");
     expect(screen.getByText(/source-configure/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看连接与权限" })).toHaveAttribute("href", "/research/agent-connect");
 
     vi.mocked(fetchJSON).mockImplementation((path) =>
       Promise.resolve(path === "/research-edition/health" ? { status: "ready" } : { items: [{ status: "stale", release: { release_id: "synthetic-starter-v1" } }], total: 1 }),

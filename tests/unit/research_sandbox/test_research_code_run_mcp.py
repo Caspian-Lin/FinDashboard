@@ -8,6 +8,7 @@ active / 发布缺 bars。
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ class _ArtifactRow:
     path: str = "factors/mom20"
     checksum: str = "deadbeef"
     status: str = "active"
+    promotion_status: str = "passed"
     created_by: str = "agent:mcp"
     created_at: datetime = field(
         default_factory=lambda: datetime(2026, 8, 29, tzinfo=UTC)
@@ -100,7 +102,6 @@ def _patch_release_get(releases: list[_ReleaseRow]):
 def _make_app(
     *,
     sandbox_enabled: bool = True,
-    write: bool = True,
     artifact: Any = _ArtifactRow(),
 ) -> McpAppContext:
     settings = Settings(
@@ -117,7 +118,6 @@ def _make_app(
         settings=settings,
         session_maker=maker,
         audit=AuditRecorder(),
-        write_tools_enabled=write,
         engine=MagicMock(),
         feature_snapshot_jobs=MagicMock(),
     )
@@ -132,12 +132,13 @@ _ARGS: dict[str, Any] = {
 
 
 class TestRunEnqueueGuards:
-    async def test_readonly_mode_denied(self) -> None:
-        app = _make_app(write=False)
+    async def test_readonly_mode_denied(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await research_code_run.run_enqueue(app, **_ARGS)
         assert env.status == "denied"
         assert env.error is not None
-        assert "只读" in env.error.message
+        assert "research.run" in env.error.message
 
     async def test_sandbox_disabled(self) -> None:
         app = _make_app(sandbox_enabled=False)

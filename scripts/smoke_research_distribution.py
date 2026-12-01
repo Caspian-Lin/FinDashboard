@@ -10,6 +10,7 @@ import platform
 import secrets
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -83,6 +84,27 @@ def request(
     return cast(dict[str, Any], json.loads(output))
 
 
+def import_included_sample(base: str) -> dict[str, str]:
+    assert request(base, "/api/data/bundles/starter")["available"]
+    preview = request(base, "/api/data/bundles/starter/preview", {})
+    assert not preview["release_conflicts"], preview
+    assert not preview["calendar_conflict"], preview
+    release, = preview["releases"]
+    assert release["release_id"] == _RELEASE, release
+    receipt = request(base, "/api/data/bundles/imports", {
+        "bundle_id": preview["bundle_id"], "checksum": preview["checksum"],
+    }, expected=202)
+    deadline = time.monotonic() + 120
+    while True:
+        job = request(base, f"/api/jobs/{receipt['job_id']}")
+        if job["status"] == "succeeded":
+            return {"release_id": release["release_id"], "checksum": release["release_checksum"]}
+        assert job["status"] not in {"failed", "cancelled", "interrupted"}, job
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Sample import did not finish: {job}")
+        time.sleep(0.5)
+
+
 def credential(preset: str) -> str:
     client_id = f"MC-{secrets.token_hex(6)}"
     secret = secrets.token_urlsafe(32)
@@ -141,12 +163,42 @@ def strategy(base: str) -> None:
     })
 
 
+def starter_run_request(
+    topic_id: str, read_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    scope = {
+        "universe": {"explicit_symbols": [f"FBDEMO{i:02d}.SH" for i in range(1, 9)]},
+        "decision": {"start": "2024-01-02", "end": "2024-02-23"},
+        "warmup_sessions": 100, "tail_sessions": 1,
+        "datasets": {"required": ["bars"]}, "bars_adjustment": "qfq",
+        "release_selection": "locked", "locked_release_ids": [_RELEASE],
+        "benchmarks": ["FBDEMOIDX.SH"],
+    }
+    resolved = read_tool("finboard_data_scope_preview", {
+        "scope": scope, "strategy_id": _STRATEGY, "strategy_version": 1, "mode": "existing_spec",
+    })
+    assert not resolved["blockers"], resolved
+    return {
+        "topic_id": topic_id, "goal_version": "v1",
+        "payload": {
+            "strategy_id": _STRATEGY, "strategy_version": 1, "dataset_release_ids": [_RELEASE],
+            "idempotency_key": f"synthetic-starter-v1-run-{secrets.token_hex(6)}",
+            "code_version": _RELEASE,
+            "initial_capital": "200000", "requested_by": "starter-smoke",
+            "data_scope": scope, "data_scope_resolution_id": resolved["resolution_id"],
+            "parameters": {"decision_schedule": {"kind": "weekly"}},
+        },
+    }
+
+
 def smoke(
     base: str, bundle: Path, *, restart: bool, preinstalled_release: dict[str, str] | None = None,
+    enforce_reference_worker_budget: bool = True,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     compose("up", "-d", "--wait", "--wait-timeout", "120")
-    assert request(base, "/api/research-edition/health")["edition"] == "research"
+    health = request(base, "/api/research-edition/health")
+    assert health["edition"] == "research"
     expected_doc_revision = os.getenv("FINBOARD_EXPECT_DOC_REVISION")
     if expected_doc_revision:
         document = request(base, "/api/research/docs/README.md")
@@ -167,7 +219,10 @@ def smoke(
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "research-edition-smoke", "version": "1"},
     }
-    assert rpc(base, read_only, "initialize", init)["serverInfo"]["name"] == "finboard"
+    server_info = rpc(base, read_only, "initialize", init)["serverInfo"]
+    assert server_info["name"] == "finboard"
+    if runtime := health.get("runtime"):
+        assert server_info["version"] == runtime["version"]
     started = time.perf_counter()
     if preinstalled_release is None:
         raw_bundle = bundle.read_bytes()
@@ -201,29 +256,7 @@ def smoke(
     assert web_topic["topic_id"] == topic_id
     assert web_topic["title"] == "Synthetic starter research"
     assert web_topic["goal"]["version"] == "v1"
-    scope = {
-        "universe": {"explicit_symbols": [f"FBDEMO{i:02d}.SH" for i in range(1, 9)]},
-        "decision": {"start": "2024-01-02", "end": "2024-02-23"},
-        "warmup_sessions": 100, "tail_sessions": 1,
-        "datasets": {"required": ["bars"]}, "bars_adjustment": "qfq",
-        "release_selection": "locked", "locked_release_ids": [_RELEASE],
-        "benchmarks": ["FBDEMOIDX.SH"],
-    }
-    resolved = call(base, read_only, "finboard_data_scope_preview", {
-        "scope": scope, "strategy_id": _STRATEGY, "strategy_version": 1, "mode": "existing_spec",
-    })
-    assert not resolved["blockers"], resolved
-    args = {
-        "topic_id": topic_id, "goal_version": "v1",
-        "payload": {
-            "strategy_id": _STRATEGY, "strategy_version": 1, "dataset_release_ids": [_RELEASE],
-            "idempotency_key": f"synthetic-starter-v1-run-{secrets.token_hex(6)}",
-            "code_version": _RELEASE,
-            "initial_capital": "200000", "requested_by": "starter-smoke",
-            "data_scope": scope, "data_scope_resolution_id": resolved["resolution_id"],
-            "parameters": {"decision_schedule": {"kind": "weekly"}},
-        },
-    }
+    args = starter_run_request(topic_id, lambda name, params: call(base, read_only, name, params))
     denied = call(base, read_only, "finboard_topic_run_start", args, status="denied")
     assert denied["kind"] == "permission_denied"
     started = time.perf_counter()
@@ -244,6 +277,8 @@ def smoke(
     assert run["status"] == "completed", run
     assert _RELEASE in json.dumps(run)
     assert run["manifest"]["strategy_spec"]["validation_plan"]["benchmark_symbol"] == "FBDEMOIDX.SH"
+    checksums = {key: run[key] for key in ("manifest_checksum", "result_checksum")}
+    assert all(checksums.values()), checksums
     metrics = json.dumps(
         {
             name: run["result"][name]
@@ -264,6 +299,7 @@ def smoke(
         assert run_id in json.dumps(restored)
         restored_run = call(base, read_only, "finboard_run_get", {"run_id": run_id, "view": "detail"})
         assert restored_run["status"] == "completed"
+        assert {key: restored_run[key] for key in checksums} == checksums
         assert release["checksum"] in json.dumps(restored_run)
     else:
         restarted = None
@@ -280,15 +316,17 @@ def smoke(
     )
     worker_duration = (finished_at - started_at).total_seconds()
     budget = 30 if os.getenv("FINBOARD_RESEARCH_MIN_POOL_SYMBOLS") == "0" else 10
-    if worker_duration > budget:
+    if enforce_reference_worker_budget and worker_duration > budget:
         raise RuntimeError(f"fixed starter execution exceeded the {budget}s budget: {worker_duration}")
     return {
         "environment": platform.platform(),
         "image": os.environ.get("FINBOARD_IMAGE"), "bundle_bytes": bundle.stat().st_size,
         "release_checksum": release["checksum"], "topic_id": topic_id, "run_id": run_id,
+        **checksums,
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         "ready_s": ready, "import_s": imported, "submit_s": queued, "readable_s": readable,
         "queue_s": (started_at - created_at).total_seconds(), "worker_s": worker_duration,
+        "worker_reference_budget_s": budget, "worker_within_reference_budget": worker_duration <= budget,
         "restarted_s": restarted,
     }
 

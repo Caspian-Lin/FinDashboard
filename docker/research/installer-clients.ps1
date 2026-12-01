@@ -50,6 +50,14 @@ function Install-Codex {
     $plugin = Join-Path $market "plugins/finboard-research"
     $marketplaceName = if ($DesktopAction) { $DesktopProject } else { "finboard-local" }
     $serverName = if ($DesktopAction) { $DesktopProject } else { "finboard" }
+    $label = switch -CaseSensitive ($marketplaceName) {
+        "finboard-research-native" { "FinDashboard Research Desktop" }
+        "finboard-research-native-preview" { "FinDashboard Research Desktop (Preview)" }
+        "finboard-research-desktop" { "FinDashboard Research Desktop (Docker)" }
+        "finboard-research-desktop-preview" { "FinDashboard Research Desktop (Docker Preview)" }
+        "finboard-local" { "FinDashboard Research (ZIP)" }
+        default { "FinDashboard Research Desktop" }
+    }
     if ($DesktopAction) {
         Assert-DesktopPath (Join-Path $plugin ".codex-plugin/plugin.json")
         Assert-DesktopPath (Join-Path $plugin ".mcp.json")
@@ -64,10 +72,11 @@ function Install-Codex {
         category = "Productivity"
     }
     Write-File (Join-Path $market ".agents/plugins/marketplace.json") (@{
-        name = $marketplaceName; interface = @{displayName = "FinDashboard"}; plugins = @($entry)
+        name = $marketplaceName; interface = @{displayName = $label}; plugins = @($entry)
     } | ConvertTo-Json -Depth 8)
     Write-File (Join-Path $plugin ".codex-plugin/plugin.json") (@{
-        name = "finboard-research"; version = "1.0.0"; description = "FinDashboard Research"
+        name = "finboard-research"; version = "1.0.0"; description = $label
+        interface = @{displayName = $label}
         skills = "./skills/"; mcpServers = "./.mcp.json"
     } | ConvertTo-Json)
     Write-File (Join-Path $plugin ".mcp.json") (@{mcpServers = @{$serverName = @{
@@ -85,18 +94,56 @@ function Install-Codex {
     if ($LASTEXITCODE -ne 0) { throw "Codex plugin install failed. Check codex plugin marketplace list." }
 }
 
+function Read-DesktopOpenCodeConfiguration([string]$Path) {
+    try {
+        $document = Read-DesktopJsonc $Path
+        $mcp = Get-DesktopJsoncProperty $document "mcp"
+        $configuration = @{document = $document; mcp = $mcp; owner = $document.content -cmatch
+            ('\A// FinDashboard Desktop ' + [regex]::Escape($DesktopProject) + '\r?\n')}
+        if ($document.config.mcp -isnot [PSCustomObject]) { return $configuration }
+        $direct = Get-DesktopJsoncProperty $document $DesktopProject $mcp.start
+        $nested = Get-DesktopJsoncProperty $document "servers" $mcp.start
+        $underServers = if ($nested) { Get-DesktopJsoncProperty $document $DesktopProject $nested.start }
+        if ($direct -and $underServers) { throw "Ambiguous OpenCode server configuration." }
+        $configuration.generation = if ($underServers -or (!$direct -and $nested)) { "2" } else { "1" }
+        $configuration.map = if ($configuration.generation -ceq "2") { $nested } else { $mcp }
+        $configuration.entry = if ($underServers) { $underServers } else { $direct }
+        $servers = if ($underServers -or $configuration.generation -ceq "2") { $document.config.mcp.servers }
+            else { $document.config.mcp }
+        $server = $servers.PSObject.Properties[$DesktopProject].Value
+        $command = @("powershell.exe") + @(Get-DesktopBridgeArguments "opencode")
+        $configuration.owned = $server.type -ceq "local" -and $server.command -is [array] -and
+            ($server.command -join [char]0) -ceq ($command -join [char]0)
+        $configuration.onlyServer = @($servers.PSObject.Properties).Count -eq 1 -and
+            ($configuration.generation -ceq "1" -or @($document.config.mcp.PSObject.Properties).Count -eq 1)
+        return $configuration
+    } catch { throw "desktop_opencode_config: The OpenCode workspace configuration could not be read safely." }
+}
+
 function Test-DesktopManagedOpenCode([string]$Path) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $owner = "// FinDashboard Desktop $DesktopProject" + [Environment]::NewLine
-    $content = [IO.File]::ReadAllText($Path)
-    if (!$content.StartsWith($owner, [StringComparison]::Ordinal)) { return $false }
-    try { $config = $content.Substring($owner.Length) | ConvertFrom-Json }
-    catch { return $false }
-    if (($config.PSObject.Properties.Name -join ",") -cne "mcp") { return $false }
-    if (($config.mcp.PSObject.Properties.Name -join ",") -ceq "servers") {
-        return (($config.mcp.servers.PSObject.Properties.Name -join ",") -ceq $DesktopProject)
+    $configuration = Read-DesktopOpenCodeConfiguration $Path
+    return [bool]($configuration.owned -and $configuration.document.config.mcp -and
+        $(if ($configuration.generation -ceq "2") { $configuration.document.config.mcp.servers.$DesktopProject.enabled -ne $false }
+            else { $configuration.document.config.mcp.$DesktopProject.enabled -ne $false }))
+}
+
+function Remove-DesktopOpenCodeConfiguration([string]$Path) {
+    Assert-DesktopPath $Path
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    try { $configuration = Read-DesktopOpenCodeConfiguration $Path }
+    catch {
+        if ([IO.File]::ReadAllText($Path) -cmatch ('\A// FinDashboard Desktop ' + [regex]::Escape($DesktopProject) + '\r?\n')) { throw }
+        return
     }
-    return (($config.mcp.PSObject.Properties.Name -join ",") -ceq $DesktopProject)
+    if (!$configuration.owned) { return }
+    $document = $configuration.document
+    if ($configuration.owner -and $configuration.onlyServer -and $document.comments -eq 1 -and
+        @($document.config.PSObject.Properties).Count -eq 1) {
+        [IO.File]::Delete($Path)
+    } else {
+        Write-File $Path (Remove-DesktopJsoncProperty $document $configuration.entry)
+    }
 }
 
 function Install-OpenCode {
@@ -104,19 +151,39 @@ function Install-OpenCode {
         $generation = Get-DesktopOpenCodeGeneration
         $workspace = Get-DesktopClientWorkspace "opencode"
         $name = "$DesktopProject"
-        $entry = @{type = "local"; command = @("powershell.exe") + $BridgeArgs}
+        $entry = @{type = "local"; command = @("powershell.exe") + @(Get-DesktopBridgeArguments "opencode")}
         $mcp = if ($generation -ceq "2") { @{servers = @{$name = $entry}} }
             else { @{$name = $entry} }
         $path = Join-Path $workspace "opencode.jsonc"
         $owner = "// FinDashboard Desktop $DesktopProject"
         Assert-DesktopPath (Join-Path $workspace ".opencode/skills")
         Assert-DesktopPath $path
-        if ((Test-Path -LiteralPath $path) -and !(Test-DesktopManagedOpenCode $path)) {
-            throw "desktop_opencode_config: Desktop will only replace its own OpenCode workspace configuration."
-        }
         Remember-DesktopClientWorkspace "opencode" $workspace
-        # 保存项目级接入，避免改写 OpenCode 的全局模型、MCP 或用户项目设置。
-        Write-File $path ($owner + [Environment]::NewLine + (@{mcp = $mcp} | ConvertTo-Json -Depth 8))
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+            Write-File $path ($owner + [Environment]::NewLine + (@{mcp = $mcp} | ConvertTo-Json -Depth 8))
+        } else {
+            $configuration = Read-DesktopOpenCodeConfiguration $path
+            if (!$configuration.owned -and (!$configuration.owner -or !$configuration.map -or $configuration.entry)) {
+                throw "desktop_opencode_config: Desktop will only update its own OpenCode workspace configuration."
+            }
+            $document = $configuration.document
+            if ($configuration.generation -cne $generation) {
+                if (!$configuration.onlyServer) {
+                    throw "desktop_opencode_config: Move the existing MCP settings to the schema used by the new OpenCode version first."
+                }
+                $first = $document.tokens[$configuration.mcp.start]
+                $last = $document.tokens[$configuration.mcp.end]
+                $value = $mcp | ConvertTo-Json -Depth 8 -Compress
+                $content = $document.content.Remove($first.Index, $last.Index + $last.Length - $first.Index).Insert($first.Index, $value)
+                Write-File $path $content
+            } elseif (!$configuration.entry) {
+                $brace = $document.tokens[$configuration.map.start]
+                if ($brace.Value -cne "{") { throw "desktop_opencode_config: The OpenCode server map is invalid." }
+                $property = '"' + $DesktopProject + '": ' + ($entry | ConvertTo-Json -Depth 8 -Compress)
+                if ($document.tokens[$configuration.map.start + 1].Value -cne "}") { $property += "," }
+                Write-File $path ($document.content.Insert($brace.Index + 1, [Environment]::NewLine + "    $property" + [Environment]::NewLine))
+            }
+        }
         Install-Skill (Join-Path $workspace ".opencode/skills")
         return
     }
@@ -146,6 +213,15 @@ function Get-DesktopDshMarker {
     return "(?ms)^# BEGIN FINDASHBOARD $name\r?\n.*?^# END FINDASHBOARD $name\r?\n?"
 }
 
+function Test-DesktopDshBridge([string]$Path) {
+    Assert-DesktopPath $Path
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $match = [regex]::Match([IO.File]::ReadAllText($Path), (Get-DesktopDshMarker))
+    $argsJson = ConvertTo-Json -Compress -InputObject @(Get-DesktopBridgeArguments "dsh")
+    return ($match.Success -and $match.Value -cmatch '(?m)^        transport: stdio\r?$' -and
+        $match.Value.Contains("args: $argsJson"))
+}
+
 function Remove-DesktopDshRawPatch([string]$Profile) {
     if (!$Profile) { return }
     $path = Get-DshProfilePatch $Profile
@@ -161,11 +237,12 @@ function Get-DesktopDshBundleState {
     $profile = Split-Path -Parent (Get-DshProfilePatch "desktop")
     $manifest = Join-Path $profile "package.json"
     $bundle = Join-Path $Root "dsh-bundle"
-    $state = @{ path = $bundle; linked = $false; enabled = $false; conflict = $false }
+    $state = @{path = $bundle; manifest = $manifest; linked = $false; enabled = $false; conflict = $false}
     Assert-DesktopPath $manifest
     Assert-DesktopPath $bundle
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { return $state }
     $config = Read-DesktopJson $manifest "desktop_client_setup: The DSH Desktop profile could not be read."
+    $state.config = $config
     $reference = $config.dependencies.$DesktopProject
     if (!$reference) { return $state }
     if ($reference -cmatch '^link:(.+)$') {
@@ -179,20 +256,23 @@ function Get-DesktopDshBundleState {
     return $state
 }
 
-function Invoke-DesktopDshPlugin([string[]]$Arguments) {
-    $candidate = if ($DesktopSelectedInstallation.name -ceq "dsh" -and
+function Find-DesktopDshPlugin {
+    if ($DesktopSelectedInstallation.name -ceq "dsh" -and
         $DesktopSelectedInstallation.surface -ceq "desktop") { $DesktopSelectedInstallation }
     else {
         Get-DesktopHarnessInventory | Where-Object { $_.name -ceq "dsh" -and $_.surface -ceq "desktop" -and $_.program } |
             Select-Object -First 1
     }
-    if (!$candidate) {
+}
+
+function Invoke-DesktopDshPlugin([string[]]$Arguments, $Candidate = (Find-DesktopDshPlugin)) {
+    if (!$Candidate) {
         throw "desktop_dsh_command_missing: DSH Desktop's bundled command was not found. Update DSH Desktop and retry."
     }
     $previousOffline = $env:npm_config_offline
     try {
         $env:npm_config_offline = "true"
-        $result = Invoke-DesktopHarnessProgram $candidate.program (@("plugin", "--profile", "desktop") + $Arguments) 80
+        $result = Invoke-DesktopHarnessProgram $Candidate.program (@("plugin", "--profile", "desktop") + $Arguments) 80
     } finally { $env:npm_config_offline = $previousOffline }
     if ($result.exitCode -ne 0) {
         throw "desktop_dsh_plugin: Fully quit DeepSeek Harness Desktop and retry the Desktop plugin operation."
@@ -223,13 +303,38 @@ function Install-DesktopDshBundle([string]$Block) {
 }
 
 function Remove-DesktopDshPatch([string]$Profile) {
-    if ($Profile -ceq "desktop" -and (Get-DesktopDshBundleState).linked) {
-        Invoke-DesktopDshPlugin @("remove", $DesktopProject)
-        if ((Get-DesktopDshBundleState).linked) {
-            throw "desktop_dsh_plugin: DSH Desktop still lists the FinDashboard bundle."
+    if ($Profile -ceq "desktop") {
+        $state = Get-DesktopDshBundleState
+        if ($state.linked) {
+            $candidate = Find-DesktopDshPlugin
+            if ($candidate) {
+                Invoke-DesktopDshPlugin @("remove", $DesktopProject) $candidate
+                if ((Get-DesktopDshBundleState).linked) {
+                    throw "desktop_dsh_plugin: DSH Desktop still lists the FinDashboard bundle."
+                }
+            } else {
+                # DSH itself may already be uninstalled. The exact local link proves ownership.
+                $state.config.dependencies.PSObject.Properties.Remove($DesktopProject)
+                if ($state.config.dsh.profile.bundles -is [array]) {
+                    $state.config.dsh.profile.bundles = @($state.config.dsh.profile.bundles | Where-Object { $_ -cne $DesktopProject })
+                }
+                Write-File $state.manifest ($state.config | ConvertTo-Json -Depth 100)
+            }
         }
     }
     Remove-DesktopDshRawPatch $Profile
+}
+
+function Remove-DesktopDshConfiguration {
+    $profiles = Get-DshProfileRoot
+    Assert-DesktopPath $profiles
+    if (!(Test-Path -LiteralPath $profiles -PathType Container)) { return }
+    foreach ($profile in (Get-ChildItem -LiteralPath $profiles -Directory)) {
+        if ($profile.Name -cmatch '^[a-zA-Z0-9_-]{1,64}$' -and
+            !($profile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-DesktopDshPatch $profile.Name
+        }
+    }
 }
 
 function Install-Dsh {
@@ -250,8 +355,23 @@ function Install-Dsh {
     if ($withoutComments -ne "" -and $existing -notmatch '(?m)^-\s') {
         throw "DSH patch must be a YAML list. See research edition documentation."
     }
-    $cliArgs = ConvertTo-Json -Compress -InputObject @($BridgeArgs + "-PrintToken")
-    $auth = ('(function(){return "Bearer "+process.getBuiltinModule("node:child_process").execFileSync("powershell.exe",' + $cliArgs + ',{encoding:"utf8",windowsHide:true}).trim()})()').Replace("'", "''")
+    $transport = if ($DesktopAction) {
+        $cliArgs = ConvertTo-Json -Compress -InputObject @(Get-DesktopBridgeArguments "dsh")
+        @"
+        transport: stdio
+        command: powershell.exe
+        args: $cliArgs
+"@
+    } else {
+        $cliArgs = ConvertTo-Json -Compress -InputObject @($BridgeArgs + "-PrintToken")
+        $auth = ('(function(){return "Bearer "+process.getBuiltinModule("node:child_process").execFileSync("powershell.exe",' + $cliArgs + ',{encoding:"utf8",windowsHide:true}).trim()})()').Replace("'", "''")
+        @"
+        transport: streamable-http
+        url: $Endpoint/mcp
+        headers:
+          Authorization: !!js '$auth'
+"@
+    }
     $skillEntry = ""
     if (!$DesktopAction) {
         if ($existing -match '(?m)^- id: skill-filesystem\s*$') {
@@ -265,6 +385,7 @@ function Install-Dsh {
     }
     $ownership = if ($DesktopAction) { " $DesktopProject" } else { "" }
     $serverName = if ($DesktopAction) { $DesktopProject } else { "finboard-research" }
+    if ($serverName -ceq "finboard-research-desktop-preview") { $serverName = "finboard-research-preview" }
     $block = @"
 # BEGIN FINDASHBOARD$ownership
 - insert:
@@ -272,10 +393,7 @@ function Install-Dsh {
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         serverName: $serverName
-        transport: streamable-http
-        url: $Endpoint/mcp
-        headers:
-          Authorization: !!js '$auth'
+$transport
         maxInstructionBytes: 262144
         toolCallTimeoutMs: 360000
         failOnStartupError: false

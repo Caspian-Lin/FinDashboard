@@ -5,7 +5,7 @@
 replay(复制 completed;interrupted 即事故恢复通道,#305)/
 lineage(artifact 血缘)。
 
-写工具在 ``mcp_readonly_only=false`` 时由 agent 自主执行(#122),不执行回测本身
+授权后 agent 可自主执行写工具(#122),提交工具只负责入队
 (回测执行由离线 worker 调 ``ResearchRunCoordinator`` 完成)。
 """
 
@@ -54,20 +54,27 @@ def _run_summary(row: ResearchRunModel) -> dict[str, Any]:
         "completed_at": to_jsonable(row.completed_at),
         "error_code": row.error_code,
         # issue #183:执行模式(single_shot|multi_period),入队即标注。
-        "execution_mode": _execution_mode_from_manifest(row.manifest),
+        "execution_mode": _execution_mode_from_manifest(row.manifest, row.result),
     }
 
 
-def _execution_mode_from_manifest(manifest: object) -> str:
+def _execution_mode_from_manifest(manifest: object, result: object = None) -> str:
     """从存储的 manifest dict 推导 execution_mode(issue #183 quick win)。"""
     from finboard_backtest.research_run.contracts import execution_mode_for
 
+    if isinstance(result, dict):
+        recorded = result.get("execution_mode")
+        if recorded in ("single_shot", "multi_period"):
+            return str(recorded)
     if not isinstance(manifest, dict):
         return "single_shot"
     parameters = manifest.get("parameters")
     if not isinstance(parameters, dict):
         return "single_shot"
-    return execution_mode_for(parameters).value
+    try:
+        return execution_mode_for(parameters).value
+    except ValueError:
+        return "unknown"
 
 
 def _run_detail(row: ResearchRunModel) -> dict[str, Any]:
@@ -83,8 +90,6 @@ def _run_detail(row: ResearchRunModel) -> dict[str, Any]:
             "manifest": row.manifest,
             "result": row.result,
             "error_summary": row.error_summary,
-            # issue #183:agent 用 execution_mode 区分单时点决策与全区间回放。
-            "execution_mode": _execution_mode_from_manifest(row.manifest),
             # issue #482:生效费用参数与来源(规格 vs 队列覆盖)读侧派生回显,
             # 纯视图不参与 checksum;overrides 非空时 effective ≠ spec。
             "fee_policy": (
@@ -279,14 +284,6 @@ async def list_artifacts(app: McpAppContext, run_id: str) -> ToolEnvelope:
 # --------------------------------------------------------------------------- #
 # 写工具(issue #127):queue / cancel / replay / lineage
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _mcp_error(exc: ResearchOperationError) -> McpToolError:
     """统一业务错误 -> MCP ``McpToolError``(kind 取自错误类,retryable 透传)。
 
@@ -352,7 +349,6 @@ async def queue_run(
     """复用提交门控预览生效输入或登记 queued 运行。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         body = ResearchRunSubmitInput.from_json_payload(payload)
         if preview_only:
             async with app.session_maker() as session:
@@ -378,7 +374,6 @@ async def queue_run(
 
 async def cancel_run(app: McpAppContext, run_id: str) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_app.research_run_store import SqlAlchemyResearchRunStore
         from finboard_backtest.research_run import (
             ResearchRunConflictError,
@@ -437,7 +432,6 @@ async def replay_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         body = ResearchRunReplayInput(
             idempotency_key=idempotency_key,
             requested_by=requested_by,
@@ -597,7 +591,7 @@ def register(mcp: MCPServer) -> None:
             "(,dates: [YYYY-MM-DD...] 仅 custom 必填)} 触发多期回放"
             "(#361;weekly=每周最后交易日,custom dates 须 ⊆ 发布交易日且"
             "升序去重,非法值入队即拒);legacy "
-            "rebalance_frequency=daily|weekly|monthly|quarterly 仍接受"
+            "rebalance_frequency 字段已退役"
             "(等价同名 kind,旧值零变化)。multi_period 特征"
             "可用性入队即判(#253):规格引用的特征必须可由多期供给派生"
             "(标准价格特征/close/attached daily_metrics 与 financial_indicators"

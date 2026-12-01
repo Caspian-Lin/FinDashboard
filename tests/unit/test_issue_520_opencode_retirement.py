@@ -4,8 +4,7 @@
 
 * ``packages/`` 与 ``web/src`` 不再引用已删除的 ``finboard_opencode`` 包 /
   ``/api/opencode`` 网关 / ``opencodeGatewayApi`` 前端客户端;
-* API 配置不再有 ``opencode_*`` 字段(旧 ``FINBOARD_OPENCODE_*`` 环境变量
-  由启动弃用提示处理,不会被解析);
+* API 配置无 OpenCode 托管字段;
 * 代码不删除命名卷(``opencode-data`` / ``opencode-config``):只允许文档 /
   页面提供只读导出备份命令,``docker volume rm`` 之类的删除指令不得进入代码。
 """

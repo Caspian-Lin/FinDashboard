@@ -11,9 +11,9 @@
 * REST 上下文(显式 ``actor_type=agent``)与 MCP 上下文对同一 payload 产出
   **完全相同**的 manifest —— 两条适配层不再有第二份编排。
 
-黄金值取自 #513 重构后的实现;重构前后 manifest 构造逐字段一致(纯搬移,未改
-``contracts.py``),因此同一 payload 的 checksum 与历史值相同 —— 后续任何字段
-增删/顺序变化都会让本文件失败,必须显式申报 ``schema_version`` 变更。
+历史黄金值保留 #513 冻结的字节契约。新提交把费用版本 ``explicit_overrides_v2``
+随请求参数冻结,使用独立的黄金值。历史清单以存储格式读回并验证原值,
+历史重放还校验冻结费用配置和输入校验和。
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -36,11 +36,13 @@ from finboard_app.research_run_submission import (
 )
 from finboard_backtest.research_run import (
     ResearchActorType,
+    ResearchRunManifest,
     ResearchRunRecord,
     ResearchRunStatus,
     stable_checksum,
     to_json_value,
 )
+from finboard_backtest.research_run.contracts import manifest_from_json
 from finboard_backtest.strategy_spec import (
     FeatureGraph,
     ResearchStrategySpec,
@@ -322,7 +324,7 @@ class _FakeStore:
 
 
 _CURRENT_SPEC: ResearchStrategySpec | None = None
-_REPLAY_SOURCE_MANIFEST: Any = None
+_REPLAY_SOURCE_MANIFEST: ResearchRunManifest | None = None
 
 
 def _current_spec() -> ResearchStrategySpec:
@@ -330,7 +332,7 @@ def _current_spec() -> ResearchStrategySpec:
     return _CURRENT_SPEC
 
 
-def _replay_source() -> Any:
+def _replay_source() -> ResearchRunManifest:
     assert _REPLAY_SOURCE_MANIFEST is not None
     return _REPLAY_SOURCE_MANIFEST
 
@@ -368,9 +370,9 @@ def _patch(monkeypatch: pytest.MonkeyPatch, spec: ResearchStrategySpec) -> None:
 
 def _service(monkeypatch: pytest.MonkeyPatch, spec: ResearchStrategySpec) -> Any:
     _patch(monkeypatch, spec)
-    return ResearchRunSubmissionService(
-        cast(Any, AsyncMock()), sandbox_enabled=True, release_root=None
-    )
+    session = AsyncMock()
+    session.add = Mock()
+    return ResearchRunSubmissionService(cast(Any, session), sandbox_enabled=True, release_root=None)
 
 
 REST_AGENT = ResearchOperationContext.for_web(
@@ -402,7 +404,7 @@ GOLDEN_RUN_IDS = {
     "factor_snapshot": "RR-dc172d85b11fc902ad401e95",
 }
 
-GOLDEN_CHECKSUMS = {
+HISTORICAL_GOLDEN_CHECKSUMS = {
     "minimal": "16e6498770aaef1d072337ef876ac05cfa9a6615ca64cf570bbf412ece69f5c1",
     "full": "41f8d110f371caa3d13ce6ecda31d88a93a4d50c1c61fd22914ba7bab27d4150",
     "data_scope": "33d571aff08c344e10fddaa602bff181055f517fe69a8b5e1a5c1cdd2425dd15",
@@ -413,13 +415,42 @@ GOLDEN_CHECKSUMS = {
 }
 
 
+NEW_GOLDEN_CHECKSUMS = {
+    "minimal": "16996e2cafb63a5f6b50291f9c70e1c6997d689dac836400b9d8fef024e9e2ed",
+    "full": "27fb229d26d9d570aff8ea93428022633b751ede1fa2551f9dab1d0aa815d59f",
+    "data_scope": "11fd12bd050eaf2f38629406cd46c1ec8333afd650745d2014f7d0a24327d7c8",
+    "user_code": "7868b249a00643d4b2ac5364b9dcc50e70a6575e23329d9f16c3b53a7cdada03",
+    "factor_series": "b0e795d972cbe4adf1a33177e6996052429c08deeca052c68863b3c99f13826f",
+    "replay": "184bf3d0ff71337e7bf49ad991e686ea3782d022f872f2dab206b4412729cf47",
+    "factor_snapshot": "45902dfc77412912557bd2f5c4cfeb524ac13fba6ff39b9aa8c08908b54eca2f",
+}
+
+
+def _read_historical_manifest(
+    manifest: ResearchRunManifest, *, fee_policy: str | None = None
+) -> ResearchRunManifest:
+    wire = cast(dict[str, Any], to_json_value(manifest))
+    wire["parameters"].pop("fee_policy_version")
+    if fee_policy is not None:
+        wire["parameters"]["fee_policy_version"] = fee_policy
+    return manifest_from_json(wire)
+
+
+def _assert_golden(manifest: ResearchRunManifest, sample: str) -> None:
+    assert manifest.parameters["fee_policy_version"] == "explicit_overrides_v2"
+    assert manifest.checksum == NEW_GOLDEN_CHECKSUMS[sample]
+    historical = _read_historical_manifest(manifest)
+    assert "fee_policy_version" not in historical.parameters
+    assert historical.checksum == HISTORICAL_GOLDEN_CHECKSUMS[sample]
+
 @pytest.mark.asyncio
 async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
     service = _service(monkeypatch, _ma_cross_spec())
     body = ResearchRunSubmitInput.model_validate(_payload("golden-minimal-key"))
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["minimal"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["minimal"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "minimal")
 
 
 @pytest.mark.asyncio
@@ -451,7 +482,8 @@ async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["full"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["full"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "full")
     # 覆盖只进 manifest 的对应分区,不串区。
     assert report.manifest.fee_config["overrides"]["commission_rate"] == 0.0006
     assert report.manifest.portfolio_config["overrides"] == {
@@ -503,7 +535,8 @@ async def test_golden_data_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["data_scope"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["data_scope"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "data_scope")
     assert report.manifest.data_scope is not None
     assert report.manifest.data_scope["resolution_id"] == "SC-0123456789abcdef"
     # 窗口只进 manifest parameters,不改写 payload 原参数(#361 series_key)。
@@ -526,7 +559,8 @@ async def test_golden_user_code(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["user_code"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["user_code"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "user_code")
     # #218:active commit 冻结进 manifest 内的 spec,checksum 随之覆盖代码版本。
     assert report.manifest.strategy_spec.code_artifact is not None
     assert report.manifest.strategy_spec.code_artifact.commit == USER_CODE_COMMIT
@@ -544,7 +578,8 @@ async def test_golden_factor_series(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["factor_series"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["factor_series"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "factor_series")
     # #360:序列冻结引用 = {series_id, content_checksum};空集合不入 checksum。
     assert len(report.manifest.factor_series) == 1
     assert report.manifest.factor_series[0].artifact_id == record.series_id
@@ -561,7 +596,8 @@ async def test_golden_factor_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["factor_snapshot"]
-    assert report.manifest_checksum == GOLDEN_CHECKSUMS["factor_snapshot"]
+    assert report.manifest_checksum == report.manifest.checksum
+    _assert_golden(report.manifest, "factor_snapshot")
     assert len(report.manifest.factor_snapshots) == 1
     ref = report.manifest.factor_snapshots[0]
     assert ref.artifact_id == SNAPSHOT_ID
@@ -636,11 +672,41 @@ async def test_golden_replay(monkeypatch: pytest.MonkeyPatch) -> None:
         MCP,
     )
     assert outcome.manifest.run_id == GOLDEN_RUN_IDS["replay"]
-    assert outcome.manifest.checksum == GOLDEN_CHECKSUMS["replay"]
+    _assert_golden(outcome.manifest, "replay")
     # #305:血缘字段来自源 run,actor_type 来自服务端上下文(MCP 恒 agent)。
     assert outcome.manifest.replay_of_run_id == "RR-replay-source"
     assert outcome.manifest.replay_source_status == "completed"
     assert outcome.manifest.actor_type is ResearchActorType.AGENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fee_policy", [None, "explicit_overrides_v1"])
+async def test_replay_keeps_historical_fee_policy(
+    monkeypatch: pytest.MonkeyPatch, fee_policy: str | None
+) -> None:
+    global _REPLAY_SOURCE_MANIFEST
+    service = _service(monkeypatch, _ma_cross_spec())
+    source = await service.preflight(
+        ResearchRunSubmitInput.model_validate(_payload(
+            "legacy-fee-source-key",
+            fee_config={"commission_rate": 0.0006, "minimum_commission": 10},
+        )),
+        REST_AGENT,
+    )
+    historical = _read_historical_manifest(source.manifest, fee_policy=fee_policy)
+    _REPLAY_SOURCE_MANIFEST = historical
+    outcome = await service.replay(
+        historical.run_id,
+        ResearchRunReplayInput(
+            idempotency_key="legacy-fee-replay-key", requested_by="user:513"
+        ),
+        MCP,
+    )
+
+    assert outcome.manifest.parameters == historical.parameters
+    assert outcome.manifest.fee_config == historical.fee_config
+    assert outcome.manifest.input_checksum == historical.input_checksum
+    assert outcome.manifest.input_checksum != source.manifest.input_checksum
 
 
 @pytest.mark.asyncio

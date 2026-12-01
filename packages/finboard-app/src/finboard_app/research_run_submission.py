@@ -98,14 +98,12 @@ from finboard_backtest.research_run import (
     validate_strategy_dataset_capabilities,
 )
 from finboard_backtest.research_run.config_overrides import (
+    FEE_POLICY_VERSION,
     research_policy_gate_error,
     research_portfolio_gate_error,
 )
 from finboard_backtest.research_run.contracts import (
-    DECISION_SCHEDULE_KINDS,
-    REBALANCE_FREQUENCIES,
     JsonValue,
-    parse_decision_schedule,
     stable_checksum,
     validate_covariance_policy_version,
 )
@@ -214,39 +212,10 @@ class ResearchRunSubmitInput(BaseModel):
     @field_validator("parameters")
     @classmethod
     def _validate_decision_schedule(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """决策日历声明参数门(issue #361,#183 legacy 扩展)。
-
-        * ``decision_schedule``:kind ∈ {daily, weekly, monthly, quarterly,
-          custom};custom 必须声明非空 ``dates``(YYYY-MM-DD 字符串,严格
-          升序去重);形状规则与执行期 ``parse_decision_schedule`` 同源
-          (单一事实来源,不双份漂移);
-        * legacy ``rebalance_frequency`` 兼容扩展接受 daily/weekly(旧值
-          monthly/quarterly 零变化);与 ``decision_schedule`` 不可同时声明;
-        * ``dates ⊆ 发布交易日`` 不是形状规则(需要发布日历),由服务内
-          日历门控校验(REST+MCP 共用同一实现)。
-
-        非法值提前在入队时拒绝(研究运行执行时也会 fail-closed,这里给 agent
-        更早、更清晰的错误)。
-        """
-        if "decision_schedule" in value:
-            if value.get("rebalance_frequency") is not None:
-                raise ValueError(
-                    "parameters.decision_schedule 与 legacy rebalance_frequency"
-                    " 不可同时声明(声明 decision_schedule 即 multi_period)"
-                )
-            try:
-                parse_decision_schedule(value["decision_schedule"])
-            except ValueError as exc:
-                raise ValueError(f"decision_schedule 非法: {exc}") from exc
-        frequency = value.get("rebalance_frequency")
-        if frequency is not None and (
-            not isinstance(frequency, str) or frequency not in REBALANCE_FREQUENCIES
-        ):
-            raise ValueError(
-                f"rebalance_frequency 仅支持 {sorted(REBALANCE_FREQUENCIES)}"
-                f"(decision_schedule.kind 支持 {sorted(DECISION_SCHEDULE_KINDS)}),"
-                f"收到 {frequency!r}"
-            )
+        """REST、MCP 与 worker 共用决策日历的形状校验。"""
+        resolve_decision_schedule(value)
+        if value.get("fee_policy_version", FEE_POLICY_VERSION) != FEE_POLICY_VERSION:
+            raise ValueError(f"fee_policy_version 仅支持 {FEE_POLICY_VERSION}")
         return value
 
     @classmethod
@@ -527,7 +496,7 @@ class ResearchRunSubmissionService:
             raise ResearchInvalidInputError(bind_error, code="screen_binding_invalid")
         # issue #203:入队期 single_shot 缺快照秒级拒绝(与 MCP 共用同一门控函数,
         # 对齐 #186 预检风格)。multi_period 声明 decision_schedule(issue #361,
-        # 含 legacy rebalance_frequency)后不受影响。issue #360:被声明因子序列
+        # 含 custom)后不受影响。issue #360:被声明因子序列
         # 覆盖的因子源不再要求快照(序列提供逐日观测;决策时点仍需快照提供,
         # 零快照拒绝分支保持)。
         gate_error = single_shot_snapshot_gate_error(
@@ -814,9 +783,10 @@ class ResearchRunSubmissionService:
                 ),
                 parameters=cast(
                     dict[str, JsonValue],
-                    scope_parameters
-                    if scope_parameters is not None
-                    else payload.parameters,
+                    {
+                        **(scope_parameters if scope_parameters is not None else payload.parameters),
+                        "fee_policy_version": FEE_POLICY_VERSION,
+                    },
                 ),
                 validation_config=cast(
                     dict[str, JsonValue],

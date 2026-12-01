@@ -276,7 +276,7 @@ describe("数据基座页面(#512)", () => {
     expect(screen.getByText("最近同步批次")).toBeInTheDocument();
   });
 
-  it("旧深链参数保全:dataset 过滤 + release 抽屉直接打开", async () => {
+  it("数据集和发布深链打开指定数据集及发布详情", async () => {
     renderPage("/data?tab=datasets&dataset=daily_metrics&release=DR-512");
     await waitFor(() =>
       expect(catalogMock.list).toHaveBeenCalledWith(
@@ -301,14 +301,9 @@ describe("数据基座页面(#512)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("旧 /data?tab= 别名深链在页面内映射到新数据集 tab", async () => {
-    renderPage("/data?tab=metrics&release=DR-512");
-    await waitFor(() =>
-      expect(catalogMock.list).toHaveBeenCalledWith(
-        expect.objectContaining({ dataset: "daily_metrics" }),
-      ),
-    );
-    expect(await screen.findByText("DR-512")).toBeInTheDocument();
+  it("退役的数据 tab 名称回到概览", async () => {
+    renderPage("/data?tab=metrics");
+    expect(await screen.findByRole("tab", { name: "概览", selected: true })).toBeInTheDocument();
   });
 
   it("新式 ?release= 深链缺 tab 时落数据集 tab 并推断 dataset", async () => {

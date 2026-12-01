@@ -3,7 +3,7 @@
 四个工具(2 只读 + 2 写):
 
 * ``finboard_data_backfill_preview`` —— 纯读预检(缺口/步骤/配额/发布影响);
-* ``finboard_data_backfill_submit`` —— 显式提交(写;``mcp_readonly_only`` 时拒绝);
+* ``finboard_data_backfill_submit`` —— 显式提交(写;需要对应客户端作用域);
 * ``finboard_data_backfill_list`` —— 列表;带 ``request_id`` 时返回详情;
 * ``finboard_data_backfill_cancel`` —— 协作式取消(写)。
 
@@ -38,7 +38,6 @@ from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
 from finboard_mcp.tools._serde import to_jsonable
-from finboard_mcp.tools.data_write import _require_write_enabled
 from finboard_persistence.data_backfill_repo import DataBackfillRepository
 from finboard_persistence.models import (
     DataBackfillRequestItemModel,
@@ -212,8 +211,6 @@ async def data_backfill_submit(
         key = idempotency_key
 
     async def _do() -> dict[str, Any]:
-        # 写权限门在 handler 首行:run_tool 统一映射为 denied 信封(#137 约定)。
-        await _require_write_enabled(app)
         frozen = _request_spec(spec)
         resolved_key = key or (
             f"mcp:{_audit_arguments(frozen)['fingerprint']}"
@@ -340,7 +337,6 @@ async def data_backfill_cancel(
     safe_request_id = (request_id or "").strip()
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if not safe_request_id:
             raise McpToolError("invalid_argument", "request_id 不能为空")
         async with app.session_maker() as session:

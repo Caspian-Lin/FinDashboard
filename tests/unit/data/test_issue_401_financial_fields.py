@@ -1,8 +1,8 @@
 """issue #401:fina_indicator 白名单扩展(批次 3)的一致性与语义单测。
 
 * **三方一致性** —— provider 字段映射(``_FINANCIAL_FIELD_MAP``)↔ 发布
-  白名单(``FINANCIAL_INDICATORS_FIELDS``)↔ 表列(``ResearchFinancialIndicatorModel``
-  与迁移 #401)逐字段对齐;
+  白名单(``FINANCIAL_INDICATORS_FIELDS``)↔ 表列(``ResearchFinancialIndicatorModel``)
+  逐字段对齐,首发迁移的列在 ``test_release_schema_migration`` 校验;
 * **单位语义** —— percent 类(同比/环比/利润率/回报率)÷100 归一小数,
   倍数/比率类(周转率/流动比率/产权比率/ICR/权益乘数/现金流比率)原值
   小数(2026-09 真实 API 抽样口径,样本见 issue 评论);
@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -71,24 +70,6 @@ def _model_financial_columns() -> set[str]:
     return {column.name for column in table.columns} - meta
 
 
-def _migration_new_columns() -> tuple[str, ...]:
-    import importlib.util
-    from pathlib import Path
-
-    path = (
-        Path(__file__).resolve().parents[3]
-        / "migrations"
-        / "versions"
-        / "765d46a5f29e_financial_indicators_batch3_fields_401.py"
-    )
-    spec = importlib.util.spec_from_file_location("_mig_401", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module: Any = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return tuple(module._NEW_COLUMNS)
-
-
 class TestThreeWayConsistency:
     def test_map_covers_whitelist_exactly(self) -> None:
         """发布白名单(除日期/修订元键)↔ provider 映射的领域字段名逐一相等。"""
@@ -104,12 +85,6 @@ class TestThreeWayConsistency:
     def test_model_columns_match_whitelist(self) -> None:
         """表列(模型)↔ 白名单逐一相等(加列迁移落地后两者同构)。"""
         assert _model_financial_columns() == set(FINANCIAL_INDICATORS_FIELDS)
-
-    def test_migration_new_columns_match_model_additions(self) -> None:
-        """迁移 #401 的加列清单 ↔ 模型相对旧白名单的新增列逐一相等。"""
-        added = set(FINANCIAL_INDICATORS_FIELDS) - set(_LEGACY_FIELDS)
-        assert set(_migration_new_columns()) == added
-        assert len(_migration_new_columns()) == 29
 
     def test_tushare_request_fields_follow_map(self) -> None:
         """provider 请求串 = 元键 + 映射表的 tushare 列名(单一事实源)。"""

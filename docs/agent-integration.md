@@ -1,6 +1,6 @@
 # 外部 Agent 接入(#519)
 
-Docker 研究版可在 Windows 安装包目录运行 `finboard setup --client codex`，或将客户端改为 `dsh`、`opencode`。安装器保存客户端独立凭据并安装本版 Skill。默认 `readonly`，需要写课题或运行研究时明确选择 `--preset topic-writer`。详见[研究版安装与接入](research-edition.md)。
+Windows 研究版在原生 MSI 的管理台设置本机 Harness，管理台会核对实例并保存本机接入凭据。源码开发和独立 Docker 服务按部署配置 HTTP MCP 端点及客户端凭据。 [Windows 桌面接入](research-desktop.md#agent-接入) · [独立 Docker 服务](research-edition.md)
 
 FinDashboard(缩写 `finboard`)不内置 LLM。研究 Agent 由**外部 Harness** 承担:
 Codex、DeepSeek Harness、ZCode、外部 OpenCode,或任何支持 streamable-http /
@@ -38,7 +38,7 @@ FINBOARD_MCP_PORT=8765 \
 uv run python -m finboard_mcp
 ```
 
-启动门禁(具名失败,退出码 2):`FINBOARD_MCP_ENABLED=false`、端口被占、
+源码版独立 HTTP 服务要求先签发至少一个有效客户端。启动门禁(具名失败,退出码 2):`FINBOARD_MCP_ENABLED=false`、端口被占、
 HTTP 无任何可用凭据、非 loopback 未设 `FINBOARD_MCP_ALLOW_REMOTE=true`。
 
 ### 1.2 凭据与预设
@@ -63,7 +63,9 @@ sha256 摘要。**不要把 token 写进仓库 / 客户端配置文件 / 日志*
 `~/.dsh/secrets/finboard-mcp.token`)由客户端配置读取——文件仍在仓库之外、不进
 日志、不进截图。
 
-### 1.3 会话交接(客户端无关)
+### 1.3 会话交接
+
+在 Web 课题详情选择「复制课题交接指令」，将指令交给已接入的 Harness。也可分享当前课题链接或提供 `RT-` 编号。
 
 | 场景 | 做法 |
 |---|---|
@@ -73,38 +75,6 @@ sha256 摘要。**不要把 token 写进仓库 / 客户端配置文件 / 日志*
 | 引用原运行 `RR-` | `finboard_run_get(run_id="RR-…")` 读冻结输入与状态;课题内运行用 `finboard_topic_run_list(topic_id=…)` |
 | 精确证据分页 | `finboard_topic_read(view="refs")` / `finboard_memory_page` / `finboard_decision_projection`(SQL 白名单投影分页) |
 | 收尾 | `finboard_topic_write(operation="append", …)` 追加轮次 + `finboard_memory_remember(tags=["research-round"])`;`docs/research/` 是 canonical,工作记录不是结论 |
-
-### 1.4 从内置工作台迁移(#520)
-
-内置 OpenCode 托管(`opencode web` 容器、iframe 工作台、`/api/opencode` 网关、
-provider 模型同步)已于 #520 删除;Web 入口改为 `/research/agent-connect`,
-旧 `/research/workbench?topic=RT-…` 永久跳转并保留参数。
-
-- **旧配置键**:`FINBOARD_OPENCODE_*` 不再生效。API 启动会打印一行
-  `api.opencode_settings_retired`,列出仍存在的键名(不阻断启动);从 `.env` /
-  环境变量删除即可。
-- **命名卷**:`opencode-data`(会话 + `auth.json`)与 `opencode-config` **不会**
-  被 FinDashboard 删除(升级 / 回退都不删)。不再使用时先只读备份:
-
-  ```bash
-  docker run --rm -v opencode-data:/d:ro -v "$PWD:/out" alpine \
-    sh -c 'cp -a /d /out/opencode-data-backup'
-  docker run --rm -v opencode-config:/d:ro -v "$PWD:/out" alpine \
-    sh -c 'cp -a /d /out/opencode-config-backup'
-  ```
-
-  外部 OpenCode 可自行把数据目录指向解压后的备份(或直接挂载同一命名卷)继续
-  使用原会话 / auth;FinDashboard 不再代管该运行时。
-
-- **演练状态(2026-11-10)**:legacy 配置键启动告警、无 OpenCode 配置启动、
-  深链跳转与网关 404 已实测;**升级(已有容器/卷)与回退未演练**——本机 Docker
-  daemon 不可用,仅由静态守卫保证代码不创建/删除容器或卷。记录见
-  `docs/research/rounds/2026-11-10-retire-opencode-520/`。
-- **回退(预期行为,未演练)**:回退到 #520 之前的版本会按旧配置重新创建容器,
-  卷内会话预期仍在;本版本不会自动启动或删除容器/卷。未实跑,不宣称已验证。
-- **仓库级 OpenCode 配置**:`.opencode/opencode.json` 的 `finboard` URL 已从
-  `host.docker.internal:8765` 改为 `127.0.0.1:8765`(外部 OpenCode 从仓库根启动
-  即可用;token 仍经 `{env:FINBOARD_MCP_TOKEN}` 注入)。
 
 ## 2. 客户端矩阵(实测 / 待验)
 
@@ -307,7 +277,7 @@ instructions 上限、工具命名与 Skill frontmatter 契约重新核实,不�
 | 场景 | 默认 | 规则 |
 |---|---|---|
 | 本机 stdio | 宿主拉子进程 | 无 HTTP 鉴权;默认 `research.read`,写操作需显式 `FINBOARD_MCP_STDIO_SCOPES` |
-| 本机 HTTP | `127.0.0.1:8765` | 必须有凭据(按客户端或兼容期 env token) |
+| 本机 HTTP | `127.0.0.1:8765` | 必须有已签发的客户端 Bearer 凭据 |
 | 非 loopback | **拒绝启动** | 必须 `FINBOARD_MCP_ALLOW_REMOTE=true` **且**置于 TLS 反向代理之后;MCP server 自身不终结 TLS,也不做多用户隔离 |
 | 容器内客户端 | 不可用 loopback | 需 `ALLOW_REMOTE=true` + `host.docker.internal`;`#520` 退役内置容器托管后,这条只服务外部容器化 Harness |
 

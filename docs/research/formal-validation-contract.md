@@ -22,7 +22,7 @@ used_windows必须显式提供，最多100个区间且start/end须为日期字�
 
 IS逐trial提交，失败计预算，续跑复用持久化trial与确定性子run；worker进度/取消传入子run，每操作store超时与BLAS/watchdog不放松。最终揭盲标志在执行前提交，取消/异常后也禁止重新揭盲；留不完整证据，不能把流程完成当假设支持。先读oos_outcome，再看status。
 
-新版自动压力由正式入口或registry `stress_schema=executed_v1`启用；最多24档。成本只缩放佣金率、最低佣金与卖出税，滑点独立。explicit_overrides_v1将合并的四项费用显式冻结进fee_config.overrides，覆盖进入可行性、手数和成交；免税资产保持零税。旧manifest仍资产规则优先，旧基线须有cost_x1控制再归因。资金档10–50万元，只研究资金/成交约束，不模拟订单簿。
+新版自动压力由正式入口或registry `stress_schema=executed_v1`启用；最多24档。普通运行、正式验证和压力档使用 `explicit_overrides_v2`。显式费用覆盖与资产默认值合成为逐标的费率，进入可行性、手数和成交。成本倍率只缩放该费率中的佣金率、最低佣金与卖出税，保留免税语义，滑点独立。对比旧口径基线前须执行 cost_x1 控制。资金档10–50万元，只研究资金/成交约束，不模拟订单簿。
 
 2Bar延迟没有执行入口，unsupported；不得移动决策日伪装延迟。WF最差窗口只属窗口敏感性，非参数邻域；请求neighbourhood_steps>0但无扫描时unsupported。缺支持、失败或超时不能全通过。历史探针缺detail.status在UI显示执行未核验，不追改旧通过结论。
 

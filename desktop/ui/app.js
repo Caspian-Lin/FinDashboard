@@ -36,18 +36,8 @@ const done = {
   workspace_open: copy('已打开默认工作区。', 'Opened the default workspace.'),
   client_workspace: copy('已打开客户端工作区。', 'Opened the client workspace.'),
   client_revoke: copy('本机连接已解除。可从客户端移除对应配置。', 'The local connection was disconnected. You can remove its client entry.'),
-  uninstall_preserve: copy('服务已卸载，研究数据已保留。可从 Windows「已安装的应用」移除管理程序。', 'Services were removed and research data was kept. You can remove the manager from Windows Installed apps.'),
-  uninstall_purge: copy('本实例已清理。可从 Windows「已安装的应用」移除管理程序。', 'This instance was removed. You can remove the manager from Windows Installed apps.'),
-};
-const serviceLabels = {
-  missing: copy('未安装 Docker Desktop', 'Docker Desktop is missing'),
-  unavailable: copy('Docker Desktop 不可用', 'Docker Desktop unavailable'),
-  wrong_engine: copy('需要 Linux 容器模式', 'Linux containers required'),
-};
-const serviceHints = {
-  missing: copy('请安装并启动 Docker Desktop，然后刷新状态。', 'Install and start Docker Desktop, then refresh status.'),
-  unavailable: copy('请启动 Docker Desktop，然后刷新状态。', 'Start Docker Desktop, then refresh status.'),
-  wrong_engine: copy('请在 Docker Desktop 中切换到 Linux 容器，然后刷新状态。', 'Switch Docker Desktop to Linux containers, then refresh status.'),
+  uninstall_preserve: copy('服务已停止，研究数据已保留。Windows 正在处理应用卸载。', 'Services stopped and research data was kept. Windows is processing the uninstall.'),
+  uninstall_purge: copy('管理台退出后继续清理本实例并卸载应用。', 'Cleanup and app removal will continue after the manager exits.'),
 };
 const phaseHints = {
   retained: copy('启动后可继续使用保留的研究数据。', 'Start the service to resume with your saved research data.'),
@@ -55,8 +45,6 @@ const phaseHints = {
   purging: copy('可在「安装维护与卸载」继续彻底卸载。', 'Resume removing the instance under Maintenance.'),
 };
 const repairHints = new Map([
-  ["Check Docker Desktop and verify this instance's project resources.",
-    copy('请检查 Docker Desktop 和此实例的项目资源。', 'Check Docker Desktop and this instance’s project resources.')],
   ['Check the local generic MCP client setup before changing its credentials.',
     copy('请先检查通用 MCP 客户端的本机配置，再更改凭据。', 'Check local generic MCP client settings before changing its credentials.')],
 ]);
@@ -65,8 +53,8 @@ const installedNames = { ...harnesses, zcode: 'ZCode', cursor: 'Cursor', vscode:
   copilot: 'GitHub Copilot CLI', 'claude-desktop': 'Claude Desktop' };
 const harnessGuides = {
   codex: [
-    copy('完全退出并重开 Codex。桌面版打开 Plugins，确认 FinDashboard Research 已启用，再把默认工作区作为项目打开并开启新会话。CLI 重新运行 codex 后使用同一配置。', 'Quit and reopen Codex. In Desktop, check that FinDashboard Research is enabled under Plugins, then open the default workspace as a project and start a new chat. Restart the CLI to use the same setup.'),
-    copy('点「解除接入」，或在 Codex 的 Plugins 中移除 FinDashboard Research。变更会反映到同一配置下的 CLI。', 'Use Disconnect, or remove FinDashboard Research under Codex Plugins. The change applies to the CLI using the same configuration.'),
+    copy('完全退出并重开 Codex。在插件列表确认当前渠道的 FinDashboard Research Desktop 已启用，再打开默认工作区并开启新会话。CLI 重开后读取同一配置。', 'Quit and reopen Codex. In Plugins, check that FinDashboard Research Desktop for this channel is enabled, then open the default workspace and start a new chat. Restart the CLI to load the same configuration.'),
+    copy('点「解除接入」，或在 Codex 的插件列表移除当前渠道的 FinDashboard Research Desktop，再重开会话。同一配置下的 CLI 会读取变更。', 'Select Disconnect or remove FinDashboard Research Desktop for this channel in Codex Plugins, then start a new chat. The CLI using the same configuration picks up the change.'),
   ],
   dsh: [
     copy('接入 Desktop 前先完全退出 DeepSeek Harness。接入后重新打开，在「插件 → 已安装」查看 finboard-research-desktop（预览版带 -preview 后缀），然后把下方工作区作为项目打开并新建会话。', 'Fully quit DeepSeek Harness before connecting Desktop. Reopen it, check finboard-research-desktop (with a -preview suffix in preview builds) in Plugins → Installed, then open the workspace below as a project and start a session.'),
@@ -223,7 +211,7 @@ function connectionStatus(client) {
   if (Object.hasOwn(harnesses, client)) {
     if (!entry) return { label: copy('未确认', 'Unconfirmed') };
     const repair = entry.repair_required || entry.pending_revocation || entry.credential_active === false;
-    if (repair) return { label: copy('需要修复', 'Needs repair'), removable: !!entry.preset, repair };
+    if (repair) return { label: copy('需要修复', 'Needs repair'), removable: entry.configured || !!entry.preset, repair };
     if (entry.configured) return {
       label: entry.credential_active ? copy('已接入 · 网关验连通过', 'Connected · gateway verified')
         : copy('已接入 · 未验连', 'Connected · unverified'),
@@ -402,7 +390,10 @@ function renderHarnessDialog() {
   ui.attach.hidden = disconnect || !managed;
   ui.detach.hidden = !disconnect || !managed || !state.removable;
   ui['generic-prepare'].hidden = disconnect || managed;
-  ui['generic-revoke'].hidden = !disconnect || managed || !status?.generic_clients?.some(({ name }) => name === genericName());
+  const localName = genericName();
+  ui['generic-revoke'].hidden = !disconnect || managed || (
+    status?.manual_configured?.[localName] !== true && !status?.generic_clients?.some(({ name }) => name === localName)
+  );
 }
 
 function setHarnessActionState(message, error = false) {
@@ -472,7 +463,7 @@ function showCloseBehaviorStatus(message, error = false) {
 window.finboardDesktopQuitFailed = (reason) => {
   showCloseBehaviorStatus(reason === 'busy'
     ? copy('管理台还有操作在执行，完成后可以彻底退出。', 'The manager is still working. Quit after the operation finishes.')
-    : copy('研究服务未能确认停止。请检查 Docker Desktop 后重试退出。', 'Could not confirm that research services stopped. Check Docker Desktop and try quitting again.'), true);
+    : copy('研究服务未能确认停止。请打开运行诊断后重试退出。', 'Could not confirm that research services stopped. Check Diagnostics and try quitting again.'), true);
   ui['close-behavior-state'].scrollIntoView?.({ block: 'nearest' });
 };
 
@@ -505,7 +496,7 @@ ui['close-behavior'].addEventListener('change', async () => {
 });
 
 function reconcile() {
-  const engine = status?.docker === 'linux';
+  const available = status?.runtime === 'windows-native';
   const installed = status?.installed === true;
   const running = status?.running === true;
   const preserving = status?.phase === 'preserving';
@@ -515,11 +506,11 @@ function reconcile() {
   const changedPort = Number(ui.port.value) !== status?.port;
   ui['service-board'].dataset.serviceReady = String(running);
   ui.refresh.disabled = busy;
-  ui.port.disabled = busy || !engine || cleaning;
-  ui.start.disabled = busy || !engine || cleaning || (running && !changedPort);
+  ui.port.disabled = busy || !available || cleaning;
+  ui.start.disabled = busy || !available || cleaning || (running && !changedPort);
   showCopy(ui.start, running && changedPort ? copy('应用端口', 'Apply port')
     : installed ? copy('启动服务', 'Start service') : copy('安装并启动', 'Install and start'));
-  ui.stop.disabled = busy || !engine || !installed || cleaning;
+  ui.stop.disabled = busy || !available || !installed || cleaning;
   ui['source-token'].disabled = busy || !running;
   ui['source-save'].disabled = busy || !running || !ui['source-token'].value;
   ui['source-probe'].disabled = busy || !running;
@@ -544,24 +535,25 @@ function reconcile() {
       : copy('一键接入并验连', 'Connect and verify'));
   }
   ui.attach.disabled = busy || !running || (activeClient === 'dsh' && !profile);
-  ui.detach.disabled = busy || !running;
+  const canDisconnect = available;
+  ui.detach.disabled = busy || !canDisconnect;
   ui['workspace-open'].disabled = busy || !status?.clients?.some((entry) => entry.name === activeClient && entry.configured);
   ui['workspace-copy'].disabled = busy;
   ui['generic-name'].disabled = busy;
   const localName = genericName();
   const nameAvailable = activeClient !== 'other' || (localName !== 'other' && !Object.hasOwn(installedNames, localName));
   ui['generic-prepare'].disabled = busy || !running || !nameAvailable || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(localName);
-  ui['generic-revoke'].disabled = busy || !running;
+  ui['generic-revoke'].disabled = busy || !canDisconnect;
   for (const operation of ['open-workbench', 'open-workbench-alternate', 'copy-workbench-address']) {
     ui[operation].disabled = busy || !running;
   }
   ui['workbench-target'].disabled = busy;
   showCopy(ui['open-workbench'], workbenchActions[workbenchTarget()]);
   showCopy(ui['open-workbench-alternate'], workbenchActions[alternateWorkbenchTarget()]);
-  ui.preserve.disabled = busy || !engine || !hasInstance || purging;
+  ui.preserve.disabled = busy || !available || !hasInstance || purging;
   showCopy(ui.preserve, preserving ? copy('继续保留数据卸载', 'Resume uninstall and keep data')
     : copy('卸载并保留研究数据', 'Uninstall and keep research data'));
-  ui['show-purge'].disabled = busy || !engine || !hasInstance || preserving;
+  ui['show-purge'].disabled = busy || !available || !hasInstance || preserving;
   showCopy(ui['show-purge'], purging ? copy('继续彻底卸载…', 'Resume removing everything…')
     : copy('彻底卸载…', 'Remove everything…'));
   ui.confirmation.disabled = ui['show-purge'].disabled;
@@ -585,19 +577,24 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
   status = next;
   const badge = ui['service-state'];
   const phaseLabels = {
-    initializing: copy('等待完成安装', 'Installation pending'), retained: copy('研究数据已保留', 'Research data kept'),
-    preserving: copy('等待继续卸载', 'Uninstall paused'), purging: copy('等待继续清理', 'Removal paused'),
+    retained: copy('研究数据已保留', 'Research data kept'),
+    purging: copy('等待继续清理', 'Removal paused'),
   };
   showCopy(badge, next.running ? copy('服务就绪', 'Service ready')
-    : serviceLabels[next.docker] ?? phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
-  badge.dataset.tone = next.running ? 'good' : next.docker === 'linux' ? 'neutral' : 'warning';
+    : phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
+  badge.dataset.tone = next.running ? 'good' : 'neutral';
+  showCopy(ui['preserve-hint'],
+    copy('停止当前实例并解除客户端接入，保留研究数据和设置。', 'Stop this instance and disconnect its clients. Keep research data and settings.'));
+  showCopy(ui['purge-hint'],
+    copy('删除当前实例的数据库、研究文件、凭据、配置和缓存。清理结束时管理台会关闭。', 'Delete this instance’s database, research files, credentials, settings, and cache. The manager will close to finish cleanup.'));
   const address = `127.0.0.1:${next.port}`;
-  const localHint = next.running ? copy(`Docker Desktop 已连接 · ${address}`, `Docker Desktop connected · ${address}`)
-    : next.installed ? workbenchStopped : copy('首次启动会加载离线镜像并创建数据库。', 'The first start loads the offline images and creates the database.');
+  const localHint = next.running ? copy(`Windows 原生服务 · ${address}`, `Native Windows service · ${address}`)
+    : next.installed ? workbenchStopped
+      : copy('首次启动会校验本机组件并创建专用数据库。', 'The first start verifies the local runtime and creates the private database.');
   const repairHint = next.repair
     ? repairHints.get(next.repair) ?? copy('本机配置需要检查。请打开运行诊断查看详情。', 'Local setup needs attention. Open Diagnostics for details.')
     : localHint;
-  showCopy(ui['service-detail'], serviceHints[next.docker] ?? phaseHints[next.phase] ?? repairHint);
+  showCopy(ui['service-detail'], phaseHints[next.phase] ?? repairHint);
   if (next.repair) addLog({ stream: 'stderr', line: next.repair });
   if (portChanged || !keepPortDraft) ui.port.value = String(next.port);
   renderHarnessTable();
@@ -629,7 +626,8 @@ const hostMessages = {
   '无法确认管理界面来源。': 'Could not verify the manager window.',
   '无法定位安装资源。': 'Could not locate the installation resources.',
   '本机操作意外终止，可刷新状态后重试。': 'The local operation ended unexpectedly. Refresh status and try again.',
-  '研究版安装资源缺失，请重新安装 MSI。': 'Installation resources are missing. Reinstall the MSI.',
+  '研究版安装资源缺失，请重新安装原生 MSI。': 'The native runtime is missing. Reinstall the native MSI.',
+  '研究版安装资源损坏，请重新安装原生 MSI。': 'The native runtime is damaged. Reinstall the native MSI.',
   '研究服务尚未就绪，请启动后重试。': 'The research service is not ready. Start it and try again.',
   '请检查默认浏览器，或复制工作台地址。': 'Check the default browser or copy the workspace address.',
   '无法打开系统浏览器，请检查默认浏览器，或复制工作台地址。': 'Could not open the system browser. Check the default browser or copy the workspace address.',

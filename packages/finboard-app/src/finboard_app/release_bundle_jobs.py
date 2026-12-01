@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from finboard_app.background_jobs import enqueue_job_core
@@ -14,6 +15,7 @@ from finboard_app.release_bundle import (
     lock_bundle_previews,
     managed_bundle_path,
     new_bundle_id,
+    recover_private_bundle_imports,
     release_root,
 )
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
@@ -25,9 +27,12 @@ from finboard_data.release_bundle import (
     verify_release_bundle,
 )
 from finboard_data.releases import DatasetReleaseError
+from finboard_persistence import BackgroundJobRepository
+from finboard_persistence.data_backfill_repo import DataBackfillRepository
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,6 +40,30 @@ if TYPE_CHECKING:
     from finboard_persistence.models import BackgroundJobModel
 
 BUNDLE_JOB_KIND = "release_bundle"
+
+
+async def recover_private_worker_state(
+    sessions: async_sessionmaker[AsyncSession], *, state_dir: Path,
+) -> None:
+    """只有原生宿主启动新的私有 PostgreSQL 后才可立即接管旧任务。"""
+    from finboard_app.cli import _recover_research_runs
+
+    root = await asyncio.to_thread(release_root().resolve)
+    if root == state_dir / "data_releases":
+        await recover_private_bundle_imports(sessions, root=root)
+    now = datetime.now(UTC)
+    async with sessions.begin() as session:
+        repository = BackgroundJobRepository(session)
+        await repository.reclaim_stale(now, private_database_startup=True)
+        while True:
+            queued, exhausted = await repository.requeue_due(
+                now, backoff_seconds=0, interrupted_only=True,
+            )
+            if not queued and not exhausted:
+                break
+        await repository.reconcile_cancelled_research_runs()
+        await DataBackfillRepository(session).reconcile_stopped_jobs()
+    await _recover_research_runs(sessions)
 
 
 async def submit_bundle_export(
@@ -67,12 +96,16 @@ async def submit_bundle_import(
     pending = managed_bundle_path(bundle_id, pending=True)
     await lock_bundle_previews(session)
     await asyncio.to_thread(available_preview_bytes, pending.parent)
-    if pending.is_file():
-        verified = await asyncio.to_thread(bundle_file_checksum, pending)
-        if verified != checksum:
-            raise ReleaseBundleError("bundle_preview_changed")
-    elif not path.is_file():
+    archive = pending if pending.is_file() else path
+    if not archive.is_file():
         raise ReleaseBundleError("bundle_file_not_found")
+    receipt = archive.with_suffix(".sha256")
+    if receipt.is_file() and not receipt.is_symlink():
+        verified = await asyncio.to_thread(receipt.read_text, encoding="ascii")
+    else:
+        verified = await asyncio.to_thread(bundle_file_checksum, archive)
+    if verified != checksum:
+        raise ReleaseBundleError("bundle_preview_changed")
     row, _ = await enqueue_job_core(
         session,
         kind=BUNDLE_JOB_KIND,
@@ -82,8 +115,10 @@ async def submit_bundle_import(
         requested_by=context.actor,
         context=context,
     )
-    if pending.is_file():
+    if archive == pending:
         await asyncio.to_thread(pending.rename, path)
+        if receipt.is_file():
+            await asyncio.to_thread(receipt.rename, path.with_suffix(".sha256"))
     return row
 
 
@@ -110,7 +145,7 @@ class ReleaseBundleExecutor:
         context = ResearchOperationContext.for_worker(self._worker_id)
         try:
             path = managed_bundle_path(bundle_id)
-            await progress(0, 2, "bundle_validate")
+            await progress(0, 4 if action == "import" else 2, "bundle_validate")
             if action == "export":
                 ids = job.payload.get("release_ids")
                 if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
@@ -138,11 +173,16 @@ class ReleaseBundleExecutor:
                 checksum = job.payload.get("checksum")
                 if not isinstance(checksum, str):
                     raise ReleaseBundleError("bundle_invalid_checksum")
-                await progress(1, 2, "bundle_import")
+                await progress(1, 4, "bundle_import")
+                owner = (job.worker_id, job.attempt) if job.worker_id is not None else None
                 await import_registered_bundle(
                     self._sessions, path, root=release_root(), expected_checksum=checksum,
                     context=context, bundle_id=bundle_id, job_id=job.job_id,
+                    job_owner=owner, progress=progress,
                 )
+                if owner is None:
+                    await progress(4, 4, "bundle_complete")
+                return JobResult(status="succeeded", result_ref=bundle_id, progress_total=4)
             else:
                 raise ReleaseBundleError("bundle_invalid_action")
         except (DatasetReleaseError, ValueError) as exc:

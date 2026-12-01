@@ -59,6 +59,7 @@ from finboard_backtest.data_backfill.support import (
     BackfillSupport,
     support_for,
 )
+from finboard_persistence import BackgroundJobRepository
 from finboard_persistence.catalog_repo import CatalogRepository
 from finboard_persistence.data_backfill_repo import DataBackfillRepository
 from finboard_persistence.models import (
@@ -160,7 +161,14 @@ class DataBackfillExecutor:
                     BackfillRequestStatus.RUNNING.value,
                 ),
             )
+            if job.attempt > 1:
+                # 上次进程可能在明细领取和提交之间退出。既有发布有稳定身份,
+                # 未完成明细重领时会复用已落库的发布。
+                await self._reset_running_items(repo, request_id)
             items = await repo.list_items(request_id)
+            for item in items:
+                if item.status == BackfillItemStatus.SUCCEEDED.value and item.release_id:
+                    await repo.add_release_id(request_id, item.release_id)
             await session.commit()
 
         executable = [
@@ -200,9 +208,16 @@ class DataBackfillExecutor:
                 progress_total=total,
             )
         except asyncio.CancelledError:
-            # 协作式取消:先收敛请求与未完成明细,再把取消原样交给 worker。
-            await self._mark_cancelled(request_id)
-            logger.info("data_backfill.cancelled", request_id=request_id)
+            # 进程停机、看门狗与用户取消都会投递 CancelledError。只有已持久化
+            # 的取消请求才会关闭明细。其他中断由下一个 attempt 回收。
+            async with self._session_maker() as session:
+                queued_job = await BackgroundJobRepository(session).get(job.job_id)
+            if job.worker_id is None or (
+                queued_job is not None and queued_job.status == "cancel_requested"
+                and queued_job.worker_id == job.worker_id and queued_job.attempt == job.attempt
+            ):
+                await self._mark_cancelled(request_id)
+                logger.info("data_backfill.cancelled", request_id=request_id)
             raise
         except ExecutorError as exc:
             await self._fail(request_id, exc)

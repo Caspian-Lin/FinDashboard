@@ -991,7 +991,7 @@ def _multi_manifest(
                 capabilities=("stock",),
             ),
         ),
-        parameters={"rebalance_frequency": frequency},
+        parameters={"decision_schedule": {"kind": frequency}},
         code_version="abcdef0123456789",
         initial_capital=Decimal("100000"),
         requested_by="unit-test",
@@ -1101,7 +1101,7 @@ class TestMultiPeriodDecisionInputs:
         assert {item.month for item in decision_dates} == {3, 6, 9}
 
     async def test_invalid_frequency_fails_closed(self) -> None:
-        """非法 rebalance_frequency:fail-closed(不会静默降级)。"""
+        """非法 decision_schedule:fail-closed(不会静默降级)。"""
         from finboard_backtest.research_run.signal_engine import build_decision_inputs
 
         provider = _multi_provider(date(2024, 1, 1), date(2024, 3, 31))
@@ -1113,7 +1113,7 @@ class TestMultiPeriodDecisionInputs:
         async def snapshot_provider(snapshot_id: str) -> None:
             return None
 
-        with pytest.raises(ValueError, match="rebalance_frequency"):
+        with pytest.raises(ValueError, match="decision_schedule"):
             await build_decision_inputs(
                 manifest,
                 release_provider_factory=release_factory,  # type: ignore[arg-type]
@@ -1196,7 +1196,7 @@ class TestMultiPeriodDecisionInputs:
         message = str(excinfo.value)
         assert "factor_snapshot_ids" in message
         assert "parameters.decision_schedule" in message
-        assert "rebalance_frequency" in message
+        assert "decision_schedule" in message
         # 不再误指 multi_period 的日历推导根因。
         assert "交易日历" not in message
 
@@ -1266,7 +1266,7 @@ class TestSingleShotSnapshotGate:
                     strategy_kind="multi_factor",
                     required_factor_sources={"pb"},
                     frozen_snapshot_count=0,
-                    parameters={"rebalance_frequency": frequency},
+                    parameters={"decision_schedule": {"kind": frequency}},
                 )
                 is None
             )

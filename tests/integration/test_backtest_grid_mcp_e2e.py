@@ -181,7 +181,6 @@ def app(engine: AsyncEngine) -> McpAppContext:
         settings=Settings(),
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )

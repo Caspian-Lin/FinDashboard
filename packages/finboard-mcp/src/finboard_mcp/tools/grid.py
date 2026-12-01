@@ -34,7 +34,7 @@ from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
 from finboard_mcp.tools._serde import to_jsonable
-from finboard_mcp.tools.backtest import _require_write_enabled, _validate_backtest_params
+from finboard_mcp.tools.backtest import _validate_backtest_params
 from finboard_mcp.tools.jobs import _payload_checksum
 from finboard_persistence import (
     BackgroundJobRepository,
@@ -303,7 +303,6 @@ async def backtest_grid_submit(
     """批量参数网格回测提交:展开 + 上限 + 校验 → 与 N 个 job 同一事务落库。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if not grid_idempotency_key or len(grid_idempotency_key) < 8:
             raise McpToolError("invalid_argument", "grid_idempotency_key 至少 8 个字符")
         if not (1 <= max_combos <= _GRID_COMBO_HARD_LIMIT):

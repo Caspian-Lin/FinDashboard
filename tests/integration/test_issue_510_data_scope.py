@@ -595,9 +595,9 @@ class TestSubmitGate:
                 release_ids=[BARS_V1],
                 strategy_id=STRATEGY_ID,
                 strategy_version=1,
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
             )
-        assert parameters["rebalance_frequency"] == "monthly"
+        assert parameters["decision_schedule"] == {"kind": "monthly"}
         assert parameters["research_window"] == {
             "warmup_start": WINDOW_START.isoformat(),
             "decision_start": WINDOW_START.isoformat(),
@@ -719,7 +719,7 @@ class TestSubmitGate:
                     release_ids=[BARS_V1],
                     strategy_id=STRATEGY_ID,
                     strategy_version=1,
-                    parameters={"rebalance_frequency": "monthly"},
+                    parameters={"decision_schedule": {"kind": "monthly"}},
                 )
         assert excinfo.value.code == "scope_window_tail_too_short"
 
@@ -751,7 +751,7 @@ class TestQueueRun:
             "strategy_version": 1,
             "dataset_release_ids": [BARS_V1, DAILY_V1],
             "factor_snapshot_ids": [],
-            "parameters": {"rebalance_frequency": "monthly"},
+            "parameters": {"decision_schedule": {"kind": "monthly"}},
             "code_version": "abcdef0123456789",
             "initial_capital": "200000",
             "requested_by": "integration-test",

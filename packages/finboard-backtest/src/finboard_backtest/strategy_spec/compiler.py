@@ -16,7 +16,6 @@ from finboard_backtest.strategy_spec.contracts import (
     FeatureKind,
     ResearchStrategySpec,
     StrategySpecError,
-    migrate_strategy_payload,
 )
 from finboard_backtest.strategy_spec.universe_precheck import UniversePoolPreview
 from finboard_data.factor_lab import (
@@ -234,7 +233,7 @@ def compile_strategy_spec(
     """
 
     payload = raw.canonical_payload() if isinstance(raw, ResearchStrategySpec) else raw
-    spec = ResearchStrategySpec.model_validate(migrate_strategy_payload(payload))
+    spec = ResearchStrategySpec.model_validate(payload)
 
     bound_strategy_names = frozenset(
         binding.name

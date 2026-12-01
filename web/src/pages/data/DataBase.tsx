@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { LayoutGrid, ListTree, SlidersHorizontal, Wrench } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/page-container";
@@ -12,7 +12,6 @@ import { catalogApi, type CatalogEntry } from "@/lib/data-catalog";
 import {
   DATA_TABS,
   parseDataTab,
-  legacyResearchDataTarget,
   RELEASE_KIND_DATASET,
   type DataTab,
 } from "@/lib/data-links";
@@ -39,21 +38,14 @@ export interface DataTabProps {
  * 共享数据基座页面(issue #512 第一阶段)。
  *
  * 四个一级 tab:概览 / 数据集 / 同步与发布(只读状态 + #511 占位)/ 技术详情。
- * 页签、数据集、发布与过滤条件全部进 URL:旧深链可保全参数跳转,
- * 刷新与分享不丢上下文。
+ * URL 保留页签、数据集、发布与过滤条件，支持刷新与分享。
  */
 export default function DataBase() {
   const { tl } = useT();
   const queryClient = useQueryClient();
   const [params, setSearchParams] = useSearchParams();
-  const rawTab = params.get("tab");
   const releaseId = params.get("release");
-  // 新式 `?release=` 深链缺 tab 时落「数据集」tab(计划 6.1:tab 缺省按 release 推断)。
-  const tab = rawTab
-    ? parseDataTab(rawTab)
-    : releaseId
-      ? "datasets"
-      : "overview";
+  const tab = parseDataTab(params.get("tab") ?? (releaseId ? "datasets" : null));
   const all = useCatalogEntries();
   // 只读发布头:仅用于把 `?release=` 深链落到对应数据集的过滤条件。
   const releaseHeader = useQuery({
@@ -120,11 +112,6 @@ export default function DataBase() {
     if (datasetKey && !search.get("dataset")) search.set("dataset", datasetKey);
     setSearchParams(search, { replace: true });
   }, [releaseId, releaseHeader.data, params, setSearchParams]);
-
-  // 旧 `/data?tab=<旧别名>` 深链(重定向前的书签)同样映射,不静默丢参数。
-  if (rawTab && !(DATA_TABS as readonly string[]).includes(rawTab)) {
-    return <Navigate to={legacyResearchDataTarget(`?${params.toString()}`)} replace />;
-  }
 
   const tabProps: DataTabProps = {
     params,

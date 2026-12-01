@@ -5,8 +5,6 @@
 
 * 从 ``Authorization: Bearer <token>`` 解析候选 token;
 * 先查 ``mcp_clients``(按 ``sha256(token)`` 摘要),校验未吊销 / 未过期;
-* 兼容 ``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token —— 合成 ``MC-legacy`` /
-  ``scopes=["*"]``,启动时打印一行 deprecation warning(下一版本移除);
 * 未命中 / 已吊销 / 已过期一律 401,响应体完全相同,不泄露客户端是否存在;
 * 命中后把 :class:`~finboard_mcp.identity.McpClientIdentity` 写入
   ``scope["state"]["mcp_identity"]``,工具入口 ``app_context(ctx)`` 读取并注入
@@ -37,7 +35,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from finboard_mcp.identity import (
-    LEGACY_CLIENT_ID,
     McpClientIdentity,
     hash_client_token,
 )
@@ -61,24 +58,6 @@ IdentityResolver = Callable[[str], Awaitable[McpClientIdentity | None]]
 _ASGIScope = dict[str, Any]
 _ASGIReceive = Callable[[], Awaitable[object]]
 _ASGISend = Callable[[dict[str, Any]], Awaitable[None]]
-
-
-def legacy_identity() -> McpClientIdentity:
-    """``FINBOARD_MCP_AUTH_TOKEN`` 旧共享 token 合成的兼容身份。"""
-    return McpClientIdentity(
-        client_id=LEGACY_CLIENT_ID,
-        name="legacy-env-token",
-        scopes=frozenset({"*"}),
-    )
-
-
-def warn_legacy_auth_token() -> None:
-    """启动时打印一行 deprecation warning(不记录 token 内容)。"""
-    _logger.warning(
-        "FINBOARD_MCP_AUTH_TOKEN 是旧共享 token(全权、不可按客户端撤销),"
-        "已进入弃用期;请改用 `finboard mcp client create` 签发按客户端凭据,"
-        "下一版本将移除该环境变量。"
-    )
 
 
 class DatabaseIdentityResolver:
@@ -137,20 +116,17 @@ class BearerTokenMiddleware:
         uvicorn.run(wrapped, ...)
 
     ``starlette`` 的 ``Starlette`` 实例本身实现了 ASGI3 ``__call__``,因此可以
-    直接包裹。``token`` 参数保留为旧共享 token 兼容路径(``_token`` 属性供既有
-    单测访问)。
+    直接包裹。
     """
 
     def __init__(
         self,
         app: Callable[[_ASGIScope, _ASGIReceive, _ASGISend], Any],
         *,
-        token: str = "",
-        resolver: IdentityResolver | None = None,
+        resolver: IdentityResolver,
         public_paths: Iterable[str] = _PUBLIC_PATHS,
     ) -> None:
         self._app = app
-        self._token = token
         self._resolver = resolver
         self._public_paths = frozenset(public_paths)
 
@@ -180,17 +156,11 @@ class BearerTokenMiddleware:
         candidate = _bearer_token(scope)
         if candidate is None:
             return None
-        if self._resolver is not None:
-            try:
-                identity = await self._resolver(candidate)
-            except Exception:  # 解析器异常(DB 不可达等)一律 fail-closed
-                _logger.exception("mcp.auth.identity_resolver_failed")
-                identity = None
-            if identity is not None:
-                return identity
-        if self._token and secrets.compare_digest(candidate, self._token):
-            return legacy_identity()
-        return None
+        try:
+            return await self._resolver(candidate)
+        except Exception:
+            _logger.exception("mcp.auth.identity_resolver_failed")
+            return None
 
     @staticmethod
     async def _reject(send: _ASGISend) -> None:
@@ -241,13 +211,12 @@ def _extract_bearer(raw: bytes) -> str | None:
 def wrap_with_bearer_auth(
     app: Any,
     *,
-    token: str = "",
-    resolver: IdentityResolver | None = None,
+    resolver: IdentityResolver,
     public_paths: Iterable[str] = _PUBLIC_PATHS,
 ) -> BearerTokenMiddleware:
     """便捷工厂:把任意 ASGI3 app 包成带 Bearer 鉴权的 app。"""
     return BearerTokenMiddleware(
-        app, token=token, resolver=resolver, public_paths=public_paths
+        app, resolver=resolver, public_paths=public_paths
     )
 
 
@@ -255,7 +224,5 @@ __all__ = [
     "BearerTokenMiddleware",
     "DatabaseIdentityResolver",
     "IdentityResolver",
-    "legacy_identity",
-    "warn_legacy_auth_token",
     "wrap_with_bearer_auth",
 ]

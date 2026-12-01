@@ -174,6 +174,7 @@ def test_artifact_lifecycle_requires_active_and_passed() -> None:
     assert not is_promoted_artifact(draft)
     assert not is_promoted_artifact(failed)
     assert is_promoted_artifact(active)
+    assert not is_promoted_artifact(SimpleNamespace(status="active"))
     assert not is_promoted_artifact(retired)
 
 
@@ -195,7 +196,6 @@ def _promotion_app(tmp_path: Path) -> tuple[McpAppContext, SimpleNamespace]:
     )
     app = SimpleNamespace(
         settings=Settings(research_code_repo_path=str(tmp_path / "code.git")),
-        write_tools_enabled=True,
         session_maker=lambda: _SessionContext(session),
         audit=AuditRecorder(),
     )

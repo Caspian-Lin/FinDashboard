@@ -17,13 +17,13 @@ describe("research execution and hypothesis semantics", () => {
     });
   });
   it.each(["daily", "weekly", "monthly", "quarterly"])(
-    "supports %s and its legacy shape",
+    "supports %s and rejects its legacy shape",
     (kind) => {
       expect(runSchedule({ manifest: { parameters: { decision_schedule: { kind } } } }).mode).toBe(
         "multi_period",
       );
       expect(runSchedule({ manifest: { parameters: { rebalance_frequency: kind } } }).mode).toBe(
-        "multi_period",
+        "unknown",
       );
     },
   );

@@ -1,4 +1,4 @@
-"""研究沙箱 Docker E2E —— 容器级加固验收(issue #216)。
+"""研究沙箱 E2E —— 冻结输入、隔离执行与产物回读(issue #216 / #597)。
 
 默认跳过;显式开启::
 
@@ -9,6 +9,10 @@
     docker build -f docker/research-sandbox/Dockerfile -t finboard-research-sandbox:0.3.2 .
 
 镜像 tag 可经 ``FINBOARD_SANDBOX_IMAGE`` 覆盖。
+
+设置 ``FINBOARD_SANDBOX_NATIVE_E2E_ROOT`` 指向安装或测试用的原生 edition
+目录, 通过 Windows AppContainer 执行相同的因子与策略契约。
+Windows 专有的断网、文件权限检查由原生启动器 smoke 覆盖。
 
 验收(对齐 issue AC):样例因子与内置参照一致(数值容差)、断网
 (socket 连接失败)、只读(写挂载路径失败、输出仅出现在 /out)、超时
@@ -45,12 +49,15 @@ from finboard_backtest.research_sandbox.runner import (
     SandboxRunSpec,
     SubprocessDockerDriver,
 )
+from finboard_backtest.research_sandbox.win_native import WinNativeSandboxDriver
+
+_NATIVE_ROOT = os.getenv("FINBOARD_SANDBOX_NATIVE_E2E_ROOT")
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        os.getenv("FINBOARD_SANDBOX_E2E") != "1",
-        reason="Docker 沙箱 E2E 默认跳过(FINBOARD_SANDBOX_E2E=1 开启)",
+        not _NATIVE_ROOT and os.getenv("FINBOARD_SANDBOX_E2E") != "1",
+        reason="研究沙箱 E2E 需要显式指定 Docker 镜像或原生运行目录",
     ),
 ]
 
@@ -212,9 +219,10 @@ def _spec(tmp_path: Path, **overrides: Any) -> SandboxRunSpec:
 
 
 async def _run(tmp_path: Path, **overrides):
-    return await ResearchSandboxRunner(SubprocessDockerDriver()).run(
-        _spec(tmp_path, **overrides)
-    )
+    spec = _spec(tmp_path, **overrides)
+    if _NATIVE_ROOT:
+        return await WinNativeSandboxDriver(_NATIVE_ROOT, str(tmp_path / "profiles")).run(spec)
+    return await ResearchSandboxRunner(SubprocessDockerDriver()).run(spec)
 
 
 class TestSandboxE2E:
@@ -289,6 +297,7 @@ class TestSandboxE2E:
         max_day = max(d.isoformat() for d in bars.column("date").to_pylist())
         assert max_day <= _DECISION_AT.date().isoformat()
 
+    @pytest.mark.skipif(bool(_NATIVE_ROOT), reason="Windows 启动器 smoke 验证隔离网络")
     async def test_network_denied(self, tmp_path: Path) -> None:
         await _build_mount(tmp_path)
         _make_code(
@@ -307,6 +316,7 @@ class TestSandboxE2E:
         assert isinstance(traceback_text, str)
         assert "socket" in traceback_text
 
+    @pytest.mark.skipif(bool(_NATIVE_ROOT), reason="Windows 启动器 smoke 验证只读路径")
     async def test_readonly_mounts(self, tmp_path: Path) -> None:
         await _build_mount(tmp_path)
         _make_code(
@@ -595,7 +605,7 @@ def _user_code_e2e_manifest(commit: str) -> ResearchRunManifest:
                 capabilities=("stock",),
             ),
         ),
-        parameters={"rebalance_frequency": "monthly"},
+        parameters={"decision_schedule": {"kind": "monthly"}},
         code_version="abcdef0123456789",
         initial_capital=Decimal("200000"),
         requested_by="agent:e2e",
@@ -668,6 +678,9 @@ class TestUserCodeStrategyMultiPeriodE2E:
 
         settings = SimpleNamespace(
             research_sandbox_enabled=True,
+            research_sandbox_driver="win_native" if _NATIVE_ROOT else "docker",
+            research_sandbox_native_root=_NATIVE_ROOT,
+            research_sandbox_native_profile_ledger=str(tmp_path / "profiles"),
             research_sandbox_image=_IMAGE,
             research_sandbox_docker_bin="docker",
             research_sandbox_timeout_seconds=120.0,
@@ -799,7 +812,7 @@ class TestFactorSeriesSandboxE2E:
         )
         assert metrics["mode"] == "factor_series"
         assert metrics["protocol_version"] == 2
-        if os.getenv("FINBOARD_SANDBOX_IMAGE") is None:
+        if not _NATIVE_ROOT and os.getenv("FINBOARD_SANDBOX_IMAGE") is None:
             # 默认镜像 tag 与 kit 版本绑定:0.3.2 起容器内为 Arrow 数据面
             assert metrics["kit_version"] == "0.3.2"
 

@@ -13,7 +13,7 @@ import asyncio
 import functools
 import inspect
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 
@@ -119,3 +119,18 @@ def pytest_collection_modifyitems(
         if seconds is None:
             continue  # timeout(None)/timeout(0) 显式豁免
         item.obj = _make_timeout_guard(item.obj, seconds)  # type: ignore[attr-defined]
+
+
+@pytest.fixture
+def readonly_mcp() -> Iterator[Callable[[], None]]:
+    """为直接调用工具的测试配置只读客户端身份。"""
+    from finboard_mcp.context import build_stdio_identity
+    from finboard_mcp.scopes import arm_scope_enforcement, reset_scope_policy
+
+    def arm() -> None:
+        arm_scope_enforcement(default_identity=build_stdio_identity("research.read"))
+
+    try:
+        yield arm
+    finally:
+        reset_scope_policy()

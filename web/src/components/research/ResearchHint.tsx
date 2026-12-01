@@ -54,8 +54,7 @@ export interface WorkflowNextStep {
   description?: LocalizedText | string;
 }
 
-/* 探索工具(issue #484):回测只做快速探索、不入研究晋级链;工作台与研究记录
-   同为辅助入口,故与 8 步主流程分开展示,不参与步骤序号与当前步高亮。 */
+/* 探索工具(issue #484):回测和研究记录与 8 步主流程分开展示。 */
 const EXPLORE_TOOLS: { path: string; label: LocalizedText; description: LocalizedText }[] = [
   {
     path: "/backtest",
@@ -64,11 +63,6 @@ const EXPLORE_TOOLS: { path: string; label: LocalizedText; description: Localize
       zh: "快速探索:单次运行看结果,不入晋级链",
       en: "Quick exploration: one run for results, outside the promotion chain",
     },
-  },
-  {
-    path: "/research/agent-connect",
-    label: { zh: "Agent 接入", en: "Agent Connect" },
-    description: { zh: "外部 Harness 经 MCP 接入与课题交接", en: "External Harness MCP access and topic handoff" },
   },
   {
     path: "/research/docs",
@@ -138,9 +132,7 @@ export const WORKFLOW_NEXT: Record<string, WorkflowNextStep> = {
 };
 
 const WORKFLOW_NEXT_BY_PATH: [prefix: string, next: WorkflowNextStep][] = [
-  // 数据基座(#512)沿用旧数据页在流程中的位置;旧 /research/data 已重定向到 /data。
   ["/data", WORKFLOW_NEXT.data],
-  ["/research/data", WORKFLOW_NEXT.data],
   ["/research/factors", WORKFLOW_NEXT.factors],
   ["/research/strategy", WORKFLOW_NEXT.strategy],
   ["/research/experiments", WORKFLOW_NEXT.experiments],
@@ -188,7 +180,7 @@ export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
           variant="outline"
           size="sm"
           className="gap-1.5"
-          data-finboard-workbench-help
+          data-finboard-research-help
           aria-label={tl({ zh: "研究入口", en: "Research tools" })}
         >
           <CircleHelp className="h-4 w-4" />
@@ -229,8 +221,8 @@ export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
           </p>
           <p className="mt-0.5 px-2 text-xs text-muted-foreground">
             {tl({
-              zh: "按问题选择工具：回测用于快速探索，Agent 接入用于外部研究，正式资料用于查结论。",
-              en: "Choose tools for the question: explore with backtests, connect an external agent, and consult accepted findings in research docs.",
+              zh: "回测用于快速探索，研究记录用于查阅正式结论。",
+              en: "Use backtests to explore ideas and research records to review findings.",
             })}
           </p>
           <div className="mt-1 space-y-0.5">

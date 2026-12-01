@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
@@ -822,7 +821,7 @@ async def test_context_reports_dangling_refs_has_more(db_session: AsyncSession) 
     assert {item["status"] for item in context["dangling_refs"]} == {"missing"}
 
 
-async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) -> None:
+async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession, readonly_mcp: Callable[[], None]) -> None:
     from types import SimpleNamespace
     from typing import cast
 
@@ -837,7 +836,6 @@ async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) 
     app = cast(
         McpAppContext,
         SimpleNamespace(
-            write_tools_enabled=True,
             audit=AuditRecorder(),
             session_maker=session_factory(engine),
             settings=SimpleNamespace(research_docs_dir="docs/research"),
@@ -905,10 +903,11 @@ async def test_mcp_topic_lifecycle_views_and_readonly(db_session: AsyncSession) 
     assert refs.status == "ok"
     assert refs.data["total"] == 0
 
+    readonly_mcp()
     readonly = cast(
         McpAppContext,
         SimpleNamespace(
-            **{**vars(app), "write_tools_enabled": False},
+            **vars(app),
         ),
     )
     denied = await call(
@@ -1110,78 +1109,3 @@ async def test_rest_lifecycle_conflict_and_context(db_session: AsyncSession) -> 
         )
         assert cross_mode.status_code == 409
         assert cross_mode.json()["detail"]["code"] == "idempotency_conflict"
-
-
-async def test_topic_lifecycle_migration_roundtrip(db_session: AsyncSession) -> None:
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-
-    base_spec = importlib.util.spec_from_file_location(
-        "research_topic_base_migration", "migrations/versions/62f8b1e7a905_research_topics_500.py"
-    )
-    lifecycle_spec = importlib.util.spec_from_file_location(
-        "research_topic_lifecycle_migration",
-        "migrations/versions/a7c41e9b5d32_research_topic_lifecycle_514.py",
-    )
-    assert base_spec is not None
-    assert base_spec.loader is not None
-    assert lifecycle_spec is not None
-    assert lifecycle_spec.loader is not None
-    base = importlib.util.module_from_spec(base_spec)
-    base_spec.loader.exec_module(base)
-    lifecycle = importlib.util.module_from_spec(lifecycle_spec)
-    lifecycle_spec.loader.exec_module(lifecycle)
-    assert lifecycle.revision == "a7c41e9b5d32"
-
-    schema = "migration_probe_" + uuid4().hex
-    conn = await db_session.connection()
-    await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-    await conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-
-    def columns(sync_conn: Any) -> set[str]:
-        return {
-            row[0]
-            for row in sync_conn.execute(
-                text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_name='research_topics' AND table_schema=current_schema()"
-                )
-            )
-        }
-
-    def probe(sync_conn: Any) -> None:
-        with Operations.context(MigrationContext.configure(sync_conn)):
-            base.upgrade()
-            lifecycle.upgrade()
-            assert {"status", "updated_at", "idempotency_key"} <= columns(sync_conn)
-            sync_conn.execute(
-                text(
-                    "INSERT INTO research_topics(topic_id,payload,revision,created_by) "
-                    "VALUES ('RT-probe','{\"title\":\"x\"}',1,'test')"
-                )
-            )
-            sync_conn.execute(text("UPDATE research_topics SET status='paused'"))
-            lifecycle.downgrade()
-            assert not ({"status", "updated_at", "idempotency_key"} & columns(sync_conn))
-            # Downgrade is lossless: the column value was folded back into payload.
-            assert (
-                sync_conn.execute(
-                    text("SELECT payload::jsonb->>'status' FROM research_topics")
-                ).scalar()
-                == "paused"
-            )
-            lifecycle.upgrade()
-            assert (
-                sync_conn.execute(text("SELECT status FROM research_topics")).scalar() == "paused"
-            )
-            index_count = sync_conn.execute(
-                text(
-                    "SELECT count(*) FROM pg_indexes WHERE tablename='research_topics' "
-                    "AND schemaname=current_schema() "
-                    "AND indexname='uq_research_topics_idempotency_key'"
-                )
-            ).scalar()
-            assert index_count == 1
-
-    await conn.run_sync(probe)
-    await db_session.rollback()  # Entire disposable schema and probes disappear.

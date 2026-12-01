@@ -4,7 +4,7 @@
 
 * 创建客户端 → 只读工具可用;readonly 预设调写工具 → ``denied`` 且业务零写入;
 * 吊销 / 错误密钥 / 过期 token → 401,且不泄露客户端存在性;
-* 旧 ``FINBOARD_MCP_AUTH_TOKEN`` 兼容为 ``MC-legacy`` / 通配作用域;
+* 旧 ``FINBOARD_MCP_AUTH_TOKEN`` 启动和认证均失败;
 * 重复客户端名被拒绝;数据库不存明文 token;
 * ``TOOL_SCOPES`` 覆盖全部注册工具;
 * stdio 默认作用域拒绝写操作;
@@ -32,7 +32,7 @@ import pytest
 import pytest_asyncio
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from finboard_mcp.audit import AuditRecorder
@@ -58,7 +58,12 @@ from finboard_persistence.mcp_client_repo import (
     McpClientConflictError,
     McpClientRepository,
 )
-from finboard_persistence.models import McpClientModel
+from finboard_persistence.models import (
+    McpAuditEventModel,
+    McpClientModel,
+    ResearchAuditEventModel,
+    ResearchTopicModel,
+)
 from tests.integration.conftest import TEST_DB_URL
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -83,25 +88,31 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_port(port: int, *, timeout: float = 40.0) -> bool:
+def _wait_http(port: int, *, timeout: float = 40.0) -> bool:
+    """覆盖同端口重启后 MCP 鉴权层就绪前的连接过渡。"""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+    with httpx2.Client(timeout=1.0, trust_env=False) as client:
+        while time.monotonic() < deadline:
+            try:
+                response = client.post(f"http://127.0.0.1:{port}/mcp", json={})
+            except httpx2.TransportError:
+                time.sleep(0.1)
+                continue
+            if response.status_code == 401:
                 return True
-        except OSError:
             time.sleep(0.1)
     return False
 
 
 @contextmanager
 def _server_process(tmp_path: Path, **env_overrides: str) -> Iterator[subprocess.Popen[str]]:
+    # HTTP 服务日志可能填满未读取的管道并阻塞子进程。
     proc = subprocess.Popen(
         [sys.executable, "-m", "finboard_mcp"],
         cwd=tmp_path,
         env=_mcp_env(**env_overrides),
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         text=True,
     )
@@ -247,7 +258,7 @@ class TestClientCredentials:
         assert identity is not None
         assert identity.scopes == frozenset({"research.read"})
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
             handler, hit = _spy()
             env = await _run(_READ_TOOL, identity=identity, handler=handler)
@@ -263,7 +274,7 @@ class TestClientCredentials:
         _, identity = await _authenticate(_middleware(client_smaker), token)
         assert identity is not None
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
             handler, hit = _spy()
             env = await _run(_WRITE_TOOL, identity=identity, handler=handler)
@@ -319,29 +330,26 @@ class TestClientCredentials:
         assert status == 401
         assert identity is None
 
-    async def test_legacy_env_token_has_wildcard_and_can_write(
+    async def test_client_with_only_run_scope_can_call_run_tool(
         self, client_smaker: async_sessionmaker[AsyncSession]
     ) -> None:
-        async def _unused_app(scope: Any, receive: Any, send: Any) -> None:
-            raise AssertionError("legacy token 请求应通过中间件")
-
-        middleware = BearerTokenMiddleware(
-            _unused_app, token="legacy-shared-token"
-        )
-        status, identity = await _authenticate(middleware, "legacy-shared-token")
+        _, token = await _create_client(client_smaker, scopes=("research.run",))
+        status, identity = await _authenticate(_middleware(client_smaker), token)
         assert status == 200
         assert identity is not None
-        assert identity.client_id == "MC-legacy"
-        assert identity.scopes == frozenset({"*"})
 
-        arm_scope_enforcement(readonly_only=False)
+        arm_scope_enforcement()
         try:
-            handler, hit = _spy()
-            env = await _run(_WRITE_TOOL, identity=identity, handler=handler)
+            write_handler, write_hit = _spy()
+            write = await _run(_WRITE_TOOL, identity=identity, handler=write_handler)
+            read_handler, read_hit = _spy()
+            read = await _run(_READ_TOOL, identity=identity, handler=read_handler)
         finally:
             reset_scope_policy()
-        assert env.status == "ok"
-        assert hit["called"] is True
+        assert write.status == "ok"
+        assert write_hit["called"]
+        assert read.status == "denied"
+        assert not read_hit["called"]
 
     async def test_duplicate_client_name_rejected(
         self, client_smaker: async_sessionmaker[AsyncSession]
@@ -414,7 +422,7 @@ class TestScopeModel:
         from finboard_mcp.context import build_stdio_identity
 
         stdio = build_stdio_identity("research.read")
-        arm_scope_enforcement(readonly_only=False, default_identity=stdio)
+        arm_scope_enforcement(default_identity=stdio)
         try:
             write_handler, write_hit = _spy()
             denied_env = await run_tool(
@@ -443,7 +451,7 @@ class TestScopeModel:
         )
         with pytest.raises(ValueError, match="未知 MCP 作用域"):
             parse_scopes("research.read,not_a_scope")
-        with pytest.raises(ValueError, match="通配作用域"):
+        with pytest.raises(ValueError, match="未知 MCP 作用域"):
             parse_scopes("*")
         assert SCOPE_PRESETS["data-operator"] >= SCOPE_PRESETS["topic-writer"]
 
@@ -493,7 +501,6 @@ class TestStartupGate:
             FINBOARD_MCP_TRANSPORT="streamable-http",
             FINBOARD_MCP_HOST="0.0.0.0",
             FINBOARD_MCP_ALLOW_REMOTE="false",
-            FINBOARD_MCP_AUTH_TOKEN="legacy-token",
         )
         assert result.returncode == 2
         assert "FINBOARD_MCP_ALLOW_REMOTE" in result.stderr
@@ -506,24 +513,23 @@ class TestStartupGate:
             tmp_path,
             FINBOARD_MCP_ENABLED="true",
             FINBOARD_MCP_TRANSPORT="stdio",
-            FINBOARD_MCP_STDIO_SCOPES="research.read",
         )
         assert result.returncode == 0, result.stderr
         combined = result.stdout + result.stderr
         assert "mcp.stdio_scopes" in combined
         assert "Traceback" not in combined
 
-    @pytest.mark.usefixtures("_engine")
-    async def test_http_without_any_credential_exits_named(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("old_token", ["", "retired-shared-token"])
+    async def test_http_without_a_client_credential_exits_named(
+        self, tmp_path: Path, old_token: str
     ) -> None:
-        """无 env token 且 mcp_clients 无有效客户端 → HTTP 具名拒绝启动。"""
+        """mcp_clients 无有效客户端时拒绝启动,旧共享令牌不影响结果。"""
         result = await self._run_mcp_async(
             tmp_path,
             FINBOARD_MCP_ENABLED="true",
             FINBOARD_MCP_TRANSPORT="streamable-http",
             FINBOARD_MCP_HOST="127.0.0.1",
-            FINBOARD_MCP_AUTH_TOKEN="",
+            FINBOARD_MCP_AUTH_TOKEN=old_token,
             FINBOARD_DB_URL=TEST_DB_URL,
         )
         assert result.returncode == 2
@@ -533,21 +539,29 @@ class TestStartupGate:
 class TestHttpEndToEnd:
     """真实 HTTP 子进程(非 in-process):Windows SelectorEventLoop + psycopg 路径。"""
 
-    async def test_client_token_read_ok_write_denied_over_http(
+    async def test_client_scope_and_audit_over_http_before_and_after_restart(
         self, tmp_path: Path, client_smaker: async_sessionmaker[AsyncSession]
     ) -> None:
         port = _free_port()
-        _, token = await _create_client(client_smaker, scopes=("research.read",))
+        client_id, token = await _create_client(client_smaker, scopes=("research.read",))
+        writer_id, writer_token = await _create_client(client_smaker, scopes=("research.write",))
+        title = f"Authorization regression {writer_id}"
+        draft_args = {
+            "operation": "draft_create",
+            "payload": {"title": title, "question": "Does the writer have only topic write access?"},
+        }
         env = {
             "FINBOARD_MCP_ENABLED": "true",
             "FINBOARD_MCP_TRANSPORT": "streamable-http",
             "FINBOARD_MCP_HOST": "127.0.0.1",
             "FINBOARD_MCP_PORT": str(port),
-            "FINBOARD_MCP_AUTH_TOKEN": "",
+            "FINBOARD_MCP_AUTH_TOKEN": "retired-shared-token",
+            "FINBOARD_MCP_READONLY_ONLY": "true",
+            "FINBOARD_MCP_AUDIT_PERSIST": "true",
             "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env) as proc:
-            assert await asyncio.to_thread(_wait_port, port), "MCP HTTP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "MCP HTTP server 未就绪"
             assert proc.poll() is None, "MCP HTTP server 提前退出"
             async with _http_session(
                 f"http://127.0.0.1:{port}/mcp", token
@@ -557,26 +571,84 @@ class TestHttpEndToEnd:
                 assert read_payload is not None
                 assert read_payload["status"] == "ok", read_payload
 
-                write = await session.call_tool(
-                    "finboard_run_queue", {"payload": {}}
+                denied = await session.call_tool("finboard_topic_write", draft_args)
+                denied_payload = denied.structured_content
+                assert denied_payload is not None
+                assert denied_payload["status"] == "denied"
+                assert denied_payload["error"]["kind"] == "permission_denied"
+
+            async with client_smaker() as db:
+                denied_audit = await db.scalar(
+                    select(McpAuditEventModel).where(
+                        McpAuditEventModel.operation_id == denied_payload["operation_id"]
+                    )
                 )
+                assert denied_audit is not None
+                assert denied_audit.caller == client_id
+                assert denied_audit.status == "denied"
+                assert await db.scalar(
+                    select(ResearchTopicModel).where(ResearchTopicModel.payload["title"].as_string() == title)
+                ) is None
+
+            async with _http_session(
+                f"http://127.0.0.1:{port}/mcp", writer_token
+            ) as session:
+                write = await session.call_tool("finboard_topic_write", draft_args)
                 write_payload = write.structured_content
                 assert write_payload is not None
-                assert write_payload["status"] == "denied", write_payload
-                assert write_payload["error"]["kind"] == "permission_denied"
+                assert write_payload["status"] == "ok"
+                topic_id = write_payload["data"]["topic_id"]
+                read = await session.call_tool("finboard_run_list", {"limit": 1})
+                assert read.structured_content is not None
+                assert read.structured_content["status"] == "denied"
 
-    async def test_duplicate_start_gives_named_error(self, tmp_path: Path) -> None:
+            async with client_smaker() as db:
+                recorded = await db.scalar(
+                    select(ResearchAuditEventModel).where(
+                        ResearchAuditEventModel.topic_id == topic_id,
+                        ResearchAuditEventModel.operation == "topic.create",
+                    )
+                )
+                assert recorded is not None
+                assert recorded.client_id == writer_id
+                assert recorded.source == "mcp"
+                assert recorded.trust == "server_observed"
+                assert recorded.outcome == "succeeded"
+
+        # 重启后使用数据库中的原凭据完成接入。
+        with _server_process(tmp_path, **env):
+            assert await asyncio.to_thread(_wait_http, port), "MCP HTTP server 重启后未就绪"
+            async with _http_session(f"http://127.0.0.1:{port}/mcp", token) as session:
+                result = await session.call_tool("finboard_run_list", {"limit": 1})
+                assert result.structured_content is not None
+                assert result.structured_content["status"] == "ok"
+
+            async with client_smaker() as db:
+                await McpClientRepository(db).revoke(client_id)
+                await db.commit()
+            async with httpx2.AsyncClient() as client:
+                for candidate in (None, "retired-shared-token", token):
+                    headers = {"Authorization": f"Bearer {candidate}"} if candidate else {}
+                    response = await client.post(
+                        f"http://127.0.0.1:{port}/mcp", headers=headers, json={}
+                    )
+                    assert response.status_code == 401
+
+    async def test_duplicate_start_gives_named_error(
+        self, tmp_path: Path, client_smaker: async_sessionmaker[AsyncSession]
+    ) -> None:
         """同端口重复启动 → FinBoard 具名错误(不是 uvicorn 原始 traceback)。"""
+        await _create_client(client_smaker)
         port = _free_port()
         env = {
             "FINBOARD_MCP_ENABLED": "true",
             "FINBOARD_MCP_TRANSPORT": "streamable-http",
             "FINBOARD_MCP_HOST": "127.0.0.1",
             "FINBOARD_MCP_PORT": str(port),
-            "FINBOARD_MCP_AUTH_TOKEN": "legacy-token",
+            "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env):
-            assert await asyncio.to_thread(_wait_port, port), "首个 MCP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "首个 MCP server 未就绪"
             second = await asyncio.to_thread(
                 subprocess.run,
                 [sys.executable, "-m", "finboard_mcp"],
@@ -593,8 +665,11 @@ class TestHttpEndToEnd:
         assert "绑定失败" in combined
         assert "FINBOARD_MCP_PORT" in combined
 
-    async def test_allow_remote_true_starts_non_loopback(self, tmp_path: Path) -> None:
+    async def test_allow_remote_true_starts_non_loopback(
+        self, tmp_path: Path, client_smaker: async_sessionmaker[AsyncSession]
+    ) -> None:
         """ALLOW_REMOTE=true 正向用例:非 loopback 绑定可启动并监听。"""
+        await _create_client(client_smaker)
         port = _free_port()
         env = {
             "FINBOARD_MCP_ENABLED": "true",
@@ -602,10 +677,10 @@ class TestHttpEndToEnd:
             "FINBOARD_MCP_HOST": "0.0.0.0",
             "FINBOARD_MCP_ALLOW_REMOTE": "true",
             "FINBOARD_MCP_PORT": str(port),
-            "FINBOARD_MCP_AUTH_TOKEN": "legacy-token",
+            "FINBOARD_DB_URL": TEST_DB_URL,
         }
         with _server_process(tmp_path, **env) as proc:
-            assert await asyncio.to_thread(_wait_port, port), "非 loopback MCP server 未就绪"
+            assert await asyncio.to_thread(_wait_http, port), "非 loopback MCP server 未就绪"
             assert proc.poll() is None
 
 
