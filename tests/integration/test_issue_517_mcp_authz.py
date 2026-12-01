@@ -101,12 +101,13 @@ def _wait_port(port: int, *, timeout: float = 40.0) -> bool:
 
 @contextmanager
 def _server_process(tmp_path: Path, **env_overrides: str) -> Iterator[subprocess.Popen[str]]:
+    # HTTP 服务日志可能填满未读取的管道并阻塞子进程。
     proc = subprocess.Popen(
         [sys.executable, "-m", "finboard_mcp"],
         cwd=tmp_path,
         env=_mcp_env(**env_overrides),
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         text=True,
     )
