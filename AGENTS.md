@@ -34,22 +34,28 @@
 - **域隔离**：研究运行（`research_runs`，`RR-`）与模拟盘（`simulation_*`，`SIM-`）永不写实盘 `orders`/`fills`/`positions`/`audit_logs`；`background_jobs` 队列只服务研究/数据/回测，实盘交易内核走 `finboard-scheduler` 专用调度、不进队列不暴露为 MCP 工具。
 - **benchmark-only**：指数与期货主连不可撮合、只做基准/研究数据；`is_benchmark_only_instrument` 必须在候选池、特征装配、排名截面三处消费口径一致（漏一处 = 指数被交易或信号截面漂移）。
 - **bars 主发布唯一**：基准行情必须与候选池同处一份 `multi_asset_mixed` 发布；研究数据发布（daily_metrics / financial_indicators / convertible_metrics）只提供因子观测——缺研究标的容忍（具名 warning），bars 主发布缺标的 fail-closed。
+- **DataScope fail-closed（#510）**：`DataScopeSpec` 解析除 #509 逐标的读模型自愈外只读、不落库；**声明 `data_scope` 时**提交 run 必须带预览返回的 `data_scope_resolution_id`，服务端重算比对，数据或日历变化即 409 要求重新预览（禁止「旧预览 + 新数据」静默执行）；窗口按 `trade_cal` 交易日落位并写进 `parameters.research_window`，benchmark 必须在 bars 主发布内，空标的池/未映射资产大类一律阻塞，旧发布只读（扩范围走 #511 新发布）。
+- **研究 Symbol 市场**：以冻结发布 manifest 的 `ReleasedInstrument.market` 为权威，代码后缀仅在发布无该标的时兜底；基准、日历与价格读取采用同一口径。
 - **PIT fail-closed 上界**：一切决策输入 `available_at <= decision_at`；财务数据 `available_at = ann_date + 1`；窗口外/前视数据具名拒绝、不静默截断。
-- **multi_period 必须显式 `decision_schedule`**（legacy `rebalance_frequency` 兼容，两键互斥）；single_shot 决策时点只能来自冻结因子快照（入队 fail-closed）。
-- **用户因子（`u_` 前缀）**：仅 active+passed 可引用；multi_period 引用须有 factor_series 覆盖；factor_series 仅接受 `compute_series` 入口（v1 逐日入口已废弃），PIT = 窗口物理隔离 + 前缀不变性审计（截断不变 + 扰动不变）。
+- **multi_period 必须显式 `decision_schedule`**（旧字段 `rebalance_frequency` 具名拒绝）；single_shot 决策时点只能来自冻结因子快照（入队 fail-closed）。
+- **用户因子（`u_` 前缀）**：仅显式 active+passed 可引用；multi_period 引用须有文件工件格式的 factor_series 覆盖；factor_series 仅接受 `compute_series` 入口（v1 逐日入口已废弃），PIT = 窗口物理隔离 + 前缀不变性审计（截断不变 + 扰动不变）。
 - **晋级链不放松**：研究 → 回测 → OOS(#57) → 模拟 → 影子 → 小资金；screen 门 rank_ic 取绝对值（只证信号存在性，方向责任在因子 preference 与权益复测）；读验证结论先看 `oos_outcome` 再看 `status`（OOS 流程完成 ≠ 假设获支持）。
 - **组合硬约束 fail-closed**：`max_risk_contribution` 默认 0.35，不可行必须在研究订单前失败关闭；入队预检与运行期双重防线；`portfolio_config`（组合约束）/ `risk_config`（风险退出）/ `fee_config`（成交费用，#482）三分区键位不可混，overrides 合并只发生在消费端、manifest 原样冻结；`execution_config` / `validation_config` 是死分区不接覆盖，非空入队即拒。
 - **幂等键部分唯一索引**：failed/cancelled 放行同键重建，succeeded 幂等命中，interrupted 保持单行（lease 重排与 run replay 依赖此语义）。
 - **checksum / manifest 漂移防护**：新增可选字段 None 省略键，保持旧 payload 字节稳定；语义变更走 `schema_version`；禁止直接改既有 `as_dict` 已有字段的输出。
+- **研究运行性能复测（#470/#475/#477）**：决策加载至多预取下一批，组合账本按期串行，13 个阶段产物在同一事务内追加。对照使用冻结 manifest，比较逐产物 checksum、首个新决策耗时、端到端分位数、进程树 RSS 和载荷磁盘占用。判断预取是否挡住批间装载空档时，记录取得后台结果时的实际等待，分开报告批首落库间隔。方法见 [研究运行性能复测](docs/research/research-run-performance.md)。
 - **数据单位口径（对账锁定，改动 = 口径事故）**：股票 daily `amount` 千元；期货 `fut_daily` amount 万元→元 ×10000、vol 手→张；可转债 vol 手→张 ×10；指数 amount 千元↔元按源对齐。
+- **数据目录与逐标的索引（#509）**：`finboard_data.datasets` 是数据集名单唯一事实源；`research_dataset_release_instruments` 是 manifest 的派生读模型（发布同事务写入、缺失时服务端 SQL 自愈），不是第二事实源，目录列表禁止回退解析整份 manifest；目录不得合并不同 source / 复权口径。
 - **研究运行活性防线（#450/#471，三层不可缺一）**：①连接级 —— postgres 引擎统一经 `finboard_persistence.create_async_engine` 创建，工厂默认注入 TCP keepalive（调用方同名键可覆盖，勿再裸建引擎）；②操作级 —— 研究运行 store 每操作 `SET statement_timeout=120s` + 客户端 `asyncio.timeout`（×1.25）兜底，超时抛 `ResearchRunStoreOperationTimeoutError`（走 interrupted 重试语义），`iter_artifacts` 流只设服务端界；③执行段 —— worker 心跳线程侧 stall watchdog（`worker_stall_timeout_seconds` 默认 900s，无 progress 回调即取消执行任务 → `retry_waiting` 具名收敛）；BLAS 原生调用卡死面由 `finboard_shared.runtime.enforce_single_thread_blas` 同时覆盖环境变量与已加载原生库（`threadpoolctl`），`finboard-app` / `finboard-backtest` 包导入即强制执行，调用方不得恢复多线程 BLAS（并行度由 chunk/进程池提供）。
 - **迁移 revision id 全局唯一不复用**（撞号先例：c1d2e3f4a5b6 已被 #215 占用）。
+- **首发空库基线（#612）**：新库由 `d32a17e8b649` 直接建库。后续变更新建 Alembic revision，保留既有基线。旧预览库保留备份并单独管理，服务启动遇到旧 revision 会停止迁移。
+- **补数只产生新发布（#511）**：课题缺口经 `POST /api/data/backfills/preview` 预检、显式提交后由 `kind=data_backfill` 编排既有 `dataset_sync` / `bulk_download` / `quality_repair` / `dataset_publish`；`source` + `adjustment` 是请求身份维度（异源/不同复权不得合并复用，item 唯一键与发布身份均含 adjustment），缺口区间冻结进 item **只补差集**、发布仍冻结请求窗口；相同 fingerprint 的在途请求复用、等价重试回同一请求，提交前复算 plan 不一致即 409 `backfill_plan_drift`；bars 缓存补数只支持 `qfq`（非 qfq 预检 fail-closed），已发布 release 不可变、补数只追加新版本，质量失败保留批次与 item 状态可复核。
 
 ### 研究治理边界
 - **正式组合入口（#91）**：long-only `ResearchRun` 必须由 `PortfolioPipelineAdapter` 从冻结输入生成目标 / 硬约束 / 风险退出 / 三档资金可行性 / 研究订单与账本；风险贡献上限启用后缺少协方差、数学不可行或不收敛必须在生成研究订单前失败关闭。
 - **产品模拟盘（#83）**：只接受已发布策略与 completed `ResearchRun` 的结构化目标仓位；禁止导入 Broker/QMT、直接创建订单或修改持仓、自动晋级影子盘/实盘；订单/成交/持仓/资金/审计全部写独立模拟表。
 - **web 通道无代码**：允许版本化无代码规格组合白名单候选池/因子/信号/风控；禁止网页提交 Python、模块路径或可执行表达式；保存/发布配置不得自动启动任何运行。
-- **MCP 代码通道（#215/#216）**：agent 经 `finboard_research_code_submit` 受控提交策略/因子 Python 代码（manifest/入口签名/import 白名单/禁 subprocess·socket·文件写·eval/文件数与大小上限/拒二进制），只存储与版本化；执行只经一次性 Docker 沙箱（`--network none` / 只读根 / cap-drop ALL / 非 root / 资源与墙钟限额；PIT = 物理隔离 + 挂载生成端 fail-closed）。
+- **MCP 代码通道（#215/#216/#597）**：agent 经 `finboard_research_code_submit` 受控提交策略/因子 Python 代码（manifest/入口签名/import 白名单/禁 subprocess·socket·文件写·eval/文件数与大小上限/拒二进制），只存储与版本化。执行只经配置的一次性隔离后端，Windows 原生研究版用 AppContainer + Job Object，开发或服务端可用 Docker。各后端须断网、只读代码与数据、限制资源与墙钟，隔离不可用时具名拒绝执行。PIT = 物理隔离 + 挂载生成端 fail-closed。
 - **沙箱产物消费（#217/#218）**：输出过质量门（NaN 比例、覆盖率阈值）才落 `factor_feature_snapshots`，因子名 `u_<artifact>` 与内置目录隔离；user_code 策略逐决策容器执行、只出目标权重不触任何订单语义。
 - **晋级生命周期（#219/#233/#234）**：
   ```text
@@ -61,20 +67,43 @@
   ```
   OOS 执行走 `validation_experiment` 后台任务，揭盲一次性不可重做；screen 用 draft 产物须显式绑定（`screen_artifact_bindings`）；晋级与沙箱运行归档 code commit × 数据 release × 参数 × output checksum 四向引用。
 
+### 研究读侧与课题归档（#498–#500）
+- 研究课题/轮次只保存独立元数据与精确引用；目标更新保留版本，轮次追加与幂等纠正，不改冻结run/checksum、不自动启动研究。
+- 策略说明书只用指定版本/冻结manifest；因子实现锚不匹配标记缺证据。日期/标的决策解释必须先SQL投影分页，不拉全量artifact。
+- 工作摘要、agent解释与自动事实分开；canonical结论仍在docs/research经PR维护。
+
+### 研究操作审计（#518）
+- **已接入审计**的研究写操作（清单见 `docs/research/audit-operations.md` §2）必须经服务端 `ResearchOperationContext` 写 `research_audit_events`（`RA-`）：成功写与审计**同事务**（审计插入失败 → 业务回滚），拒绝/失败用独立会话补记且不掩盖原始错误；`server_observed` 与 `client_declared` 并列展示，后者永不覆盖服务端事实。**其余研究写工具默认视为未接入审计**（§7 兜底规则，逐项登记后才算已覆盖），不得当作已覆盖。
+- 只存脱敏摘要（单值 ≤120 字、整包 ≤4 KiB）与 sha256 digest；代码正文、记忆正文、未脱敏对话与凭据永不入库；实盘 `audit_logs` 边界不变，研究审计不是实盘审计。
+- 读侧 `GET /api/research/audit*` 与 MCP `finboard_audit_query` 只对 `audit.read` 开放（不进常规研究预设）；迁移/接入前无记录必须在 `coverage` 如实标示，不能当作「无操作」。保留策略 `FINBOARD_RESEARCH_AUDIT_RETENTION_DAYS`（默认 365）声明式，v1 不自动清理，只有 `finboard research audit purge --before` 显式执行。
+
+### 确定性复核与正式验证（#501–#505）
+- 区间/逐年数值用 `research_diagnostics` 同源计算（252交易日年化、rf0/ddof1，另列日历年化）；单决策 detail/export 也必须在 SQL 加载前估字节，超限走白名单字段投影分页。
+- 正式规格验证显式 `runner.kind=research_spec`，冻结 completed 发布版本并复用正式组合管线；参数网格、缺覆盖、已使用的最终窗口必须拒绝，不用 registry 策略代验。最终揭盲执行前持久化；中断后已揭盲不可重开。
+- 普通研究、正式验证和压力档统一冻结 `parameters.fee_policy_version=explicit_overrides_v2`。逐标的生效费率贯穿可行性、手数与成交，保留免税语义。压力倍率作用于逐标的佣金率、最低佣金和卖出税。既有费用口径保留历史校验和，跨版本对比须复核 cost_x1 控制。
+- 压力计划与 executed/failed/unsupported 分开；成本倍率只缩放佣金率/最低佣金/卖出税，滑点独立。2 Bar 延迟、订单簿冲击、参数邻域当前 unsupported；最差 WF 只叫窗口敏感性，不能假称邻域或完整通过。
+- 复核是有限预注册证据工作，已看窗口不是 fresh OOS；负结果/证据不足有效，不调优、不放松目标、不启动模拟/影子/实盘。操作手册与精确契约见 `docs/research/verification-playbook.md`、`formal-validation-contract.md`。
+
 ### LLM / Agent 边界
 LLM（包括本 agent 自身）**不允许**：直接连接实盘账户、直接发送订单、修改账户持仓、绕过风控、在实盘运行时动态生成代码并立即执行。LLM 的产出必须经过完整流程才可上实盘：`研究 → 回测 → 样本外 → 行情回放 → 模拟交易 → 影子交易 → 小资金实盘 → 扩大资金`。
 
-**#160 起 FinBoard 不再内置任何 LLM 调用**：`ResearchAssistant`/`OpenAICompatibleLLMProvider`/`llm_*` 配置与 `finboard.ai.*` MCP 工具已整体移除，AI 问答、假设与策略草案由 OpenCode 运行时的外层 LLM 直接承担。FinBoard 侧的安全控制收敛为：MCP 工具入参统一 `sanitize_prompt` 脱敏 + 审计（`mcp_audit_events`），研究写操作由 agent 自主执行（#122），实盘能力永久不注册为工具。`factor_research` 包仅保留 `sanitizer.py`。
+**#160 起 FinBoard 不再内置任何 LLM 调用**：`ResearchAssistant`/`OpenAICompatibleLLMProvider`/`llm_*` 配置与 `finboard.ai.*` MCP 工具已整体移除，AI 问答、假设与策略草案由外部 Harness（Codex / DeepSeek Harness / ZCode / 外部 OpenCode 等）的 LLM 直接承担。FinBoard 侧的安全控制收敛为：MCP 工具入参统一 `sanitize_prompt` 脱敏 + 审计（`mcp_audit_events`），研究写操作由 agent 自主执行（#122），实盘能力永久不注册为工具。`factor_research` 包仅保留 `sanitizer.py`。
 
-### FinBoard MCP Server 与 OpenCode 运行时边界
+### FinBoard MCP Server 与外部 Agent 边界
 - **MCP Server（#108）**：研究能力以受控 MCP 工具暴露给外置 Agent，FinDashboard 仍是唯一事实来源；研究写操作（创建快照/策略/运行/发布/启动模拟盘）agent 可自主执行（#122）；实盘能力（下单/撤单/改持仓/Kill Switch/连接 broker/凭证探测）**永久不注册为工具**；工具返回统一信封 `ToolEnvelope`；入参 `sanitize_prompt` 脱敏 + 审计（structlog + `mcp_audit_events` 表，REST `GET /api/mcp/audit` 可查），不记录凭证与未脱敏内容。
+- **MCP 按客户端授权（#517）**：外部接入使用 `mcp_clients` 表签发的可撤销 Bearer 凭据（只存 `sha256` 摘要，`finboard mcp client create/list/revoke` 管理），作用域 `research.read` / `research.write` / `research.run` / `data.write` / `audit.read` 在唯一漏斗 `run_tool` 强制；`TOOL_SCOPES` 必须覆盖全部注册工具，未登记即拒绝（fail-closed）；stdio 默认仅 `research.read`，非 loopback HTTP 必须 `FINBOARD_MCP_ALLOW_REMOTE=true` 且置于 TLS 反向代理后。详见 `docs/mcp-client-auth.md`。
 - **任务队列 MCP（#136）**：`finboard_job_*` 只覆盖研究/数据/回测类 kind（`background_jobs`，`BJ-` ID）；`job_cancel` 是研究域协作式取消，非实盘撤单。
-- **能力同步规范（#123，硬性）**：新增/修改研究功能必须同步 ①`finboard-mcp` 注册/更新工具 ②`server.py` 的 `_INSTRUCTIONS` ③Skill `references/tools.md` ④（涉及新阶段时）`packages/finboard-mcp/ROADMAP.md`——否则外置 agent 认知与研究现实脱节。
-- **OpenCode 运行时（#109/#118）**：`opencode web` 容器级隔离（独立命名卷持久化会话与 auth、版本锁定镜像、环境变量白名单，**绝不**继承 FinBoard 的 DB 密码/broker 凭证/API Key）；FinBoard 网关只是控制面（status/health/access），不透传流量；单用户模型下宿主机 127.0.0.1 绑定是唯一网络边界（无 basic auth，多用户需恢复网关鉴权）。容器经 `host.docker.internal:8765` 访问内嵌 `finboard_mcp`（streamable-http + Bearer）；**lifespan 必须先起内嵌 MCP、后建容器**（opencode 首连失败即 `failed` 且不再重试）；`HOME=/workspace` 与 XDG 目录注入语义不可变（决定文件选择器与数据落点）。
-- **agent 权限 allowlist**：`read`/`glob`/`grep`/`skill`/`bash`（仅只读轮询/状态检查）/`finboard_*`/`exa_*` 放行；`edit`/`write`/`webfetch` 拒绝；`.opencode`/`.agents`/docs 挂载一律 `:ro`。**agent 定义唯一权威 = `.opencode/agent/*.md`**（opencode.json 的 agent 块是死配置）；官方容器无 JS 运行时、local MCP 不可行，搜索走 remote exa 端点（#313 派生镜像补 jq+python3；切换镜像须 `docker rm -f finboard-opencode-web` 重建）。
-- **研究记忆与知识沉淀（#110/#268）**：研究长期记忆持久化在 `research_memories` 表（`finboard.memory.*` 工具），只引用产物不修改，`created_by` 不可伪造；跨会话研究知识 canonical = `docs/research/`（ROADMAP / FINDINGS / rounds，PR 维护、容器只读挂载），**文档与记忆冲突以文档为准**；会话启动/收尾协议与「未查结论索引禁止重测已证伪假设」禁令见 Skill `references/workflow.md` 与 `references/memory.md`。
+- **能力同步规范（#123，硬性）**：新增/修改研究功能必须同步 ①`finboard-mcp` 注册/更新工具 ②`server.py` 的 `_INSTRUCTIONS` ③Skill `.agents/skills/finboard-research/references/tools.md` ④（涉及新阶段时）`packages/finboard-mcp/ROADMAP.md`——否则外置 agent 认知与研究现实脱节。**工具清单唯一事实源 = `finboard_mcp.scopes.TOOL_SCOPES`（与注册表集合相等）**；文档不要写死工具总数（#519 起 `_INSTRUCTIONS` / Skill 都不再声明「共 N 个」）。
+- **外部 Harness 接入（#519）**：研究 Agent 一律是外部 Harness（Codex / DeepSeek Harness / ZCode / 外部 OpenCode），经 loopback MCP + 按客户端 Bearer 凭据接入，FinDashboard 不内置 LLM。通用 Skill = `.agents/skills/finboard-research/`（`SKILL.md` + `references/` + `presets/{read-only,research-write,data-operator}.md`），旧名 `.agents/skills/finboard-opencode-research/` 已由 #520 删除；逐客户端安装 / 配置 / 已验与待验见 `docs/agent-integration.md`。Windows 研究版在原生管理台接入，服务端使用 CLI 签发凭据。交接语义：`RT-` 课题 + 深链 `/research/topics?topic=RT-…`、续等原 `BJ-`、引用原 `RR-`，收尾追加轮次 + `research-round` 记忆。
+- **外部 OpenCode（#520）**：`.opencode/agent/*.md` 仅是外部 OpenCode 的项目级客户端配置。各 Harness 在客户端配置自身会话与本地权限，服务端按凭据作用域授权。
+- **研究记忆与知识沉淀（#110/#268）**：研究长期记忆持久化在 `research_memories` 表（`finboard.memory.*` 工具），只引用产物不修改，`created_by` 不可伪造；跨会话研究知识 canonical = `docs/research/`（ROADMAP / FINDINGS / rounds，PR 维护；外部客户端只读或按其配置），**文档与记忆冲突以文档为准**；会话启动/收尾协议与「未查结论索引禁止重测已证伪假设」禁令见 Skill `references/workflow.md` 与 `references/memory.md`。
 
 ## Git 工作流
+
+### 研究版分发
+
+- Windows 桌面研究版发行原生离线 MSIX。`research-vX.Y.Z` 的 Release 附件为签名 MSIX、SHA-256 校验清单与发布元数据，可附带独立入门数据 ZIP。验收在干净的 Windows 11 x64 断网环境覆盖首装、首次研究、停启回读和卸载。 [端到端验收](docs/research-desktop-e2e.md)
+- 源码开发继续使用 `make dev`，可按需要用 Docker 启动数据库和研究沙箱。独立 Docker 研究服务使用 `research-docker-v*` 镜像及仓库 Compose 配置，单独管理版本、数据卷和凭据。 [Docker 部署](docs/research-edition.md)
 
 ### 分支模型
 - `main` — 稳定发布
@@ -108,7 +137,7 @@ scripts/create-worktree.sh <N> <feat分支名> [base=origin/m/<里程碑>]
 
 脚本依次完成：worktree add（主目录同级 `FinDashboard-wtN`）→ junction 共享
 `data_cache` / `data_releases` → 复制并改写 `.env`（独立库 + 端口 + 关闭
-OpenCode/MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
+MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
 `uv sync`（复用主目录 `.uv-cache`）→ `alembic upgrade head` → `web npm install`。
 
 **手工等价步骤与硬性规则**：
@@ -119,9 +148,8 @@ OpenCode/MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
   删除链接只能 `cmd //c rmdir <名字>`。
 - **隔离配置**：pydantic 按 CWD 读 `.env`，每 worktree 一份——`FINBOARD_DB_URL` /
   `FINBOARD_TEST_DB_URL` 指向 `findashboard_wtN` / `findashboard_wtN_test`；
-  `FINBOARD_OPENCODE_ENABLED` / `FINBOARD_OPENCODE_WEB_ENABLED` /
-  `FINBOARD_MCP_ENABLED` 置 false——OpenCode / MCP / 研究运行时全局锚定主目录
-  （容器名与端口全局唯一，第二个实例会撞名）。
+  `FINBOARD_MCP_ENABLED` 置 false——MCP / 研究运行时全局锚定主目录
+  （端口全局唯一，第二个实例会撞名）。
 - **端口分配（wtN，N≥2）**：API `8000+N`、前端 `5172+N`、MCP（如启用）`8763+N`；
   启动用 `make dev API_PORT=8002 WEB_PORT=5174`（vite 端口 / API 代理目标支持
   `FINBOARD_WEB_PORT` / `FINBOARD_WEB_API_PORT` 覆盖；显式指定端口被占用即报错，
@@ -135,6 +163,7 @@ OpenCode/MCP）→ 建库 `findashboard_wtN` / `findashboard_wtN_test` →
   Windows ACL 约定）；PR / issue 流程与单工作区完全一致。
 - **回收**：先 `cmd //c rmdir` 两个 junction，再 `git worktree remove
   ../FinDashboard-wtN`；数据主体在主目录，删除 worktree 不影响缓存与发布数据。
+- **收尾**：任务完成后清理本次生成的临时文件和不再使用的 worktree，保留仍在使用的工作区及需留存的数据。
 
 ### 提交信息
 - 格式：`<分类>: <修改点描述>`，分类如 `feat` / `fix` / `refactor` / `docs` / `chore` 等
@@ -230,6 +259,5 @@ packages/
   finboard-scheduler/   — asyncio 定时任务调度（盘前检查 / 收盘撤单 / 日终核对 / 连接心跳）
   finboard-app/         — 组装根 / CLI / 配置
   finboard-api/         — FastAPI REST + WebSocket API（人工交易控制台后端）
-  finboard-mcp/         — FinBoard MCP Server（向 OpenCode 等外置 Agent 暴露受控研究工具，issue #108）
-  finboard-opencode/    — OpenCode 研究运行时集成（会话关联/SSE 事件/中断恢复，issue #109）
+  finboard-mcp/         — FinBoard MCP Server（向外部 Agent 暴露受控研究工具，issue #108）
 ```

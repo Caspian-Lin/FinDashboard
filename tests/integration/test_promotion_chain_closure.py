@@ -7,31 +7,41 @@
 manifest 冻结、fake 全链路(draft artifact → RCR 快照 → screen RR →
 实验 → promote → active+passed → 消费门放行);非 screen 引用门不变。
 
+#597:MSI 验收额外使用 WinNative 运行同一因子的 screen、训练、滚动样本外和最终
+揭盲。输入为临时冻结行情,执行与晋级证据均通过生产代码写入私有测试库。
+
 依赖 PostgreSQL(``FINBOARD_TEST_DB_URL``)。纯离线研究域,不连 broker 不下单。
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from dataclasses import replace as dc_replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from finboard_app.research_run_submission import ResearchRunSubmitInput
 from finboard_backtest.background_jobs.contracts import (
     ExecutorError,
     JobRecord,
     JobResult,
 )
 from finboard_backtest.background_jobs.executors.validation_experiment import (
+    TrialRunnerFactory,
     ValidationExperimentExecutor,
 )
 from finboard_backtest.research_code import (
+    ResearchCodeService,
     active_user_factor_names,
     resolve_screen_bindings,
 )
@@ -40,6 +50,7 @@ from finboard_backtest.research_run import ResearchRunStatus
 from finboard_backtest.research_run.signal_engine import (
     SignalEnginePipelineAdapter,
 )
+from finboard_backtest.research_sandbox.executor import ResearchCodeRunExecutor, _load_scores
 from finboard_backtest.research_sandbox.factor_publish import (
     build_factor_snapshot,
     check_output_quality,
@@ -66,6 +77,7 @@ from finboard_backtest.strategy_spec.contracts import (
 from finboard_backtest.validation.contracts import (
     AcceptanceThresholds,
     ExperimentStatus,
+    ResearchExperiment,
     RobustnessPlan,
     TrialRecord,
     TrialStatus,
@@ -76,7 +88,10 @@ from finboard_backtest.validation.contracts import (
     new_experiment,
     transition_status,
 )
-from finboard_backtest.validation.runner import ValidationRunner
+from finboard_backtest.validation.runner import TrialRunner, ValidationRunner
+from finboard_data import DatasetReleaseSpec, FrozenDatasetReleaseBuilder, ReleaseInstrumentSpec
+from finboard_data.cache import ParquetCache
+from finboard_data.factor_lab import FeatureObservation, build_feature_snapshot
 from finboard_data.releases import (
     RELEASE_FIELDS,
     AssetCapability,
@@ -99,6 +114,9 @@ from finboard_persistence import (
     ResearchTrialRepository,
     session_factory,
 )
+from finboard_persistence.research_code_repo import ResearchCodeArtifact
+from finboard_persistence.research_code_run_repo import ResearchCodeRun
+from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import (
     AssetClass,
     BarPeriod,
@@ -106,6 +124,7 @@ from finboard_shared.types import (
     InstrumentType,
     Market,
 )
+from tests.integration.test_research_code_repository import seed_promoted_artifact
 from tests.integration.test_research_run_signal_engine_worker import (
     SYMBOLS,
     _build_worker,
@@ -123,10 +142,45 @@ RELEASE_ID = "screen-chain-release-v1"
 MULTI_RELEASE_ID = "frozen-release-multi"
 D1 = datetime(2024, 1, 2, 15, 0, tzinfo=UTC)
 D2 = datetime(2024, 1, 16, 15, 0, tzinfo=UTC)
+_NATIVE_ROOT = os.getenv("FINBOARD_SANDBOX_NATIVE_E2E_ROOT")
+_NATIVE_PLAN = ValidationPlan(
+    mode=ValidationMode.ROLLING,
+    train_start=date(2024, 2, 5),
+    train_end=date(2024, 3, 1),
+    validation_start=date(2024, 3, 4),
+    validation_end=date(2024, 3, 29),
+    test_start=date(2024, 4, 1),
+    test_end=date(2024, 4, 26),
+    train_window_days=20,
+    test_window_days=20,
+    step_days=20,
+    trial_budget=4,
+)
+_NATIVE_FACTOR = {
+    "manifest.toml": '[manifest]\nentry = "factor.compute"\n',
+    "factor.py": """import pandas as pd
+
+
+def compute(ctx):
+    scores = {}
+    for symbol in ctx.symbols:
+        closes = ctx.bars_for(symbol)["close"].to_numpy()
+        scores[symbol] = ((closes[-1] / closes[0]) - 1.0) * ctx.params["window"]
+    return pd.Series(scores)
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def _assert_native_database() -> None:
+    if _NATIVE_ROOT:
+        url = make_url(os.environ["FINBOARD_TEST_DB_URL"])
+        assert url.database == "findashboard_sandbox_test"
+        assert url.host == "127.0.0.1"
 
 
 @pytest_asyncio.fixture(scope="module")
-async def engine(_engine: AsyncEngine) -> AsyncIterator[AsyncEngine]:
+async def engine(_assert_native_database: None, _engine: AsyncEngine) -> AsyncIterator[AsyncEngine]:
     yield _engine
 
 
@@ -156,7 +210,6 @@ def _make_app(engine: AsyncEngine, *, sandbox_enabled: bool = False) -> McpAppCo
         settings=Settings(research_sandbox_enabled=sandbox_enabled),
         session_maker=session_factory(engine),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=engine,
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -296,6 +349,21 @@ def _baseline_values() -> dict[str, float]:
     }
 
 
+def _baseline_observations(decision_at: datetime, commit: str) -> tuple[FeatureObservation, ...]:
+    return tuple(
+        FeatureObservation(
+            symbol=symbol,
+            feature_name="momentum",
+            value=value,
+            observed_at=decision_at,
+            available_at=decision_at,
+            source="screen_baseline_fixture",
+            source_version=commit,
+        )
+        for symbol, value in sorted(_baseline_values().items())
+    )
+
+
 async def _register_rcr_and_snapshot(
     session: AsyncSession,
     *,
@@ -309,8 +377,6 @@ async def _register_rcr_and_snapshot(
     存在非用户因子 baseline、correlation 真实可算 —— 修复前空
     correlation 凭门洞即可晋级,修复后链路须产出真实相关性证据。
     """
-    from finboard_data.factor_lab import FeatureObservation, build_feature_snapshot
-
     run_repo = ResearchCodeRunRepository(session)
     rcr = await run_repo.create(
         kind="factor",
@@ -341,27 +407,12 @@ async def _register_rcr_and_snapshot(
         scores=scores,
         quality=quality,
     )
-    observations = (
-        *snapshot.observations,
-        *(
-            FeatureObservation(
-                symbol=symbol,
-                feature_name="momentum",
-                value=value,
-                observed_at=decision_at,
-                available_at=decision_at,
-                source="research_code_run",
-                source_version=artifact.commit,
-            )
-            for symbol, value in sorted(_baseline_values().items())
-        ),
-    )
     snapshot = build_feature_snapshot(
         dataset_release_id=None,
         dataset_release_checksum="m" * 64,
         decision_at=decision_at,
         code_version=artifact.commit,
-        observations=observations,
+        observations=(*snapshot.observations, *_baseline_observations(decision_at, artifact.commit)),
         source_run_id=rcr.run_id,
         issues=snapshot.issues,
     )
@@ -376,7 +427,9 @@ async def _register_rcr_and_snapshot(
     return snapshot.snapshot_id
 
 
-def _screen_factor_spec(strategy_id: str, artifact_id: str) -> ResearchStrategySpec:
+def _screen_factor_spec(
+    strategy_id: str, artifact_id: str, commit: str = FACTOR_COMMIT
+) -> ResearchStrategySpec:
     """引用 u_ 用户因子 + close 派生收益的 single_shot screen 规格(#234 绑定)。"""
     nodes = (
         FeatureNode(
@@ -459,7 +512,7 @@ def _screen_factor_spec(strategy_id: str, artifact_id: str) -> ResearchStrategyS
                     kind="factor",
                     name=FACTOR_NAME,
                     artifact_id=artifact_id,
-                    commit=FACTOR_COMMIT,
+                    commit=commit,
                 ),
             ),
         }
@@ -486,7 +539,7 @@ async def _queue_factor_screen_run(
     app: McpAppContext, *, snapshot_ids: list[str], suffix: str, artifact_id: str
 ) -> dict[str, Any]:
     spec = _screen_factor_spec(f"screen_factor_{suffix}", artifact_id)
-    body = run_tools.parse_queue_payload(
+    body = ResearchRunSubmitInput.from_json_payload(
         {
             "idempotency_key": f"screen-chain-{suffix}",
             "strategy_id": spec.strategy_id,
@@ -508,7 +561,8 @@ def _promotion_experiment(
     artifact_name: str,
     kind: str,
     commit: str,
-) -> Any:
+    plan: ValidationPlan | None = None,
+) -> ResearchExperiment:
     """绑定 artifact 的 #57 实验(宽松阈值,聚焦编排而非统计数学)。"""
     return new_experiment(
         hypothesis="研究代码晋级闭环集成验证假设(占位,长度足够)",
@@ -524,7 +578,7 @@ def _promotion_experiment(
             code_kind=kind,
             code_commit=commit,
         ),
-        plan=ValidationPlan(
+        plan=plan or ValidationPlan(
             mode=ValidationMode.ROLLING,
             train_start=date(2022, 1, 1),
             train_end=date(2022, 12, 31),
@@ -627,11 +681,12 @@ async def _run_validation_experiment(
     *,
     experiment_id: str,
     calls: list[tuple[date, date]] | None = None,
+    runner_factory: TrialRunnerFactory | None = None,
 ) -> JobResult:
     tracked: list[tuple[date, date]] = []
     executor = ValidationExperimentExecutor(
         session_maker=session_factory(engine),
-        runner_factory=_fake_runner_factory(tracked),
+        runner_factory=runner_factory or _fake_runner_factory(tracked),
     )
     result = await executor.execute(
         JobRecord(
@@ -682,14 +737,14 @@ class TestScreenBindingGates:
             assert error2 is None
 
             # retired 拒绝
-            retired = await ResearchCodeArtifactRepository(session).register(
+            retired = await seed_promoted_artifact(
+                ResearchCodeArtifactRepository(session),
                 kind="factor",
                 name="retired_factor",
                 commit="e" * 40,
                 path="factors/retired_factor",
                 checksum="e" * 16,
                 created_by="test",
-                status="active",
             )
             await session.commit()
             await ResearchCodeArtifactRepository(session).retire(retired.artifact_id)
@@ -789,7 +844,7 @@ class TestScreenBindingGates:
             await repo.publish(spec.strategy_id, 1, expected_version=1)
             await session.commit()
 
-        body = run_tools.parse_queue_payload(
+        body = ResearchRunSubmitInput.from_json_payload(
             {
                 "idempotency_key": "screen-chain-plain",
                 "strategy_id": "screen_factor_plain",
@@ -815,31 +870,287 @@ class TestScreenBindingGates:
 # ---------------------------------------------------------------------------
 
 
-class TestFactorScreenPromotionChain:
-    async def test_full_chain_submit_to_promotion(self, engine: AsyncEngine) -> None:
-        """draft artifact → RCR 快照 → screen RR(factor_screen)→ 实验 → promote。"""
-        app = _make_app(engine)
-        async with session_factory(engine)() as session:
-            await _register_release(session, RELEASE_ID)
-            artifact = await _register_draft_artifact(
-                session, kind="factor", name=FACTOR_NAME, commit=FACTOR_COMMIT
+async def _publish_native_release(
+    engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closes: dict[str, dict[date, Decimal]],
+) -> str:
+    """使用正常发布器在临时目录创建冻结行情。"""
+    from finboard_data import trading_calendar
+
+    days = list(next(iter(closes.values())))
+    validation_days = [
+        _NATIVE_PLAN.train_start + timedelta(days=offset)
+        for offset in range((_NATIVE_PLAN.test_end - _NATIVE_PLAN.train_start).days + 1)
+        if offset % 7 < 5
+    ]
+    days.extend(validation_days)
+    monkeypatch.setattr(trading_calendar, "_CACHE", set(days))
+    release_root = tmp_path / "releases"
+    monkeypatch.setenv("FINBOARD_DATA_RELEASE_ROOT", str(release_root))
+    cache_root = tmp_path / "bars"
+    cache = ParquetCache(cache_root)
+    instruments = []
+    for index, code in enumerate(SYMBOLS):
+        prices = closes[code]
+        close = list(prices.values())[-1]
+        for day_index, day in enumerate(validation_days):
+            change = (
+                Decimal("0.97")
+                if day_index % 20 == 10
+                else Decimal("1.011") - index * Decimal("0.002")
+            )
+            close *= change
+            prices[day] = close.quantize(Decimal("0.0001"))
+        symbol = Symbol(code, Market.A_SHARE)
+        await cache.write(
+            symbol,
+            BarPeriod.D1,
+            "qfq",
+            [
+                Bar(
+                    symbol=symbol,
+                    period=BarPeriod.D1,
+                    timestamp=datetime.combine(day, datetime.min.time(), UTC),
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=Decimal(100_000),
+                    amount=price * 100_000,
+                    source="fixed_sample",
+                )
+                for day, price in prices.items()
+            ],
+        )
+        instrument = _instrument(code)
+        instruments.append(
+            ReleaseInstrumentSpec(
+                code=code,
+                name=code,
+                market=instrument.market,
+                instrument_type=instrument.instrument_type,
+                asset_class=instrument.asset_class,
+                available_at=datetime(2023, 1, 1, tzinfo=UTC),
+                list_date=instrument.list_date,
+                execution=instrument.execution,
+            )
+        )
+    release = await FrozenDatasetReleaseBuilder(
+        cache_dir=cache_root,
+        release_root=release_root,
+    ).publish(
+        DatasetReleaseSpec(
+            release_id=RELEASE_ID,
+            dataset_name="multi_asset_daily_bars",
+            source="fixed_sample",
+            version="native-v1",
+            start_date=days[0],
+            end_date=days[-1],
+            code_version="native-fixture",
+            required_capabilities=("stock",),
+        ),
+        instruments,
+    )
+    assert release.quality_status is DatasetQualityStatus.PASSED
+    async with session_factory(engine)() as session:
+        await ResearchDatasetReleaseRepository(session).publish(release)
+        await session.commit()
+    return release.release_checksum
+
+
+class _NativeFactorRuns:
+    def __init__(self, engine: AsyncEngine, tmp_path: Path, release_checksum: str) -> None:
+        from finboard_app.config import Settings
+
+        self.maker = session_factory(engine)
+        self.release_checksum = release_checksum
+        settings = Settings(
+            research_code_repo_path=str(tmp_path / "research-code.git"),
+            research_sandbox_enabled=True,
+            research_sandbox_driver="win_native",
+            research_sandbox_native_root=_NATIVE_ROOT,
+            research_sandbox_native_profile_ledger=str(tmp_path / "profiles"),
+            research_sandbox_workspace_root=str(tmp_path / "work"),
+            research_sandbox_timeout_seconds=120,
+        )
+        service = ResearchCodeService.from_path(settings.research_code_repo_path)
+        self.bundle = service.submit(
+            kind="factor",
+            name=FACTOR_NAME,
+            files=_NATIVE_FACTOR,
+            author="integration-test",
+        )
+        self.executor = ResearchCodeRunExecutor(
+            session_maker=self.maker, settings_factory=lambda: settings
+        )
+
+    async def register_artifact(self) -> ResearchCodeArtifact:
+        async with self.maker() as session:
+            artifact = await ResearchCodeArtifactRepository(session).register(
+                kind=self.bundle["kind"],
+                name=self.bundle["name"],
+                commit=self.bundle["commit"],
+                path=self.bundle["path"],
+                checksum=self.bundle["checksum"],
+                created_by="integration-test",
+                status="draft",
             )
             await session.commit()
-            snapshot_ids = [
-                await _register_rcr_and_snapshot(
-                    session,
-                    artifact=artifact,
-                    decision_at=D1,
-                    release_id=RELEASE_ID,
-                ),
-                await _register_rcr_and_snapshot(
-                    session,
-                    artifact=artifact,
-                    decision_at=D2,
-                    release_id=RELEASE_ID,
-                ),
-            ]
-            spec = _screen_factor_spec("screen_factor_full", artifact.artifact_id)
+        return artifact
+
+    async def run(
+        self,
+        artifact: ResearchCodeArtifact,
+        decision_at: datetime,
+        params: dict[str, object],
+    ) -> tuple[ResearchCodeRun, dict[str, float]]:
+        outcome = await self.executor.execute(
+            JobRecord(
+                job_id="BJ-native-factor",
+                kind="research_code_run",
+                queue="research",
+                payload={
+                    "kind": "factor",
+                    "name": FACTOR_NAME,
+                    "artifact_id": artifact.artifact_id,
+                    "commit": artifact.commit,
+                    "dataset_release_ids": [RELEASE_ID],
+                    "decision_at": decision_at.isoformat(),
+                    "params": params,
+                },
+                attempt=1,
+                max_attempts=1,
+                requested_by="integration-test",
+            ),
+            _noop_progress,
+        )
+        assert outcome.status == "succeeded", f"{outcome.error_code}: {outcome.error_summary}"
+        assert outcome.result_ref
+        async with self.maker() as session:
+            run = await ResearchCodeRunRepository(session).get(outcome.result_ref)
+            release = await ResearchDatasetReleaseRepository(session).get(RELEASE_ID)
+            assert run is not None
+            assert run.output_snapshot_id
+            snapshot = await FeatureSnapshotRepository(session).get(run.output_snapshot_id)
+        assert run.status == "succeeded"
+        assert run.exit_code == 0
+        assert run.artifact_id == artifact.artifact_id
+        assert run.commit == self.bundle["commit"]
+        assert run.code_checksum == self.bundle["checksum"]
+        assert run.params == params
+        assert run.decision_at == decision_at
+        assert release is not None
+        assert release.release_checksum == self.release_checksum
+        assert run.dataset_release_ids == [RELEASE_ID]
+        assert run.dataset_release_checksums == {RELEASE_ID: release.release_checksum}
+        workspace = Path(run.artifact_dir)
+        manifest = (workspace / "data" / "mount_manifest.json").read_text(encoding="utf-8")
+        assert run.mount_manifest_checksum == sha256(manifest.encode("utf-8")).hexdigest()
+        output = workspace / "out" / "scores.parquet"
+        assert run.scores_checksum == sha256(output.read_bytes()).hexdigest()
+        scores = _load_scores(output)
+        assert set(scores) == set(SYMBOLS)
+        assert snapshot is not None
+        assert snapshot.source_run_id == run.run_id
+        assert snapshot.dataset_release_checksum == run.mount_manifest_checksum
+        assert {obs.symbol: obs.value for obs in snapshot.observations} == scores
+        return run, scores
+
+    async def screen_snapshots(self, artifact: ResearchCodeArtifact) -> list[str]:
+        snapshot_ids: list[str] = []
+        for decision_at in (D1, D2):
+            run, _ = await self.run(artifact, decision_at, {"window": 5})
+            assert run.output_snapshot_id
+            baseline = build_feature_snapshot(
+                dataset_release_id=RELEASE_ID,
+                dataset_release_checksum=self.release_checksum,
+                decision_at=decision_at,
+                code_version=artifact.commit,
+                observations=_baseline_observations(decision_at, artifact.commit),
+            )
+            async with self.maker() as session:
+                await FeatureSnapshotRepository(session).publish(baseline)
+                await session.commit()
+            snapshot_ids.extend((run.output_snapshot_id, baseline.snapshot_id))
+        return snapshot_ids
+
+    def trial_runner_factory(
+        self,
+        artifact: ResearchCodeArtifact,
+        closes: dict[str, dict[date, Decimal]],
+    ) -> TrialRunnerFactory:
+        async def factory(_session: AsyncSession, experiment: ResearchExperiment) -> TrialRunner:
+            assert experiment.version_stamp.code_commit == artifact.commit
+
+            async def run(
+                *,
+                start: date,
+                end: date,
+                params: dict[str, object],
+                config_overrides: dict[str, object] | None = None,
+            ) -> BacktestResult:
+                assert not config_overrides
+                # 使用开盘前的因子得分选择持有标的。
+                decision_at = datetime.combine(start, datetime.min.time(), UTC)
+                code_run, scores = await self.run(artifact, decision_at, params)
+                selected = max(scores, key=scores.__getitem__)
+                prices = [
+                    (day, price) for day, price in closes[selected].items() if start <= day <= end
+                ]
+                assert len(prices) == _NATIVE_PLAN.test_window_days
+                opening_price = prices[0][1]
+                return BacktestResult(
+                    equity_curve=[(day, 100_000 * price / opening_price) for day, price in prices],
+                    matching_model={
+                        "validation_evidence": {
+                            "code_run_id": code_run.run_id,
+                            "output_snapshot_id": code_run.output_snapshot_id,
+                            "scores_checksum": code_run.scores_checksum,
+                        }
+                    },
+                )
+
+            return run
+
+        return factory
+
+
+class TestFactorScreenPromotionChain:
+    @pytest.mark.parametrize("native", [
+        pytest.param(False, id="fixture"),
+        pytest.param(True, id="win_native", marks=pytest.mark.skipif(
+            not _NATIVE_ROOT, reason="需要 Windows 原生 MSI 测试环境",
+        )),
+    ])
+    async def test_full_chain_submit_to_promotion(
+        self, engine: AsyncEngine, native: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """draft artifact → RCR 快照 → screen RR(factor_screen)→ 实验 → promote。"""
+        app = _make_app(engine)
+        closes = _trend_closes()
+        native_runs = None
+        if native:
+            release_checksum = await _publish_native_release(engine, tmp_path, monkeypatch, closes)
+            native_runs = _NativeFactorRuns(engine, tmp_path, release_checksum)
+        async with session_factory(engine)() as session:
+            if native_runs is None:
+                await _register_release(session, RELEASE_ID)
+                artifact = await _register_draft_artifact(
+                    session, kind="factor", name=FACTOR_NAME, commit=FACTOR_COMMIT
+                )
+                await session.commit()
+                snapshot_ids = [
+                    await _register_rcr_and_snapshot(
+                        session, artifact=artifact, decision_at=decision_at, release_id=RELEASE_ID,
+                    )
+                    for decision_at in (D1, D2)
+                ]
+            else:
+                artifact = await native_runs.register_artifact()
+                snapshot_ids = await native_runs.screen_snapshots(artifact)
+            spec = _screen_factor_spec("screen_factor_full", artifact.artifact_id, artifact.commit)
             # 编译期绑定放行(active 名单为空)
             compile_registered_strategy_spec(spec)
             await _publish_spec(session, spec)
@@ -850,8 +1161,6 @@ class TestFactorScreenPromotionChain:
         )
         run_id = cast(str, ack["run_id"])
         assert ack["status"] == "queued"
-
-        closes = _trend_closes()
 
         def factory(manifest: Any) -> SignalEnginePipelineAdapter:
             from tests.integration.test_research_run_signal_engine_worker import (
@@ -917,13 +1226,15 @@ class TestFactorScreenPromotionChain:
             artifact_id=artifact_id,
             artifact_name=FACTOR_NAME,
             kind="factor",
-            commit=FACTOR_COMMIT,
+            commit=artifact.commit,
+            plan=_NATIVE_PLAN if native else None,
         )
         async with session_factory(engine)() as session:
             await ResearchExperimentRepository(session).save(experiment)
             await session.commit()
         job_result = await _run_validation_experiment(
-            engine, experiment_id=experiment.experiment_id
+            engine, experiment_id=experiment.experiment_id,
+            runner_factory=native_runs.trial_runner_factory(artifact, closes) if native_runs else None,
         )
         assert job_result.status == "succeeded", (
             f"{job_result.error_code}: {job_result.error_summary}"
@@ -935,6 +1246,32 @@ class TestFactorScreenPromotionChain:
             assert saved is not None
             assert saved.status is ExperimentStatus.VALIDATED_OOS
             assert saved.final_test_unsealed is True
+            if native:
+                trials = await ResearchTrialRepository(session).list_by_experiment(experiment.experiment_id)
+                best = next(
+                    trial for trial in trials
+                    if any(probe.label == "final_test" for probe in trial.robustness_probes)
+                )
+                assert best.oos_metrics is not None
+                probes = {probe.label: probe.detail for probe in best.robustness_probes if probe.probe_kind == "evidence"}
+                phases = (
+                    ("in_sample", _NATIVE_PLAN.train_start),
+                    ("walk_forward_0", _NATIVE_PLAN.validation_start),
+                    ("final_test", _NATIVE_PLAN.test_start),
+                )
+                for phase, start in phases:
+                    probe = probes[phase]
+                    run = await ResearchCodeRunRepository(session).get(cast(str, probe["code_run_id"]))
+                    assert run is not None
+                    assert run.commit == artifact.commit
+                    assert run.decision_at.date() == start
+                    assert run.params == best.parameters
+                    assert run.output_snapshot_id == probe["output_snapshot_id"]
+                    assert run.scores_checksum == probe["scores_checksum"]
+        if native:
+            outcome = await ve_tools.validation_experiment_get(app, experiment.experiment_id)
+            assert outcome.status == "ok", outcome.error
+            assert outcome.data["oos_outcome"] == "supported"
 
         # promote → active+passed(四向绑定校验 + 快照 source_run_id 追溯)
         env = await research_code_tools.promote(
@@ -958,6 +1295,13 @@ class TestFactorScreenPromotionChain:
         # 消费门放行:普通(无绑定)规格引用 u_ 因子可编译
         async with session_factory(engine)() as session:
             names = await active_user_factor_names(session)
+            if native:
+                restored = await ResearchCodeArtifactRepository(session).get(artifact_id)
+                assert restored is not None
+                assert restored.commit == artifact.commit
+                assert restored.validation_experiment_id == experiment.experiment_id
+                assert restored.screen_run_id == run_id
+                assert restored.promotion_evidence == evidence
         assert U_FACTOR in names
         plain_payload = _screen_factor_spec(
             "screen_factor_consume", artifact_id
@@ -1299,13 +1643,13 @@ class TestStrategyScreenChannel:
             await _publish_spec(session, spec)
             artifact_id = artifact.artifact_id
 
-        body = run_tools.parse_queue_payload(
+        body = ResearchRunSubmitInput.from_json_payload(
             {
                 "idempotency_key": "screen-strategy-v1",
                 "strategy_id": "screen_strategy_v1",
                 "strategy_version": 1,
                 "dataset_release_ids": [MULTI_RELEASE_ID],
-                "parameters": {"rebalance_frequency": "monthly"},
+                "parameters": {"decision_schedule": {"kind": "monthly"}},
                 "code_version": "abcdef0123456789",
                 "initial_capital": "200000",
                 "requested_by": "integration-test",

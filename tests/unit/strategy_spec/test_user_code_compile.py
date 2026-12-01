@@ -120,7 +120,7 @@ class TestEnqueueGate:
                 active_user_strategies={"mr": "c" * 40},
                 sandbox_enabled=True,
                 frozen_snapshot_count=0,
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
             )
             is None
         )
@@ -132,7 +132,7 @@ class TestEnqueueGate:
             active_user_strategies={"mr": "c" * 40},
             sandbox_enabled=False,
             frozen_snapshot_count=0,
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
         )
         assert error is not None
         assert "沙箱" in error
@@ -144,7 +144,7 @@ class TestEnqueueGate:
             active_user_strategies={},
             sandbox_enabled=True,
             frozen_snapshot_count=0,
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
         )
         assert error is not None
         assert "rollback" in error
@@ -156,7 +156,7 @@ class TestEnqueueGate:
             active_user_strategies={"mr": "c" * 40},
             sandbox_enabled=True,
             frozen_snapshot_count=0,
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
         )
         assert error is not None
         assert "active" in error

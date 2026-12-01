@@ -1,43 +1,24 @@
 # FinDashboard 前端产品文档
 
+## Register
+
+product。面向用户复核外置agent的量化研究；沿用现有双主题、组件与token。用户在桌面阅读研究证据，需要看清规则、来源、失败和续接动作，避免装饰和过密默认入口。
+
 ## 信息架构
 
-```
-研究（主流程）
-├── 研究首页      /research            — 工作流概览、最近活动、快捷入口
-├── 数据与标的    /research/data       — 数据发布、数据集清单、标的元数据、生命周期
-├── 因子实验室    /research/factors    — 因子目录、特征快照、信号预览、因子实验
-├── 策略 Studio   /research/strategy   — 无代码结构化配置、即时校验、版本管理
-├── 实验与 OOS    /research/experiments — 机器验证实验、阈值与稳健性检验
-├── 研究运行      /research/runs       — 冻结输入、血缘追踪、运行重放
-├── 组合与风险    /research/portfolio  — 目标权重分配、离散交易、资金可行性
-├── 模拟盘        /research/simulation — 纸面撮合、目标仓位决策、绩效报告
-├── 研究工作台    /research/workbench  — OpenCode Web 研究交互（iframe 直连，AI 能力由 OpenCode 承担）
-├── 研究记录      /research/docs       — 仓库 docs/research/ 的只读展示（canonical 在仓库，经 PR 维护）
-└── 研究报告      /research/reports     — 聚合展示运行结果与绩效归因、CSV/Markdown 导出
+完整版根路径是工作总览，一级入口按任务提供课题、数据基座、任务与审计、实盘和设置。实盘仪表盘的稳定入口为 \`/live\`。研究版根路径进入研究总览，一级入口按实际部署能力展示。因子、策略、探索回测、OOS、组合、报告从课题和高级工具可达。
 
-实盘交易（受控区域）
-├── 仪表盘        /                    — 内核状态、账户资金、活动订单
-├── 持仓          /positions           — 本地/券商持仓
-├── 订单          /orders              — 手工下单/撤单（二次确认）
-├── 成交          /fills               — 成交记录
-└── 控制台        /control             — Kill Switch、核对、审计
-
-工具
-├── 回测          /backtest            — 策略回测、历史记录（快速探索工具，不入晋级链）
-├── 策略预设      /strategies          — 预设管理
-└── 设置          /settings            — 定时任务配置
-```
+每页首屏的判断信息、专业详情、部署边界及旧查询参数的保留方式，在[路由与操作契约](ROUTES.md)中维护。普通用户可从课题、预设或列表选择对象完成主任务。冻结 ID 和技术路径可在详情定位和复核。
 
 ## 用户旅程
 
 ### 研究主流程
 
 ```
-数据发布 → 因子研究 → 无代码策略配置 → 实验与 OOS → 研究运行 → 组合构建 → 模拟盘 → 报告
+研究问题 ⇄ 目标版本 / 轮次 / 冻结证据 ⇄ 数据 / 因子 / 策略 / 回测 / OOS / 模拟工具
 ```
 
-1. **数据准备**：在「数据与标的」页查看数据发布质量、资产覆盖和标的生命周期
+1. **数据准备**：在「数据基座」页查看数据发布质量、资产覆盖、全局缺口与课题数据范围；旧操作面板保留在「数据集 → 分类操作」
 2. **因子研究**：在「因子实验室」浏览因子目录、预览信号、冻结因子实验
 3. **策略配置**：在「策略 Studio」用白名单组件配置策略、即时校验、版本 diff 与发布
 4. **实验验证**：在「实验与 OOS」创建验证实验、设置阈值与稳健性检验
@@ -51,73 +32,36 @@
 顶栏「研究流程」帮助弹层在 8 步主流程之外单列探索工具，避免把探索动作误读为晋级步骤：
 
 - **回测** `/backtest`：快速探索，单次运行看结果，不产生可晋级的验证结论
-- **研究工作台** `/research/workbench`：OpenCode 研究交互入口
 - **研究记录** `/research/docs`：仓库 `docs/research/`（ROADMAP / FINDINGS / rounds）的只读展示，canonical 在仓库、经 PR 维护
 
 ### AI 辅助流程
 
 ```
-OpenCode Agent 研究交互（工作台 iframe 直连）
+外部 Harness（Codex / 外部 OpenCode / ZCode / DeepSeek Harness）经 MCP 接入
 研究写操作（ResearchRun/回测/模拟盘）由 agent 经 MCP 自主执行（#122）
-Agent（OpenCode）分析 → 创建验证实验 / 因子实验 → 机器验证
+Agent 分析 → 创建验证实验 / 因子实验 → 机器验证
 ```
 
-「研究工作台」页面顶部 banner 展示 OpenCode Web 与 FinBoard MCP 运行状态;
-`opencode_web_enabled=false` 时工作台显示降级提示。
-Agent 行为审计可查 `GET /api/mcp/audit`（`mcp_audit_persist` 开启时持久化）。
+Windows 研究版在原生管理台接入 Agent。独立服务通过 CLI 签发客户端凭据。
+课题页提供 `RT-` 交接指令。续接时等待原 `BJ-` 并引用原 `RR-`。
+`GET /api/mcp/audit` 提供 Agent 工具调用记录（`mcp_audit_persist` 开启时持久化）。
 
 ## 三区边界
 
 | 维度 | 研究区 | 模拟区 | 实盘区 |
 |------|--------|--------|--------|
-| 路由前缀 | `/research/*` | `/research/simulation` | `/` `/positions` `/orders` 等 |
+| 路由前缀 | `/data` `/research/*` | `/research/simulation` | `/` `/positions` `/orders` 等 |
 | 数据表 | `factor_*` `ai_*` `research_*` | `simulation_*` | `orders` `fills` `positions` |
 | 订单 | 不发单 | 纸面撮合 | 真实券商 |
 | Kill Switch | 无关 | 无关 | 核心安全机制 |
 | 标识 | 蓝色/默认 | 蓝色/默认 | 黄色「受控区域」标记 |
 | Python | 禁止 | 禁止 | 不适用 |
 
-## 设计 Token
+## 视觉与交互
 
-### 颜色（CSS 变量，HSL 格式;issue #162 深色基础表面已中性灰阶化）
+Web 工作台和桌面研究控制台共用高对比蓝色双主题。页面按用户的主任务决定首屏信息和主要操作，可复核的详情通过展开、页签或下一级页面查看。研究、模拟与实盘的环境标识和风险提示遵循各自功能契约。
 
-| Token | 暗色 | 亮色 | 语义 |
-|-------|------|------|------|
-| `--background` | 0 0% 8% | 0 0% 100% | 页面背景 |
-| `--foreground` | 0 0% 93% | 0 0% 11% | 主要文字 |
-| `--card` | 0 0% 11% | 0 0% 100% | 卡片背景 |
-| `--popover` | 0 0% 13% | 0 0% 100% | 浮层背景 |
-| `--primary` | 199 89% 48% | 199 89% 42% | 主色调/链接/激活 |
-| `--secondary` | 0 0% 15% | 0 0% 96% | 次要背景 |
-| `--muted` | 0 0% 15% | 0 0% 96% | 弱化背景 |
-| `--accent` | 0 0% 19% | 0 0% 94% | hover/选中反馈 |
-| `--destructive` | 0 72% 55% | 0 84% 55% | 危险/错误 |
-| `--success` | 142 71% 45% | 142 71% 40% | 成功/正面 |
-| `--warning` | 38 92% 50% | 38 92% 45% | 警告/阻塞 |
-| `--info` | 199 89% 48% | 199 89% 42% | 信息 |
-| `--up` | 0 84% 62% | 0 72% 48% | A 股涨(红) |
-| `--down` | 142 71% 45% | 142 72% 35% | A 股跌(绿) |
-| `--border` | 0 0% 24% | 0 0% 88% | 边框 |
-| `--chart-1..8` | 见 index.css | 见 index.css | 图表系列色 |
-
-### A 股颜色惯例
-
-- 红色（`text-up`，涨）= 涨/盈利
-- 绿色（`text-down`，跌）= 跌/亏损
-
-设计细节（无阴影 / 圆角 / 触控目标 / 键盘 / 刷新策略）见 `DESIGN.md`。
-
-### 字体
-
-- Sans: Inter / system-ui / PingFang SC / Microsoft YaHei
-- Mono: JetBrains Mono / SF Mono / Consolas
-- 数字: `tabular-nums` / `font-feature-settings: "tnum"`
-
-### 主题
-
-- 默认暗色（`dark` class on `<html>`）
-- 切换持久化到 `localStorage`
-- 通过 `ThemeProvider` + `useTheme()` 管理
+双主题色值、字号与字体回退、微圆角、A 股涨跌色、选中反馈和可访问性以[设计规范](DESIGN.md)为准。规范内的离线 HTML 演示视觉与交互，页面内容以对应功能需求和实际数据为准。
 
 ## 控制台操作说明（Kill Switch）
 
@@ -163,4 +107,8 @@ Agent 行为审计可查 `GET /api/mcp/audit`（`mcp_audit_persist` 开启时持
 2. **保存不启动运行**：策略规格保存/发布不会自动启动任何回测或运行
 3. **模拟盘隔离**：模拟盘不连接实盘 Broker，订单只能由结构化目标仓位决策生成
 4. **实盘二次确认**：下单、撤单和 Kill Switch 切换操作均需 Dialog 二次确认
-5. **AI 审批闭环**：AI 草案须人工审批后才可消费，金融问答须引用来源并声明不确定性
+5. **研究治理**：agent研究写操作可自主执行；工作解释不自动成为正式结论，晋级仍按证据门执行，金融问答引用来源。
+
+## 研究课题与冻结解释（#498–#500）
+
+主入口/research/topics组织当前问题、目标版本、缺口与下一步，失败/暂停/纠正持续可查。数据/因子/组合等保留高级入口，深链兼容，工具导航不表示已完成阶段。策略说明书/research/strategy-explanation及运行页说明书页签，按精确版本或冻结manifest解释规则，不用最新目录替代历史。OOS结论与流程状态分开，旧字段保持未知。

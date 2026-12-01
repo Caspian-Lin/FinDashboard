@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -124,14 +125,12 @@ def _get_session(app: McpAppContext) -> AsyncMock:
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
     *,
-    write_enabled: bool = True,
     settings: Settings | None = None,
 ) -> McpAppContext:
     return McpAppContext(
         settings=settings or Settings(),
         session_maker=session_maker or _session_maker(),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -172,8 +171,9 @@ def _etf_row(code: str = "159915", review_status: str = "needs_review") -> Any:
 
 
 class TestEnqueueBasedTools:
-    async def test_sync_universe_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_sync_universe_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.data_sync_universe(app)
         assert env.status == "denied"
         assert env.error is not None
@@ -330,8 +330,9 @@ class TestEnqueueBasedTools:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_quality_repair_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_quality_repair_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.data_quality_repair(app, symbols=["000001"])
         assert env.status == "denied"
 
@@ -374,8 +375,9 @@ class TestEnqueueBasedTools:
         assert env.error is not None
         assert env.error.kind == "invalid_argument"
 
-    async def test_dataset_publish_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_dataset_publish_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.dataset_release_publish(
             app,
             release_id="RL-2026-001",
@@ -538,8 +540,9 @@ class TestEnqueueBasedTools:
 
 
 class TestDataFetch:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.data_fetch(
             app, symbol="000001", start="2020-01-01", end="2020-02-01"
         )
@@ -681,11 +684,13 @@ class TestConfig:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     async def test_config_update_write_disabled(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch,
+        readonly_mcp: Callable[[], None],
     ) -> None:
         tmpdir = Path(tempfile.mkdtemp(prefix="finboard-mcp-test-"))
         try:
-            app = _make_app(write_enabled=False)
+            readonly_mcp()
+            app = _make_app()
             monkeypatch.setattr(dw, "_CONFIG_FILE", str(tmpdir / "x.json"))
             env = await dw.data_config_update(app, sync_time="17:30")
             assert env.status == "denied"
@@ -699,8 +704,9 @@ class TestConfig:
 
 
 class TestEtfSync:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.etf_sync(app)
         assert env.status == "denied"
 
@@ -776,8 +782,9 @@ class TestEtfSync:
 
 
 class TestEtfBatchConfirm:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.etf_batch_confirm(app, codes=["159915"])
         assert env.status == "denied"
 
@@ -807,8 +814,9 @@ class TestEtfBatchConfirm:
 
 
 class TestEtfUpdate:
-    async def test_write_disabled(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await dw.etf_update(app, code="159915", reason="fix")
         assert env.status == "denied"
 

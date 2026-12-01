@@ -6,7 +6,7 @@
 
 ## 结论 / 事实(2026-09-03)
 
-- wt2 位于 `C:\Users\28491\Desktop\Lab\FinDashboard-wt2`,分支
+- wt2 位于主工作区的同级目录 `../FinDashboard-wt2`,分支
   `feat/multi-agent-worktree-dev-289`(base `origin/m/research-backtest` = 94f06db;
   本地 `m/research-backtest` 当时落后 8 个 merge,已顺手 fast-forward)。
 - `data_cache`(≈680MB)/ `data_releases`(≈2.0GB)是 junction 指向主目录,零拷贝;
@@ -15,8 +15,8 @@
 - wt2 数据库 `findashboard_wt2` / `findashboard_wt2_test`(同一 PostgreSQL 实例;
   账号已有 CREATEDB);测试库表由 conftest `ensure_test_db` + `create_all` 自动建,
   无需 alembic,开发库需 `alembic upgrade head`。
-- 端口:API 8002 / web 5174 / MCP 8766(已禁用);OpenCode 相关全关(容器名
-  `finboard-opencode-web` 全局唯一,研究运行时锚定主目录)。
+- 端口:API 8002 / web 5174 / MCP 8766(已禁用);旧 `FINBOARD_OPENCODE_*` 键由
+  创建脚本删除(#520 已退役,不再有容器/workbench;研究 MCP 锚定主目录端口)。
 
 ## Why
 

@@ -5,7 +5,7 @@
 
 * 只读(3):list / get / wait(#443 有界阻塞等待)—— 直接调
   :class:`~finboard_persistence.BackgroundJobRepository`;
-* 写(4):enqueue / cancel / archive / unarchive —— 受 ``_require_write_enabled`` 守卫。
+* 写(4):enqueue / cancel / archive / unarchive。
 
 ``enqueue`` 复用 ``JobIn`` schema 校验(kind / queue / idempotency_key / payload /
 priority / max_attempts / requested_by),kind 白名单只放研究 / 数据 / 回测域
@@ -19,8 +19,7 @@ priority / max_attempts / requested_by),kind 白名单只放研究 / 数据 / �
 (``archived=exclude``)隐藏但**不删除**,``archived=only|all`` 与 get 始终可达,
 可取消归档;仅终态任务可归档,归档后 worker 维护路径不再触碰(冻结)。
 
-权限:写操作尊重 ``settings.mcp_readonly_only`` / ``app.write_tools_enabled``
-开关;只读工具自动允许。不触及交易安全红线(不连 broker / 账户 / 订单 / 持仓)。
+写入权限由 run_tool 根据工具作用域校验。
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from typing import Any, cast
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
+from finboard_app.research_audit import is_research_job_kind
 from finboard_backtest.background_jobs.payload_contracts import (
     PayloadContractError,
     validate_job_payload,
@@ -42,6 +42,7 @@ from finboard_backtest.background_jobs.payload_contracts import (
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
+from finboard_mcp.tools._audit import record_success
 from finboard_mcp.tools._serde import to_jsonable
 from finboard_persistence.background_job_repo import (
     BackgroundJobPersistenceConflictError,
@@ -73,16 +74,6 @@ _ALLOWED_KINDS: frozenset[str] = frozenset(
         "validation_experiment",
     }
 )
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _job_out(row: Any) -> dict[str, Any]:
@@ -190,6 +181,10 @@ async def job_list(
     queue: list[str] | None = None,
     limit: int = 100,
     archived: str = "exclude",
+    topic_id: str | None = None,
+    request_source: str | None = None,
+    created_from: datetime | None = None,
+    created_before: datetime | None = None,
 ) -> ToolEnvelope:
     async def _do() -> list[dict[str, Any]]:
         valid = {item.value for item in BackgroundJobStatus}
@@ -200,6 +195,13 @@ async def job_list(
                 "invalid_argument",
                 f"未知归档过滤值: {archived}(合法 {sorted(ARCHIVE_FILTER_VALUES)})",
             )
+        for value in (created_from, created_before):
+            if value is not None and value.tzinfo is None:
+                raise McpToolError("invalid_argument", "时间必须带时区")
+        if created_from is not None and created_before is not None and created_before <= created_from:
+            raise McpToolError("invalid_argument", "结束时间必须晚于开始时间")
+        if request_source not in {None, "web", "mcp", "worker", "other"}:
+            raise McpToolError("invalid_argument", "未知声明来源")
         safe_limit = max(1, min(500, limit))
         async with app.session_maker() as session:
             rows = await BackgroundJobRepository(session).list_recent(
@@ -208,6 +210,10 @@ async def job_list(
                 queues=queue,
                 limit=safe_limit,
                 archived=archived,
+                topic_id=topic_id,
+                request_source=request_source,
+                created_from=created_from,
+                created_before=created_before,
             )
             return [_job_out(row) for row in rows]
 
@@ -220,6 +226,10 @@ async def job_list(
             "queue": queue,
             "limit": limit,
             "archived": archived,
+            "topic_id": topic_id,
+            "request_source": request_source,
+            "created_from": created_from.isoformat() if created_from else None,
+            "created_before": created_before.isoformat() if created_before else None,
         },
         handler=_do,
     )
@@ -373,7 +383,6 @@ async def job_enqueue(
     """登记一个 queued 后台任务并立即返回 202 + job_id(不等待执行)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_api.job_schemas import JobIn
@@ -447,21 +456,43 @@ async def job_enqueue(
 async def job_cancel(
     app: McpAppContext, job_id: str
 ) -> ToolEnvelope:
-    """请求协作式取消(running → cancel_requested);终态任务返回当前状态不报错。"""
+    """请求协作式取消。正在执行的任务先进入 cancel_requested 并等待清理。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
             row = await repo.get(job_id)
             if row is None:
                 raise McpToolError("not_found", f"后台任务不存在: {job_id}")
+            # issue #518:rollback 会使 ORM 对象过期(async 下再读即
+            # MissingGreenlet);先取出纯量再尝试取消。
+            job_kind = row.kind
+            job_payload = dict(row.payload) if isinstance(row.payload, dict) else {}
+            research_job = is_research_job_kind(job_kind)
+            requested = False
             try:
                 await repo.request_cancel(job_id)
-                await session.commit()
+                requested = True
             except BackgroundJobPersistenceConflictError:
                 await session.rollback()
                 # 不在 running(可能已排队 / 已终态)——返回当前状态给调用方判断。
+            if research_job:
+                correlation = {"job_id": job_id}
+                for key in ("run_id", "experiment_id"):
+                    if job_payload.get(key):
+                        correlation[key] = str(job_payload[key])
+                await record_success(
+                    session,
+                    app=app,
+                    operation="job.cancel",
+                    entity_type="background_job",
+                    entity_id=job_id,
+                    correlation=correlation,
+                    result_code="cancel_requested" if requested else "not_running",
+                    params_summary={"job_id": job_id, "kind": job_kind},
+                    outcome="succeeded" if requested else "rejected",
+                )
+            await session.commit()
             refreshed = await repo.get(job_id)
             assert refreshed is not None
             return _job_out(refreshed)
@@ -515,7 +546,6 @@ async def job_archive(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         finished_at = _parse_finished_before(finished_before)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
@@ -574,7 +604,6 @@ async def job_unarchive(app: McpAppContext, job_id: str) -> ToolEnvelope:
     """取消归档:任务重新出现在默认列表;幂等(未归档原样返回)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         async with app.session_maker() as session:
             repo = BackgroundJobRepository(session)
             try:
@@ -605,6 +634,7 @@ def register(mcp: MCPServer) -> None:
         name="finboard_job_list",
         description=(
             "列出后台任务(最近优先,可选按 kind/status/queue 过滤,默认 100 条)。"
+            "支持 topic_id/request_source/created_from/created_before。来源取请求者标签。"
             "archived=exclude(默认)只看未归档;only 只看已归档;all 不区分"
             "(issue #221:归档隐藏不删除,单查 finboard_job_get 始终可达)。"
             "返回 JobOut 列表(job_id/kind/queue/status/priority/payload/"
@@ -620,6 +650,10 @@ def register(mcp: MCPServer) -> None:
         queue: list[str] | None = None,
         limit: int = 100,
         archived: str = "exclude",
+        topic_id: str | None = None,
+        request_source: str | None = None,
+        created_from: datetime | None = None,
+        created_before: datetime | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await job_list(
@@ -629,6 +663,10 @@ def register(mcp: MCPServer) -> None:
             queue=queue,
             limit=limit,
             archived=archived,
+            topic_id=topic_id,
+            request_source=request_source,
+            created_from=created_from,
+            created_before=created_before,
         )
 
     @mcp.tool(
@@ -723,7 +761,7 @@ def register(mcp: MCPServer) -> None:
             "instrument_type: 'stock'(可选)}。未知键(如误把 datasets 写成 "
             "data_types)入队即拒,不会被静默忽略。"
             "返回 JobOut + created(首次提交 true / 幂等命中 false)。"
-            "实盘交易内核任务不进入队列。写操作,mcp_readonly_only=true 时拒绝。"
+            "实盘交易内核任务不进入队列。写操作需要对应客户端作用域。"
         ),
     )
     async def _enqueue(
@@ -750,11 +788,10 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_job_cancel",
         description=(
-            "[写] 请求协作式取消后台任务(running → cancel_requested,"
-            "executor checkpoint 时退出)。"
-            "已在终态(succeeded/failed/cancelled/interrupted)的任务返回当前"
-            "状态不报错。未找到返回 not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "[写] 请求协作式取消后台任务。正在执行的任务先进入 cancel_requested。"
+            "清理后进入 cancelled。排队、等待重试或未归档的中断任务可直接取消。"
+            "其他任务返回当前状态。未找到返回 not_found。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _cancel(
@@ -776,7 +813,7 @@ def register(mcp: MCPServer) -> None:
             "仅终态(succeeded/failed/cancelled/interrupted)任务可归档,"
             "statuses 只接受终态子集(空=全部终态);归档即冻结,"
             "worker 不再自动重排该任务。未找到返回 not_found,"
-            "非终态返回 conflict。写操作,mcp_readonly_only=true 时拒绝。"
+            "非终态返回 conflict。写操作需要对应客户端作用域。"
         ),
     )
     async def _archive(
@@ -803,7 +840,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "[写] 取消归档单个后台任务:任务重新出现在默认列表;幂等"
             "(未归档任务原样返回)。未找到返回 not_found。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _unarchive(

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,11 +35,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from finboard_api.deps import get_db_session
 from finboard_api.routes.research_runs import router as research_runs_router
 from finboard_api.routes.strategy_specs import router as strategy_specs_router
+from finboard_app.research_run_submission import ResearchRunSubmitInput
 from finboard_backtest.research_run.contracts import (
     manifest_from_json,
     to_json_value,
 )
 from finboard_data import AssetCapability, CapabilityStatus, ResearchDatasetRelease
+from finboard_data.factor_series_store import resolve_artifact_root
 from finboard_data.releases import RELEASE_FIELDS
 from finboard_mcp.execution import McpToolError
 from finboard_mcp.tools import runs as run_tools
@@ -54,6 +57,7 @@ from finboard_shared.types import (
     BarPeriod,
     DatasetQualityStatus,
 )
+from tests.factor_series_fixtures import write_test_series
 from tests.integration.test_issue_355_snapshot_anchor_hint import (
     _instrument,
     _publish_spec,
@@ -64,9 +68,16 @@ from tests.integration.test_promotion_chain_closure import (
     FACTOR_NAME,
     U_FACTOR,
 )
+from tests.integration.test_research_code_repository import seed_promoted_artifact
 from tests.integration.test_research_run_signal_engine_worker import SYMBOLS
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def isolated_series_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("FINBOARD_FACTOR_SERIES_ARTIFACT_ROOT", str(tmp_path / "series"))
+
 
 BASE_RELEASE = "series-base-release"
 OTHER_RELEASE = "series-other-release"
@@ -152,14 +163,14 @@ async def _register_bars_release(session: AsyncSession, release_id: str) -> None
 
 
 async def _register_active_artifact(session: AsyncSession) -> Any:
-    return await ResearchCodeArtifactRepository(session).register(
+    return await seed_promoted_artifact(
+        ResearchCodeArtifactRepository(session),
         kind="factor",
         name=FACTOR_NAME,
         commit=FACTOR_COMMIT,
         path=f"factors/{FACTOR_NAME}",
         checksum="d" * 16,
         created_by="integration-test",
-        status="active",
     )
 
 
@@ -188,6 +199,7 @@ async def _seed_series(engine: AsyncEngine, *, release_id: str) -> Any:
             quality={"nan_ratio": 0.0, "coverage": 1.0},
             source_run_id=None,
         )
+        record = write_test_series(resolve_artifact_root(), record)
         await FactorSeriesRepository(session).upsert(record)
         await session.commit()
     return record
@@ -203,7 +215,7 @@ def _queue_payload(spec: Any, record: Any, key: str) -> dict[str, Any]:
         "factor_series_ids": [record.series_id],
         # multi_period:序列按决策日索引提供 u_ 因子观测(#360 的目标形态;
         # single_shot 决策时点仍只能来自冻结快照,零快照拒绝分支保持不变)。
-        "parameters": {"rebalance_frequency": "monthly"},
+        "parameters": {"decision_schedule": {"kind": "monthly"}},
         "code_version": "abcdef0123456789",
         "initial_capital": "200000",
         "requested_by": "integration-test",
@@ -311,7 +323,7 @@ class TestMcpEnqueueSameGate:
         payload = _queue_payload(
             spec, record, "issue360-mcp-1"
         )
-        body = run_tools.parse_queue_payload(payload)
+        body = ResearchRunSubmitInput.from_json_payload(payload)
         with pytest.raises(McpToolError) as exc_info:
             await run_tools.enqueue_research_run(app, body)
         assert exc_info.value.kind == "invalid_argument"
@@ -369,7 +381,6 @@ def _mcp_app(engine: AsyncEngine) -> Any:
         ),
         session_maker=smaker,
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=MagicMock(),
     )

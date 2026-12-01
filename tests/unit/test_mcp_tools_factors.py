@@ -7,12 +7,13 @@
   job status)—— monkeypatch repository 返回 duck-typed 领域对象;
 * 写操作(snapshot create / job start / experiment create / sync validation)——
   monkeypatch ``build_price_feature_snapshot`` / domain 函数 / repository,
-  验证 ``write_tools_enabled=False`` 时拒绝;
+  验证 只读客户端 时拒绝;
 * catalog 工具无 DB 依赖,直接验证内存目录返回。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -107,8 +108,6 @@ def _experiment_domain(experiment_id: str = "EXP-1") -> SimpleNamespace:
 
 def _make_app(
     session_maker: async_sessionmaker[AsyncSession] | None = None,
-    *,
-    write_enabled: bool = True,
 ) -> McpAppContext:
     session = AsyncMock()
     session.commit = AsyncMock()
@@ -120,7 +119,6 @@ def _make_app(
         settings=Settings(),
         session_maker=session_maker or cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=write_enabled,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -456,8 +454,9 @@ class TestFeatureSnapshotJobStatus:
 class TestFeatureSnapshotJobStart:
     """job_start 登记任务到统一队列(复用 enqueue_job),不再进程内执行(#136)。"""
 
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await factor_tools.feature_snapshot_job_start(
             app,
             dataset_release_id="REL-1",
@@ -486,11 +485,10 @@ class TestFeatureSnapshotJobStart:
             lambda self, rid: _async_return(_release),
         )
 
-        # patch enqueue_job 返回一个 duck-typed JobOut
-        async def _fake_enqueue(session: Any, response: Any, **kw: Any) -> Any:
-            from finboard_api.job_schemas import JobOut
-
-            return JobOut.model_validate(
+        # patch 队列核心(issue #513:MCP 不再 import finboard_api.job_helpers)
+        async def _fake_enqueue_core(session: Any, **kw: Any) -> Any:
+            del session
+            return (
                 SimpleNamespace(
                     job_id="BJ-NEW",
                     kind="feature_snapshot",
@@ -516,11 +514,12 @@ class TestFeatureSnapshotJobStart:
                     started_at=None,
                     finished_at=None,
                     updated_at=datetime(2026, 1, 15, tzinfo=UTC),
-                )
+                ),
+                True,
             )
 
         monkeypatch.setattr(
-            "finboard_api.job_helpers.enqueue_job", _fake_enqueue
+            "finboard_app.background_jobs.enqueue_job_core", _fake_enqueue_core
         )
         env = await factor_tools.feature_snapshot_job_start(
             app,
@@ -539,8 +538,9 @@ class TestFeatureSnapshotJobStart:
 
 
 class TestFeatureSnapshotCreate:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await factor_tools.feature_snapshot_create(
             app,
             dataset_release_id="REL-1",
@@ -665,8 +665,9 @@ class TestFactorExperimentGet:
 
 
 class TestFactorExperimentCreate:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await factor_tools.factor_experiment_create(
             app,
             hypothesis="momentum predicts returns",
@@ -841,8 +842,9 @@ class TestFactorExperimentCreate:
 
 
 class TestFactorExperimentSyncValidation:
-    async def test_write_disabled_rejects(self) -> None:
-        app = _make_app(write_enabled=False)
+    async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
+        readonly_mcp()
+        app = _make_app()
         env = await factor_tools.factor_experiment_sync_validation(
             app, "EXP-1"
         )

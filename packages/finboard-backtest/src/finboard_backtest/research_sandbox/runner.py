@@ -59,6 +59,7 @@ from finboard_backtest.research_sandbox.factor_publish import (
     SeriesQualityReport,
     check_series_quality,
 )
+from finboard_backtest.research_sandbox.mount_retention import use_mount
 
 _STATS_INTERVAL_SECONDS = 1.0
 _MEM_USAGE_RE = re.compile(r"^([\d.]+)\s*([KMGT]i?B)", re.IGNORECASE)
@@ -107,6 +108,14 @@ class SandboxRunResult:
     duration_seconds: float
     usage: dict[str, Any] = field(default_factory=dict)
     command: list[str] = field(default_factory=list)
+
+
+class SandboxDriver(Protocol):
+    """隔离后端消费同一份冻结输入, 并返回统一的运行证据。"""
+
+    async def image_digest(self, image: str) -> str: ...
+
+    async def run(self, spec: SandboxRunSpec) -> SandboxRunResult: ...
 
 
 class DockerDriver(Protocol):
@@ -206,7 +215,7 @@ class SubprocessDockerDriver:
 
     async def _capture(self, argv: list[str]) -> str:
         proc = await asyncio.to_thread(
-            subprocess.run, argv, capture_output=True, check=False
+            subprocess.run, argv, capture_output=True, check=False, timeout=30,
         )
         if proc.returncode != 0:
             err = (proc.stderr or b"").decode("utf-8", errors="replace")
@@ -224,8 +233,11 @@ class ResearchSandboxRunner:
     def __init__(self, driver: DockerDriver) -> None:
         self._driver = driver
 
+    async def image_digest(self, image: str) -> str:
+        return await self._driver.image_digest(image)
+
     async def run(self, spec: SandboxRunSpec) -> SandboxRunResult:
-        digest = await self._driver.image_digest(spec.image)
+        digest = await self.image_digest(spec.image)
         name = f"finboard-sandbox-{uuid.uuid4().hex[:12]}"
         await asyncio.to_thread(spec.out_dir.mkdir, parents=True, exist_ok=True)
         # 非 root uid 在 Linux 宿主机上无法写 root 拥有的目录;输出目录放开
@@ -233,34 +245,44 @@ class ResearchSandboxRunner:
         with contextlib.suppress(OSError):
             await asyncio.to_thread(spec.out_dir.chmod, 0o777)
         command = self.build_command(name=name, spec=spec)
-        container = await self._driver.run_detached(command)
+        launch = asyncio.create_task(self._driver.run_detached(command))
+        try:
+            container = await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            # Docker 可能已经收到创建请求。等待命令收口后按本次唯一名称清理。
+            await asyncio.gather(launch, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await self._driver.rm(name)
+            raise
 
         started = time.monotonic()
         timed_out = False
         max_mem_mb = 0.0
         max_cpu = 0.0
         samples = 0
-        while True:
-            state = await self._driver.inspect_state(container)
-            if not state.get("Running", False):
-                break
-            if time.monotonic() - started > spec.timeout_seconds:
-                timed_out = True
-                await self._driver.kill(container)
-                break
-            sample = await self._driver.stats(container)
-            if sample is not None:
-                samples += 1
-                max_mem_mb = max(max_mem_mb, _mem_usage_mb(sample.get("MemUsage")))
-                with contextlib.suppress(TypeError, ValueError):
-                    max_cpu = max(max_cpu, float(sample.get("CPUPerc", "0%")[:-1]))
-            await asyncio.sleep(min(_STATS_INTERVAL_SECONDS, spec.timeout_seconds))
+        try:
+            while True:
+                state = await self._driver.inspect_state(container)
+                if not state.get("Running", False):
+                    break
+                if time.monotonic() - started > spec.timeout_seconds:
+                    timed_out = True
+                    await self._driver.kill(container)
+                    break
+                sample = await self._driver.stats(container)
+                if sample is not None:
+                    samples += 1
+                    max_mem_mb = max(max_mem_mb, _mem_usage_mb(sample.get("MemUsage")))
+                    with contextlib.suppress(TypeError, ValueError):
+                        max_cpu = max(max_cpu, float(sample.get("CPUPerc", "0%")[:-1]))
+                await asyncio.sleep(min(_STATS_INTERVAL_SECONDS, spec.timeout_seconds))
 
-        final = await self._driver.inspect_state(container)
-        exit_code = final.get("ExitCode")
-        oom_killed = bool(final.get("OOMKilled", False))
-        stdout, stderr = await self._driver.logs(container)
-        await self._driver.rm(container)
+            final = await self._driver.inspect_state(container)
+            exit_code = final.get("ExitCode")
+            oom_killed = bool(final.get("OOMKilled", False))
+            stdout, stderr = await self._driver.logs(container)
+        finally:
+            await self._driver.rm(container)
         if timed_out:
             exit_code = exit_code if exit_code is not None else 137
         return SandboxRunResult(
@@ -326,6 +348,23 @@ class ResearchSandboxRunner:
             "--mode",
             spec.mode,
         ]
+
+
+def build_sandbox_driver(settings: Any) -> SandboxDriver:
+    backend = getattr(settings, "research_sandbox_driver", "docker")
+    if backend == "docker":
+        return ResearchSandboxRunner(
+            SubprocessDockerDriver(getattr(settings, "research_sandbox_docker_bin", "docker")),
+        )
+    if backend == "win_native":
+        from finboard_backtest.research_sandbox.win_native import WinNativeSandboxDriver
+
+        return WinNativeSandboxDriver(
+            getattr(settings, "research_sandbox_native_root", None),
+            getattr(settings, "research_sandbox_native_profile_ledger", None),
+            getattr(settings, "research_sandbox_native_python", None),
+        )
+    raise SandboxError(SANDBOX_UNAVAILABLE, f"研究沙箱驱动尚不可用: {backend}")
 
 
 def _mem_usage_mb(raw: Any) -> float:
@@ -473,95 +512,93 @@ async def run_factor_series_container(
     if not getattr(settings, "research_sandbox_enabled", False):
         raise SandboxError(
             "sandbox_disabled",
-            "研究沙箱未启用(research_sandbox_enabled=false);区间因子执行"
-            "需要本机 Docker Desktop 与已构建镜像 docker/research-sandbox",
+            "研究沙箱未启用(research_sandbox_enabled=false);请检查当前研究宿主的沙箱配置",
         )
-    driver = driver or SubprocessDockerDriver(
-        getattr(settings, "research_sandbox_docker_bin", "docker")
-    )
+    backend = ResearchSandboxRunner(driver) if driver is not None else build_sandbox_driver(settings)
     image = settings.research_sandbox_image
-    digest = await driver.image_digest(image)
+    digest = await backend.image_digest(image)
 
     code = await _resolve_series_code(settings, spec)
     workspace = workspace_root or Path(settings.research_sandbox_workspace_root)
     run_dir = workspace / f"FSC-{uuid.uuid4().hex[:12]}"
     _stage_series_code(run_dir, code, spec.params)
 
-    if mount_override is not None:
-        _validate_mount_override(spec, mount_override)
-        mount = mount_override
-        release_checksums: dict[str, str] = {}
-    else:
-        providers, release_checksums = await _series_providers(
-            spec, release_provider_factory, settings
+    async with use_mount(mount_override.root if mount_override else run_dir / "data"):
+        if mount_override is not None:
+            _validate_mount_override(spec, mount_override)
+            mount = mount_override
+            release_checksums: dict[str, str] = {}
+        else:
+            providers, release_checksums = await _series_providers(
+                spec, release_provider_factory, settings
+            )
+            mount = await build_window_data_mount(
+                providers=providers,
+                window_start=spec.window_start,
+                window_end=spec.window_end,
+                dates=spec.dates,
+                out_root=run_dir / "data",
+                code_artifact=spec.code_artifact,
+                code_commit=spec.code_commit,
+                release_id=spec.release_id,
+                dataset_release_ids=spec.dataset_release_ids,
+                on_batch=mount_on_batch,
+            )
+
+        result = await backend.run(
+            SandboxRunSpec(
+                image=image,
+                code_dir=run_dir / "code",
+                data_dir=mount.root,
+                out_dir=run_dir / "out",
+                timeout_seconds=settings.research_sandbox_timeout_seconds,
+                memory_mb=settings.research_sandbox_memory_mb,
+                cpus=settings.research_sandbox_cpus,
+                pids_limit=settings.research_sandbox_pids_limit,
+                user=settings.research_sandbox_user,
+                mode="factor_series",
+            )
         )
-        mount = await build_window_data_mount(
-            providers=providers,
-            window_start=spec.window_start,
-            window_end=spec.window_end,
+        _archive_series_run(run_dir, result, image, mount)
+        series_path = run_dir / "out" / "factor_series.json"
+        metrics = _read_series_metrics(run_dir / "out")
+        error = _classify_series(result, run_dir / "out")
+        if error is not None:
+            code_err, summary = error
+            raise SandboxError(code_err, summary)
+        payload = _parse_series_payload(series_path, spec)
+
+        quality = check_series_quality(
+            payload["values"],
             dates=spec.dates,
-            out_root=run_dir / "data",
-            code_artifact=spec.code_artifact,
-            code_commit=spec.code_commit,
-            release_id=spec.release_id,
-            dataset_release_ids=spec.dataset_release_ids,
-            on_batch=mount_on_batch,
+            universe=mount.symbols,
+            max_nan_ratio=settings.research_sandbox_max_nan_ratio,
+            min_coverage=settings.research_sandbox_min_coverage,
         )
-
-    result = await ResearchSandboxRunner(driver).run(
-        SandboxRunSpec(
+        return FactorSeriesOutput(
+            code_artifact=payload["code_artifact"],
+            code_commit=payload["code_commit"],
+            release_id=payload["release_id"],
+            dataset_release_ids=payload["dataset_release_ids"],
+            params=payload["params"],
+            window_start=payload["window_start"],
+            window_end=payload["window_end"],
+            dates=payload["dates"],
+            values=payload["values"],
+            quality=quality,
+            metrics=metrics or {},
+            usage={
+                **result.usage,
+                "duration_seconds": result.duration_seconds,
+                "release_checksums": release_checksums,
+            },
+            mount_manifest_checksum=mount.manifest_checksum,
+            series_checksum=_sha256_file(series_path),
+            workspace_dir=run_dir,
             image=image,
-            code_dir=run_dir / "code",
-            data_dir=mount.root,
-            out_dir=run_dir / "out",
-            timeout_seconds=settings.research_sandbox_timeout_seconds,
-            memory_mb=settings.research_sandbox_memory_mb,
-            cpus=settings.research_sandbox_cpus,
-            pids_limit=settings.research_sandbox_pids_limit,
-            user=settings.research_sandbox_user,
-            mode="factor_series",
+            image_digest=digest,
+            mount=mount,
         )
-    )
-    _archive_series_run(run_dir, result, image, mount)
-    series_path = run_dir / "out" / "factor_series.json"
-    metrics = _read_series_metrics(run_dir / "out")
-    error = _classify_series(result, run_dir / "out")
-    if error is not None:
-        code_err, summary = error
-        raise SandboxError(code_err, summary)
-    payload = _parse_series_payload(series_path, spec)
-
-    quality = check_series_quality(
-        payload["values"],
-        dates=spec.dates,
-        universe=mount.symbols,
-        max_nan_ratio=settings.research_sandbox_max_nan_ratio,
-        min_coverage=settings.research_sandbox_min_coverage,
-    )
-    return FactorSeriesOutput(
-        code_artifact=payload["code_artifact"],
-        code_commit=payload["code_commit"],
-        release_id=payload["release_id"],
-        dataset_release_ids=payload["dataset_release_ids"],
-        params=payload["params"],
-        window_start=payload["window_start"],
-        window_end=payload["window_end"],
-        dates=payload["dates"],
-        values=payload["values"],
-        quality=quality,
-        metrics=metrics or {},
-        usage={
-            **result.usage,
-            "duration_seconds": result.duration_seconds,
-            "release_checksums": release_checksums,
-        },
-        mount_manifest_checksum=mount.manifest_checksum,
-        series_checksum=_sha256_file(series_path),
-        workspace_dir=run_dir,
-        image=image,
-        image_digest=digest,
-        mount=mount,
-    )
 
 
 def _default_series_settings() -> Any | None:
@@ -727,6 +764,12 @@ def _validate_mount_override(
             "mount_spec_mismatch",
             f"mount_override 缺少挂载清单: {mount.manifest_path}",
         )
+    for dataset in mount.datasets:
+        if dataset.row_count and not (mount.root / dataset.file).is_file():
+            raise SandboxError(
+                "mount_spec_mismatch",
+                f"mount_override 缺少已登记的数据文件: {dataset.file}",
+            )
 
 
 def _stage_series_code(
@@ -909,8 +952,10 @@ __all__ = [
     "FactorSeriesOutput",
     "FactorSeriesRunSpec",
     "ResearchSandboxRunner",
+    "SandboxDriver",
     "SandboxRunResult",
     "SandboxRunSpec",
     "SubprocessDockerDriver",
+    "build_sandbox_driver",
     "run_factor_series_container",
 ]

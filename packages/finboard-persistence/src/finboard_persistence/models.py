@@ -18,6 +18,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -2164,6 +2165,63 @@ class ResearchDatasetReleaseModel(Base, IdMixin):
     )
 
 
+class ResearchDatasetReleaseInstrumentModel(Base, IdMixin):
+    """冻结发布的逐标的覆盖派生索引(issue #509)。
+
+    ``research_dataset_releases.manifest`` 是唯一事实源;本表只是可在
+    发布事务内写入、也可从 manifest 用服务端 SQL 重建的读模型,供目录
+    分页、按标的反查与标的集合包含判断使用。发布行不可变,缓存无需失效。
+    """
+
+    __tablename__ = "research_dataset_release_instruments"
+
+    release_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("research_dataset_releases.release_id", ondelete="CASCADE"),
+        index=True,
+    )
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(100), default="")
+    market: Mapped[str] = mapped_column(String(32))
+    instrument_type: Mapped[str] = mapped_column(String(32))
+    asset_class: Mapped[str] = mapped_column(String(32))
+    exchange: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    listing_board: Mapped[str] = mapped_column(String(32), default="unknown")
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    row_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    expected_sessions: Mapped[int] = mapped_column(Integer, default=0)
+    missing_sessions: Mapped[int] = mapped_column(Integer, default=0)
+    suspended_sessions: Mapped[int] = mapped_column(Integer, default=0)
+    anomaly_count: Mapped[int] = mapped_column(Integer, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0)
+    coverage_pct: Mapped[Decimal] = mapped_column(_research_numeric())
+    ready: Mapped[bool] = mapped_column(Boolean, default=True)
+    issues: Mapped[list[str]] = mapped_column(JSON, default=list)
+    list_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    delist_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="unknown")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("release_id", "code", name="uq_release_instrument_code"),
+        Index("ix_release_instrument_code", "code", "release_id"),
+        Index(
+            "ix_release_instrument_type",
+            "release_id",
+            "instrument_type",
+            "ready",
+        ),
+        Index(
+            "ix_release_instrument_missing",
+            "release_id",
+            "missing_sessions",
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # 因子实验室(issue #78)
 # ---------------------------------------------------------------------------
@@ -2306,6 +2364,252 @@ class McpAuditEventModel(Base, IdMixin):
     arguments_summary: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class McpClientModel(Base, IdMixin):
+    """MCP 按客户端凭据(issue #517)。
+
+    服务端签发的可撤销 Bearer 凭据。只存 ``sha256(token)`` 十六进制摘要,
+    不存明文;``token_prefix`` 仅用于人工辨认(secret 前 16 字符),不能用于
+    认证。``revoked_at`` / ``expires_at`` 非空即拒绝;``last_used_at`` 供运营
+    审计,已吊销的凭据不再更新。
+
+    ``scopes`` 是 JSON 数组,取值 ``research.read`` / ``research.write`` /
+    ``research.run`` / ``data.write`` / ``audit.read``。
+    """
+
+    __tablename__ = "mcp_clients"
+
+    client_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_prefix: Mapped[str] = mapped_column(String(16))
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class ResearchAuditEventModel(Base, IdMixin):
+    """研究操作审计事件(issue #518,只追加)。
+
+    研究域统一操作账本:Web(REST)/ MCP / worker 三处写操作在同一条契约上留痕
+    (操作者、来源、课题/轮次、实体与关联 ID、服务端结果、脱敏参数摘要)。
+
+    * ``trust='server_observed'`` —— 服务端观察到的事实。成功路径与业务写入
+      **同一事务**插入(审计失败即业务回滚);拒绝/失败路径用独立会话补记。
+    * ``trust='client_declared'`` —— 外部 Harness 经
+      ``POST /api/research/audit/client-events`` 上报,``client_event_id`` 复用
+      ``idempotency_key`` 列去重,永不覆盖 ``server_observed`` 行。
+
+    无外键、无级联;不触碰实盘 ``audit_logs``。
+    """
+
+    __tablename__ = "research_audit_events"
+
+    audit_id: Mapped[str] = mapped_column(String(32))
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    actor: Mapped[str] = mapped_column(String(128))
+    actor_type: Mapped[str] = mapped_column(String(16))
+    source: Mapped[str] = mapped_column(String(16))
+    client_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    entry_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    operation: Mapped[str] = mapped_column(String(64))
+    entity_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(16))
+    result_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    correlation: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    params_summary: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    params_digest: Mapped[str] = mapped_column(String(64))
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    trust: Mapped[str] = mapped_column(
+        String(16), default="server_observed", server_default="server_observed"
+    )
+    __table_args__ = (
+        Index("ix_research_audit_events_audit_id", "audit_id", unique=True),
+        Index(
+            "ix_research_audit_events_occurred",
+            sql_text("occurred_at DESC"),
+        ),
+        Index(
+            "ix_research_audit_events_topic_occurred",
+            "topic_id",
+            sql_text("occurred_at DESC"),
+        ),
+        Index(
+            "ix_research_audit_events_client_occurred",
+            "client_id",
+            sql_text("occurred_at DESC"),
+        ),
+        Index("ix_research_audit_events_entity", "entity_type", "entity_id"),
+        Index("ix_research_audit_events_outcome", "outcome"),
+        Index(
+            "uq_research_audit_client_event",
+            "client_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=sql_text(
+                "trust = 'client_declared' AND idempotency_key IS NOT NULL"
+            ),
+        ),
+        CheckConstraint(
+            "outcome IN ('succeeded', 'failed', 'rejected', 'denied')",
+            name="ck_research_audit_events_outcome",
+        ),
+        CheckConstraint(
+            "trust IN ('server_observed', 'client_declared')",
+            name="ck_research_audit_events_trust",
+        ),
+    )
+
+
+class ResearchTopicModel(Base, IdMixin):
+    """Research metadata only; never owns or deletes evidence (#500/#514)."""
+
+    __tablename__ = "research_topics"
+    topic_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    payload: Mapped[dict[str, object]] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    # The column is authoritative on read; payload.status is kept in sync so old
+    # JSON consumers and the pre-#514 contract still see the current value.
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'active', 'paused', 'closed')", name="ck_research_topics_status"
+        ),
+        Index(
+            "uq_research_topics_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=sql_text("idempotency_key IS NOT NULL"),
+        ),
+        Index("ix_research_topics_status_updated", "status", sql_text("updated_at DESC")),
+    )
+
+
+class ResearchTopicEntryModel(Base, IdMixin):
+    __tablename__ = "research_topic_entries"
+    entry_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    topic_id: Mapped[str] = mapped_column(String(32), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    payload: Mapped[dict[str, object]] = mapped_column(JSON)
+    checksum: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (UniqueConstraint("topic_id", "idempotency_key", name="uq_research_topic_entry_key"),)
+
+
+class ResearchTopicLinkModel(Base, IdMixin):
+    """Immutable topic -> research artifact link (#515).
+
+    A row is an exact reference from a topic/goal version to an existing artifact
+    (currently ``research_run``; #516 reuses the same table for its kinds). It is
+    append-only and deliberately carries **no state/error columns**: live run and
+    job state is derived by joining ``research_runs`` / ``background_jobs`` at
+    read time. That is what makes worker restarts, lease reassignments and
+    duplicate completion events idempotent -- there is no link row to rewrite.
+
+    ``operation_id`` (partial unique) is the lost-receipt idempotency key; a
+    replay returns the original ``RR-``/``BJ-``, while reuse across topics is a
+    conflict. No foreign keys, following the #500 topic tables: deleting a run
+    does not cascade-delete history and vice versa.
+    """
+
+    __tablename__ = "research_topic_links"
+
+    topic_id: Mapped[str] = mapped_column(String(32))
+    goal_version: Mapped[str] = mapped_column(String(64))
+    entry_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    entity_type: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[str] = mapped_column(String(64))
+    job_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    operation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "topic_id",
+            "entity_type",
+            "entity_id",
+            name="uq_research_topic_links_topic_entity",
+        ),
+        Index(
+            "uq_research_topic_links_operation",
+            "operation_id",
+            unique=True,
+            postgresql_where=sql_text("operation_id IS NOT NULL"),
+        ),
+        Index("ix_research_topic_links_entity", "entity_type", "entity_id"),
+        Index(
+            "ix_research_topic_links_topic_created",
+            "topic_id",
+            sql_text("created_at DESC"),
+        ),
+    )
+
+
+class ResearchTopicActionReceiptModel(Base, IdMixin):
+    """Topic action receipt -- lost-receipt idempotency for #516 actions.
+
+    A link is unique on ``(topic, entity_type, entity_id)``, so a second action on
+    the *same* artifact (e.g. ``validation_experiment.add_trial`` twice) cannot be
+    anchored on the link's ``operation_id``. This append-only receipt table is the
+    per-request anchor instead: ``UNIQUE(topic_id, operation_id)`` means a replayed
+    ``operation_id`` returns the original result instead of executing again.
+
+    The row is written in the same transaction as the artifact/job, the link and
+    the audit event, so a crash cannot leave a receipt without its artifact (or
+    vice versa). ``result_summary`` stores only the small response projection
+    (ids/status/created flags), never artifact bodies or code.
+    """
+
+    __tablename__ = "research_topic_action_receipts"
+
+    topic_id: Mapped[str] = mapped_column(String(32), index=True)
+    operation_id: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(48))
+    entity_type: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[str] = mapped_column(String(64), index=True)
+    job_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    result_code: Mapped[str] = mapped_column(String(64))
+    result_summary: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "topic_id",
+            "operation_id",
+            name="uq_research_topic_action_receipts_topic_operation",
+        ),
+        Index("ix_research_topic_action_receipts_entity", "entity_type", "entity_id"),
     )
 
 
@@ -2599,13 +2903,8 @@ class ResearchFactorSeriesModel(Base, IdMixin):
     window_end: Mapped[date] = mapped_column(Date)
     # 升序决策日数组(dates 恒行内;coverage 检查/summary 不触工件文件)
     dates: Mapped[list[str]] = mapped_column(JSONB)
-    # 逐日截面值。#463 起新写入路径为 parquet 工件(content_checksum =
-    # 工件文件 sha256,values 为 NULL);旧行内 JSONB 行 checksum 语义不变,
-    # 两模式按 artifact_relpath 是否为空判别。
-    values: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
-    # #463 工件存储:canonical parquet 相对路径(根 = settings
-    # factor_series_artifact_root,默认 data_cache/factor_series);NULL = 行内 JSONB 旧行。
-    artifact_relpath: Mapped[str | None] = mapped_column(String(260), nullable=True)
+    # canonical parquet 相对路径。content_checksum 为工件 SHA-256。
+    artifact_relpath: Mapped[str] = mapped_column(String(260))
     content_checksum: Mapped[str] = mapped_column(String(64))
     # 质量门结果归档(NaN 比例 / 覆盖率等)
     quality: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
@@ -2624,5 +2923,135 @@ class ResearchFactorSeriesModel(Base, IdMixin):
             "release_id",
             "window_start",
             "window_end",
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 补数请求(issue #511)
+# ---------------------------------------------------------------------------
+
+
+class DataBackfillRequestModel(Base, IdMixin):
+    """课题缺口 → 全局补数请求(frozen 语义:只追加状态迁移,不改历史语义)。
+
+    ``spec`` 冻结提交时的规范化请求(含解析后的窗口/标的),``plan`` 冻结
+    预检结果(缺口/步骤/估算/发布预告)—— 请求与执行器都按冻结快照工作,
+    运行期不重算范围(重算只发生在提交前的 drift 检测)。
+
+    独立调度域表:不建任何外键指向实盘表,``job_id`` / ``release_ids`` 只以
+    字符串引用产物。
+    """
+
+    __tablename__ = "data_backfill_requests"
+
+    # 唯一性由 __table_args__ 的 UniqueConstraint 承载(与迁移同名同列),
+    # 另建普通索引服务按 ID 查询 —— 与迁移文件逐项一致,避免 create_all 与
+    # alembic 产出的索引形态不同。
+    request_id: Mapped[str] = mapped_column(String(32))
+    # 幂等键唯一性由部分唯一索引承载(只约束活跃行,与 background_jobs #371
+    # 同语义):failed/cancelled 死行放行同键重建,等价重试不被失败尸体挡死。
+    idempotency_key: Mapped[str] = mapped_column(String(128), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    scope_checksum: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    spec: Mapped[dict[str, object]] = mapped_column(JSON)
+    plan: Mapped[dict[str, object]] = mapped_column(JSON)
+    reused_request_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    retry_of_request_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    release_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    blockers: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    requested_by: Mapped[str] = mapped_column(String(128))
+    actor_type: Mapped[str] = mapped_column(String(16), default="human")
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "request_id", name="uq_data_backfill_request_id"
+        ),
+        Index(
+            "ix_data_backfill_requests_request_id", "request_id"
+        ),
+        Index("ix_backfill_fingerprint", "fingerprint", "status"),
+        Index("ix_backfill_status_created", "status", "created_at"),
+        Index(
+            "uq_backfill_idempotency_active",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=sql_text("status NOT IN ('failed', 'cancelled')"),
+        ),
+    )
+
+
+class DataBackfillRequestItemModel(Base, IdMixin):
+    """补数请求的逐数据集明细(独立成功/失败,发布保留可被其他课题选用)。"""
+
+    __tablename__ = "data_backfill_request_items"
+
+    request_id: Mapped[str] = mapped_column(
+        String(32),
+        ForeignKey("data_backfill_requests.request_id", ondelete="CASCADE"),
+        index=True,
+    )
+    dataset: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(32))
+    adjustment: Mapped[str] = mapped_column(String(8), default="none")
+    action: Mapped[str] = mapped_column(String(24))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    # 冻结的标的子集;空 = 全市场(按 scope 解析出的标的域整体补齐)。
+    symbols: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # 标的域超过冻结上限时的过滤器(market / instrument_type / selection_limit):
+    # 子执行器按同一过滤器解析,发布面与请求面一致。
+    universe_filters: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    # 冻结的缺口区间(执行器只补这些区间,不重跑整窗)。
+    missing_ranges: Mapped[list[list[str]]] = mapped_column(JSON, default=list)
+    # 缓存质量修复的标的子集(bars;来自既有发布的异常/重复计数)。
+    repair_symbols: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    estimated_requests: Mapped[int] = mapped_column(Integer, default=0)
+    batch_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    release_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    accepted_rows: Mapped[int] = mapped_column(BigInteger, default=0)
+    rejected_rows: Mapped[int] = mapped_column(BigInteger, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "request_id",
+            "dataset",
+            "source",
+            "adjustment",
+            "start_date",
+            "end_date",
+            name="uq_backfill_item_identity",
+        ),
+        Index(
+            "ix_backfill_item_dataset",
+            "dataset",
+            "source",
+            "status",
+            "end_date",
         ),
     )

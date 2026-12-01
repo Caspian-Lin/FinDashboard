@@ -60,13 +60,21 @@ from finboard_backtest.research_run.adapters import (
     SUPPORTED_RESEARCH_STRATEGIES,
     validate_strategy_dataset_capabilities,
 )
+from finboard_backtest.research_run.checkpoint_resume import (
+    ResumeCheckpointSpool,
+    ResumeLedgerSeed,
+    replay_resume_bundles,
+)
 from finboard_backtest.research_run.config_overrides import (
+    FEE_POLICY_VERSION,
     effective_max_risk_contribution,
     merge_fee_overrides,
     merge_risk_exit_policy,
+    research_fee_multiplier,
     section_overrides,
 )
 from finboard_backtest.research_run.contracts import (
+    LAZY_COVARIANCE_POLICY_VERSION,
     CapitalTierOutcome,
     DecisionBundle,
     DecisionLedgerView,
@@ -107,6 +115,15 @@ logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
+class DeferredCovariance:
+    """候选池估计的覆盖范围和按需求值入口。"""
+
+    tickers: frozenset[str]
+    evaluate: Callable[[], CovarianceEstimate | None]
+    validate_skipped_input: Callable[[], None] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class PortfolioDecisionInput:
     """一个决策时点的冻结研究输入,不含目标、订单、成交或持仓结果。"""
 
@@ -140,6 +157,7 @@ class PortfolioDecisionInput:
     close_series_provider: Callable[[Sequence[str]], Mapping[str, Sequence[float]]] | None = (
         None
     )
+    deferred_covariance: DeferredCovariance | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -200,14 +218,17 @@ class PortfolioDecisionInput:
         不能只拿最终 hex。
         """
 
+        return self._checksum_payload(self.covariance)
+
+    def _checksum_payload(self, covariance: CovarianceEstimate | None) -> dict[str, object]:
         covariance_payload: object = None
-        if self.covariance is not None:
+        if covariance is not None:
             covariance_payload = {
-                "tickers": self.covariance.tickers,
-                "matrix": self.covariance.matrix.tolist(),
-                "shrinkage": self.covariance.shrinkage,
-                "n_observations": self.covariance.n_observations,
-                "method": self.covariance.method,
+                "tickers": covariance.tickers,
+                "matrix": covariance.matrix.tolist(),
+                "shrinkage": covariance.shrinkage,
+                "n_observations": covariance.n_observations,
+                "method": covariance.method,
             }
         checksum_payload: dict[str, object] = {
             "business_date": self.business_date,
@@ -316,7 +337,8 @@ class PortfolioPipelineAdapter:
         )
         # issue #314:断点续算种子(resume_from 接受后非空)。decisions() 先
         # 原样产出前缀(零重算),再从其后继续组合构建,账本状态由种子接续。
-        self._resume_bundles: tuple[DecisionBundle, ...] | None = None
+        self._resume_bundles: tuple[DecisionBundle, ...] | ResumeCheckpointSpool | None = None
+        self._defer_resume_features = False
         self._resume_state: _PipelineState | None = None
 
     async def aprefetch_inputs(self, count: int) -> None:
@@ -385,7 +407,10 @@ class PortfolioPipelineAdapter:
         except StopAsyncIteration:
             return None
 
-    def resume_from(self, completed: Sequence[DecisionBundle]) -> bool:
+    def resume_from(
+        self, completed: Sequence[DecisionBundle] | ResumeCheckpointSpool,
+        *, defer_features: bool = False,
+    ) -> bool:
         """断点续算种子(issue #314):接受已落库的决策前缀,跳过其重算。
 
         契约(validate-then-mutate):返回 False 或抛错时本适配器零突变,
@@ -405,8 +430,11 @@ class PortfolioPipelineAdapter:
             validation_inputs = self._inputs
         if len(completed) > len(validation_inputs):
             return False
+        decision_seeds: Sequence[DecisionBundle | ResumeLedgerSeed] = (
+            completed.seeds if isinstance(completed, ResumeCheckpointSpool) else completed
+        )
         previous_at: datetime | None = None
-        for index, bundle in enumerate(completed):
+        for index, bundle in enumerate(decision_seeds):
             if previous_at is not None and bundle.decision_at <= previous_at:
                 return False
             previous_at = bundle.decision_at
@@ -419,7 +447,7 @@ class PortfolioPipelineAdapter:
             ):
                 return False
         try:
-            seeded = _pipeline_state_from_resume(completed, validation_inputs)
+            seeded = _pipeline_state_from_resume(decision_seeds, validation_inputs)
         except Exception:
             logger.warning(
                 "research_run.resume_seed_rejected",
@@ -429,7 +457,10 @@ class PortfolioPipelineAdapter:
                 message="断点续算状态种子构建/校验失败,回退全量重算",
             )
             return False
-        self._resume_bundles = tuple(completed)
+        self._resume_bundles = (
+            completed if isinstance(completed, ResumeCheckpointSpool) else tuple(completed)
+        )
+        self._defer_resume_features = defer_features
         self._resume_state = seeded
         return True
 
@@ -550,11 +581,12 @@ class PortfolioPipelineAdapter:
             seeds = self._resume_bundles
             if seeds is not None:
                 self._resume_bundles = None
-                pending = list(seeds)
+                pending = replay_resume_bundles(seeds, defer_features=self._defer_resume_features)
                 del seeds
-                while pending:
-                    yield pending.pop(0)
+                for decision in pending:
+                    yield decision
                     start_index += 1
+                    del decision
 
             # issue #463:决策输入支持 Sequence(按索引读取,旧行为)或
             # AsyncIterator(逐期拉取,任一时刻常驻 O(1) 期次)。从
@@ -702,6 +734,22 @@ class PortfolioPipelineAdapter:
         conflict_policy: SignalConflictPolicy,
         target_gross: float,
     ) -> DecisionBundle:
+        fee_policy = manifest.parameters.get("fee_policy_version")
+        if fee_policy == FEE_POLICY_VERSION:
+            overrides = section_overrides(manifest.fee_config)
+            multiplier = research_fee_multiplier(manifest.fee_config.get("cost_multiplier", 1))
+            item = replace(item, lot_info={
+                code: _effective_research_lot_fees(info, execution_model, overrides, multiplier)
+                for code, info in item.lot_info.items()
+            })
+        elif fee_policy == "explicit_overrides_v1":
+            overrides = section_overrides(manifest.fee_config)
+            item = replace(item, lot_info={code: replace(info,
+                commission_rate=execution_model.commission_rate if "commission_rate" in overrides else info.commission_rate,
+                commission_min=execution_model.minimum_commission if "minimum_commission" in overrides else info.commission_min,
+                stamp_tax_rate=execution_model.sell_tax_rate if "sell_tax_rate" in overrides and info.stamp_tax_rate != 0 else info.stamp_tax_rate,
+                slippage_bps=execution_model.slippage_bps if "slippage_bps" in overrides else info.slippage_bps,
+            ) for code, info in item.lot_info.items()})
         current_positions, current_weights, equity = _mark_current_book(
             state, item
         )
@@ -739,14 +787,13 @@ class PortfolioPipelineAdapter:
             if declared_factors
             else {}
         )
+        covariance = _covariance_with_target_coverage(item, current_weights=current_weights)
         built = build_portfolio(
             PortfolioBuildInput(
                 signals=signals,
                 method=allocation_method,
                 constraints=constraints,
-                covariance=_covariance_with_target_coverage(
-                    item, current_weights=current_weights
-                ),
+                covariance=covariance,
                 sleeve_map=item.sleeve_map,
                 disabled_symbols=item.disabled_symbols,
                 current_weights=current_weights,
@@ -906,9 +953,12 @@ class PortfolioPipelineAdapter:
         # persist 阶段直接拼接,artifact 落库不再对同一截面二次编码
         # (checksum 值不变:同一份文本的 sha256,回归测试逐字节钉死)。
         input_fragments: dict[str, str] = {}
-        input_checksum = canonical_json_digest(
-            item.checksum_payload, capture=input_fragments
-        )
+        if manifest.uses_lazy_effective_covariance:
+            checksum_payload = item._checksum_payload(covariance)
+            checksum_payload["covariance_policy_version"] = LAZY_COVARIANCE_POLICY_VERSION
+        else:
+            checksum_payload = item.checksum_payload
+        input_checksum = canonical_json_digest(checksum_payload, capture=input_fragments)
         evidence = ResearchPipelineEvidence(
             manifest_input_checksum=manifest.input_checksum,
             input_checksum=input_checksum,
@@ -979,6 +1029,40 @@ def _risk_exit_policy_from_manifest(
     return merge_risk_exit_policy(
         manifest.strategy_spec.risk_exit_policy,
         overrides,
+    )
+
+
+def _effective_research_lot_fees(
+    info: AssetLotInfo,
+    execution: ExecutionModel,
+    overrides: Mapping[str, object],
+    multiplier: float,
+) -> AssetLotInfo:
+    """给可行性、手数求解和成交统一提供逐标的费率。"""
+    rate = (
+        execution.commission_rate
+        if "commission_rate" in overrides or info.commission_rate is None
+        else info.commission_rate
+    )
+    minimum = (
+        execution.minimum_commission
+        if "minimum_commission" in overrides or info.commission_min is None
+        else info.commission_min
+    )
+    tax = info.stamp_tax_rate
+    if tax is None or ("sell_tax_rate" in overrides and tax != 0):
+        tax = execution.sell_tax_rate
+    slippage = (
+        execution.slippage_bps
+        if "slippage_bps" in overrides or info.slippage_bps == 0
+        else info.slippage_bps
+    )
+    return replace(
+        info,
+        commission_rate=rate * multiplier,
+        commission_min=minimum * multiplier,
+        stamp_tax_rate=tax * multiplier,
+        slippage_bps=slippage,
     )
 
 
@@ -1176,15 +1260,19 @@ def _covariance_with_target_coverage(
     (artifact 审计如实记录替换后的矩阵);触发场景此前必然拒绝整条 run,
     故不触发场景的行为逐位不变。
     """
+    deferred = item.deferred_covariance
     covariance = item.covariance
+    covered = deferred.tickers if deferred is not None else (
+        frozenset(covariance.tickers) if covariance is not None else frozenset()
+    )
     needed = {signal.symbol for signal in item.signals} | set(current_weights)
-    missing = needed if covariance is None else needed - set(covariance.tickers)
+    missing = needed - covered
     provider = item.close_series_provider
     if not missing or provider is None:
-        return covariance
+        return deferred.evaluate() if deferred is not None else covariance
     # signal_engine 反向导入本模块:模块级互相导入会构成环,惰性导入
     # (与 _features_by_source 同处理)。
-    from finboard_backtest.research_run.signal_engine import _estimate_covariance
+    from finboard_backtest.research_run.signal_engine import _timed_covariance
 
     series = provider(sorted(needed))
     if set(series) != needed:
@@ -1194,14 +1282,16 @@ def _covariance_with_target_coverage(
             missing_count=len(missing),
             resolved=len(series),
         )
-        return covariance
-    rebuilt = _estimate_covariance(series)
+        return deferred.evaluate() if deferred is not None else covariance
+    rebuilt = _timed_covariance(series, "target_covariance_rebuild")
     if rebuilt is None:
         logger.warning(
             "research_run.covariance_coverage_rebuild_failed",
             needed=len(needed),
         )
-        return covariance
+        return deferred.evaluate() if deferred is not None else covariance
+    if deferred is not None and deferred.validate_skipped_input is not None:
+        deferred.validate_skipped_input()
     logger.warning(
         "research_run.covariance_coverage_rebuilt",
         missing=sorted(missing)[:10],
@@ -1691,7 +1781,7 @@ def _resume_stub_of(item: Any) -> _ResumeReplayStub:
 
 
 def _pipeline_state_from_resume(
-    completed: Sequence[DecisionBundle],
+    completed: Sequence[DecisionBundle | ResumeLedgerSeed],
     inputs: Sequence[Any],
 ) -> _PipelineState:
     """从已完成决策前缀精确重建组合管线账本状态(issue #314)。
@@ -1786,7 +1876,9 @@ def _pipeline_state_from_resume(
     return state
 
 
-def _verify_resume_state(state: _PipelineState, last: DecisionBundle) -> None:
+def _verify_resume_state(
+    state: _PipelineState, last: DecisionBundle | ResumeLedgerSeed,
+) -> None:
     """重放账本 vs 最后决策记录逐项对照(不一致即拒绝种子,fail-closed)。"""
 
     recorded = {item.symbol: item for item in last.positions}

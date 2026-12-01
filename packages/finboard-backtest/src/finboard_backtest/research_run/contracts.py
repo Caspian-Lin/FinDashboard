@@ -34,15 +34,6 @@ MONEY_EPSILON = Decimal("0.01")
 
 JsonValue = None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 
-#: legacy 调仓频率(``parameters.rebalance_frequency``,issue #183)。
-#: 单快照(冻结因子快照)frozen 路径不设该参数,恒为 single_shot。
-#: issue #361 兼容扩展接受 daily / weekly(旧值 monthly/quarterly 零变化,
-#: 与 ``decision_schedule`` 同名 kind 互映射),决策频率的完整表达走
-#: ``parameters.decision_schedule``。
-REBALANCE_FREQUENCIES: frozenset[str] = frozenset(
-    {"daily", "weekly", "monthly", "quarterly"}
-)
-
 #: ``decision_schedule.kind`` 合法集合(issue #361):决策频率泛化为日历服务。
 #: ``custom`` 必须显式声明 ``dates``(升序去重,入队时校验 ⊆ 发布交易日)。
 DECISION_SCHEDULE_KINDS: frozenset[str] = frozenset(
@@ -137,6 +128,9 @@ class ResearchActorType(StrEnum):
     # MCP 通道创建的 run/replay 归属 actor_type=agent,与 requested_by=agent:mcp
     # 对齐;llm 仍被 fail-closed 拒绝(红线不变),REST 默认 human 不变。
     AGENT = "agent"
+    # issue #518:后台 worker 终态/揭盲审计的身份(不进 manifest 冻结输入;
+    # manifest 校验只拒绝 llm,worker 不会提交研究运行)。
+    WORKER = "worker"
 
 
 class ResearchOrderStatus(StrEnum):
@@ -174,6 +168,16 @@ class FrozenArtifactRef:
             raise ValueError("冻结引用必须包含 artifact_id/version/checksum")
 
 
+LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
+
+
+def validate_covariance_policy_version(value: object) -> None:
+    if value is not None and value != LAZY_COVARIANCE_POLICY_VERSION:
+        raise ValueError(
+            f"parameters.covariance_policy_version 仅接受 {LAZY_COVARIANCE_POLICY_VERSION}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ResearchRunManifest:
     """一次研究运行的不可变输入清单。"""
@@ -208,6 +212,10 @@ class ResearchRunManifest:
     # interrupted=事故恢复)。仅随 replay_of_run_id 一起出现;不入 input_checksum,
     # None 时也不入 manifest checksum(保持历史 manifest checksum 不漂移)。
     replay_source_status: str | None = None
+    # issue #510:统一数据范围(scope → release → run)的解析结论。None 兼容
+    # 旧入口(只传 dataset_release_ids)与历史 manifest;None 时既不入
+    # checksum 也不入 input_checksum,历史 manifest 逐字节不变。
+    data_scope: dict[str, JsonValue] | None = None
     schema_version: str = RESEARCH_RUN_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -251,6 +259,7 @@ class ResearchRunManifest:
                 )
         if not MIN_RESEARCH_CAPITAL <= self.initial_capital <= MAX_RESEARCH_CAPITAL:
             raise ValueError("研究资金必须位于 10 万至 50 万元")
+        validate_covariance_policy_version(self.parameters.get("covariance_policy_version"))
         reject_executable_payload(self.parameters, path="$.parameters")
         reject_executable_payload(self.validation_config, path="$.validation_config")
         reject_executable_payload(self.portfolio_config, path="$.portfolio_config")
@@ -258,6 +267,10 @@ class ResearchRunManifest:
         reject_executable_payload(self.execution_config, path="$.execution_config")
         reject_executable_payload(self.fee_config, path="$.fee_config")
         reject_executable_payload(self.benchmark_config, path="$.benchmark_config")
+
+    @property
+    def uses_lazy_effective_covariance(self) -> bool:
+        return self.parameters.get("covariance_policy_version") == LAZY_COVARIANCE_POLICY_VERSION
 
     @property
     def checksum(self) -> str:
@@ -274,6 +287,9 @@ class ResearchRunManifest:
         # manifest checksum 零漂移(同 replay_source_status 先例)。
         if not self.factor_series:
             payload.pop("factor_series", None)
+        # issue #510:scope 只在显式声明时入 checksum(同 factor_series 先例)。
+        if self.data_scope is None:
+            payload.pop("data_scope", None)
         return stable_checksum(payload)
 
     @property
@@ -302,6 +318,10 @@ class ResearchRunManifest:
         # 输入身份变化;未声明的 run 保持历史 input_checksum 零漂移。
         if self.factor_series:
             payload["factor_series"] = self.factor_series
+        # issue #510:scope 解析结论属于冻结输入(它决定 release 选择与执行
+        # 窗口),声明时覆盖进 input_checksum;未声明的 run 保持历史值。
+        if self.data_scope is not None:
+            payload["data_scope"] = self.data_scope
         return stable_checksum(payload)
 
     @property
@@ -627,8 +647,7 @@ class DecisionSchedule:
     * ``kind`` ∈ :data:`DECISION_SCHEDULE_KINDS`;
     * ``dates`` 仅 ``custom`` 必填(严格升序、去重;入队期另校验 ⊆ 发布
       交易日),其余 kind 恒为空(决策日由发布交易日历推导);
-    * legacy ``parameters.rebalance_frequency``(daily/weekly/monthly/
-      quarterly)解析为同名 kind 的 schedule,旧值语义零变化。
+    * 旧频率字段具名拒绝。
 
     manifest 冻结 ``parameters`` 原文(含 ``decision_schedule`` 原始 dict),
     归一化只发生在消费端(确定性重放,#183 语义不变)。
@@ -693,43 +712,17 @@ def parse_decision_schedule(raw: object) -> DecisionSchedule:
 def resolve_decision_schedule(
     parameters: Mapping[str, object],
 ) -> DecisionSchedule | None:
-    """从 run ``parameters`` 解析决策日历声明;未声明返回 ``None``。
-
-    优先 ``decision_schedule``;legacy ``rebalance_frequency`` 映射为同 kind
-    的 schedule(旧值零变化)。非法值 / 两键同时声明 fail-closed 抛
-    ``ValueError``(与既有执行期口径一致,入队侧 schema 先行拒绝)。
-    """
-    has_schedule = "decision_schedule" in parameters
-    has_frequency = parameters.get("rebalance_frequency") is not None
-    if has_schedule and has_frequency:
-        raise ValueError(
-            "parameters.decision_schedule 与 legacy rebalance_frequency"
-            " 不可同时声明(声明 decision_schedule 即 multi_period)"
-        )
-    if has_schedule:
+    """解析首发决策日历。旧频率字段及非法形状均拒绝。"""
+    if "rebalance_frequency" in parameters:
+        raise ValueError("parameters.rebalance_frequency 已退役。请使用 parameters.decision_schedule")
+    if "decision_schedule" in parameters:
         return parse_decision_schedule(parameters["decision_schedule"])
-    if not has_frequency:
-        return None
-    frequency = parameters["rebalance_frequency"]
-    if not isinstance(frequency, str) or frequency not in REBALANCE_FREQUENCIES:
-        raise ValueError(
-            f"rebalance_frequency 仅支持 {sorted(REBALANCE_FREQUENCIES)}: {frequency!r}"
-        )
-    return DecisionSchedule(kind=frequency)
+    return None
 
 
 def execution_mode_for(parameters: Mapping[str, object]) -> ResearchExecutionMode:
-    """按 ``parameters`` 的决策日历声明解析研究运行执行模式。
-
-    多期回放(multi_period)必须显式声明决策日历 —— ``decision_schedule``
-    (issue #361,含 custom)或 legacy ``rebalance_frequency``(daily/weekly/
-    monthly/quarterly);未声明或非法值一律按单时点(single_shot)处理,
-    与既有单快照路径保持一致(非法值在执行期由
-    :func:`resolve_decision_schedule` fail-closed)。
-    """
-    if isinstance(parameters.get("decision_schedule"), Mapping):
-        return ResearchExecutionMode.MULTI_PERIOD
-    if parameters.get("rebalance_frequency") in REBALANCE_FREQUENCIES:
+    """从有效决策日历声明读取执行模式。缺少声明时使用冻结快照。"""
+    if resolve_decision_schedule(parameters) is not None:
         return ResearchExecutionMode.MULTI_PERIOD
     return ResearchExecutionMode.SINGLE_SHOT
 
@@ -1350,6 +1343,11 @@ def manifest_from_json(payload: Mapping[str, object]) -> ResearchRunManifest:
             if payload.get("replay_source_status") is not None
             else None
         ),
+        # issue #510:历史 manifest 无此键 → None,读取路径不重算 scope。
+        data_scope=cast(
+            dict[str, JsonValue] | None,
+            payload.get("data_scope"),
+        ),
         schema_version=str(payload.get("schema_version", RESEARCH_RUN_SCHEMA_VERSION)),
     )
 
@@ -1478,7 +1476,6 @@ __all__ = [
     "DECISION_SCHEDULE_KINDS",
     "MAX_RESEARCH_CAPITAL",
     "MIN_RESEARCH_CAPITAL",
-    "REBALANCE_FREQUENCIES",
     "REPLAYABLE_SOURCE_STATUSES",
     "RESEARCH_PORTFOLIO_PIPELINE_VERSION",
     "RESEARCH_RUN_SCHEMA_VERSION",

@@ -33,37 +33,18 @@ def test_manifest_round_trip_freezes_every_input(manifest_factory) -> None:
     assert restored.factor_snapshots[0].checksum == "b" * 64
 
 
-def test_execution_mode_for_rebalance_frequency() -> None:
-    assert (
-        execution_mode_for({"rebalance_frequency": "monthly"}) is ResearchExecutionMode.MULTI_PERIOD
-    )
-    assert (
-        execution_mode_for({"rebalance_frequency": "quarterly"})
-        is ResearchExecutionMode.MULTI_PERIOD
-    )
-    # issue #361:legacy 频率兼容扩展 daily/weekly(旧值 monthly/quarterly 零变化)。
-    assert (
-        execution_mode_for({"rebalance_frequency": "daily"}) is ResearchExecutionMode.MULTI_PERIOD
-    )
-    assert (
-        execution_mode_for({"rebalance_frequency": "weekly"}) is ResearchExecutionMode.MULTI_PERIOD
-    )
-    # decision_schedule(含 custom)同样触发 multi_period(issue #361)。
-    assert (
-        execution_mode_for(
-            {"decision_schedule": {"kind": "custom", "dates": ["2024-01-02"]}}
-        )
-        is ResearchExecutionMode.MULTI_PERIOD
-    )
-    assert (
-        execution_mode_for({"decision_schedule": {"kind": "daily"}})
-        is ResearchExecutionMode.MULTI_PERIOD
-    )
+@pytest.mark.parametrize("kind", ["daily", "weekly", "monthly", "quarterly", "custom"])
+def test_execution_mode_for_decision_schedule(kind: str) -> None:
+    schedule: dict[str, object] = {"kind": kind}
+    if kind == "custom":
+        schedule["dates"] = ["2024-01-02"]
+    assert execution_mode_for({"decision_schedule": schedule}) is ResearchExecutionMode.MULTI_PERIOD
     assert execution_mode_for({}) is ResearchExecutionMode.SINGLE_SHOT
-    # 非法值按 single_shot 兜底(执行时由信号引擎 fail-closed)。
-    assert (
-        execution_mode_for({"rebalance_frequency": "yearly"}) is ResearchExecutionMode.SINGLE_SHOT
-    )
+
+
+def test_execution_mode_rejects_legacy_frequency() -> None:
+    with pytest.raises(ValueError, match="rebalance_frequency 已退役"):
+        execution_mode_for({"rebalance_frequency": "monthly"})
 
 
 def test_report_round_trip_with_equity_curve() -> None:

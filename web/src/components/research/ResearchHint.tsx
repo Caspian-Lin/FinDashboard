@@ -1,10 +1,11 @@
 import * as React from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ArrowRight, CheckCircle2, CircleHelp } from "lucide-react";
+import { ArrowRight, CircleHelp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
+import { RESEARCH_EDITION } from "@/lib/edition";
 import InfoHint from "@/components/InfoHint";
 import type { InfoHintDefinition } from "@/lib/infoHints";
 
@@ -37,7 +38,7 @@ export function HintLabel({
 /* Research workflow steps (rendered inside the page-header help popover) */
 
 const WORKFLOW_STEPS: { path: string; label: LocalizedText; step: number }[] = [
-  { path: "/research/data", label: { zh: "数据", en: "Data" }, step: 1 },
+  { path: "/data", label: { zh: "数据", en: "Data" }, step: 1 },
   { path: "/research/factors", label: { zh: "因子", en: "Factors" }, step: 2 },
   { path: "/research/strategy", label: { zh: "策略", en: "Strategy" }, step: 3 },
   { path: "/research/experiments", label: { zh: "实验", en: "Experiments" }, step: 4 },
@@ -53,8 +54,7 @@ export interface WorkflowNextStep {
   description?: LocalizedText | string;
 }
 
-/* 探索工具(issue #484):回测只做快速探索、不入研究晋级链;工作台与研究记录
-   同为辅助入口,故与 8 步主流程分开展示,不参与步骤序号与当前步高亮。 */
+/* 探索工具(issue #484):回测和研究记录与 8 步主流程分开展示。 */
 const EXPLORE_TOOLS: { path: string; label: LocalizedText; description: LocalizedText }[] = [
   {
     path: "/backtest",
@@ -63,11 +63,6 @@ const EXPLORE_TOOLS: { path: string; label: LocalizedText; description: Localize
       zh: "快速探索:单次运行看结果,不入晋级链",
       en: "Quick exploration: one run for results, outside the promotion chain",
     },
-  },
-  {
-    path: "/research/workbench",
-    label: { zh: "研究工作台", en: "Research Workbench" },
-    description: { zh: "OpenCode 研究交互入口", en: "OpenCode research interaction entry" },
   },
   {
     path: "/research/docs",
@@ -106,8 +101,8 @@ export const WORKFLOW_NEXT: Record<string, WorkflowNextStep> = {
     path: "/research/runs",
     label: { zh: "研究运行", en: "Research runs" },
     description: {
-      zh: "将通过验证的策略冻结为可复现的研究运行",
-      en: "Freeze the validated strategy into a reproducible research run",
+      zh: "对指定策略版本进行可复现回测，核对验证结果",
+      en: "Backtest a specified strategy version reproducibly and inspect validation evidence",
     },
   },
   runs: {
@@ -137,7 +132,7 @@ export const WORKFLOW_NEXT: Record<string, WorkflowNextStep> = {
 };
 
 const WORKFLOW_NEXT_BY_PATH: [prefix: string, next: WorkflowNextStep][] = [
-  ["/research/data", WORKFLOW_NEXT.data],
+  ["/data", WORKFLOW_NEXT.data],
   ["/research/factors", WORKFLOW_NEXT.factors],
   ["/research/strategy", WORKFLOW_NEXT.strategy],
   ["/research/experiments", WORKFLOW_NEXT.experiments],
@@ -151,9 +146,18 @@ export function workflowNextForPath(pathname: string): WorkflowNextStep | undefi
   return WORKFLOW_NEXT_BY_PATH.find(([prefix]) => pathname.startsWith(prefix))?.[1];
 }
 
-/** 顶栏 workflow help 可见性:研究分组页面 + 回测页。 */
+/** 顶栏 workflow help 可见性:研究分组页面 + 数据基座 + 回测页。 */
+function isResearchHome(pathname: string): boolean {
+  return pathname === "/research" || pathname === "/research/" || pathname === "/" && RESEARCH_EDITION;
+}
+
 export function isResearchWorkflowPath(pathname: string): boolean {
-  return pathname.startsWith("/research/") || pathname.startsWith("/backtest");
+  return (
+    isResearchHome(pathname) ||
+    pathname === "/data" ||
+    pathname.startsWith("/research/") ||
+    pathname.startsWith("/backtest")
+  );
 }
 
 /**
@@ -163,40 +167,49 @@ export function isResearchWorkflowPath(pathname: string): boolean {
 export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
   const { tl } = useT();
   const { pathname } = useLocation();
-  const currentStep = WORKFLOW_STEPS.find((s) => pathname.startsWith(s.path));
+  const steps = WORKFLOW_STEPS.filter((step) => !RESEARCH_EDITION || step.path !== "/research/simulation");
+  const currentStep = steps.find((step) => pathname === step.path);
+  const nextTool = RESEARCH_EDITION && next?.path === "/research/simulation"
+    ? { path: "/research/reports", label: { zh: "研究报告", en: "Research reports" } }
+    : next;
 
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          className="gap-1.5"
+          data-finboard-research-help
+          aria-label={tl({ zh: "研究入口", en: "Research tools" })}
+        >
           <CircleHelp className="h-4 w-4" />
-          {tl({ zh: "研究流程", en: "Workflow" })}
+          <span>{tl({ zh: "研究入口", en: "Research tools" })}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
+      <PopoverContent align="end" className="max-h-[min(34rem,75dvh)] w-[min(20rem,90vw)] overflow-y-auto">
         <p className="text-sm font-medium text-foreground">
-          {tl({ zh: "研究流程", en: "Research workflow" })}
+          {tl({ zh: "研究入口", en: "Research tools" })}
         </p>
+        <p className="mt-2 text-xs text-muted-foreground">{tl({
+          zh: "研究可暂停、分支与反复验证。",
+          en: "Pause, branch, and validate research as needed.",
+        })}</p>
+        <Link to="/research/topics" className="mt-2 block text-sm text-primary underline">{tl({ zh: "研究课题与证据时间线", en: "Research topics and evidence" })}</Link>
         <div className="mt-2 space-y-0.5">
-          {WORKFLOW_STEPS.map((step) => {
+          {steps.map((step) => {
             const isCurrent = currentStep?.step === step.step;
-            const isPast = currentStep ? step.step < currentStep.step : false;
             return (
               <Link
                 key={step.path}
                 to={step.path}
+                aria-current={isCurrent ? "page" : undefined}
                 className={cn(
                   "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
-                  isCurrent && "bg-primary/10 text-primary",
-                  isPast && "text-success",
-                  !isCurrent && !isPast && "text-muted-foreground hover:text-foreground",
+                  isCurrent && "bg-accent font-semibold text-foreground",
+                  !isCurrent && "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {isPast ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <span className="w-3.5 shrink-0 text-center tabular-nums opacity-60">{step.step}</span>
-                )}
                 {tl(step.label)}
               </Link>
             );
@@ -208,8 +221,8 @@ export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
           </p>
           <p className="mt-0.5 px-2 text-xs text-muted-foreground">
             {tl({
-              zh: "不参与上述晋级链:回测用于快速探索,工作台与研究记录是辅助入口。",
-              en: "Not part of the promotion chain above: backtests are for quick exploration, while the workbench and research notes are auxiliary entries.",
+              zh: "回测用于快速探索，研究记录用于查阅正式结论。",
+              en: "Use backtests to explore ideas and research records to review findings.",
             })}
           </p>
           <div className="mt-1 space-y-0.5">
@@ -229,20 +242,20 @@ export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
             ))}
           </div>
         </div>
-        {next && (
+        {nextTool && (
           <div className="mt-3 border-t border-border pt-3">
             <Link
-              to={next.path}
+              to={nextTool.path}
               className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-accent"
             >
               <span>
                 <span className="block text-xs font-medium text-foreground">
-                  {tl({ zh: "下一步：", en: "Next: " })}
-                  {typeof next.label === "string" ? next.label : tl(next.label)}
+                  {tl({ zh: "相关工具：", en: "Related tool: " })}
+                  {typeof nextTool.label === "string" ? nextTool.label : tl(nextTool.label)}
                 </span>
-                {next.description && (
+                {nextTool.description && (
                   <span className="mt-0.5 block text-xs text-muted-foreground">
-                    {typeof next.description === "string" ? next.description : tl(next.description)}
+                    {typeof nextTool.description === "string" ? nextTool.description : tl(nextTool.description)}
                   </span>
                 )}
               </span>

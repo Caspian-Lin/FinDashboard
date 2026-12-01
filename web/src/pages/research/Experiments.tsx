@@ -1,3 +1,7 @@
+import { Link, useSearchParams } from "react-router-dom";
+import { oosLabel } from "@/lib/research-semantics";
+import FormalExperimentDialog from "@/components/research/FormalExperimentDialog";
+import { ValidationEvidence } from "@/components/research/ValidationEvidence";
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FlaskConical, Plus, RefreshCw, Trash2, X } from "lucide-react";
@@ -53,6 +57,7 @@ import {
   experimentApi,
   type ExperimentStatus,
   type ValidationExperiment,
+  type ValidationExperimentDetail,
 } from "@/lib/research";
 import { fetchJSON } from "@/lib/api";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
@@ -60,11 +65,10 @@ import { useT, useLanguage, type LocalizedText } from "@/i18n";
 
 const STATUS_OPTIONS: { value: string; label: LocalizedText }[] = [
   { value: "all", label: { zh: "全部", en: "All" } },
-  { value: "draft", label: { zh: "草稿", en: "Draft" } },
-  { value: "registered", label: { zh: "已注册", en: "Registered" } },
-  { value: "running", label: { zh: "运行中", en: "Running" } },
-  { value: "completed", label: { zh: "已完成", en: "Completed" } },
-  { value: "failed", label: { zh: "失败", en: "Failed" } },
+  { value: "hypothesis", label: { zh: "假设已登记", en: "Hypothesis" } },
+  { value: "in_sample", label: { zh: "样本内搜索", en: "In sample" } },
+  { value: "validated_oos", label: { zh: "OOS 流程完成", en: "OOS completed" } },
+  { value: "superseded", label: { zh: "已被取代", en: "Superseded" } },
   { value: "rejected", label: { zh: "已拒绝", en: "Rejected" } },
 ];
 
@@ -250,7 +254,8 @@ function versionStampText(
 
 function experimentStatusLabel(status: string, lang: "zh" | "en"): string {
   const labels: Record<string, LocalizedText> = {
-    hypothesis: { zh: "假设已冻结", en: "Hypothesis frozen" },
+    hypothesis: { zh: "假设已登记", en: "Hypothesis" },
+    superseded: { zh: "已被取代", en: "Superseded" },
     draft: { zh: "草稿", en: "Draft" },
     registered: { zh: "已注册", en: "Registered" },
     running: { zh: "运行中", en: "Running" },
@@ -258,7 +263,43 @@ function experimentStatusLabel(status: string, lang: "zh" | "en"): string {
     failed: { zh: "失败", en: "Failed" },
     rejected: { zh: "已拒绝", en: "Rejected" },
   };
+  if (status === "validated_oos") return lang === "zh" ? "OOS 流程完成" : "OOS completed";
+  if (status === "in_sample") return lang === "zh" ? "样本内搜索" : "In sample";
   return labels[status]?.[lang] ?? status;
+}
+
+function ExperimentOutcome({ detail }: { detail: ValidationExperimentDetail }) {
+  const { lang, tl } = useT();
+  const failureReasons = [...new Set(detail.trials.map((trial) => trial.failure_reason).filter(Boolean))];
+  const holdout = detail.final_test_unsealed
+    ? tl({ zh: "已揭盲 · 最终窗口已使用", en: "Unsealed · final window consumed" })
+    : detail.final_test_unsealed === false
+      ? tl({ zh: "尚未揭盲", en: "Still sealed" })
+      : tl({ zh: "历史记录未标示", en: "State unrecorded" });
+  return (
+    <section className="space-y-3 rounded-md border bg-muted/20 p-3" aria-label={tl({ zh: "正式 OOS 结论", en: "Formal OOS outcome" })}>
+      <div className="flex flex-wrap justify-between gap-2">
+        <h3 className="font-medium">{oosLabel(detail.oos_outcome, lang)}</h3>
+        <StatusBadge status={detail.status}>{experimentStatusLabel(detail.status, lang)}</StatusBadge>
+      </div>
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        <div><dt className="text-muted-foreground">{tl({ zh: "最终测试窗口", en: "Final test window" })}</dt><dd>{holdout}</dd></div>
+        <div><dt className="text-muted-foreground">{tl({ zh: "计划基准", en: "Planned benchmark" })}</dt><dd>{strField(detail.plan, "benchmark_symbol")}</dd></div>
+      </dl>
+      {detail.rejection_reason && <p className="break-words text-sm text-destructive">{detail.rejection_reason}</p>}
+      {!detail.rejection_reason && failureReasons.length > 0 && (
+        <ul className="list-disc space-y-1 pl-4 text-sm text-warning">
+          {failureReasons.slice(0, 3).map((reason) => <li key={reason}>{reason}</li>)}
+        </ul>
+      )}
+      {(!detail.oos_outcome || detail.oos_outcome === "inconclusive") && (
+        <p className="text-sm text-muted-foreground">{tl({
+          zh: "核对试验记录和执行证据，确认缺失的验证阶段。",
+          en: "Check trial records and execution evidence for any missing validation stages.",
+        })}</p>
+      )}
+    </section>
+  );
 }
 
 function daysBetween(start: string, end: string): number {
@@ -551,8 +592,8 @@ function CreateExperimentDialog({
           <DialogTitle>{tl({ zh: "创建验证实验", en: "Create validation experiment" })}</DialogTitle>
           <DialogDescription>
             {tl({
-              zh: "定义策略假设、验证计划和 OOS 测试区间。提交后进入 draft 状态，可在实验详情中拒绝或删除。",
-              en: "Define the strategy hypothesis, validation plan and OOS test window. After submission the experiment enters draft status and can be rejected or deleted from the experiment detail view.",
+              zh: "定义策略假设、验证计划和 OOS 测试区间。提交后登记为 hypothesis 状态，可在实验详情中拒绝或删除。",
+              en: "Define the strategy hypothesis, validation plan and OOS test window. After submission the experiment enters hypothesis status and can be rejected or deleted from the experiment detail view.",
             })}
           </DialogDescription>
         </DialogHeader>
@@ -798,9 +839,14 @@ export default function Experiments() {
   const { tl } = useT();
   const { lang } = useLanguage();
   const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const [outcomeFilter, setOutcomeFilter] = React.useState("all");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
-  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const selectedId = params.get("experiment");
+  const sourceTopicId = params.get("topic");
+  const setSelectedId = (id: string | null) => setParams(id ? { experiment: id } : {});
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [formalOpen, setFormalOpen] = React.useState(false);
   const [rejectOpen, setRejectOpen] = React.useState(false);
   const [rejectReason, setRejectReason] = React.useState("");
   const [deleteOpen, setDeleteOpen] = React.useState(false);
@@ -881,22 +927,22 @@ export default function Experiments() {
               <p className="rounded bg-card/50 px-2 py-1">
                 <span className="font-medium text-foreground">{tl({ zh: "回测", en: "Backtest" })}</span>{" "}
                 {tl({
-                  zh: '= 单次运行看结果（回答"赚不赚钱"）',
-                  en: '= one run to see the result (answers “is it profitable”)',
+                  zh: "= 在冻结数据与成交假设下回放，观察净收益与风险",
+                  en: "= replay frozen data under execution assumptions to observe net returns and risk",
                 })}
               </p>
               <p className="rounded bg-card/50 px-2 py-1">
                 <span className="font-medium text-foreground">{tl({ zh: "验证实验", en: "Validation experiment" })}</span>{" "}
                 {tl({
-                  zh: '= 多维度检验防过拟合（回答"是不是运气好"）',
-                  en: '= multi-dimensional checks against overfitting (answers “was it luck”)',
+                  zh: "= 检验预注册假设；流程完成后仍需读取 OOS 结论",
+                  en: "= test a preregistered hypothesis; read the OOS outcome after completion",
                 })}
               </p>
               <p className="rounded bg-card/50 px-2 py-1">
                 <span className="font-medium text-foreground">{tl({ zh: "模拟盘", en: "Simulation" })}</span>{" "}
                 {tl({
-                  zh: '= 用纸面资金持续跟踪（回答"真实环境下还行不行"）',
-                  en: '= continuous tracking with paper money (answers “does it hold up in a real environment”)',
+                  zh: "= 用纸面资金持续跟踪，成交仍依赖模拟假设",
+                  en: "= continuous tracking with paper money; fills still depend on simulation assumptions",
                 })}
               </p>
             </div>
@@ -930,6 +976,7 @@ export default function Experiments() {
                 className="h-8 w-8"
                 onClick={() => listQuery.refetch()}
                 disabled={listQuery.isFetching}
+                aria-label={tl({ zh: "刷新实验", en: "Refresh experiments" })}
               >
                 <RefreshCw
                   className={cn(
@@ -938,25 +985,43 @@ export default function Experiments() {
                   )}
                 />
               </Button>
-              <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Button size="sm" onClick={() => setFormalOpen(true)}>
+                <Plus className="h-4 w-4" />
+                {tl({ zh: "正式规格验证", en: "Formal Strategy Validation" })}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
                 {tl({ zh: "创建验证实验", en: "Create validation experiment" })}
               </Button>
             </>
           }
           toolbar={
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUS_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {tl(opt.label)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="space-y-2">
+              <Label htmlFor="experiment-status">{tl({ zh: "流程状态", en: "Workflow status" })}</Label>
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger id="experiment-status" className="h-8 w-full text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STATUS_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>{tl(opt.label)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Label htmlFor="experiment-outcome">{tl({ zh: "OOS 结论（当前列表）", en: "OOS outcome (current list)" })}</Label>
+              <Select value={outcomeFilter} onValueChange={setOutcomeFilter}>
+                <SelectTrigger id="experiment-outcome" aria-label={tl({ zh: "OOS 结论筛选", en: "Filter by OOS outcome" })}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {["all", "supported", "not_supported", "inconclusive", "unknown"].map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {value === "all" ? tl({ zh: "全部结论", en: "All outcomes" }) : oosLabel(value, lang)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           }
         >
           {listQuery.isLoading ? (
@@ -969,8 +1034,8 @@ export default function Experiments() {
               )}
               onRetry={() => listQuery.refetch()}
             />
-          ) : listQuery.data && listQuery.data.length > 0 ? (
-            listQuery.data.map((exp: ValidationExperiment) => (
+          ) : listQuery.data && listQuery.data.some(exp => outcomeFilter === "all" || (exp.oos_outcome ?? "unknown") === outcomeFilter) ? (
+            listQuery.data.filter(exp => outcomeFilter === "all" || (exp.oos_outcome ?? "unknown") === outcomeFilter).map((exp: ValidationExperiment) => (
               <MasterListItem
                 key={exp.experiment_id}
                 selected={selectedId === exp.experiment_id}
@@ -984,6 +1049,7 @@ export default function Experiments() {
                     {exp.experiment_id}
                   </span>
                 </div>
+                <p className="mt-2 text-xs">{oosLabel(exp.oos_outcome, lang)}</p>
                 <p className="mt-2 line-clamp-2 text-sm text-foreground">
                   {exp.hypothesis}
                 </p>
@@ -1002,7 +1068,7 @@ export default function Experiments() {
           ) : (
             <EmptyState
               icon={<FlaskConical className="h-8 w-8" />}
-              title={tl({ zh: "暂无实验", en: "No experiments yet" })}
+              title={outcomeFilter !== "all" ? tl({ zh: "当前筛选没有实验", en: "No experiments match this filter" }) : tl({ zh: "暂无实验", en: "No experiments yet" })}
               description={tl({
                 zh: "点击右上角「创建验证实验」开始检验你的策略假设。",
                 en: 'Click “Create validation experiment” in the top right to start testing your strategy hypothesis.',
@@ -1024,14 +1090,7 @@ export default function Experiments() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <CardTitle className="flex items-center gap-2 text-base">
-                      <span className="font-mono text-sm">
-                        {selectedId}
-                      </span>
-                      {detail && (
-                        <StatusBadge status={detail.status}>
-                          {experimentStatusLabel(detail.status, lang)}
-                        </StatusBadge>
-                      )}
+                      <span className="break-all font-mono text-sm">{selectedId}</span>
                     </CardTitle>
                     {detail && (
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -1080,6 +1139,10 @@ export default function Experiments() {
                 ) : detail ? (
                   <ScrollArea className="max-h-[560px] pr-3">
                     <div className="space-y-5">
+                      <ExperimentOutcome detail={detail} />
+                      {sourceTopicId && <Link className="text-sm text-primary underline" to={`/research/topics?topic=${encodeURIComponent(sourceTopicId)}`}>
+                        {tl({ zh: "回原课题执行与复核", en: "Return to the Topic to Execute and Review" })}
+                      </Link>}
                       <div>
                         <p className="text-xs font-medium text-muted-foreground">
                           {tl({ zh: "假设", en: "Hypothesis" })}
@@ -1133,7 +1196,7 @@ export default function Experiments() {
                           <Separator />
                           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                             <JsonBlock
-                              label={tl({ zh: "稳健性配置", en: "Robustness config" })}
+                              label={tl({ zh: "稳健性计划（配置）", en: "Robustness plan (configuration)" })}
                               value={detail.robustness}
                             />
                             <JsonBlock
@@ -1143,6 +1206,10 @@ export default function Experiments() {
                           </div>
                         </>
                       )}
+
+                      <Separator />
+
+                      <ValidationEvidence trials={detail.trials} />
 
                       <Separator />
 
@@ -1271,6 +1338,10 @@ export default function Experiments() {
         </div>
       </div>
 
+      {formalOpen && <FormalExperimentDialog onClose={() => setFormalOpen(false)} onCreated={(id, topicId) => {
+        setFormalOpen(false);
+        setParams({ experiment: id, topic: topicId });
+      }} />}
       <CreateExperimentDialog open={createOpen} onOpenChange={setCreateOpen} />
 
       <Dialog open={rejectOpen} onOpenChange={setRejectOpen}>

@@ -14,6 +14,12 @@
 表。研究 run、指令、订单和成交 ID 必须使用 `RR-` 命名空间。策略不能直接修改
 研究持仓;每个决策快照的数量必须能由之前快照和本期成交严格推导。
 
+## Web 复核
+
+`/research/runs?run=RR-…` 和 `/research/reports?run=RR-…` 默认展示策略、基准、超额收益、窗口、费用口径与证据缺口。只有同一运行同时提供基准收益和超额收益时才展示相对基准的数值。比较多次运行时按冻结发布、时间窗口、基准和费用口径核对。旧版资产费用规则和显式费用覆盖分别标示。
+
+正式实验从 `/research/experiments?experiment=…` 查看服务器计算的 `oos_outcome`、流程状态、一次性揭盲状态和失败或拒绝原因。已完成而未支持假设的实验保留原结论。策略说明书、冻结清单、证据分页和报告导出继续从原页面下钻。探索回测可从历史记录回看自己的数据与费用证据，正式 OOS 查看原实验。
+
 ## 架构和职责
 
 | 组件 | 职责 | 明确不做 |
@@ -53,10 +59,10 @@
 - 重放来源 `replay_of_run_id`。
 
 API 会从已发布策略规格补齐验证、组合、退出风控、成交费用和基准默认值，再保存
-显式 overrides。执行模式由 `parameters.rebalance_frequency` 决定（issue #183，
+显式 overrides。执行模式由 `parameters.decision_schedule` 决定（issue #183，
 措辞经 #203 澄清）：
 
-- **multi_period**：必须显式声明 `rebalance_frequency=monthly|quarterly`，
+- **multi_period**：必须显式声明 `decision_schedule`，支持日、周、月、季与自定义日期，
   决策日由冻结发布交易日历推导（每期期末之后须存在下一成交日），每期重算
   价格因子（momentum/volatility 等）。「不要求预建因子快照」**仅限**决策日
   推导与价格因子——基本面因子（pb/ROE 等）仍 PIT 取自冻结快照 / 研究数据
@@ -145,17 +151,40 @@ long-only 研究 worker 必须使用 `PortfolioPipelineAdapter`。它只接收�
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| `POST` | `/api/research/runs` | 冻结输入并登记 `queued`;不执行 |
+| `POST` | `/api/research/runs` | 冻结输入并登记 `queued`;不执行（与 MCP `finboard_run_queue` 同一服务） |
 | `GET` | `/api/research/runs` | 按状态/策略列历史 |
 | `GET` | `/api/research/runs/{run_id}` | manifest、状态、错误和报告 |
 | `GET` | `/api/research/runs/{run_id}/artifacts` | 顺序读取全部阶段 |
 | `GET` | `/api/research/runs/{run_id}/lineage/{trace_id}` | 读取上游血缘 |
 | `POST` | `/api/research/runs/{run_id}/cancel` | 取消 queued/running/interrupted/failed |
-| `POST` | `/api/research/runs/{run_id}/replay` | 复制冻结清单为新 queued run |
+| `POST` | `/api/research/runs/{run_id}/replay` | 复制冻结清单为新 queued run（与 MCP `finboard_run_replay` 同一服务） |
 
 API 刻意没有同步执行端点。受控离线 worker/CLI 通过
 `ResearchRunCoordinator.execute(manifest, registered_adapter)` 执行。网页只提交
 结构化策略规格和参数，不接受 Python 策略代码。
+
+## 提交服务与事务所有权（#513）
+
+入队 / 重放的编排只有一份实现：
+`finboard_app.research_run_submission.ResearchRunSubmissionService`。REST
+（`routes/research_runs.py`）与 MCP（`tools/runs.py`，含
+`finboard_backtest_run(strategy_spec=…)`）都只是薄适配层 —— 解析输入、调用服务、
+把统一业务错误映射成 HTTP / `McpToolError`。
+
+- **服务不 commit**：调用方（REST 路由 / MCP handler / #515 的课题动作）持有唯一
+  一次 `commit()`，失败 `rollback()`。这样课题链接 + run + job + 审计才能进同一事务。
+- **冻结字节不变**：`ResearchRunManifest` 字段顺序、取值与 None 省略规则原样保留；
+  `tests/unit/test_research_run_manifest_golden.py` 锁定 7 组代表性 payload 的
+  `run_id` + `manifest_checksum`。
+- **错误分类统一**：业务层只抛 `ResearchOperationError`（`invalid_input` /
+  `not_found` / `conflict` / `precondition_failed` / `permission_denied` /
+  `payload_too_large` / `unavailable`），REST 用 `exc.http_status` +
+  `detail={"code", "message", **details}`，MCP 用 `exc.mcp_kind`。
+- **身份来自服务端上下文**：REST `for_web`（默认 human，可显式 agent），MCP
+  `for_mcp`（恒 agent，#312），worker `for_worker`。payload 不能覆盖。
+
+精确契约（输入字段、错误码表、幂等语义、等值测试矩阵）见
+`docs/research/run-submission-contract.md`。
 
 主要错误码:
 
@@ -223,8 +252,6 @@ futures_tsmom、validation 统计）统一委托 `finboard_backtest.metrics` 的
 §3.4 1-2 的券商连接、真实账户资金和真实持仓不属于本模块。恢复实盘验证必须仍按
 AGENTS.md 的 QMT 门槛和安全红线执行。
 
-## 数据库与回滚
+## 数据库
 
-迁移 `d41e7b9c2a80` 只创建 `research_runs` 和 `research_run_artifacts`。两表没有
-账户字段，也不引用任何实盘表。回滚可执行 `alembic downgrade c29d8e3f0a79`，
-只会删除离线研究运行和 artifact 历史，不影响旧 `backtest_runs` 或实盘数据。
+`research_runs` 和 `research_run_artifacts` 随首发基线建立。两表使用独立的研究标识，也不引用任何实盘表。研究历史随研究数据库备份和恢复。

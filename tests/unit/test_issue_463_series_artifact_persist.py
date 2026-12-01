@@ -78,7 +78,7 @@ class TestBuildArtifact:
             artifact_relpath="ab/x.parquet",
             artifact_checksum="d" * 64,
         )
-        assert artifact.verify_content_checksum is True  # 默认位未被消费
+        assert artifact.content_checksum == "d" * 64
         # 行内模式同样输入构造即校验:checksum 错误必须拒
         with pytest.raises(ValueError, match="content_checksum 与"):
             FactorSeriesRecord(

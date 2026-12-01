@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import AwareDatetime, BaseModel
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +30,12 @@ from finboard_api.job_schemas import (
     JobIn,
     JobOut,
 )
+from finboard_app.research_audit import (
+    ResearchAuditEvent,
+    is_research_job_kind,
+    research_audit_recorder,
+)
+from finboard_app.research_operation import ResearchOperationContext
 from finboard_backtest.background_jobs.payload_contracts import (
     PayloadContractError,
     validate_job_payload,
@@ -35,6 +44,7 @@ from finboard_persistence import (
     BackgroundJobPersistenceConflictError,
     BackgroundJobRepository,
 )
+from finboard_persistence.models import ResearchTopicLinkModel
 from finboard_shared.background_jobs import (
     ARCHIVE_FILTER_VALUES,
     TERMINAL_STATUSES,
@@ -110,6 +120,10 @@ async def list_jobs(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     archived: str = Query(default="exclude"),
+    topic_id: Annotated[str | None, Query(max_length=32)] = None,
+    request_source: Literal["web", "mcp", "worker", "other"] | None = None,
+    created_from: AwareDatetime | None = None,
+    created_before: AwareDatetime | None = None,
     session: AsyncSession = Depends(get_db_session),
 ) -> list[JobOut]:
     valid = {item.value for item in BackgroundJobStatus}
@@ -120,6 +134,8 @@ async def list_jobs(
             status_code=422,
             detail=f"未知归档过滤值: {archived}(合法 {sorted(ARCHIVE_FILTER_VALUES)})",
         )
+    if created_from is not None and created_before is not None and created_before <= created_from:
+        raise HTTPException(status_code=422, detail="结束时间必须晚于开始时间")
     repo = BackgroundJobRepository(session)
     rows = await repo.list_recent(
         kinds=kind,
@@ -128,13 +144,54 @@ async def list_jobs(
         limit=limit,
         offset=offset,
         archived=archived,
+        topic_id=topic_id,
+        request_source=request_source,
+        created_from=created_from,
+        created_before=created_before,
     )
     # 总数经响应头透出(issue #373 分页):与 body 分离,旧调用方零感知。
     total = await repo.count_recent(
-        kinds=kind, statuses=status, queues=queue, archived=archived
+        kinds=kind, statuses=status, queues=queue, archived=archived,
+        topic_id=topic_id, request_source=request_source,
+        created_from=created_from, created_before=created_before,
     )
     response.headers["X-Total-Count"] = str(total)
     return [JobOut.model_validate(row) for row in rows]
+
+
+class JobResearchLinksOut(BaseModel):
+    topic_ids: list[str]
+    run_ids: list[str]
+
+
+@router.get("/{job_id}/research-links", response_model=JobResearchLinksOut)
+async def job_research_links(
+    job_id: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> JobResearchLinksOut:
+    row = await BackgroundJobRepository(session).get(job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="后台任务不存在")
+    run_ids: set[str] = set()
+    if row.kind == "research_run":
+        for candidate in (row.payload.get("run_id"), row.result_ref):
+            if isinstance(candidate, str) and candidate.startswith("RR-"):
+                run_ids.add(candidate)
+    link = ResearchTopicLinkModel
+    query = (
+        select(link.topic_id, link.entity_type, link.entity_id)
+        .where(or_(
+            link.job_id == job_id, (link.entity_type == "research_run") & link.entity_id.in_(run_ids),
+        ))
+        .order_by(link.id)
+        .limit(100)
+    )
+    topic_ids: set[str] = set()
+    for topic_id, kind, entity_id in (await session.execute(query)).all():
+        topic_ids.add(topic_id)
+        if kind == "research_run":
+            run_ids.add(entity_id)
+    return JobResearchLinksOut(topic_ids=sorted(topic_ids), run_ids=sorted(run_ids))
 
 
 @router.get("/{job_id}", response_model=JobOut)
@@ -163,21 +220,48 @@ async def cancel_job(
     _body: JobCancelIn,
     session: AsyncSession = Depends(get_db_session),
 ) -> JobOut:
-    """请求协作式取消(running → cancel_requested);executor checkpoint 时退出。
+    """请求协作式取消。正在运行的任务先返回 cancel_requested。
 
-    若任务已在终态(succeeded/failed/cancelled/interrupted),返回当前状态不报错。
+    排队、等待重试或未归档的中断任务可直接取消。其他状态返回当前值。
     """
 
     repo = BackgroundJobRepository(session)
     row = await repo.get(job_id)
     if row is None:
         raise HTTPException(status_code=404, detail="后台任务不存在")
+    # issue #518:rollback 会让 ORM 对象过期,async 下再读属性会 MissingGreenlet;
+    # 先取出纯量(payload 深拷贝)再尝试取消。
+    job_kind = row.kind
+    job_payload = dict(row.payload) if isinstance(row.payload, dict) else {}
+    research_job = is_research_job_kind(job_kind)
+    requested = False
     try:
         await repo.request_cancel(job_id)
-        await session.commit()
+        requested = True
     except BackgroundJobPersistenceConflictError:
         await session.rollback()
         # 不在 running(可能已排队/已终态)—— 直接返回当前状态给调用方判断。
+    if research_job:
+        correlation = {"job_id": job_id}
+        for key in ("run_id", "experiment_id"):
+            if job_payload.get(key):
+                correlation[key] = str(job_payload[key])
+        # issue #518:研究域任务的取消请求进研究审计(同事务)。只有真正发出
+        # 取消才记 succeeded;终态/排队未取消是 no-op,记 rejected+not_running。
+        await research_audit_recorder().record(
+            session,
+            ResearchAuditEvent(
+                operation="job.cancel",
+                outcome="succeeded" if requested else "rejected",
+                context=ResearchOperationContext.for_web(),
+                entity_type="background_job",
+                entity_id=job_id,
+                correlation=correlation,
+                result_code="cancel_requested" if requested else "not_running",
+                params_summary={"job_id": job_id, "kind": job_kind},
+            ),
+        )
+    await session.commit()
     row = await repo.get(job_id)
     assert row is not None
     return JobOut.model_validate(row)

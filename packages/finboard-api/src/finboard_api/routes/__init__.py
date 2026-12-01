@@ -4,6 +4,10 @@ from finboard_api.routes.account import router as account_router
 from finboard_api.routes.audit import router as audit_router
 from finboard_api.routes.backtest import router as backtest_router
 from finboard_api.routes.data import router as data_router
+from finboard_api.routes.data_backfill import router as data_backfill_router
+from finboard_api.routes.data_bundles import router as data_bundles_router
+from finboard_api.routes.data_catalog import router as data_catalog_router
+from finboard_api.routes.data_scopes import router as data_scopes_router
 from finboard_api.routes.fills import router as fills_router
 from finboard_api.routes.health import router as health_router
 from finboard_api.routes.instruments import router as instruments_router
@@ -11,7 +15,6 @@ from finboard_api.routes.job_flamegraph import router as job_flamegraph_router
 from finboard_api.routes.jobs import router as jobs_router
 from finboard_api.routes.kill_switch import router as kill_switch_router
 from finboard_api.routes.mcp_audit import router as mcp_audit_router
-from finboard_api.routes.opencode_gateway import router as opencode_gateway_router
 from finboard_api.routes.orders import router as orders_router
 from finboard_api.routes.portfolio import router as portfolio_router
 from finboard_api.routes.positions import router as positions_router
@@ -29,7 +32,11 @@ __all__ = [
     "account_router",
     "audit_router",
     "backtest_router",
+    "data_backfill_router",
+    "data_bundles_router",
+    "data_catalog_router",
     "data_router",
+    "data_scopes_router",
     "fills_router",
     "health_router",
     "instruments_router",
@@ -37,7 +44,6 @@ __all__ = [
     "jobs_router",
     "kill_switch_router",
     "mcp_audit_router",
-    "opencode_gateway_router",
     "orders_router",
     "portfolio_router",
     "positions_router",

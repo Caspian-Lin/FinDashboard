@@ -706,6 +706,11 @@ async def _snapshot(
     from sqlalchemy import select
 
     result: dict[str, list[dict[str, object]]] = {}
+    today = date.today().isoformat()
+    local_versions = {
+        f"{name}:{today}": f"{name}:<TODAY>"
+        for name in ("profiles", "name_changes", "convertible_profiles")
+    }
     async with session_factory(engine)() as session:
         for model in tables:
             rows: list[Any] = list((await session.execute(select(model))).scalars().all())
@@ -717,15 +722,14 @@ async def _snapshot(
                 }
                 for row in rows
             ]
+            # 只有快照类版本使用本机日期。合同到期日等业务值保持原样。
+            for item in serialized:
+                version = item.get("dataset_version")
+                if isinstance(version, str) and version in local_versions:
+                    item["dataset_version"] = local_versions[version]
             serialized.sort(key=lambda item: json.dumps(item, sort_keys=True))
             result[model.__tablename__] = serialized
     return result
-
-
-def _normalize_placeholder(text: str) -> str:
-    # dataset_version 的日期段来自执行机本地 date.today()(旧路径实现),
-    # 用 <TODAY> 占位;datetime 的运行时钟已在 _canonical 归一为 <NOW>。
-    return text.replace(date.today().isoformat(), "<TODAY>")
 
 
 def _load_golden() -> dict[str, object]:
@@ -742,15 +746,14 @@ def _save_golden(payload: dict[str, object]) -> None:
 
 
 def _compare_with_golden(section: str, snapshot: dict[str, list[dict[str, object]]]) -> None:
-    actual_text = _normalize_placeholder(json.dumps(snapshot, ensure_ascii=False, sort_keys=True))
     if os.getenv("FINBOARD_GOLDEN_REGENERATE"):
         golden = _load_golden() if GOLDEN_FILE.exists() else {}
-        golden[section] = json.loads(actual_text)
+        golden[section] = snapshot
         _save_golden(golden)
         return
     golden = _load_golden()
     assert section in golden, f"golden 缺少场景 {section}"
-    assert json.loads(actual_text) == golden[section], (
+    assert snapshot == golden[section], (
         f"场景 {section} 产物与 golden 不一致;diff 详见断言输出"
     )
 

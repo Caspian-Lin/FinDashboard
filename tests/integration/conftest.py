@@ -168,6 +168,9 @@ async def api(_api_engine: Any) -> AsyncIterator[ApiTestApp]:
         account_id="test-account-api",
         db_url=TEST_DB_URL,
         risk_allow_market_order=True,
+        # 集成测试不得继承本机 .env 的外置研究 MCP 开关(#520:不再有 OpenCode
+        # 托管配置)。
+        mcp_enabled=False,
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):

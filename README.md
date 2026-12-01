@@ -45,12 +45,12 @@ FinDashboard is a **modular monolith**. Research, simulation, and live trading s
 ```mermaid
 flowchart TB
     HUMAN["Human operator"] --> WEB["React console"]
-    AGENT["OpenCode research agent<br/>external isolated runtime"] -->|"sanitized and audited MCP calls"| MCP
+    AGENT["External agent harness<br/>Codex · OpenCode · ZCode · DeepSeek Harness"] -->|"sanitized and audited MCP calls"| MCP
 
     subgraph APP["FinDashboard modular monolith"]
         WEB --> API["FastAPI + WebSocket control plane"]
         HUMAN --> CLI["finboard CLI / composition root"]
-        MCP["Embedded MCP server<br/>research tools only"] --> RESEARCH
+        MCP["Standalone MCP server<br/>research tools only"] --> RESEARCH
         API --> RESEARCH["Research and data domain<br/>sync · frozen releases · factors · backtest · OOS · ResearchRun"]
         CLI --> RESEARCH
         RESEARCH --> PORTFOLIO["Portfolio pipeline<br/>hard constraints · capital feasibility · research orders"]
@@ -115,10 +115,21 @@ The MCP registry has no order placement, cancellation, position mutation, broker
 
 - Audited MCP tools for research, data, factors, strategies, runs, jobs, reports, and memory
 - Versioned Python submission with import and filesystem restrictions
-- One-shot Docker execution with no network, read-only root, dropped capabilities, and resource limits
+- One-shot sandboxes with no network, read-only inputs, and resource limits. Windows uses AppContainer and Job Objects. Development and server deployments can use Docker.
 - Promotion lifecycle from draft and screen through OOS validation to active artifacts
+- External agent harnesses drive it over loopback MCP with a revocable per-client Bearer
+  credential and a scope preset; **tested end to end with Codex CLI and external OpenCode**,
+  while DeepSeek Harness and ZCode remain pending (no verified config path yet). The
+  client-agnostic Skill lives in `.agents/skills/finboard-research/`; per-client setup and
+  the tested/pending table are in [docs/agent-integration.md](docs/agent-integration.md).
+  Configure desktop clients in the native manager. For server deployments, issue each
+  credential with the CLI.
 
 ## Quick start
+
+For Windows 11 x64, download the native Research Edition MSIX and its SHA-256 checksums from the same GitHub release. The MSIX includes a private PostgreSQL database, the desktop manager, the research workbench, Agent setup, and a synthetic starter dataset. Installation and local research work offline using the system WebView2 runtime. [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases) · [Windows desktop guide](docs/research-desktop.md)
+
+The source checkout below runs the development stack. For a standalone Docker research server, use the versioned image and Compose configuration. [Docker research server guide](docs/research-edition.md)
 
 Prerequisites: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node.js 18+, and PostgreSQL 16.
 
@@ -135,6 +146,8 @@ make dev
 ```
 
 Open `http://localhost:5173`. The trading console uses a **Mock broker** by default. Configure database credentials in `.env`; do not enable QMT until the machine-verification gates in the project roadmap are complete.
+
+`make dev` reclaims eligible research sandbox inputs after more than 30 days of inactivity. See the [development guide](docs/dev-guide.md#4-一键启动开发环境) for retention and the opt-out setting.
 
 Useful checks:
 
@@ -155,7 +168,6 @@ packages/
   finboard-backtest/      factor research, replay, validation, ResearchRun execution
   finboard-simulation/    independent paper-trading ledger
   finboard-mcp/           least-privilege, audited research tool surface
-  finboard-opencode/      isolated OpenCode runtime control plane
   finboard-research-kit/  SDK available inside submitted-code sandboxes
   finboard-core/          trading kernel, event bus, orders, positions, accounts
   finboard-risk/          pre-trade checks and Kill Switch
@@ -181,7 +193,9 @@ The current phase prioritizes research data releases, factor experiments, Resear
 ## Documentation
 
 - [Development guide](./docs/dev-guide.md)
-- [Research data operations](./docs/research/data-ops.md)
+- [External agent integration](./docs/agent-integration.md) — per-client MCP setup, tested / pending matrix, and migration from the retired built-in workbench (#520).
+- [MCP client credentials and scopes](./docs/mcp-client-auth.md)
+- [Research data operations](./docs/research/data-ops.md) — the shared data base Web entry point is `/data` (overview / datasets / sync & publish / tech detail).
 - [Research roadmap and findings](./docs/research/)
 - [Demo plan and verification](./docs/demo/README.md)
 - [Production-grade system plan](./phase1_doc.md)
@@ -189,3 +203,9 @@ The current phase prioritizes research data releases, factor experiments, Resear
 ## License
 
 Released under the [GNU Affero General Public License v3.0](./LICENSE). If you offer a modified version as a network service, you must make the corresponding source available under the same license.
+
+研究复核入口：研究课题页保存非线性轮次、精确证据与下一步；策略说明书展示冻结规则及实际方向。契约见[研究课题与冻结说明书](docs/research/workspace-contract.md)，执行模型局限见[执行误差与数据粒度](docs/research/execution-uncertainty.md)。
+
+确定性复核与压力：REST `/api/research/diagnostics` 和 MCP 共用分段指标、可比性、白名单决策投影及有限压力矩阵；配置计划与执行结果分开展示。正式规格验证通过 `kind=research_spec` 冻结完成的已发布multi_factor基线，复用原研究管线，登记已用窗口并一次性揭盲；不以注册表载体替代。见[复核操作手册](docs/research/verification-playbook.md)与[正式验证契约](docs/research/formal-validation-contract.md)。
+
+#504/#505 原始评测日志和研究查询快照保存在仓库外本地目录 `../FinDashboard-research-archives/`；脚本通过 `FINBOARD_RESEARCH_ARCHIVE_ROOT` 可指定其他仓库外目录。PR 只保留报告、精简证据、复现参数与文件哈希索引；索引不提供公开原始数据下载，失败记录仍完整保留在本地。

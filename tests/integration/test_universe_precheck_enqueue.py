@@ -2,7 +2,7 @@
 
 覆盖验收:「对 list_date 全 null 的发布入队 min_listing_days>0 策略,秒级
 失败且错误指向 list_date」—— 通过真实 REST 入队端点 ``POST /api/research/runs``
-(与 MCP ``_build_queued_manifest`` 共用同一预检)验证:
+(与 MCP ``finboard_run_queue`` 共用同一提交服务与同一预检)验证:
 
 * 发布 instruments 的 list_date 全 null 时,入队立即 422,错误信息含
   ``list_date`` 与 ``listing_age_below_minimum`` 排除统计,不产生 queued 行;
@@ -319,7 +319,7 @@ def _queue_payload(spec: ResearchStrategySpec) -> dict[str, object]:
         "strategy_id": spec.strategy_id,
         "strategy_version": 1,
         "dataset_release_ids": list(spec.validation_plan.dataset_release_ids),
-        "parameters": {"rebalance_frequency": "monthly"},
+        "parameters": {"decision_schedule": {"kind": "monthly"}},
         "code_version": "abcdef0123456789",
         "initial_capital": "200000",
         "requested_by": "integration-test",
@@ -363,7 +363,7 @@ async def test_enqueue_succeeds_when_metadata_complete(
 ) -> None:
     """元数据齐备(list_date 有值):预检放行,入队成功生成 queued 行(正对照)。
 
-    同时也是 issue #203 的 multi_period 正对照:声明 rebalance_frequency 后
+    同时也是 issue #203 的 multi_period 正对照:声明 decision_schedule 后
     不要求预建因子快照;issue #253 起 multi_factor 模板引用的 pb 需要附加
     daily_metrics 研究发布(特征可用性门控),不再只挂 bars 主发布。
     """
@@ -392,7 +392,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """issue #203:未声明 rebalance_frequency(single_shot)且无快照:入队即 422。
+    """issue #203:未声明 decision_schedule(single_shot)且无快照:入队即 422。
 
     single_shot 的决策时点只能来自冻结因子快照 —— 缺快照秒级失败并附
     execution_mode 与缺失因子源,不再等执行期才报;multi_period 不受影响
@@ -408,7 +408,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     )
     spec = await _register_published_spec(db_session)
     payload = _queue_payload(spec)
-    # 去掉 rebalance_frequency → single_shot;未提供 factor_snapshot_ids。
+    # 去掉 decision_schedule → single_shot;未提供 factor_snapshot_ids。
     payload.pop("parameters")
 
     response = await client.post("/api/research/runs", json=payload)
@@ -419,7 +419,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     assert "factor_snapshot_ids" in detail
     # 根因细分:指向缺失的因子源与修复路径(声明 decision_schedule 或冻结快照)。
     assert "parameters.decision_schedule" in detail
-    assert "rebalance_frequency" in detail
+    assert "decision_schedule" in detail
     # 快速失败:不产生 queued research_runs 行,不双写 background_jobs。
     rows = await ResearchRunRepository(db_session).list_recent(limit=10)
     assert all(row.strategy_kind != spec.strategy_kind for row in rows)

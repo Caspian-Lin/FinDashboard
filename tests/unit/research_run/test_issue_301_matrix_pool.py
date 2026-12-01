@@ -160,7 +160,7 @@ def _manifest(
         strategy_spec=spec,
         strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
         parameters=(
-            {"rebalance_frequency": frequency} if frequency is not None else {}
+            {"decision_schedule": {"kind": frequency}} if frequency is not None else {}
         ),
         dataset_releases=(
             FrozenArtifactRef(

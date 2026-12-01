@@ -10,7 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from finboard_app.selection_schema import FactorSelectionParams
 
@@ -329,6 +329,7 @@ class BulkDownloadRequest(BaseSchema):
 
 
 class SchedulerConfigOut(BaseSchema):
+    revision: str
     sync_enabled: bool = True
     sync_time: str = "15:35"
     download_enabled: bool = True
@@ -339,7 +340,14 @@ class SchedulerConfigOut(BaseSchema):
     data_provider: str = "yfinance"
 
 
+class DataSourceStatusOut(BaseSchema):
+    provider: str
+    tushare_configured: bool
+    sandbox_enabled: bool | None = None
+
+
 class SchedulerConfigUpdate(BaseSchema):
+    expected_revision: str | None = Field(default=None, min_length=64, max_length=64)
     sync_enabled: bool | None = None
     sync_time: str | None = None
     download_enabled: bool | None = None
@@ -672,6 +680,11 @@ class ExperimentCreate(BaseSchema):
 
 
 class ExperimentOut(BaseSchema):
+    @computed_field
+    def final_test_state(self) -> str:
+        from finboard_backtest.validation.contracts import describe_final_test_state
+        return describe_final_test_state(self.final_test_unsealed)
+
     experiment_id: str
     hypothesis: str
     version_stamp: dict[str, Any]

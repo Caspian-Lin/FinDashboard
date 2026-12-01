@@ -14,7 +14,6 @@ from finboard_backtest.strategy_spec import (
     build_strategy_template,
     compile_registered_strategy_spec,
     list_strategy_capabilities,
-    migrate_strategy_payload,
     structured_diff,
 )
 
@@ -122,15 +121,16 @@ def test_compile_fails_for_disabled_factor_and_missing_dataset_release() -> None
         )
 
 
-def test_v0_migration_and_structured_diff_are_data_only() -> None:
-    original = _template()
-    legacy = original.canonical_payload()
-    legacy.pop("schema_version")
-    legacy["risk_policy"] = legacy.pop("risk_exit_policy")
-    migrated = migrate_strategy_payload(legacy)
-    restored = ResearchStrategySpec.model_validate(migrated)
-    assert restored == original
+@pytest.mark.parametrize("schema_version", ["v0", "v9"])
+def test_rejects_unsupported_strategy_schema(schema_version: str) -> None:
+    payload = _template().canonical_payload()
+    payload["schema_version"] = schema_version
+    with pytest.raises(ValueError, match=f"不支持的策略规格版本: {schema_version}"):
+        ResearchStrategySpec.model_validate(payload)
 
+
+def test_structured_diff_is_data_only() -> None:
+    original = _template()
     changed_payload = deepcopy(original.canonical_payload())
     changed_payload["portfolio_policy"]["max_target_weight"] = 0.05
     changed = ResearchStrategySpec.model_validate(changed_payload)

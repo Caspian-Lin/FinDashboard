@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 
@@ -715,28 +716,15 @@ class ResearchStrategySpec(NoCodeModel):
                 raise ValueError(f"信号 {rule.rule_id} 引用了未知特征: {missing}")
         return self
 
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _supported_schema_version(cls, version: object) -> object:
+        if version != STRATEGY_SPEC_SCHEMA_VERSION:
+            raise StrategySpecError(f"不支持的策略规格版本: {version}")
+        return version
+
     def canonical_payload(self) -> dict[str, Any]:
         return self.model_dump(mode="json")
-
-
-def migrate_strategy_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """把已知旧版 JSON 纯数据迁移到当前 schema。
-
-    v0 只在早期草案中使用 ``risk_policy`` 字段。迁移是固定字段重命名、不加载
-    用户代码。未知版本 fail closed。
-    """
-
-    reject_executable_payload(payload)
-    version = payload.get("schema_version", "v0")
-    if version == STRATEGY_SPEC_SCHEMA_VERSION:
-        return dict(payload)
-    if version != "v0":
-        raise StrategySpecError(f"不支持的策略规格版本: {version}")
-    migrated = dict(payload)
-    if "risk_policy" in migrated and "risk_exit_policy" not in migrated:
-        migrated["risk_exit_policy"] = migrated.pop("risk_policy")
-    migrated["schema_version"] = STRATEGY_SPEC_SCHEMA_VERSION
-    return migrated
 
 
 __all__ = [
@@ -771,6 +759,5 @@ __all__ = [
     "UniverseSpec",
     "ValidationMode",
     "ValidationPlanSpec",
-    "migrate_strategy_payload",
     "reject_executable_payload",
 ]

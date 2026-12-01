@@ -53,6 +53,7 @@ from finboard_persistence import (
     ResearchRunRepository,
     ResearchStrategySpecRepository,
 )
+from tests.factor_series_fixtures import write_test_series
 
 # ---------------------------------------------------------------------------
 # fixtures / helpers(test_mcp_tools_reports.py 同款 mock 形态)
@@ -225,7 +226,6 @@ def _make_app() -> McpAppContext:
         settings=Settings(),
         session_maker=cast("async_sessionmaker[AsyncSession]", cm),
         audit=AuditRecorder(),
-        write_tools_enabled=True,
         engine=MagicMock(),
         feature_snapshot_jobs=FeatureSnapshotJobManager(),
     )
@@ -247,10 +247,10 @@ def _patch_run_repos(
         calls["list"] += 1
         return artifacts or []
 
-    async def _estimate(self: Any, rid: Any) -> int:
+    async def _estimate(self: Any, rid: Any, decision_id: str | None = None) -> int:
         calls["estimate"] += 1
         # 与数据库侧 octet_length(payload::text) 同数量级的廉价口径。
-        return sum(len(str(a.payload)) for a in (artifacts or []) if a.payload)
+        return sum(len(str(a.payload)) for a in (artifacts or []) if a.payload and (decision_id is None or a.decision_id == decision_id))
 
     monkeypatch.setattr(ResearchRunRepository, "get", _get)
     monkeypatch.setattr(ResearchRunRepository, "list_artifacts", _list)
@@ -380,16 +380,19 @@ class TestDecisionIdDrilldown:
             data["artifacts"][0]["payload"]["candidates"][0]["included"] is True
         )
 
-    async def test_drilldown_bypasses_guard(self, monkeypatch: Any) -> None:
-        """下钻路径豁免护栏(单决策 artifacts 有界),超限 run 也能下钻。"""
+    async def test_drilldown_guard_before_loading(self, monkeypatch: Any) -> None:
+        """#501 单决策同样有护栏;拒绝发生在加载前。"""
         monkeypatch.setattr(reporting, "RUN_DETAIL_MAX_ESTIMATED_BYTES", 8)
         app = _make_app()
-        _patch_run_repos(monkeypatch, _run_row(), _drilldown_artifacts())
+        calls = _patch_run_repos(monkeypatch, _run_row(), _drilldown_artifacts())
         env = await rp_tools.report_run(
             app, _RUN_ID, view="detail", decision_id="2026-02-02"
         )
-        assert env.status == "ok", env.error
-        assert env.data["filtered_artifact_count"] == 1
+        assert env.status == "error"
+        assert env.error is not None
+        assert env.error.kind == "payload_too_large"
+        assert calls["list"] == 0
+        assert calls["estimate"] == 1
 
     async def test_drilldown_no_match_not_found(self, monkeypatch: Any) -> None:
         app = _make_app()
@@ -512,7 +515,7 @@ class TestReportExportGuard:
         assert calls["estimate"] == 1
         assert calls["list"] == 0
 
-    async def test_export_run_decision_id_filters_and_bypasses_guard(
+    async def test_export_run_decision_id_still_obeys_guard(
         self, monkeypatch: Any, tmp_path: Any
     ) -> None:
         monkeypatch.setenv("FINBOARD_EXPORT_DIR", str(tmp_path))
@@ -522,11 +525,10 @@ class TestReportExportGuard:
         env = await rp_tools.report_export(
             app, "run", _RUN_ID, "csv", decision_id="2026-01-05"
         )
-        assert env.status == "ok", env.error
-        text = Path(env.data["path"]).read_text(encoding="utf-8-sig")  # noqa: ASYNC240
-        assert "# artifacts" in text
-        assert "2026-01-05" in text
-        assert "2026-02-02" not in text  # 只导出目标决策
+        assert env.status == "error"
+        assert env.error is not None
+        assert env.error.kind == "payload_too_large"
+        assert list(tmp_path.iterdir()) == []
 
     async def test_export_backtest_decision_id_rejected(
         self, monkeypatch: Any, tmp_path: Any
@@ -671,8 +673,8 @@ class TestReportingRegression:
 # ---------------------------------------------------------------------------
 
 
-def _series_record() -> FactorSeriesRecord:
-    return FactorSeriesRecord.build(
+def _series_record(root: Path) -> FactorSeriesRecord:
+    record = FactorSeriesRecord.build(
         code_artifact="mom20",
         code_commit=_COMMIT,
         kind="factor",
@@ -684,6 +686,7 @@ def _series_record() -> FactorSeriesRecord:
         dates=[date(2024, 1, 31)],
         values={"2024-01-31": {"600000.SH": 1.0}},
     )
+    return write_test_series(root, record)
 
 
 def _fake_series_get(record: Any):
@@ -694,10 +697,11 @@ def _fake_series_get(record: Any):
 
 
 class TestFactorSeriesGetGuard:
-    async def test_series_detail_over_limit_raises(self, monkeypatch: Any) -> None:
+    async def test_series_detail_over_limit_raises(self, monkeypatch: Any, tmp_path: Path) -> None:
         monkeypatch.setattr(fs_tools, "SERIES_DETAIL_MAX_ESTIMATED_BYTES", 8)
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id, view="detail")
         assert env.status == "error"
@@ -706,20 +710,22 @@ class TestFactorSeriesGetGuard:
         assert "view=summary" in env.error.message
 
     async def test_series_summary_unaffected_by_guard(
-        self, monkeypatch: Any
+        self, monkeypatch: Any, tmp_path: Path
     ) -> None:
         monkeypatch.setattr(fs_tools, "SERIES_DETAIL_MAX_ESTIMATED_BYTES", 8)
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id)
         assert env.status == "ok", env.error
         assert env.data["date_count"] == 1
         assert "values" not in env.data
 
-    async def test_series_detail_under_limit_ok(self) -> None:
+    async def test_series_detail_under_limit_ok(self, tmp_path: Path) -> None:
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id, view="detail")
         assert env.status == "ok", env.error

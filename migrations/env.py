@@ -15,7 +15,8 @@ from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from alembic.util import CommandError
+from sqlalchemy import Connection, engine_from_config, pool, text
 
 # 让 alembic 能 import 到 workspace 内的包
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "packages" / "finboard-persistence" / "src"))
@@ -49,6 +50,30 @@ if _env_url:
 target_metadata = Base.metadata
 
 
+def _upgrade_native_preview(connection: Connection) -> None:
+    migration = context.get_context()
+    preview_revision = "b7d1e94c3a26"
+    if migration.get_current_heads() != (preview_revision,):
+        return
+
+    connection.execute(text("LOCK TABLE public.alembic_version IN SHARE ROW EXCLUSIVE MODE"))
+    if migration.get_current_heads() != (preview_revision,):
+        return
+    connection.execute(text("LOCK TABLE public.research_factor_series IN ACCESS EXCLUSIVE MODE"))
+    if connection.scalar(text(
+        'SELECT EXISTS (SELECT 1 FROM public.research_factor_series '
+        'WHERE artifact_relpath IS NULL OR "values" IS NOT NULL)'
+    )):
+        raise CommandError("native_preview_inline_factor_series")
+
+    # 旧 MSI 的末版结构与首发基线只差这两处。DDL 和版本记录同一事务提交。
+    connection.execute(text(
+        'ALTER TABLE public.research_factor_series ALTER COLUMN artifact_relpath SET NOT NULL, '
+        'DROP COLUMN "values"'
+    ))
+    connection.execute(text("UPDATE public.alembic_version SET version_num = 'd32a17e8b649'"))
+
+
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
@@ -75,6 +100,8 @@ def run_migrations_online() -> None:
             compare_type=True,
         )
         with context.begin_transaction():
+            if config.attributes.get("finboard_native_preview") is True:
+                _upgrade_native_preview(connection)
             context.run_migrations()
 
 

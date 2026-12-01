@@ -72,6 +72,11 @@ export function isJobRunning(job: Pick<JobOut, "status"> | undefined | null): bo
   return job.status === "queued" || job.status === "running" || job.status === "retry_waiting" || job.status === "cancel_requested";
 }
 
+export function isJobRecovering(job: JobOut | undefined | null): boolean {
+  return Boolean(job && job.status === "interrupted" && job.archived_at == null
+    && job.attempt < job.max_attempts);
+}
+
 export function isJobTerminal(job: Pick<JobOut, "status"> | undefined | null): boolean {
   return Boolean(job && TERMINAL_JOB_STATUSES.has(job.status));
 }
@@ -314,8 +319,13 @@ export const api = {
 
   // ---- Backtest ----
   getStrategies: () => fetchJSON<StrategyInfo[]>("/backtest/strategies"),
-  runBacktest: (body: BacktestRunRequest) =>
-    fetchJSON<JobOut>("/backtest/run", { method: "POST", body: JSON.stringify(body) }),
+  previewBacktest: (body: BacktestRunRequest) =>
+    fetchJSON<BacktestPreview>("/backtest/preflight", { method: "POST", body: JSON.stringify(body) }),
+  runBacktest: (body: BacktestRunRequest, expectedPreviewChecksum?: string) =>
+    fetchJSON<JobOut>(
+      `/backtest/run${expectedPreviewChecksum ? `?expected_preview_checksum=${encodeURIComponent(expectedPreviewChecksum)}` : ""}`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   getBacktestHistory: (limit = 50) =>
     fetchJSON<BacktestHistoryItem[]>(`/backtest/history?limit=${limit}`),
   getBacktestHistoryDetail: (id: number) =>
@@ -419,7 +429,7 @@ export const api = {
     }),
 
   // ---- Unified Job Queue (background_jobs) ----
-  getJob: (jobId: string) => fetchJSON<JobOut>(`/jobs/${encodeURIComponent(jobId)}`),
+  getJob: (jobId: string) => fetchJSON<JobOut>(`/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" }),
   // 服务端分页(issue #373):offset + X-Total-Count 响应头,total 为与过滤
   // 条件匹配的全量行数(翻页 total 不变,页面内轮询/操作刷新自然保页)。
   listJobs: async (params?: {
@@ -429,6 +439,10 @@ export const api = {
     limit?: number;
     offset?: number;
     archived?: JobArchivedFilter;
+    topic_id?: string;
+    request_source?: string;
+    created_from?: string;
+    created_before?: string;
   }) => {
     const q = new URLSearchParams();
     params?.kind?.forEach((k) => q.append("kind", k));
@@ -437,7 +451,12 @@ export const api = {
     if (params?.limit) q.set("limit", String(params.limit));
     if (params?.offset) q.set("offset", String(params.offset));
     if (params?.archived) q.set("archived", params.archived);
+    if (params?.topic_id) q.set("topic_id", params.topic_id);
+    if (params?.request_source) q.set("request_source", params.request_source);
+    if (params?.created_from) q.set("created_from", params.created_from);
+    if (params?.created_before) q.set("created_before", params.created_before);
     const resp = await fetch(`${BASE}/jobs${q.toString() ? "?" + q : ""}`, {
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
     });
     if (!resp.ok) {
@@ -452,6 +471,8 @@ export const api = {
     const total = Number.parseInt(resp.headers.get("x-total-count") ?? "0", 10);
     return { items, total: Number.isNaN(total) ? items.length : total };
   },
+  getJobResearchLinks: (jobId: string) =>
+    fetchJSON<{ topic_ids: string[]; run_ids: string[] }>(`/jobs/${encodeURIComponent(jobId)}/research-links`),
   // ---- 任务诊断重放(火焰图,issue #373 服务化;CLI 见 #383) ----
   // 能力表:放行 kind → 重放副作用说明 / 拒绝 kind → 原因(静态,可长缓存)。
   flamegraphMeta: () =>
@@ -493,8 +514,12 @@ export const api = {
 
   // ---- Scheduler Config ----
   getConfig: () => fetchJSON<SchedulerConfig>("/data/config"),
-  updateConfig: (body: Partial<SchedulerConfig>) =>
-    fetchJSON<SchedulerConfig>("/data/config", { method: "PUT", body: JSON.stringify(body) }),
+  updateConfig: (body: Partial<SchedulerConfig>, expectedRevision?: string) =>
+    fetchJSON<SchedulerConfig>("/data/config", {
+      method: "PUT",
+      body: JSON.stringify({ ...body, expected_revision: expectedRevision }),
+    }),
+  getDataSourceStatus: () => fetchJSON<DataSourceStatus>("/data/source-status"),
 
   // ---- LLM Provider Config (persisted to .env) ----
 };
@@ -691,6 +716,14 @@ export interface BacktestRunRequest {
   slippage_bps?: string;
 }
 
+export interface BacktestPreview {
+  preview_checksum: string;
+  request: BacktestRunRequest;
+  provider_name: string;
+  benchmark: { symbol: string | null; equal_weight_universe: boolean };
+  matching: { matching_model_version: string; asset_rules_version: string };
+}
+
 export interface BacktestMetrics {
   total_return: number;
   annualized_return: number;
@@ -883,7 +916,14 @@ export interface TushareQuota {
   remaining: number;
 }
 
+export interface DataSourceStatus {
+  provider: string;
+  tushare_configured: boolean;
+  sandbox_enabled: boolean | null;
+}
+
 export interface SchedulerConfig {
+  revision?: string;
   sync_enabled: boolean;
   sync_time: string;
   download_enabled: boolean;

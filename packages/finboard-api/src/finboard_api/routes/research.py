@@ -304,6 +304,12 @@ async def create_experiment(
         supersedes_id=body.supersedes_id,
         notes=body.notes,
     )
+    from finboard_app.spec_validation import freeze_spec_runner
+
+    try:
+        experiment = await freeze_spec_runner(session, experiment)
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(422, str(exc)) from exc
     repo = ExpRepo(session)
     await repo.save(experiment)
     await session.commit()
@@ -578,6 +584,21 @@ async def create_feature_snapshot(
         raise
 
     return FeatureSnapshotOut.model_validate(snapshot.as_dict())
+
+
+@router.post("/factors/features/preflight")
+async def preview_feature_snapshot(
+    body: FeatureSnapshotCreate, session: AsyncSession = Depends(get_db_session)
+) -> dict[str, Any]:
+    releases, decision_at = await _load_feature_snapshot_input(body, session)
+    return {
+        "decision_at": decision_at.isoformat(),
+        "releases": [
+            {"release_id": release.release_id, "version": release.version,
+             "checksum": release.release_checksum, "symbol_count": release.symbol_count}
+            for release in releases
+        ],
+    }
 
 
 @router.post(

@@ -268,7 +268,8 @@ class TestStallWatchdogWorkerPath:
             engine,
             kind="stall_kind_471",
             executor=_SilentStallExecutor(),
-            stall_timeout_seconds=0.5,
+            # 此处检查顺序作业的隔离。亚秒阈值由独立用例验证。
+            stall_timeout_seconds=3.0,
             worker_id="w-471-seq",
         )
         first = await _enqueue(engine, kind="stall_kind_471")
@@ -280,22 +281,16 @@ class TestStallWatchdogWorkerPath:
         )
         await _drain_inflight(worker)
 
-        # 第二个 job 同 kind 换健康执行器:重试用同一 worker_id 顺序执行,
-        # 前一看门狗线程已随 job 终态停表,不影响后一 job 的活性判定。
-        healthy = _build_worker(
-            engine,
-            kind="stall_kind_471",
-            executor=_ProgressingExecutor(),
-            stall_timeout_seconds=0.5,
-            worker_id="w-471-seq",
-        )
+        # 等第一个执行体处理完毕, 再复用同一 worker 和 kind。
+        assert not worker._inflight
+        worker._registry.register("stall_kind_471", _ProgressingExecutor())
         second = await _enqueue(engine, kind="stall_kind_471")
-        await healthy._fill_concurrency()
-        await _wait_until(
-            lambda: _job_is(engine, second, BackgroundJobStatus.SUCCEEDED.value),
-            timeout_seconds=10.0,
-            message="第二个(健康)任务被前序看门狗残留误杀",
-        )
+        await worker._fill_concurrency()
+        await _drain_inflight(worker)
+        assert not worker._inflight
+        row = await _get_job(engine, second)
+        assert row is not None
+        assert row.status == BackgroundJobStatus.SUCCEEDED.value, (row.status, row.error_code)
 
 
 async def _job_is(engine: AsyncEngine, job_id: str, status: str) -> bool:

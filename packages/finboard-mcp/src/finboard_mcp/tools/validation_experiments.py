@@ -22,7 +22,7 @@ walk-forward 并一次性揭盲」登记为 ``kind=validation_experiment`` 后�
 边界:
 * 元数据 CRUD 工具不触发 ValidationRunner;执行只能经 #233 的后台任务。
 * 写操作(run / create / reject / add_trial / delete)受
-  ``_require_write_enabled`` 守卫(``mcp_readonly_only``);只读(list / get)
+  由 run_tool 校验工具作用域。只读(list / get)
   自动允许。
 * 不触及交易安全红线(不创建订单 / 持仓 / 回测 / 模拟盘)。
 """
@@ -35,9 +35,11 @@ from typing import TYPE_CHECKING, Any, cast
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
+from finboard_backtest.validation.contracts import describe_final_test_state
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
+from finboard_mcp.tools._audit import record_failure, record_success
 from finboard_mcp.tools._serde import to_jsonable
 
 if TYPE_CHECKING:
@@ -52,16 +54,6 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # 辅助:参数 schema → 领域对象(与 REST 路由 `_to_plan` 等口径一致)
 # ---------------------------------------------------------------------------
-
-
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
 
 
 def _build_version_stamp(raw: dict[str, Any]) -> VersionStamp:
@@ -201,6 +193,7 @@ async def validation_experiment_list(
                     to_jsonable(
                         {
                             **e.as_dict(),
+                            "final_test_state": describe_final_test_state(e.final_test_unsealed),
                             # issue #310:派生结论语义(OOS 流程完成 ≠ 假设获支持)
                             "oos_outcome": derive_oos_outcome(
                                 e, trials_map.get(e.experiment_id, [])
@@ -238,6 +231,7 @@ async def validation_experiment_get(app: McpAppContext, experiment_id: str) -> T
             # issue #310:派生结论语义(不落库,序列化时由 trial OOS 状态 +
             # 揭盲指标推导)——validated_oos 只代表 OOS 流程完成。
             data["oos_outcome"] = derive_oos_outcome(experiment, trials).value
+            data["final_test_state"] = describe_final_test_state(experiment.final_test_unsealed)
             data["trials"] = [cast(dict[str, Any], to_jsonable(t.as_dict())) for t in trials]
             return cast(dict[str, Any], to_jsonable(data))
 
@@ -269,7 +263,6 @@ async def validation_experiment_create(
     """创建 #57 验证实验 —— 假设 / 计划 / 门一次性冻结(写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.validation.contracts import new_experiment
         from finboard_persistence.validation_repo import ResearchExperimentRepository
 
@@ -286,6 +279,9 @@ async def validation_experiment_create(
             notes=notes or "",
         )
         async with app.session_maker() as session:
+            from finboard_app.spec_validation import freeze_spec_runner
+
+            experiment = await freeze_spec_runner(session, experiment)
             await ResearchExperimentRepository(session).save(experiment)
             await session.commit()
         return cast(dict[str, Any], to_jsonable(experiment.as_dict()))
@@ -316,7 +312,6 @@ async def validation_experiment_reject(
     """主动拒绝 #57 验证实验(设置 REJECTED + 原因,写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.validation.contracts import (
             ExperimentStatus,
             transition_status,
@@ -373,7 +368,6 @@ async def validation_experiment_add_trial(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from uuid import uuid4
 
         from finboard_backtest.validation.contracts import (
@@ -440,7 +434,6 @@ async def validation_experiment_delete(app: McpAppContext, experiment_id: str) -
     """删除 #57 验证实验(级联删除 trial,写操作)。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_persistence.validation_repo import ResearchExperimentRepository
@@ -489,7 +482,6 @@ async def validation_experiment_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from sqlalchemy.exc import IntegrityError
 
         from finboard_backtest.validation.contracts import ExperimentStatus
@@ -519,11 +511,27 @@ async def validation_experiment_run(
                     "finboard_research_code_promote)",
                 )
             if experiment.final_test_unsealed:
-                raise McpToolError(
+                error = McpToolError(
                     "conflict",
                     "实验已揭盲(final_test_unsealed=true),不可再次执行"
                     "(揭盲不可重做)",
                 )
+                # issue #518:揭盲拒绝独立留痕(与服务端事实并列)。
+                await record_failure(
+                    app,
+                    operation="experiment.unseal",
+                    params_summary={
+                        "experiment_id": experiment_id,
+                        "status": experiment.status.value,
+                        "requested_by": requested_by,
+                    },
+                    error=error,
+                    result_code="already_unsealed",
+                    entity_type="validation_experiment",
+                    entity_id=experiment_id,
+                    correlation={"experiment_id": experiment_id},
+                )
+                raise error
             if not experiment.can_run_trial():
                 raise McpToolError(
                     "invalid_argument",
@@ -552,6 +560,25 @@ async def validation_experiment_run(
                     # 已落库 trial 不重复执行,trials_used 不重复递增)。
                     max_attempts=1,
                     requested_by=requested_by,
+                )
+                # issue #518:入队成功与 job 行同事务留痕。
+                await record_success(
+                    session,
+                    app=app,
+                    operation="experiment.unseal",
+                    entity_type="validation_experiment",
+                    entity_id=experiment_id,
+                    correlation={
+                        "experiment_id": experiment_id,
+                        "job_id": row.job_id,
+                    },
+                    result_code="created" if created else "idempotent_hit",
+                    params_summary={
+                        "experiment_id": experiment_id,
+                        "status": experiment.status.value,
+                        "requested_by": requested_by,
+                    },
+                    idempotency_key=key,
                 )
                 await session.commit()
             except IntegrityError as exc:
@@ -618,7 +645,7 @@ def register(mcp: MCPServer) -> None:
             "thresholds?(min_in_sample_sharpe=1.0 等 10 项,全部有默认)/ "
             "robustness?(neighbourhood_steps=5 等 6 项,全部有默认)/ "
             "strategy_params_space?(候选参数空间)/ supersedes_id? / notes?。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_create(
@@ -690,7 +717,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 主动拒绝 #57 机器验证实验(设置 REJECTED + 原因,不可回退)。"
             "参数:experiment_id / reason(不能为空)。"
             "validated_oos / superseded 状态不可拒绝 → conflict(409 语义);"
-            "其他非法状态转换同样返回 conflict。写操作,mcp_readonly_only=true 时拒绝。"
+            "其他非法状态转换同样返回 conflict。写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_reject(
@@ -711,7 +738,7 @@ def register(mcp: MCPServer) -> None:
             "status?(candidate|running|selected|rejected|failed|skipped,"
             "默认 candidate)/ failure_reason?。"
             "预算耗尽或终态实验不可新增 → conflict(409 语义)。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_add_trial(
@@ -735,7 +762,7 @@ def register(mcp: MCPServer) -> None:
             "[写] 删除 #57 机器验证实验(级联删除全部 trial,不可恢复)。"
             "参数:experiment_id。未找到返回 not_found;"
             "仍被因子实验引用(validation_experiment_id 外键)→ conflict。"
-            "写操作,mcp_readonly_only=true 时拒绝。"
+            "写操作需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_delete(
@@ -761,7 +788,7 @@ def register(mcp: MCPServer) -> None:
             "(result_ref=experiment_id,validated_oos → succeeded,rejected → "
             "failed 附阈值原因)。完成后把 experiment_id 传给 "
             "finboard_research_code_promote 补 OOS 门。写操作,"
-            "mcp_readonly_only=true 时拒绝。"
+            "需要对应客户端作用域。"
         ),
     )
     async def _validation_experiment_run(

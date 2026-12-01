@@ -8,7 +8,9 @@ worker 互相看不到对方未提交行的竞态(#204 ON CONFLICT RETURNING 复
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,16 +19,17 @@ from finboard_persistence import (
     FactorSeriesConflictError,
     FactorSeriesRecord,
     FactorSeriesRepository,
-    compute_content_checksum,
     series_coverage_missing,
 )
 from finboard_persistence.session import session_factory
+from tests.factor_series_fixtures import write_test_series
 from tests.integration.conftest import TEST_DB_URL
 
 _COMMIT = "c" * 40
 
 
 def _record(
+    root: Path,
     *,
     params: dict[str, object] | None = None,
     release_id: str = "DR-bars-1",
@@ -39,7 +42,7 @@ def _record(
         day.isoformat(): {"600000.SH": float(index), "000001.SZ": None}
         for index, day in enumerate(effective_dates)
     }
-    return FactorSeriesRecord.build(
+    record = FactorSeriesRecord.build(
         code_artifact=name,
         code_commit=commit,
         kind="factor",
@@ -53,18 +56,19 @@ def _record(
         quality={"nan_ratio": 0.0, "coverage": 1.0},
         source_run_id="RCR-360test",
     )
+    return write_test_series(root, record)
 
 
 class TestUpsertAndGet:
-    async def test_upsert_idempotent_round_trip(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
-        first = await repo.upsert(_record())
+    async def test_upsert_idempotent_round_trip(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
+        first = await repo.upsert(_record(tmp_path))
         await db_session.commit()
         assert first.series_id.startswith("FS-")
         assert len(first.series_id) == 15  # FS- + 12
 
         # 同 key 同内容:复用原记录(幂等),不新增行。
-        second = await repo.upsert(_record())
+        second = await repo.upsert(_record(tmp_path))
         await db_session.commit()
         assert second.series_id == first.series_id
         assert second.series_key == first.series_key
@@ -80,42 +84,25 @@ class TestUpsertAndGet:
         assert loaded.created_at is not None
         assert loaded.updated_at is not None
 
-    async def test_get_missing_none(self, db_session: AsyncSession):
-        assert await FactorSeriesRepository(db_session).get("FS-missing12345") is None
+    async def test_get_missing_none(self, db_session: AsyncSession, tmp_path: Path):
+        assert await FactorSeriesRepository(db_session, artifact_root=tmp_path).get("FS-missing12345") is None
 
-    async def test_checksum_conflict_fail_closed(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
-        await repo.upsert(_record(params={"window": 20}))
+    async def test_checksum_conflict_fail_closed(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
+        await repo.upsert(_record(tmp_path, params={"window": 20}))
         await db_session.commit()
         # 同 series_key(series_key 不含 dates)但不同 values/dates(确定性
         # 破坏)→ 复查发现 content_checksum 不一致。
-        tampered_values = {"2024-01-31": {"600000.SH": 999.0, "000001.SZ": None}}
-        base_record = _record(params={"window": 20})
-        tampered = FactorSeriesRecord(
-            series_id=base_record.series_id,
-            series_key=base_record.series_key,
-            code_artifact=base_record.code_artifact,
-            code_commit=base_record.code_commit,
-            kind=base_record.kind,
-            release_id=base_record.release_id,
-            dataset_release_ids=base_record.dataset_release_ids,
-            params=base_record.params,
-            window_start=base_record.window_start,
-            window_end=base_record.window_end,
-            dates=(date(2024, 1, 31),),
-            values=tampered_values,
-            content_checksum=compute_content_checksum(
-                [date(2024, 1, 31)], tampered_values
-            ),
-        )
+        base_record = _record(tmp_path, params={"window": 20})
+        tampered = replace(base_record, content_checksum="b" * 64)
         with pytest.raises(FactorSeriesConflictError, match="content_checksum 不一致"):
             await repo.upsert(tampered)
 
 
 class TestFindMatching:
-    async def test_exact_key_match_and_window_no_fuzzy(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
-        record = await repo.upsert(_record(params={"window": 20}))
+    async def test_exact_key_match_and_window_no_fuzzy(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
+        record = await repo.upsert(_record(tmp_path, params={"window": 20}))
         await db_session.commit()
 
         hit = await repo.find_matching(
@@ -164,9 +151,9 @@ class TestFindMatching:
             is None
         )
 
-    async def test_match_survives_joint_order_drift(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
-        record = await repo.upsert(_record())
+    async def test_match_survives_joint_order_drift(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
+        record = await repo.upsert(_record(tmp_path))
         await db_session.commit()
         hit = await repo.find_matching(
             code_artifact="mom20",
@@ -181,10 +168,10 @@ class TestFindMatching:
 
 
 class TestListQueries:
-    async def test_list_for_release_and_artifact(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
-        await repo.upsert(_record(release_id="DR-bars-1"))
-        await repo.upsert(_record(release_id="DR-bars-2", name="vol20"))
+    async def test_list_for_release_and_artifact(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
+        await repo.upsert(_record(tmp_path, release_id="DR-bars-1"))
+        await repo.upsert(_record(tmp_path, release_id="DR-bars-2", name="vol20"))
         await db_session.commit()
         assert len(await repo.list_for_release("DR-bars-1")) == 1
         assert len(await repo.list_for_release("DR-bars-2")) == 1
@@ -194,10 +181,10 @@ class TestListQueries:
 
 
 class TestCoverageOnRecord:
-    async def test_coverage_missing_after_round_trip(self, db_session: AsyncSession):
-        repo = FactorSeriesRepository(db_session)
+    async def test_coverage_missing_after_round_trip(self, db_session: AsyncSession, tmp_path: Path):
+        repo = FactorSeriesRepository(db_session, artifact_root=tmp_path)
         record = await repo.upsert(
-            _record(dates=[date(2024, 1, 31), date(2024, 2, 29)])
+            _record(tmp_path, dates=[date(2024, 1, 31), date(2024, 2, 29)])
         )
         await db_session.commit()
         loaded = await repo.get(record.series_id)
@@ -209,7 +196,7 @@ class TestCoverageOnRecord:
 
 
 class TestConcurrentUpsert:
-    async def test_two_sessions_same_key_converge(self) -> None:
+    async def test_two_sessions_same_key_converge(self, tmp_path: Path) -> None:
         """双会话并发 upsert 同一 series_key(#204 ON CONFLICT 复查先例)。
 
         会话 A 先插不提交;会话 B(RREAD COMMITTED,独立 engine 连接)插入
@@ -225,11 +212,11 @@ class TestConcurrentUpsert:
         engine_b = sa_create(target_url)
         smaker_a = session_factory(engine_a)
         smaker_b = session_factory(engine_b)
-        record = _record(params={"concurrent": True})
+        record = _record(tmp_path, params={"concurrent": True})
         try:
             async def _insert_a() -> str:
                 async with smaker_a() as session:
-                    row = await FactorSeriesRepository(session).upsert(record)
+                    row = await FactorSeriesRepository(session, artifact_root=tmp_path).upsert(record)
                     await asyncio.sleep(0.05)  # 拉开 A 提交与 B 插入的窗口
                     await session.commit()
                     return row.series_id
@@ -237,7 +224,7 @@ class TestConcurrentUpsert:
             async def _insert_b() -> str:
                 await asyncio.sleep(0.02)  # B 在 A 未提交时进入
                 async with smaker_b() as session:
-                    row = await FactorSeriesRepository(session).upsert(record)
+                    row = await FactorSeriesRepository(session, artifact_root=tmp_path).upsert(record)
                     await session.commit()
                     return row.series_id
 

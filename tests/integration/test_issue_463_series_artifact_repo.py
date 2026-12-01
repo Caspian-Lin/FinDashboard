@@ -120,15 +120,10 @@ class TestArtifactRows:
         with pytest.raises(FactorSeriesConflictError, match="content_checksum 不一致"):
             await repo.upsert(conflicting)
 
-    async def test_inline_row_unchanged_alongside_artifact(
+    async def test_rejects_persistence_without_artifact(
         self, db_session: AsyncSession, artifact_root: str
     ) -> None:
         inline = FactorSeriesRecord.build(**_kwargs(name="mom20"), values=_values())  # type: ignore[arg-type]
         repo = FactorSeriesRepository(db_session, artifact_root=artifact_root)
-        persisted = await repo.upsert(inline)
-        await db_session.commit()
-        assert persisted.artifact_relpath is None
-        assert persisted.values == _values()
-        loaded = await repo.get(inline.series_id)
-        assert loaded is not None
-        assert loaded.values == _values()
+        with pytest.raises(ValueError, match="factor_series_artifact_required"):
+            await repo.upsert(inline)

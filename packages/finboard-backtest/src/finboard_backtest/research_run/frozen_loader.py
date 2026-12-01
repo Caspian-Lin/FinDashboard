@@ -655,15 +655,12 @@ class FrozenInputLoader:
         default=None, init=False, repr=False
     )
     _price_precompute_built: bool = field(default=False, init=False, repr=False)
-    # #470 后半场:stub-only 装载的发布级候选池 / 执行元数据缓存(与期次
-    # 无关,loader 实例内一次构建;只服务 :meth:`load_resume_stub`,全量
-    # ``load_context`` 逐期重建的历史行为不变)。
-    _stub_candidates: tuple[UniverseCandidate, ...] | None = field(
-        default=None, init=False, repr=False
-    )
-    _stub_lot_info: dict[str, AssetLotInfo] | None = field(
-        default=None, init=False, repr=False
-    )
+    # 发布和显式标的域冻结后,所有期次共用候选与执行元数据值。
+    _market_metadata: tuple[
+        tuple[FrozenArtifactRef, tuple[str, ...]],
+        tuple[UniverseCandidate, ...],
+        dict[str, AssetLotInfo],
+    ] | None = field(default=None, init=False, repr=False)
     # Run-scoped series record cache.  The projection pass and concurrent
     # decision loads must address the same immutable record even when an
     # injected provider does not memoize its own results.
@@ -796,14 +793,8 @@ class FrozenInputLoader:
             self._price_precompute_built = True
             return
         self._price_precompute_built = True
-        candidates, _ = _build_candidates_and_lots(
-            _declared_domain_instruments(
-                manifest,
-                list(
-                    self.release_provider_factory(release_ref.artifact_id).release.instruments
-                ),
-            )
-        )
+        provider = self.release_provider_factory(release_ref.artifact_id)
+        candidates, _ = self._market_inputs(manifest, release_ref, provider)
         symbols = tuple(item.symbol for item in candidates)
         if not symbols:
             self._price_precompute_built = True
@@ -817,6 +808,22 @@ class FrozenInputLoader:
             progress=progress,
             process_pool=process_pool,
         )
+
+    def _market_inputs(
+        self,
+        manifest: ResearchRunManifest,
+        release_ref: FrozenArtifactRef,
+        provider: FrozenReleaseProvider,
+    ) -> tuple[tuple[UniverseCandidate, ...], dict[str, AssetLotInfo]]:
+        key = (release_ref, tuple(manifest.strategy_spec.universe.explicit_symbols))
+        cached = self._market_metadata
+        if cached is None or cached[0] != key:
+            candidates, lots = _build_candidates_and_lots(
+                _declared_domain_instruments(manifest, provider.release.instruments)
+            )
+            cached = (key, candidates, lots)
+            self._market_metadata = cached
+        return cached[1], cached[2]
 
     async def load_context(
         self,
@@ -844,10 +851,7 @@ class FrozenInputLoader:
             raise ValueError("execution_at 必须晚于 decision_at")
         release_ref = self._bars_release_ref(manifest)
         provider = self.release_provider_factory(release_ref.artifact_id)
-        release = provider.release
-        included_candidates, lot_info_by_symbol = _build_candidates_and_lots(
-            _declared_domain_instruments(manifest, list(release.instruments))
-        )
+        included_candidates, lot_info_by_symbol = self._market_inputs(manifest, release_ref, provider)
         # issue #454:矩阵未预建时(直接调用 load_context 的路径),首次构建即按
         # 执行价基携带 open 平行序列——此后 close 查询先行触发构建会把 next_open
         # run 的矩阵建成 close-only,执行价只能逐标的回退全历史读取。
@@ -921,7 +925,7 @@ class FrozenInputLoader:
             features=features,
             prices=prices,
             execution_prices=execution_prices,
-            lot_info=lot_info_by_symbol,
+            lot_info=dict(lot_info_by_symbol),
             input_artifact_ids=artifact_ids,
             included_symbols=tuple(item.symbol for item in included_candidates),
             research_release_missing_symbols=research_missing,
@@ -966,16 +970,8 @@ class FrozenInputLoader:
             raise ValueError("execution_at 必须晚于 decision_at")
         release_ref = self._bars_release_ref(manifest)
         provider = self.release_provider_factory(release_ref.artifact_id)
-        if self._stub_lot_info is None:
-            # 候选池 / 执行元数据只取决于发布 instruments 与声明域,与决策
-            # 期次无关 —— stub 路径按 loader 实例一次构建(全量 load_context
-            # 逐期重建的历史行为不变)。
-            release = provider.release
-            self._stub_candidates, self._stub_lot_info = _build_candidates_and_lots(
-                _declared_domain_instruments(manifest, list(release.instruments))
-            )
-        candidates = self._stub_candidates or ()
-        lot_info = dict(self._stub_lot_info or {})
+        candidates, frozen_lots = self._market_inputs(manifest, release_ref, provider)
+        lot_info = dict(frozen_lots)
         if symbols is not None:
             # 收窄只作用于价格装载域:lot_info 是逐成交乘数查询,同样只被
             # ``symbols`` 内的标的消费(fail-closed:缺键 → 重放抛错 →
@@ -1034,9 +1030,7 @@ class FrozenInputLoader:
             return
         release_ref = self._bars_release_ref(manifest)
         provider = self.release_provider_factory(release_ref.artifact_id)
-        included_candidates, _ = _build_candidates_and_lots(
-            _declared_domain_instruments(manifest, list(provider.release.instruments))
-        )
+        included_candidates, _ = self._market_inputs(manifest, release_ref, provider)
         # issue #336:next_open 执行价基需要 open 平行序列,矩阵预建时一并
         # 读取(next_close 不付这份数据成本)。
         include_open = _wants_execution_open(manifest)
@@ -1121,9 +1115,7 @@ class FrozenInputLoader:
 
         bars_ref = self._bars_release_ref(manifest)
         bars_provider = self.release_provider_factory(bars_ref.artifact_id)
-        candidates, _ = _build_candidates_and_lots(
-            _declared_domain_instruments(manifest, list(bars_provider.release.instruments))
-        )
+        candidates, _ = self._market_inputs(manifest, bars_ref, bars_provider)
         ordered = sorted(decision_ats)
         daily_releases = [
             release_ref
@@ -2859,8 +2851,8 @@ async def _load_close_histories_via_pool(
 ) -> dict[str, SymbolCloseHistory | None] | None:
     """经常驻进程池预建 close 矩阵(issue #301);不可用时返回 ``None``。
 
-    worker 内完成 parquet 解码 + 列式转换(PIT 门控含内),主进程只收列式
-    数据并组装 ``SymbolCloseHistory``,绕开反序列化段的 GIL;磁盘并发由
+    worker 内完成 parquet 解码、PIT 门控与 ``SymbolCloseHistory`` 转换,
+    主进程只收原生数组;磁盘并发由
     ``worker_count`` 个串行 worker 进程自然钳制(与 io_semaphore 同语义)。
     池未启动 / 任务损坏(BrokenProcessPool 等)/ 逐任务业务异常时记具名
     warning 并返回 ``None``,调用方降级为进程内线程路径(结果逐值一致,
@@ -2871,8 +2863,6 @@ async def _load_close_histories_via_pool(
         _CloseHistoryProcessTask,
         _compute_close_history_process_task,
     )
-    from finboard_data.releases import CloseHistoryColumns
-
     if not candidates or pool.broken:
         return None
     try:
@@ -2896,15 +2886,15 @@ async def _load_close_histories_via_pool(
     # 4.36GB 后才回落):此前 ``asyncio.gather`` 把全部标的的**列式肥结果**
     # (每标的 4 列 x 全历史 ≈ 0.7MB Python 对象)攒在一个 list 里,5215
     # 标的全部完成后才开始逐个转紧凑 numpy —— 全部肥载荷同时驻留 ≈ 3.5GB
-    # 纯瞬时。改为有界在途(信号量) + ``as_completed`` 逐个到达逐个转换:
-    # 任意时刻在途肥载荷 ≈ 窗口 x 0.7MB,驻留只有紧凑矩阵本身。语义保持:
+    # 纯瞬时。保留有界在途(信号量) + ``as_completed`` 逐项消费,并在子进程
+    # 内先转紧凑矩阵。驻留以原生数组计量。语义保持:
     # 全部任务仍会被消费(与 gather 等价,不提前打死池队列);任一任务异常
     # → 整体返回 None 降级进程内路径(记录第一个异常);打断异常优先上抛。
     inflight = asyncio.Semaphore(_CLOSE_POOL_MAX_INFLIGHT)
 
     async def _run_one(
         task: _CloseHistoryProcessTask,
-    ) -> tuple[str, CloseHistoryColumns] | BaseException:
+    ) -> tuple[str, SymbolCloseHistory | None] | BaseException:
         async with inflight:
             try:
                 result = await loop.run_in_executor(
@@ -2927,13 +2917,8 @@ async def _load_close_histories_via_pool(
             if failure is None:
                 failure = result
             continue
-        code, columns = result
-        built[code] = SymbolCloseHistory.from_sequences(
-            available_at=columns.available_at,
-            dates=columns.dates,
-            closes=columns.closes,
-            opens=columns.opens,
-        )
+        code, history = result
+        built[code] = history
     if interrupted is not None:
         raise interrupted
     if failure is not None:
@@ -3055,7 +3040,7 @@ async def _load_execution_prices_from_bars(
 
 
 def _market_from_value(value: str) -> Market:
-    """容忍 ReleasedInstrument.market.value 与 Market 枚举值的差异。"""
+    """接受发布 market 值或标的代码;代码后缀仅供缺少 manifest 时兜底。"""
     from finboard_shared.types import Market
 
     try:
@@ -3065,7 +3050,9 @@ def _market_from_value(value: str) -> Market:
         lowered = value.lower()
         if "a_share" in lowered or lowered.endswith((".sh", ".sz", ".bj")):
             return Market.A_SHARE
-        if "future" in lowered:
+        if "future" in lowered or lowered.endswith(
+            (".cffex", ".shfe", ".dce", ".czce", ".ine", ".gfex")
+        ):
             return Market.FUTURE
         return Market.A_SHARE
 

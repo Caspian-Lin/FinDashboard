@@ -1,19 +1,27 @@
 import * as React from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 import { AppShell } from "@/components/layout/AppShell";
+import { EditionUnavailable } from "@/pages/EditionUnavailable";
 import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RESEARCH_EDITION } from "@/lib/edition";
+
+const ResearchTopics = React.lazy(() => import("@/pages/research/ResearchTopics"));
+const StrategyExplanationPage = React.lazy(() => import("@/pages/research/StrategyExplanationPage"));
+
+/* Shared data domain (lazy) */
+const DataBase = React.lazy(() => import("@/pages/data/DataBase"));
 
 /* Research domain (lazy) */
+const ResearchTools = React.lazy(() => import("@/pages/research/ResearchTools"));
 const ResearchHome = React.lazy(() => import("@/pages/research/ResearchHome"));
-const ResearchData = React.lazy(() => import("@/pages/research/ResearchData"));
 const FactorLab = React.lazy(() => import("@/pages/research/FactorLab"));
 const StrategyStudio = React.lazy(() => import("@/pages/research/StrategyStudio"));
 const Experiments = React.lazy(() => import("@/pages/research/Experiments"));
 const ResearchRuns = React.lazy(() => import("@/pages/research/ResearchRuns"));
+const ResearchAudit = React.lazy(() => import("@/pages/research/ResearchAudit"));
 const PortfolioRisk = React.lazy(() => import("@/pages/research/PortfolioRisk"));
 const Simulation = React.lazy(() => import("@/pages/research/Simulation"));
-const ResearchWorkbench = React.lazy(() => import("@/pages/research/ResearchWorkbench"));
 const ResearchDocs = React.lazy(() => import("@/pages/research/ResearchDocs"));
 const Reports = React.lazy(() => import("@/pages/research/Reports"));
 
@@ -50,34 +58,39 @@ export default function App() {
       <ErrorBoundary>
         <React.Suspense fallback={<PageLoader />}>
           <Routes>
+            {/* Shared data base(issue #512;一级入口,导航在「研究」组首位) */}
+            <Route path="/data" element={<DataBase />} />
+
             {/* Research */}
+            <Route path="/research/topics" element={<ResearchTopics />} />
+            <Route path="/research/strategy-explanation" element={<StrategyExplanationPage />} />
             <Route path="/research" element={<ResearchHome />} />
-            <Route path="/research/data" element={<ResearchData />} />
+            <Route path="/research/tools" element={<ResearchTools />} />
             <Route path="/research/factors" element={<FactorLab />} />
             <Route path="/research/strategy" element={<StrategyStudio />} />
             <Route path="/research/experiments" element={<Experiments />} />
             <Route path="/research/runs" element={<ResearchRuns />} />
             <Route path="/research/portfolio" element={<PortfolioRisk />} />
-            <Route path="/research/simulation" element={<Simulation />} />
-            <Route path="/research/workbench" element={<ResearchWorkbench />} />
+            <Route
+              path="/research/simulation"
+              element={RESEARCH_EDITION ? <EditionUnavailable capability="simulation" /> : <Simulation />}
+            />
             <Route path="/research/docs" element={<ResearchDocs />} />
             <Route path="/research/reports" element={<Reports />} />
 
-            {/* Live Trading */}
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/positions" element={<Positions />} />
-            <Route path="/orders" element={<Orders />} />
-            <Route path="/fills" element={<Fills />} />
-            <Route path="/control" element={<Control />} />
+            {/* Deployment-specific entries. Research fallbacks never mount live components. */}
+            <Route path="/" element={<ResearchHome workspace={!RESEARCH_EDITION} />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/live" element={RESEARCH_EDITION ? <EditionUnavailable capability="live" /> : <Dashboard />} />
+            <Route path="/positions" element={RESEARCH_EDITION ? <EditionUnavailable capability="live" /> : <Positions />} />
+            <Route path="/orders" element={RESEARCH_EDITION ? <EditionUnavailable capability="live" /> : <Orders />} />
+            <Route path="/fills" element={RESEARCH_EDITION ? <EditionUnavailable capability="live" /> : <Fills />} />
+            <Route path="/control" element={RESEARCH_EDITION ? <EditionUnavailable capability="live" /> : <Control />} />
 
             {/* Tools */}
-            {/* 旧 /data 独立页已并入研究数据页的「行情拉取」页签 */}
-            <Route path="/data" element={<Navigate to="/research/data" replace />} />
             <Route path="/backtest" element={<Backtest />} />
-            {/* 策略预设已并入回测页的预设库面板 */}
-            <Route path="/strategies" element={<Navigate to="/backtest" replace />} />
-            <Route path="/settings" element={<Settings />} />
             <Route path="/jobs" element={<Jobs />} />
+            <Route path="/research/audit" element={<ResearchAudit />} />
 
             {/* 404 */}
             <Route path="*" element={<NotFound />} />

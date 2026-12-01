@@ -11,6 +11,12 @@
 * 数据查询(``finboard.instrument.*`` / ``finboard.dataset.*`` /
   ``finboard.data.*`` / ``finboard.tushare.*``,#124)—— 标的元数据 /
   数据集发布 / 缓存状态 / 数据质量 / Tushare 配额(只读);
+* 全局数据目录(#509,只读)—— ``finboard.data_catalog.*`` 列表 / 详情 /
+  覆盖报告 + ``finboard.dataset.release.*`` 逐标的 / 引用反查;
+  只做 DB 列投影与有界预览,不触发 dataset_sync、不发布数据集;
+* 补数请求(#511,2 只读 + 2 写)—— ``finboard.data_backfill.*`` 预检 /
+  提交 / 查询 / 取消;补数只产生新发布,执行由 ``data_backfill`` 队列任务
+  编排既有同步与发布内核;
 * ``finboard.factor.*`` / ``finboard.feature_snapshot.*``(#125)——
   因子目录 / 特征快照 / 因子信号 / 因子实验(含异步快照任务);
 * ``finboard.strategy.*`` / ``finboard.preset.*``(#126)——
@@ -56,7 +62,7 @@
   只读聚合(ResearchRun result + artifacts;回测 metrics + equity_curve + fills),
   report_export 导出 CSV / Markdown 文件(纯标准库,返回绝对路径)。
 * 研究代码仓库(#215/#219)—— ``finboard.research_code.*``:submit / rollback /
-  promote(写,受 ``mcp_readonly_only`` 门控)+ list / get(只读)。agent 提交
+  promote(写,需要 research.write)+ list / get(只读)。agent 提交
   策略/因子 Python 代码到本地 bare git 仓库(``research_code_repo_path``),
   静态校验(manifest / 入口签名 / import 白名单 / 危险调用黑名单 / 上限 /
   拒二进制)后先登记 ``draft/pending``;必须绑定同一 artifact 的 screen 与
@@ -77,6 +83,9 @@ from mcp.server import MCPServer
 from finboard_mcp.context import app_lifespan
 from finboard_mcp.tools import (
     register_backtest_tools,
+    register_data_backfill_tools,
+    register_data_catalog_tools,
+    register_data_scope_tools,
     register_data_tools,
     register_data_write_tools,
     register_factor_series_tools,
@@ -91,23 +100,100 @@ from finboard_mcp.tools import (
     register_run_tools,
     register_simulation_tools,
     register_strategy_tools,
+    register_topic_run_tools,
     register_validation_experiment_tools,
     register_watchlist_tools,
 )
+from finboard_mcp.tools.audit import register as register_audit_tools
+from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
+from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
+from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
+from finboard_mcp.tools.workspace import register as register_workspace_tools
 
 _INSTRUCTIONS = """\
+冻结发布包:finboard_data_bundle_export 需 data.write,只导出已登记冻结发布到专用目录。
+finboard_data_bundle_status 查询文件标识/任务的脱敏状态,ZIP 导入由 CLI 或 Web 显式提交。
+任务列表支持课题、声明来源和创建时间筛选;审计读者可按 job_id/run_id 查询关联事件。
+
 FinBoard 研究 MCP —— 量化研究工具集
 
 你是接入 FinDashboard(简称 FinBoard)量化交易系统的 AI 研究 Agent。FinBoard 是
 模块化单体架构(非微服务)的可实盘交易量化系统,技术栈 Python + PostgreSQL,
 研究 / 回测 / 模拟 / 实盘严格隔离。你只接入【研究】域,不接入实盘。
 
+== 身份与作用域 ==
+调用身份由服务端 Bearer 凭据解析(HTTP 按客户端签发、可吊销;旧共享 token 处于
+兼容弃用期)。作用域:research.read(研究只读)/ research.write(课题、记忆、策略
+规格等结构化写入)/ research.run(启动、取消、重放运行 / 回测 / 模拟盘 / 沙箱)/
+data.write(全局数据拉取、发布、修复、补数)/ audit.read(审计读取,运维专用)。
+越权调用返回 status=denied、error.kind=permission_denied,不产生任何业务写入;
+工具清单与作用域一一登记,未登记工具默认拒绝。readonly 客户端只能读;stdio 本机
+子进程默认 research.read,写操作需显式配置 FINBOARD_MCP_STDIO_SCOPES。
+完整创建 / 吊销 / 预设 / TLS 边界见 docs/mcp-client-auth.md。
+
 == 研究流程全景 ==
+Docker 研究版离线入门发布 synthetic-starter-v1 仅含合成数据。引用这份发布的结果
+必须标明合成数据来源,不得作为真实市场证据。部署与数据导入见 docs/research-edition.md。
+
 数据获取(akshare/tushare)→ 因子分析(因子实验室)→ 策略规格(无代码版本化)→
 回测(行情回放 + 纸面撮合)→ 模拟盘(持久化隔离)→ 评估(绩效分析)。
 完整流程详解见 Skill `references/research-workflow.md`。
 
-== 当前可用工具(128 个,已实现;#392 删 finboard_data_fetch_all,#443 增 finboard_job_wait)==
+课题与记忆引用用 finboard_source_check 核对精确版本/checksum与自动产物事实;断链与旧目标保留,文档优先于工作解释。研究工具按问题使用,可暂停、分支、复核与续接,并非必须线性执行。
+
+== 会话交接 ==
+用户给课题 ID(RT-…)或深链(/research/topics?topic=RT-…)时,先
+finboard_topic_read(view="context") 一次取回目标版本/生命周期/开放问题/最近轮次/
+断链引用与 next_actions(截断时 excerpted=true,按 view=refs 或 entry_id 续页)。
+续等原后台任务用 finboard_job_wait(job_id="BJ-…")(超时 completed=false 续同一个
+job,不重新入队);引用原运行用 finboard_run_get(run_id="RR-…")。收尾用
+finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
+(tags=["research-round"]);轮次与记忆是工作记录,docs/research/ 才是 canonical。
+通用 Skill、预设与各客户端接入(含已验/待验)见 .agents/skills/finboard-research/
+与 docs/agent-integration.md。
+
+== 当前可用工具(唯一事实源 = finboard_mcp.scopes.TOOL_SCOPES;能力与参数以当前注册 schema 为准)==
+- #501-#504复核入口:finboard_run_diagnostics 显式窗口/逐年指标(研究252交易日年化、rf0/ddof1;
+  另列日历年化),SQL聚合成交费用/缺口分母;finboard_run_compare 按冻结输入核查可比性;
+  finboard_decision_projection SQL白名单字段分页(200行/256KiB,单决策也有护栏)。
+  detail超限缩字段/分页,禁止全量绕行;报告detail/导出单决策也在加载前SQL估计。
+  final_test_unsealed=true表示已揭盲/最终窗已使用/禁止重做,不是未揭盲;读final_test_state同源解释。
+  finboard_research_stress 的plan/get只读、queue才运行,最多24档;成本同时缩放佣金率、
+  最低佣金和卖出税,滑点独立,资金10-50万元;2Bar延迟unsupported,不能移动决策日代替。
+  新提交可显式冻结parameters.covariance_policy_version=lazy_effective_v2,
+    用于按需估计与生效矩阵摘要;缺省与历史重放沿用首次矩阵摘要契约。
+  新研究统一冻结fee_policy_version=explicit_overrides_v2,逐标的费率共用于可行性、手数和成交。
+  显式覆盖保留免税资产,压力倍率按逐标的费率计算,滑点独立。
+  压力配置≠执行证据,completed≠达到门槛;失败/不支持/未知不能称全通过。
+  validation_trial_runner.kind=research_spec 服务端从completed发布multi_factor基线冻结
+  完整manifest,同一PortfolioPipelineAdapter跑IS/WF/最终窗口;kind=registry显式传统入口。
+  正式入口只支持冻结参数单点,非空参数网格具名拒绝;需要used_windows,服务端加入基线已用
+  区间,重叠最终窗口拒绝;因子覆盖/成交尾段前置检查,预热不计绩效,揭盲执行前持久化。
+  默认2Bar延迟和未实现参数邻域阻断全通过,不能改名替代注册表载体OOS。操作手册:
+  docs/research/verification-playbook.md。job_wait的completed=false续同job,缓存复用;残缺refs具名留缺口。
+  只报告本会话工具回执;等待超时续等不是进程中断恢复,独立模型会话/中断/token/费用由外层评测器记录。
+  轮次追加是工作记录,不等于canonical结论发布。
+- finboard_audit_query(1) —— 研究操作审计只读(scope audit.read,常规研究客户端
+  无此权限):按 actor/client_id/source/topic_id/entity_id/operation/outcome/
+  from/to 过滤,limit≤200,只返回脱敏摘要与 sha256 digest;给 audit_id 读单条。
+  服务端观察到的事实(server_observed)与 Harness 上报(client_declared)并列,
+  后者永不覆盖前者。迁移/接入前的写操作没有审计行,空结果表示「此前无审计记录」,
+  不代表没有发生操作;实盘审计仍走独立账本,不在此工具范围。
+- finboard.topic_run.*(6,#515) —— 从课题发起运行:start(写,run+job+链接+
+  审计同一事务)/ list / get / retry(仅 completed/interrupted;新 RR-,
+  replay_of_run_id;必须换新 operation_id)/ cancel(queued/running/interrupted;
+  终态 conflict);finboard_run_topics 反查引用某个 run 的课题(limit/cursor
+  分页,has_more 续页)。链接不可变,state 由 join
+  research_runs/background_jobs 派生;同 operation_id 重放返回原 RR-/BJ-,
+  跨课题复用 conflict。旧 finboard_run_queue
+  独立入口不变,已存在 run 可后来关联。契约见 docs/research/
+  workspace-contract.md。
+- finboard_run_queue 的 preview_only=true 预览生效输入。提交时可附
+  expected_manifest_checksum 验证输入一致。
+- 探索回测和特征快照可通过 finboard_backtest_run / finboard_feature_snapshot_job_start
+  的 preview_only=true 核对参数、来源与窗口。正式规格实验用
+  finboard_topic_action(action="validation_experiment.create",preview_only=true);
+  登记时可附 expected_preview_checksum,揭盲走原一次性动作。
 - finboard.run.*(7) —— ResearchRun 只读:list / get / artifacts;
   写:queue / cancel / replay / lineage(✅ #127;list/get 返回 execution_mode
   single_shot|multi_period,#183)。run_get 默认 view=summary(#206):头部
@@ -119,6 +205,17 @@ FinBoard 研究 MCP —— 量化研究工具集
   strategy_spec 形态)actor_type=agent,与 requested_by=agent:mcp 语义对齐
   (#122 agent 自主执行);REST 默认 human 不变,schema 放开 human|agent,
   llm 仍 fail-closed 拒绝(红线不变)。
+  REST 与 MCP 同语义(#513):两条通道共用同一提交服务(run_queue /
+  run_replay / backtest_run 的 strategy_spec 形态),同一输入的冻结输入
+  checksum、幂等与事务语义完全一致;失败一律按统一错误码映射,不要靠
+  文本区分 —— invalid_input→invalid_argument(422,门控/候选池/快照/死分区)、
+  not_found(404,策略版本/源 run 不存在)、conflict(409,未发布规格/幂等键
+  内容冲突/不可重放状态)、precondition_failed→conflict(409,data_scope
+  预览漂移,须重新预览)、permission_denied(403,只读客户端)、
+  payload_too_large(413)、unavailable(503,可重试)。细业务码以
+  「(code)」后缀附在 message 尾部,如 (scope_release_drift) /
+  (strategy_not_published) / (universe_empty);契约见
+  docs/research/run-submission-contract.md。
   replay 放开 interrupted(#305):interrupted run 一条命令按冻结输入恢复,
   新 run 自动继承原 manifest 全部冻结输入(含 factor_snapshots 全部 ID,
   零手工),血缘标注 replay_of_run_id + replay_source_status;cancelled
@@ -127,15 +224,12 @@ FinBoard 研究 MCP —— 量化研究工具集
   (strategy_spec 形态)入队时对主数据发布做 universe 候选池非空校验,
   空池秒级 invalid_argument(不再等执行期跑完后报泛化错误),错误信息附
   各过滤条件的排除统计与缺失字段名(如 list_date)。single_shot 缺快照
-  同样入队秒级拒绝(#203):未声明决策日历(decision_schedule /
-  rebalance_frequency)时决策时点只能来自冻结因子快照,报错附
+  同样入队秒级拒绝(#203):未声明决策日历(decision_schedule)时决策时点只能来自冻结因子快照,报错附
   execution_mode 与缺失因子源。决策日历(#361):
   parameters.decision_schedule={kind:
   daily|weekly|monthly|quarterly|custom} 泛化决策频率(weekly=每周最后
-  交易日,custom 显式 dates 须 ⊆ 发布交易日且升序去重);legacy
-  rebalance_frequency 扩展接受 daily|weekly(旧值零变化,映射进
-  schedule;两键不可同时声明)。用户自定义因子(u_ 前缀,#217)同样
-  入队秒级拒绝:引用的因子 artifact 非 active(retired/不存在);而
+  交易日,custom 显式 dates 须 ⊆ 发布交易日且升序去重)。旧 rebalance_frequency 具名拒绝。用户自定义因子(u_ 前缀,#217)同样
+  入队秒级拒绝:引用的因子 artifact 必须显式为 active + passed;而
   multi_period(decision_schedule)引用用户因子改为 series 覆盖检查
   (#361):无 series / 覆盖不足 / series 锚定发布与 bars 主发布不一致
   → invalid_argument(附缺失决策日期预览与 finboard_factor_series_build
@@ -181,6 +275,33 @@ FinBoard 研究 MCP —— 量化研究工具集
   {requested, matched, missing} 成员核对(#238,免拉全量 detail)。
   dataset_release_diff(#252):两份发布标的集 diff,计数精确 + 差集具名清单
   (有界预览),发布后自检并集一致性(如 financial_indicators vs bars 主发布)。
+- 全局数据目录(5,✅ #509,只读):finboard_data_catalog_list(数据集列表,
+  可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
+  fields/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
+  failures)、finboard_data_coverage_get(覆盖报告:denominator/覆盖统计/
+  symbols_with_gaps + 有界 missing_preview)、
+  finboard_dataset_release_instruments(发布逐标的覆盖分页)、
+  finboard_dataset_release_references(引用该发布的课题/运行/策略反查)。
+  目录只做 DB 列投影 + 有界扫描,**不触发 dataset_sync、不发布数据集**;
+  分页 limit 1..500、offset>=0,missing_preview 只是预览不是全量缺口清单。
+- 统一数据范围(1,✅ #510,只读):finboard_data_scope_preview 把一份
+  DataScopeSpec(universe / decision / warmup+tail / benchmarks / datasets /
+  fields / bars_adjustment / release_selection)解析成候选发布 + 执行窗口
+  (warmup_start / decision_start / decision_end / valuation_end)+ 缺口 +
+  阻塞 + 候选替代;返回 resolution_id,提交 run 时连同 data_scope 一起回填
+  finboard_research_run_queue,服务端重算比对(数据变了 409 要求重新预览),
+  并把 research_window 冻结进 manifest。view=summary 只回计数,detail 才回
+  alternatives / affected_strategies;locked 模式必须恰好锁定一份可发布 bars
+  主发布且含全部 required 数据集;空标的池/未映射资产大类直接阻塞。
+  除 #509 逐标的读模型自愈外只读,不落库、不触发同步、不发布。
+- 补数请求(4,✅ #511,2 只读 + 2 写):finboard_data_backfill_preview(预检:
+  缺口范围/支持来源/配额/步骤/发布影响)、finboard_data_backfill_submit
+  (显式提交,幂等;expected_plan_checksum 不一致即 conflict
+  backfill_plan_drift,必须重新预览)、finboard_data_backfill_list(列表/详情)、
+  finboard_data_backfill_cancel(协作式取消,已发布不回滚)。补数只产生新发布,
+  只补冻结的缺口区间;异源/不同复权不混接(身份含 adjustment),bars 缓存只
+  支持 qfq;受阻 blocked 请求可 retry;POST /api/jobs 与 job_enqueue 不开放
+  data_backfill kind。
 - 因子实验室(12,✅ #125):factor_catalog、feature_snapshot list/get/create/
   job_start/job_status、factor_signal list/get、factor_experiment list/get/create/
   sync_validation(因子目录 / 特征快照 / 因子信号 / 因子实验,含写操作)。
@@ -233,8 +354,7 @@ FinBoard 研究 MCP —— 量化研究工具集
   无显式基准的回退链跟随选股池(#254):每期选股池动态等权 > 静态候选池
   等权 > 首个标的,实际来源在 metrics.benchmark_source 与 summary() 可见。
   多期回放(#183/#361):queue_payload.parameters 声明
-  decision_schedule={kind: daily|weekly|monthly|quarterly|custom} 或 legacy
-  rebalance_frequency=daily|weekly|monthly|quarterly 时,按冻结发布交易日历
+  decision_schedule={kind: daily|weekly|monthly|quarterly|custom} 时,按冻结发布交易日历
   每期重算
   universe/features/signals 与组合,决策间每日 mark-to-market 产出全区间
   equity_curve(报告含 annualized_return,最终权 益=曲线末点);「不要求预建
@@ -280,6 +400,9 @@ FinBoard 研究 MCP —— 量化研究工具集
   (echo/research_run/feature_snapshot/bulk_download/dataset_publish/
   backtest_run/data_sync/quality_repair/dataset_sync);
   实盘交易内核任务不进入队列。
+  任务取消和重启恢复以原 BJ- 的持久化状态为准。运行中先返回 cancel_requested。
+  清理完毕后变为 cancelled。已收到取消请求的失效 worker 作业不会重排。
+  普通中断按重试预算恢复。冻结发布包的发布登记和成功作业状态同事务生效。
   dataset_sync payload 入队期契约(#392,自 #260 的 research_data_sync 改名,
   REST /api/jobs 与 MCP 共用):
   未知键(如误把 datasets 写成 data_types)/缺 start_date|end_date/
@@ -314,7 +437,7 @@ FinBoard 研究 MCP —— 量化研究工具集
   标的集三选一 #261:symbols / symbols_from_release 复制既有可用发布 /
   full_market 全市场按 kind 展开,来源缺失/不可用/展开为空入队即
   invalid_argument)、
-  data_config_get/update(调度器配置)、etf_sync(默认 dry_run)/
+  data_config_get/update(调度器配置,可用 revision 保护并发更新)、etf_sync(默认 dry_run)/
   etf_batch_confirm / etf_update(人工覆盖)/ etf_review_queue(只读)。
   指数链路(#256/#394):sync_universe 自动登记指数(instrument_type=index,
   登记源 tushare index_basic 全量、按 is_index_code 收窄 A 股三所指数;
@@ -372,7 +495,7 @@ FinBoard 研究 MCP —— 量化研究工具集
   gates.validation 同步携带 oos_outcome。
   与因子实验(登记簿)是两套独立但耦合的系统。
 - 自选股(7,✅ #140):watchlist list/get(只读)、create/update/delete/
-  add_symbols/remove_symbol(写,受 mcp_readonly_only 守卫)。标的组管理:
+  add_symbols/remove_symbol(写,需要 research.write)。标的组管理:
   创建标的集合(如回测候选池)→ 加 symbols(自动去重)→ 回测/研究复用,
   与 strategies/simulation 无关联(独立用户查找列表)。
 - 报告聚合与导出(3,✅ #141 + #172 + #206):report_run(聚合 ResearchRun:
@@ -384,7 +507,8 @@ FinBoard 研究 MCP —— 量化研究工具集
   equity_curve(默认降采样) + fills(默认有界 200 条,limit/offset 分页,
   fills_limit=null 全量) + summary)、report_export(导出 CSV/Markdown 文件,
   写入 FINBOARD_EXPORT_DIR 或系统临时目录,返回绝对路径;导出走全量;
-  纯标准库,零新依赖;只读不写 DB)。
+  纯标准库,零新依赖;只读数据库但会在服务端落盘导出,需要 research.write
+  写权限)。
 - 研究代码仓库(5,✅ #215/#219):research_code submit/rollback/promote(写)+
   list/get(只读)。submit 只登记 draft;必须把同一 artifact 的 screen 运行与
   #57 validated_oos + final_test_unsealed=true 绑定并通过 IC/换手/相关性门,
@@ -413,11 +537,11 @@ FinBoard 研究 MCP —— 量化研究工具集
   pass|fail|not_evaluated)随 evidence.gates.screen_checks 归档并进
   promote 失败信息。
 - 研究代码沙箱执行(2,✅ #216+#217):research_code_run(写,入队)/
-  research_code_run_get(只读)。通过晋级门的 active 因子代码在一次性 Docker 容器内执行
-  factor.compute(ctx) -> scores + metrics(协议 v1 纯截面函数)。容器
-  --network none / --read-only / cap-drop ALL / 非 root / CPU 与内存限额 /
-  墙钟超时 kill;数据面为按 decision_at 物化的只读挂载(**PIT 物理隔离**:
-  容器内不存在未来数据文件)。run 记录(research_code_runs,RCR-)持有
+  research_code_run_get(只读)。通过晋级门的 active 因子代码在一次性沙箱内执行
+  factor.compute(ctx) -> scores + metrics(协议 v1 纯截面函数)。Windows 原生研究版
+  使用 AppContainer 和 Job Object,开发和服务端可选择 Docker。隔离后端均要求断网、
+  只读代码和数据、CPU/内存/进程数限制及墙钟超时。数据按 decision_at 物化,
+  沙箱内不存在未来数据文件。run 记录(research_code_runs,RCR-)持有
   code commit x 数据 release x 输出 checksum 三向引用;失败分类
   static_validation_failed / runtime_error / timeout / oom_killed /
   output_contract_violation / sandbox_unavailable / quality_gate_failed。
@@ -426,8 +550,7 @@ FinBoard 研究 MCP —— 量化研究工具集
   run_get 可见 output_snapshot_id),可被 research run 的
   factor_snapshot_ids 引用、规格按 u_<name> 引用(仅 active+passed;入队期
   retired 拦截,multi_period 引用用户因子走 series 覆盖检查 #361)。需
-  research_sandbox_enabled=true + Docker Desktop + docker/research-sandbox
-  镜像;纯离线研究域,不连 broker 不下单。
+  research_sandbox_enabled=true 且配置可用的隔离后端;纯离线研究域,不连 broker 不下单。
 - 因子序列工件(2,✅ #360):factor_series_build(写,入队)/
   factor_series_get(只读)。内容寻址派生工件(research_factor_series,FS-
   前缀):series_key = sha256(代码 commit x bars 主发布 x 研究发布联合集 x
@@ -442,13 +565,12 @@ FinBoard 研究 MCP —— 量化研究工具集
   series.release_id 不在冻结清单即具名拒绝(series_release_mismatch,附
   失效清单与重建代价预估);托管批量重建 = 一次入队 N 个 factor_series_build
   (内容寻址缓存使未受影响的组合自动 unchanged),不新造编排器。
-  factor_series_get 默认 view=summary(#206 瘦身,不含逐日 values),detail
+  序列统一为带 SHA-256 的 Parquet 工件。factor_series_get 默认 view=summary,detail
   才给 dates+values 全量。纯离线研究域,不连 broker 不下单。
 - 用户代码策略执行(✅ #218/#219):strategy_spec ``strategy_kind=user_code`` +
   ``code_artifact={name, commit?}`` 引用 kind=strategy 的 active+passed artifact
   (feature_graph/signal_rules 允许为空)。research_run(建议
-  ``parameters.decision_schedule`` 走 multi_period(四频 + custom,#361;legacy
-  ``rebalance_frequency`` 仍接受);
+  ``parameters.decision_schedule`` 走 multi_period(四频 + custom,#361);
   single_shot 需冻结快照提供决策时点)逐决策日在一次性容器执行
   ``strategy.decide(ctx) -> targets``:输入 = PIT 数据视图 + **当前权重回显**
   (上一决策成交后的实际持仓)+ 组合约束只读视图;输出目标权重映射为信号,
@@ -479,6 +601,25 @@ FinBoard 研究 MCP —— 量化研究工具集
   上线,LLM 产出仍须走
   研究→回测→OOS→模拟→影子→小资金完整晋级链。
 
+== 研究课题与冻结解释 (#499/#500/#514) ==
+- finboard_topic_read/write 管理版本化目标与追加式轮次,写入不运行回测。工作摘要/agent解释不是正式结论;docs/research经PR维护,文档冲突时以文档为准。
+- 生命周期(#514):draft --activate(需goal)--> active;active --pause--> paused --resume--> active;
+  active|paused --close(reason)--> closed --reopen(reason)--> active;draft --discard(reason)--> closed。
+  状态列是权威,每次转移要求expected_revision并追加entry_type=lifecycle轮次;非法转移返回conflict
+  (allowed/current),版本冲突返回current_revision/changed_fields,须重新读取后续接,不能覆盖。
+  create/draft_create/append支持idempotency_key,同键同内容返回原记录(created=false),不重复建题。
+- 续接优先用finboard_topic_read(view=context):一次取回目标、最近生命周期、开放问题、最近轮次摘录、
+  断链引用与next_actions(服务端派生建议,不是执行);截断时excerpted=true。view=branches看分支聚合,
+  view=refs逐条核验最近轮次引用(≤20条/次,offset续页),entry_id读单条全文与checksum(跨课题404)。
+- 课题是持续更新的锚点与逻辑目录;已有运行/记忆/实验用topic_write append entry_type=evidence的精确source_refs关联,原产物不改写,可被多课题引用。先source_check核查,按entries分页续接;误关联追加supersedes_id纠正。完整例子见docs/research/topic-organization.md与Skill tools.md。
+- 课题条目分四层(#516):entry_type=plan只记录设计(因子/窗口/方向/预注册假设/试验预算),不触发执行;round记录执行后尝试;evidence组织已有产物;review记录复核结论且必须带document_ref(相对docs/research的.md路径+checksum)。证据等级依次为research_plan/reviewed_conclusion/agent_interpretation/human_record,机器事实另列。
+- 课题内执行走finboard_topic_action(白名单,#516):factor_experiment.create、code_run.execute(只能引用已登记artifact)、validation_experiment.create/add_trial/unseal、run.submit/replay(委托#515,replay的goal_version也须匹配)。服务端要求课题active且goal_version匹配,同事务写产物/任务+链接+回执(research_topic_action_receipts)+研究审计;operation_id同键重放返回原结果、不重复执行(不新增trial/任务,unseal不误报已揭盲),响应区分artifact_created/link_created/replayed;同键用于不同动作或已被run链接占用统一conflict(operation_id_bound)。run.*的预检拒绝记topic.action.run.*,委托后的成功/失败只留topic.run.*。code_run.execute/unseal等启动执行的动作需research.run,元数据写需research.write。重复揭盲返回conflict(already_unsealed)。Web通道不接受代码(所有action的code/module/expression等键一律code_channel_forbidden),代码只经finboard_research_code_submit登记后按artifact引用。
+- 课题产物链接用finboard_topic_read(view=artifacts)或context.experiment_links读取:OOS实验先看oos_outcome再看status,并列trial_budget已用/上限、final_test_unsealed、join出的unseal_job_id/status/error/pending与evidence_gaps;失败/拒绝/中断与成功同列展示,排队中的揭盲任务不要重复入队。
+- finboard_memory_page 分页摘录,保留状态、来源与纠正链;历史故障已修复不能作为当前故障。
+- finboard_strategy_explain 必须指定运行或精确策略版本;只有commit匹配的因子定义可解释为历史机制。
+- finboard_decision_explain 用日期或decision_id+symbol有界下钻,禁止拉全量artifact替代;目标不等于成交,缺阶段不猜原因。
+- OOS先看oos_outcome再看status;published/completed不是晋级通过。
+
 == 输出规范 ==
 - 工具返回统一信封 ToolEnvelope(operation_id / status / data / error /
   provenance / idempotency_key;序列化时省略恒为 null 的可选字段,#206)。
@@ -487,16 +628,26 @@ FinBoard 研究 MCP —— 量化研究工具集
 """
 
 
-def build_mcp_server() -> MCPServer:
+def build_mcp_server(*, version: str = "") -> MCPServer:
     """组装 FinBoard MCP server(注册工具集 + 研究域 lifespan)。"""
     mcp = MCPServer(
         "finboard",
+        version=version,
         instructions=_INSTRUCTIONS,
         lifespan=app_lifespan,
     )
+    register_workspace_tools(mcp)
+    register_audit_tools(mcp)
+    register_diagnostics_tools(mcp)
     register_run_tools(mcp)
+    register_topic_run_tools(mcp)
+    register_topic_action_tools(mcp)
     register_memory_tools(mcp)
     register_data_tools(mcp)
+    register_data_catalog_tools(mcp)
+    register_data_scope_tools(mcp)
+    register_data_backfill_tools(mcp)
+    register_data_bundle_tools(mcp)
     register_data_write_tools(mcp)
     register_factor_tools(mcp)
     register_factor_series_tools(mcp)

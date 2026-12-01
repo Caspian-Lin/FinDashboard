@@ -14,9 +14,7 @@
   对应 ``POST /api/portfolio/attribution``,调 ``compute_attribution``。
 
 复用现有 ``finboard_backtest.portfolio`` 模块,不重复实现。输入参数与 REST 端点
-一致。按 ROADMAP(#128 / #122)归类为「研究写」(自主执行),经
-``_require_write_enabled`` 门控(与 ``strategy_validate`` 同级);纯计算无 DB 写
-入,回滚 = 不调用即可。
+一致。组合计算需要 TOOL_SCOPES 中声明的客户端作用域。
 """
 
 from __future__ import annotations
@@ -38,19 +36,6 @@ __all__ = ["register"]
 # --------------------------------------------------------------------------- #
 # 内部辅助
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。
-
-    portfolio 工具按 ROADMAP 归类为「研究写,自主执行」(与 ``strategy_validate``
-    同级 —— 纯计算但不属于只读查询类),故同样经此门控。
-    """
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),portfolio 计算不可用",
-        )
-
-
 def _parse_date(value: str, *, field: str = "as_of") -> date_type:
     """把 ISO 字符串解析为 ``date``;失败 → ``invalid_argument``。"""
     try:
@@ -176,7 +161,6 @@ async def portfolio_allocate(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         import numpy as np
 
         from finboard_backtest.portfolio import (
@@ -357,7 +341,6 @@ async def portfolio_sizing(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_backtest.portfolio import solve_sizing
         from finboard_backtest.portfolio.contracts import TargetWeight
         from finboard_backtest.portfolio.sizing import SizingError, SizingInput
@@ -452,7 +435,6 @@ async def portfolio_feasibility(
     """
 
     async def _do() -> list[dict[str, Any]]:
-        await _require_write_enabled(app)
         from finboard_backtest.portfolio import (
             CapitalFeasibilityInput,
             evaluate_capital_tiers,
@@ -538,7 +520,6 @@ async def portfolio_attribution(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         import numpy as np
 
         from finboard_backtest.portfolio import compute_attribution, estimate_covariance
@@ -610,7 +591,7 @@ def register(mcp: MCPServer) -> None:
             "({因子: {标的: 暴露}})启用风险因子 active 暴露硬上限(#266):"
             "只减仓投影、逐项审计,暴露缺失的因子降级为具名 warning 审计行"
             "(risk_factor_neutralization_skipped),不可满足按 fail_closed 拒绝。"
-            "研究写操作(自主执行,经 mcp_readonly_only 门控)。"
+            "需要 research.read 作用域。"
         ),
     )
     async def _allocate(
@@ -677,7 +658,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "离散手数 sizing(纯计算,无 DB 写入)。目标权重 + 资金 + lot_info + 价格 →"
             " 可执行手数 + 费用 / 保证金 / 滑点。对应 POST /api/portfolio/sizing,"
-            "调 solve_sizing。研究写操作(自主执行,经 mcp_readonly_only 门控)。"
+            "调 solve_sizing。需要 research.read 作用域。"
         ),
     )
     async def _sizing(
@@ -715,7 +696,7 @@ def register(mcp: MCPServer) -> None:
             "固定资金档位可行性评估(纯计算,无 DB 写入)。目标权重 + lot_info + 价格 →"
             " 10万/20万/50万 三档的可行 / 资金利用率 / 跟踪误差 / 不可成交标的 / 容量压力"
             " / 保证金 / 估算费用 / 原因。对应 POST /api/portfolio/feasibility,"
-            "调 evaluate_capital_tiers。研究写操作(自主执行,经 mcp_readonly_only 门控)。"
+            "调 evaluate_capital_tiers。需要 research.read 作用域。"
         ),
     )
     async def _feasibility(
@@ -746,7 +727,7 @@ def register(mcp: MCPServer) -> None:
             " by_asset / by_sleeve 贡献分解 + total_return/risk/turnover/"
             "max_drawdown/cash_utilization/leverage_ratio。"
             "对应 POST /api/portfolio/attribution,调 compute_attribution。"
-            "研究写操作(自主执行,经 mcp_readonly_only 门控)。"
+            "需要 research.read 作用域。"
         ),
     )
     async def _attribution(

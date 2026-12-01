@@ -39,15 +39,6 @@ __all__ = ["register"]
 # --------------------------------------------------------------------------- #
 # 内部辅助
 # --------------------------------------------------------------------------- #
-async def _require_write_enabled(app: McpAppContext) -> None:
-    """写操作前置检查:``mcp_readonly_only`` 开启时拒绝。"""
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _validate_backtest_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
     """校验回测策略参数,要求 ``supports_backtest=True``。
 
@@ -284,7 +275,8 @@ async def _run_via_strategy_spec(
     不把 no-code 规格编译进事件驱动 BacktestEngine(与 research_run 组合流水线
     重复建设且绕开 #91 冻结/校验语义);只做轻路由(issue #174)。
     """
-    from finboard_mcp.tools.runs import enqueue_research_run, parse_queue_payload
+    from finboard_app.research_run_submission import ResearchRunSubmitInput
+    from finboard_mcp.tools.runs import enqueue_research_run
     from finboard_persistence import ResearchStrategySpecRepository
 
     spec_id = strategy_spec.get("strategy_id")
@@ -308,7 +300,7 @@ async def _run_via_strategy_spec(
     payload = dict(queue_payload)
     payload["strategy_id"] = spec_id
     payload["strategy_version"] = version
-    body = parse_queue_payload(payload)
+    body = ResearchRunSubmitInput.from_json_payload(payload)
     ack = await enqueue_research_run(app, body)
     # 返回可跟踪指针(run_id + job_id),不阻塞等待完成
     from finboard_backtest.research_run.contracts import execution_mode_for
@@ -322,7 +314,7 @@ async def _run_via_strategy_spec(
         "manifest_checksum": ack["checksum"],
         # issue #183:agent 据此区分单时点决策(single_shot)与全区间回放
         # (multi_period,由 queue_payload.parameters 的 decision_schedule /
-        # legacy rebalance_frequency 决定,issue #361)。
+        # decision_schedule 决定(issue #361)。
         "execution_mode": execution_mode_for(dict(body.parameters)).value,
         "execution_path": (
             "research_run 管线(已入队,异步执行;用 finboard_run_get 或 finboard_job_get 轮询进度)"
@@ -501,6 +493,7 @@ async def backtest_run(
     queue_payload: dict[str, Any] | None = None,
     run_async: bool | None = None,
     requested_by: str | None = None,
+    preview_only: bool = False,
 ) -> ToolEnvelope:
     """运行回测 —— 双形态(issue #174):
 
@@ -517,8 +510,9 @@ async def backtest_run(
     """
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         if strategy_spec is not None:
+            if preview_only:
+                raise McpToolError("invalid_argument", "正式规格预检请使用 finboard_run_queue(preview_only=true)")
             if strategy is not None:
                 raise McpToolError(
                     "invalid_argument",
@@ -530,6 +524,24 @@ async def backtest_run(
                 "invalid_argument",
                 "strategy/symbols/start/end 必填(strategy_spec 形态除外)",
             )
+
+        if preview_only:
+            from finboard_app.backtest_preflight import describe_backtest_inputs
+            from finboard_app.selection_schema import FactorSelectionParams
+
+            try:
+                request = {
+                    "strategy": strategy, "symbols": symbols, "start": start, "end": end,
+                    "capital": str(capital), "adjust": adjust, "params": params or {},
+                    "selection": FactorSelectionParams.model_validate(selection or {}).model_dump(mode="json"),
+                    "commission_rate": str(commission_rate), "commission_min": str(commission_min),
+                    "stamp_tax_rate": str(stamp_tax_rate), "slippage_bps": str(slippage_bps),
+                    "benchmark": {"symbol": benchmark_symbol} if benchmark_symbol is not None else None,
+                }
+                async with app.session_maker() as session:
+                    return await describe_backtest_inputs(session, request, app.settings.data_provider)
+            except (ValueError, ArithmeticError) as exc:
+                raise McpToolError("invalid_argument", str(exc)) from exc
 
         # issue #189:strategy 形态可异步 —— 显式 run_async 或按估算规模自动切换。
         decision = _resolve_async_mode(
@@ -892,7 +904,6 @@ async def backtest_history_delete(
     run_id: int,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         from finboard_persistence import BacktestRunRepository
 
         async with app.session_maker() as session:
@@ -935,7 +946,7 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_backtest_run",
         description=(
-            "运行回测,双形态(二选一,互斥):"
+            "运行回测,双形态(二选一,互斥)。strategy 形态 preview_only=true 仅预检参数和数据:"
             "(1) strategy 形态:事件驱动回测(纸面撮合,不发真实订单),默认同步"
             "返回 metrics/equity_curve/fills/selection_snapshots 并落库 —— 同步"
             "形态适用于小规模(数只标的 x 短区间,总工作量 ≲ 阈值);run_async=true"
@@ -962,7 +973,7 @@ def register(mcp: MCPServer) -> None:
             "路由入队 research_run 管线(冻结 dataset_release_ids/因子快照后"
             "异步执行;single_shot 需 factor_snapshot_ids,多期在 queue_payload."
             "parameters 声明 decision_schedule(四频 + custom)或 legacy "
-            "rebalance_frequency,#203/#361),返回 run_id + job_id "
+            "decision_schedule,#203/#361),返回 run_id + job_id "
             "指针,不阻塞等待完成;其余入队字段"
             "经 queue_payload 传入(与 finboard_run_queue 同构,不含 "
             "strategy_id/strategy_version)。"
@@ -999,6 +1010,7 @@ def register(mcp: MCPServer) -> None:
         queue_payload: dict[str, Any] | None = None,
         run_async: bool | None = None,
         requested_by: str | None = None,
+        preview_only: bool = False,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await backtest_run(
@@ -1023,6 +1035,7 @@ def register(mcp: MCPServer) -> None:
             queue_payload=queue_payload,
             run_async=run_async,
             requested_by=requested_by,
+            preview_only=preview_only,
         )
 
     @mcp.tool(
@@ -1078,7 +1091,7 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_backtest_history_delete",
-        description="删除一条回测历史记录(写操作,mcp_readonly_only=true 时拒绝)。",
+        description="删除一条回测历史记录(写操作需要对应客户端作用域)。",
     )
     async def _history_delete(
         run_id: int,

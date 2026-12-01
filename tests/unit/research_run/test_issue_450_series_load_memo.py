@@ -12,9 +12,9 @@ canonical json dumps + sha256,写入时已校验过),读取路径纯浪费。
   加载场景 ``get`` 恰好 M 次(而非 NxM);记录是 frozen dataclass 跨期共享
   安全;缺失(None)不进 memo(fail-closed 语义不变);新 run 适配器 / 新工厂
   各自独立 memo 不串;
-* 持久化读取(``_record_from_row``)传 ``verify_content_checksum=False``:
+* 持久化读取只装配文件工件元数据:
   读取路径 ``compute_content_checksum`` 调用 0 次;series_key 校验廉价保留,
-  篡改读取仍抛 ValueError;写入 / 用户构造默认 True 行为逐位不变;
+  篡改读取仍抛 ValueError;本地值构造校验保持不变;
 * 预计算段进度帧(#450):``build_decision_load_contexts`` 新可选
   ``precompute_phase_reporter`` 只写 phase 文本(close 段逐标的节流帧 +
   start/done 段帧),分块探针调用序列(#306/#308 契约)不受影响,上报抛错
@@ -50,6 +50,7 @@ from finboard_backtest.research_run.signal_engine import (
 from finboard_persistence import FactorSeriesRecord, FactorSeriesRepository
 from finboard_persistence import factor_series_repo as factor_series_repo_module
 from finboard_persistence.models import ResearchFactorSeriesModel
+from tests.factor_series_fixtures import write_test_series
 
 from .test_issue_306_load_probe import (
     _RELEASE_ID,
@@ -268,7 +269,7 @@ def _row_from_record(record: FactorSeriesRecord) -> ResearchFactorSeriesModel:
         window_start=record.window_start,
         window_end=record.window_end,
         dates=[item.isoformat() for item in record.dates],
-        values=record.values,
+        artifact_relpath=record.artifact_relpath,
         content_checksum=record.content_checksum,
         quality=record.quality,
         source_run_id=record.source_run_id,
@@ -293,36 +294,34 @@ def _counting_checksum(
 
 
 def test_read_path_skips_content_checksum_recompute(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """读取路径(_record_from_row)compute_content_checksum 调用 0 次。"""
 
-    record = _series_record("mom450", offset=0.5)
+    record = write_test_series(tmp_path, _series_record("mom450", offset=0.5))
     counter = _counting_checksum(monkeypatch)
-    loaded = FactorSeriesRepository(cast(Any, None))._record_from_row(
+    loaded = FactorSeriesRepository(cast(Any, None), artifact_root=tmp_path)._record_from_row(
         _row_from_record(record)
     )
 
     assert counter["count"] == 0
-    assert loaded.verify_content_checksum is False
-    # 开关不参与相等性(compare=False):与构造记录逐字段相等。
     assert loaded == record
     assert loaded.dates == record.dates
     assert loaded.values == record.values
 
 
 def test_series_key_tamper_still_rejected_on_read(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """series_key 校验(廉价)读取路径保留:篡改行装配即抛 ValueError。"""
 
-    record = _series_record("mom450", offset=0.5)
+    record = write_test_series(tmp_path, _series_record("mom450", offset=0.5))
     row = _row_from_record(record)
     row.series_key = "f" * 64
     counter = _counting_checksum(monkeypatch)
 
     with pytest.raises(ValueError, match="series_key 与内容寻址规则不一致"):
-        FactorSeriesRepository(cast(Any, None))._record_from_row(row)
+        FactorSeriesRepository(cast(Any, None), artifact_root=tmp_path)._record_from_row(row)
     assert counter["count"] == 0
 
 
@@ -351,7 +350,7 @@ def test_write_and_user_construction_still_verify(
         values=record.values,
         content_checksum=record.content_checksum,
     )
-    assert ok.verify_content_checksum is True
+    assert ok.content_checksum == record.content_checksum
     with pytest.raises(ValueError, match="content_checksum 与 dates/values 内容不一致"):
         FactorSeriesRecord(
             series_id=record.series_id,
@@ -368,24 +367,6 @@ def test_write_and_user_construction_still_verify(
             values=record.values,
             content_checksum="e" * 64,
         )
-    # 显式关闸(读取信任语义)可不校验。
-    trusted = FactorSeriesRecord(
-        series_id=record.series_id,
-        series_key=record.series_key,
-        code_artifact=record.code_artifact,
-        code_commit=record.code_commit,
-        kind=record.kind,
-        release_id=record.release_id,
-        dataset_release_ids=record.dataset_release_ids,
-        params=record.params,
-        window_start=record.window_start,
-        window_end=record.window_end,
-        dates=record.dates,
-        values=record.values,
-        content_checksum="e" * 64,
-        verify_content_checksum=False,
-    )
-    assert trusted.content_checksum == "e" * 64
 
 
 # ---- 预计算段进度帧 ---------------------------------------------------------

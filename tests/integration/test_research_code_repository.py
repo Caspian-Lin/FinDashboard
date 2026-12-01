@@ -1,7 +1,7 @@
 """研究代码产物 repository 集成测试(需 PostgreSQL)。
 
 覆盖:register(active/retired 生命周期) / draft 晋级与失败证据 / get_active /
-list_artifacts / rollback_to_draft / 兼容 rollback_to / 错误路径(非法
+list_artifacts / rollback_to_draft / 错误路径(非法
 kind/status、回滚不存在的历史 commit)。
 """
 
@@ -9,13 +9,35 @@ from __future__ import annotations
 
 import pytest
 
-from finboard_persistence import ResearchCodeArtifactRepository
+from finboard_persistence import ResearchCodeArtifact, ResearchCodeArtifactRepository
+
+
+async def seed_promoted_artifact(
+    repo: ResearchCodeArtifactRepository,
+    *,
+    kind: str,
+    name: str,
+    commit: str,
+    path: str,
+    checksum: str,
+    created_by: str,
+) -> ResearchCodeArtifact:
+    draft = await repo.register(
+        kind=kind, name=name, commit=commit, path=path, checksum=checksum, created_by=created_by
+    )
+    return await repo.promote(
+        draft.artifact_id,
+        validation_experiment_id="test-validation",
+        screen_run_id="test-screen",
+        evidence={"fixture": True},
+    )
 
 
 class TestResearchCodeArtifactRepository:
     async def test_register_and_get_active(self, db_session):
         repo = ResearchCodeArtifactRepository(db_session)
-        record = await repo.register(
+        record = await seed_promoted_artifact(
+            repo,
             kind="factor",
             name="momentum",
             commit="a" * 40,
@@ -34,7 +56,8 @@ class TestResearchCodeArtifactRepository:
 
     async def test_resubmit_retires_previous(self, db_session):
         repo = ResearchCodeArtifactRepository(db_session)
-        r1 = await repo.register(
+        r1 = await seed_promoted_artifact(
+            repo,
             kind="factor",
             name="momentum",
             commit="a" * 40,
@@ -42,7 +65,8 @@ class TestResearchCodeArtifactRepository:
             checksum="c1",
             created_by="agent:mcp",
         )
-        r2 = await repo.register(
+        r2 = await seed_promoted_artifact(
+            repo,
             kind="factor",
             name="momentum",
             commit="b" * 40,
@@ -65,7 +89,8 @@ class TestResearchCodeArtifactRepository:
 
     async def test_rollback_to_history_commit(self, db_session):
         repo = ResearchCodeArtifactRepository(db_session)
-        r1 = await repo.register(
+        r1 = await seed_promoted_artifact(
+            repo,
             kind="strategy",
             name="etf_rot",
             commit="a" * 40,
@@ -73,7 +98,8 @@ class TestResearchCodeArtifactRepository:
             checksum="c1",
             created_by="agent:mcp",
         )
-        await repo.register(
+        await seed_promoted_artifact(
+            repo,
             kind="strategy",
             name="etf_rot",
             commit="b" * 40,
@@ -82,24 +108,38 @@ class TestResearchCodeArtifactRepository:
             created_by="agent:mcp",
         )
         await db_session.commit()
-        rb = await repo.rollback_to(
+        rb = await repo.rollback_to_draft(
             kind="strategy", name="etf_rot", commit=r1.commit
         )
         await db_session.commit()
-        assert rb.status == "active"
+        assert rb.status == "draft"
+        assert rb.promotion_status == "pending"
         assert rb.commit == r1.commit
         active = await repo.get_active(kind="strategy", name="etf_rot")
         assert active is not None
-        assert active.commit == r1.commit
-        # 全部历史都在(r1 两次登记 + r2 retired)
+        assert active.commit == "b" * 40
+        # 草稿与原有版本分别保留。
         records = await repo.list_artifacts(kind="strategy", name="etf_rot")
         assert len(records) == 3
 
     async def test_rollback_missing_commit(self, db_session):
         repo = ResearchCodeArtifactRepository(db_session)
         with pytest.raises(LookupError):
-            await repo.rollback_to(
+            await repo.rollback_to_draft(
                 kind="factor", name="ghost", commit="c" * 40
+            )
+
+    async def test_register_requires_draft(self, db_session):
+        repo = ResearchCodeArtifactRepository(db_session)
+        with pytest.raises(ValueError, match="research_code_registration_requires_draft"):
+            await repo.register(
+                kind="factor",
+                name="bypass",
+                commit="e" * 40,
+                path="factors/bypass",
+                checksum="c",
+                created_by="agent:mcp",
+                status="active",
             )
 
     async def test_draft_promote_retire_and_rollback_are_fail_visible(self, db_session):

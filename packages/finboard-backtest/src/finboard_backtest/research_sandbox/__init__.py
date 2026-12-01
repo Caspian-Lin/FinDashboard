@@ -41,9 +41,11 @@ from finboard_backtest.research_sandbox.runner import (
     DockerDriver,
     FactorSeriesOutput,
     FactorSeriesRunSpec,
+    SandboxDriver,
     SandboxRunResult,
     SandboxRunSpec,
     SubprocessDockerDriver,
+    build_sandbox_driver,
     run_factor_series_container,
 )
 
@@ -55,6 +57,7 @@ __all__ = [
     "MountDataset",
     "ResearchCodeRunExecutor",
     "ResearchCodeRunPayload",
+    "SandboxDriver",
     "SandboxError",
     "SandboxMountError",
     "SandboxRunResult",
@@ -62,6 +65,7 @@ __all__ = [
     "SubprocessDockerDriver",
     "WindowDataMount",
     "build_data_mount",
+    "build_sandbox_driver",
     "build_window_data_mount",
     "run_factor_series_container",
 ]

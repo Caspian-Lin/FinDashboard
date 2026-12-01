@@ -1,0 +1,284 @@
+name: Windows native research edition
+
+on:
+  pull_request:
+    branches: [dev, main, "m/**"]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - desktop/**
+      - docker/research/mcp-bridge.ps1
+      - packages/**
+      - migrations/**
+      - web/**
+      - scripts/*research*.py
+      - scripts/*research*.ps1
+      - uv.lock
+      - .github/workflows/research-native-distribution.yml
+  workflow_dispatch:
+    inputs:
+      create_release_draft:
+        description: 'Create a draft Release after verification of the selected research-vX.Y.Z tag'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  native-sandbox:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/desktop-native-') || startsWith(github.head_ref, 'feat/research-desktop-')
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Stage the pinned Python from the native edition
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          from scripts.package_research_native_runtime import PYTHON, _fetch, _stage_python
+
+          runtime = Path('.tmp/native-sandbox-runtime')
+          archive = _fetch(PYTHON, runtime / 'downloads', offline=False)
+          _stage_python(archive, runtime)
+          '@ | python -
+          exit $LASTEXITCODE
+      - name: Build and verify the Windows AppContainer launcher
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scratch = New-Item -Path .tmp/native-sandbox -ItemType Directory -Force
+          python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName --python .tmp/native-sandbox-runtime/python/python.exe
+          exit $LASTEXITCODE
+
+  native-msix:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.action == 'labeled' &&
+       github.event.label.name == 'verify-native-msix' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: Build native MSIX
+        shell: pwsh
+        env:
+          CREATE_RELEASE_DRAFT: ${{ inputs.create_release_draft }}
+          SIGNING_PFX: ${{ startsWith(github.ref, 'refs/tags/research-v') && secrets.FINBOARD_MSIX_SIGNING_PFX || '' }}
+          SIGNING_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/research-v') && secrets.FINBOARD_MSIX_SIGNING_PASSWORD || '' }}
+        run: |
+          if ($env:GITHUB_REF -cmatch '^refs/tags/research-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            $version = $Matches[1]
+            if (!$env:SIGNING_PFX -or !$env:SIGNING_PASSWORD) {
+              throw 'Configure FINBOARD_MSIX_SIGNING_PFX and FINBOARD_MSIX_SIGNING_PASSWORD for signed release builds.'
+            }
+            $certificatePath = Join-Path $env:RUNNER_TEMP 'finboard-msix-signing.pfx'
+            try {
+              [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:SIGNING_PFX))
+              $password = ConvertTo-SecureString -String $env:SIGNING_PASSWORD -AsPlainText -Force
+              $certificate = Import-PfxCertificate -FilePath $certificatePath -Password $password -CertStoreLocation Cert:\CurrentUser\My |
+                Where-Object HasPrivateKey | Select-Object -First 1
+              if (!$certificate) { throw 'The MSIX signing PFX does not contain a private key.' }
+            } finally {
+              $env:SIGNING_PFX = $null
+              $env:SIGNING_PASSWORD = $null
+              [IO.File]::Delete($certificatePath)
+            }
+            ./scripts/build_research_native_desktop.ps1 -Version $version -OutputDirectory .tmp/native-artifacts -SigningThumbprint $certificate.Thumbprint
+          } else {
+            if ($env:CREATE_RELEASE_DRAFT -eq 'true' -or $env:GITHUB_REF_TYPE -eq 'tag') {
+              throw 'Select a research-vX.Y.Z tag for a stable native candidate.'
+            }
+            $build = [int]$env:GITHUB_RUN_NUMBER % 256
+            $minor = [math]::Floor([int]$env:GITHUB_RUN_NUMBER / 256)
+            $attempt = [int]$env:GITHUB_RUN_ATTEMPT
+            if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSIX version.' }
+            $version = "250.$minor.$($build * 256 + $attempt - 1)"
+            ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
+          }
+      - name: Verify MSIX installation, native research and uninstall
+        shell: pwsh
+        run: |
+          uv sync --locked --all-packages --no-install-workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msix = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msix' -File -Recurse)
+          if ($msix.Count -ne 1) { throw 'Expected exactly one native MSIX candidate.' }
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msix $msix[0].FullName -EvidenceDirectory .tmp/native-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-research-evidence
+          path: |
+            .tmp/native-evidence
+            !.tmp/native-evidence/**/state/**
+          include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: success() && github.event_name == 'workflow_dispatch'
+        with:
+          name: windows-native-research-msix
+          path: .tmp/native-artifacts/**/FinDashboard-Research-Native-*-artifacts.zip
+          include-hidden-files: true
+          compression-level: 0
+
+  native-runtime:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'verify-native-runtime' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Stage and verify the native runtime without building an installer
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path desktop/native-sandbox/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $launcher = (Resolve-Path desktop/native-sandbox/target/release/finboard-research-sandbox.exe).Path
+          $edition = '.tmp/native-runtime-verification/edition'
+          python scripts/package_research_native_runtime.py $edition --config .tmp/native-runtime-verification/tauri.json --version 250.0.0 --preview --sandbox-launcher $launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # PostgreSQL initdb relaunches itself after disabling the administrator SID.
+          # Give the staged binaries the same standard-user access as the installed desktop runtime.
+          $root = (Resolve-Path -LiteralPath $env:ProgramFiles).ProviderPath
+          $target = Join-Path $root ('FinDashboard-Native-Stage-' + [guid]::NewGuid().ToString('N'))
+          [void](New-Item -Path $target -ItemType Directory)
+          try {
+            & icacls.exe $target /grant:r '*S-1-5-32-545:(OI)(CI)(RX)'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $staged = Join-Path $target 'edition'
+            Copy-Item -LiteralPath $edition -Destination $staged -Recurse
+            & icacls.exe (Join-Path $staged 'runtime/python') /grant:r '*S-1-15-2-2:(OI)(CI)(RX)'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            uv sync --locked --all-packages --no-install-workspace
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -m scripts.smoke_research_native --resources $staged --evidence-dir .tmp/native-runtime-evidence --sandbox-tests
+            exit $LASTEXITCODE
+          } finally {
+            $resolved = (Resolve-Path -LiteralPath $target).ProviderPath
+            if ($resolved -cne $target -or (Split-Path -Parent $resolved) -cne $root -or
+                ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Unexpected native runtime staging path.'
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-runtime-evidence
+          path: |
+            .tmp/native-runtime-evidence
+            !.tmp/native-runtime-evidence/**/state/**
+
+  native-window-probe:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'verify-native-window' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.18"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify the native management window and controls without packaging
+        shell: pwsh
+        run: |
+          $env:TAURI_CONFIG = '{"productName":"FinDashboard Research Preview","identifier":"com.findashboard.research.preview"}'
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $edition = '.tmp/native-window-stage/edition'
+          python scripts/package_research_native_runtime.py $edition --config .tmp/native-window-stage/tauri.json --version 250.0.0 --preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = (New-Item -Path (Join-Path $env:ProgramFiles ('FinDashboard-Tauri-E2E-' + [guid]::NewGuid().ToString('N'))) -ItemType Directory).FullName
+          Copy-Item -LiteralPath $edition -Destination (Join-Path $target 'edition') -Recurse
+          $exe = Join-Path $target 'finboard-research-desktop.exe'
+          Copy-Item -LiteralPath 'desktop/src-tauri/target/release/finboard-research-desktop.exe' -Destination $exe
+          $python = (Get-Command python.exe).Source
+          $state = Join-Path $env:LOCALAPPDATA 'FinDashboard/ResearchDesktopPreview/state'
+          ./scripts/test_research_native_tauri_uia_session.ps1 -IsolatedRunner -ProbeExecutable $exe -EvidenceDirectory .tmp/native-window-probe -Mode clean -ServicePort 8376 -StateDirectory $state -PythonExe $python
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-window-probe
+          path: .tmp/native-window-probe
+          retention-days: 3
+
+  release-draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.create_release_draft && startsWith(github.ref, 'refs/tags/research-v')
+    needs: native-msix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-research-msix
+          path: candidate
+      - name: Verify candidate and attach stable assets to a draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archive=(candidate/FinDashboard-Research-Native-*-artifacts.zip)
+          test "${#archive[@]}" -eq 1
+          unzip -q "${archive[0]}" -d release
+          (cd release && sha256sum -c SHA256SUMS)
+          manifest=release/desktop-local-candidate.json
+          test "$(jq -r .backend "$manifest")" = windows-native
+          test "$(jq -r .channel "$manifest")" = release
+          test "$(jq -r .sandbox_launcher_included "$manifest")" = true
+          test "$(jq -r .checkout_commit "$manifest")" = "$(git rev-parse HEAD)"
+          test "$(jq -r .msix_signed "$manifest")" = true
+          test "$(jq -r .msix.version "$manifest")" = "${GITHUB_REF_NAME#research-v}.0"
+          msix=(release/*.msix)
+          test "${#msix[@]}" -eq 1
+          test "${msix[0]##*/}" = "$(jq -r .msix.file "$manifest")"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --title "FinDashboard Research ${GITHUB_REF_NAME#research-v}" \
+            --notes-file docs/research-desktop.md \
+            "${msix[0]}" release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"

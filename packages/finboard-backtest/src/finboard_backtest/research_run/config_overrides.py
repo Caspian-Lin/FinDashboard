@@ -45,6 +45,22 @@ from finboard_backtest.strategy_spec.contracts import (
 )
 from finboard_backtest.strategy_spec.universe_precheck import UniversePoolPreview
 
+FEE_POLICY_VERSION = "explicit_overrides_v2"
+
+
+def research_fee_multiplier(value: object) -> float:
+    """校验独立压力档的费用倍率。"""
+    if isinstance(value, bool):
+        raise ValueError("invalid_cost_multiplier")
+    try:
+        multiplier = float(str(value))
+    except ValueError as exc:
+        raise ValueError("invalid_cost_multiplier") from exc
+    if not 0 < multiplier <= 10:
+        raise ValueError("invalid_cost_multiplier")
+    return multiplier
+
+
 #: ``max_risk_contribution`` 的缺省值(``_constraints_from_manifest`` 既有默认,
 #: 隐含买入池 n >= ceil(1/0.35) = 3)。
 DEFAULT_MAX_RISK_CONTRIBUTION = 0.35
@@ -324,7 +340,7 @@ def fee_policy_summary(manifest: Mapping[str, object]) -> dict[str, object]:
 
     供 run 详情(MCP ``_run_detail``)回显「生效费用参数从哪来」:
     ``spec`` 为规格快照、``overrides`` 为队列覆盖、``effective`` 为二者按键名
-    合并的生效值、``overrides_applied`` 标记覆盖是否存在。纯读侧派生,
+    合并的规格回退值、``overrides_applied`` 标记覆盖是否存在。纯读侧派生,
     不写入任何存储 payload、不参与 checksum;历史 manifest 中残留的未知键
     (接线前被静默存储)不进入 effective,仅原样出现在 overrides。
     """
@@ -352,12 +368,23 @@ def fee_policy_summary(manifest: Mapping[str, object]) -> dict[str, object]:
         for key in _FEE_POLICY_KEYS
         if overrides.get(key) is not None or spec_values[key] is not None
     }
-    return {
+    summary: dict[str, object] = {
         "spec": spec_values,
         "overrides": overrides,
         "effective": effective,
         "overrides_applied": bool(overrides),
     }
+    parameters = manifest.get("parameters")
+    if isinstance(parameters, Mapping) and parameters.get("fee_policy_version") == FEE_POLICY_VERSION:
+        summary.update(
+            fee_policy_version=FEE_POLICY_VERSION,
+            effective_basis="strategy_fallback",
+            asset_defaults_preserved=True,
+            cost_multiplier=(
+                fee_section.get("cost_multiplier", 1) if isinstance(fee_section, Mapping) else 1
+            ),
+        )
+    return summary
 
 
 def research_policy_gate_error(

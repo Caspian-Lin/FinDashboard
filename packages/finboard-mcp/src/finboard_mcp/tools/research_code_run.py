@@ -1,10 +1,10 @@
 """``finboard.research_code_run.*`` 工具 —— 沙箱执行入队与查询(issue #216)。
 
-L3 沙箱路线第二环:把已提交的因子代码提交到一次性 Docker 容器执行
+L3 沙箱路线第二环:把已提交的因子代码提交到一次性研究沙箱执行
 (``kind=research_code_run`` 后台任务,worker 单并发)。入队工具在 MCP 层做
 同步预检(#186 秒级失败风格):
 
-* ``research_sandbox_enabled`` 必须开启(需 Docker Desktop + 已构建镜像);
+* ``research_sandbox_enabled`` 必须开启并配置可用的隔离后端;
 * v1 仅 ``kind=factor``(策略代码 kind=strategy 经 ``strategy_spec``
   ``code_artifact`` 引用 + ``finboard_run_queue`` 逐决策日执行 decide,
   issue #218,不走独立沙箱 run);
@@ -20,7 +20,7 @@ L3 沙箱路线第二环:把已提交的因子代码提交到一次性 Docker �
 (detail 附 scores 预览与失败 error.json)。
 
 权限:run 是研究写操作(agent 可自主执行,#122 先例),受
-``mcp_readonly_only`` 守卫;get 只读。容器无网络无凭证,不触实盘。
+run_tool 按工具作用域校验,get 只读。容器无网络无凭证,不触实盘。
 """
 
 from __future__ import annotations
@@ -56,14 +56,6 @@ _AGENT_ACTOR = "agent:mcp"
 _SCORES_PREVIEW_ROWS = 20
 
 
-async def _require_write_enabled(app: McpAppContext) -> None:
-    if not app.write_tools_enabled:
-        raise McpToolError(
-            "permission_denied",
-            "MCP server 处于只读模式(mcp_readonly_only=true),写操作不可用",
-        )
-
-
 def _parse_decision_at(raw: str) -> datetime:
     try:
         value = datetime.fromisoformat(raw)
@@ -91,15 +83,12 @@ async def run_enqueue(
     """预检通过后入队 ``kind=research_code_run``,返回 {job_id, run_hint}。"""
 
     async def _do() -> dict[str, Any]:
-        await _require_write_enabled(app)
         settings = app.settings
         if not getattr(settings, "research_sandbox_enabled", False):
             raise McpToolError(
                 "invalid_argument",
                 "研究沙箱未启用(research_sandbox_enabled=false);"
-                "启用前置:Docker Desktop 运行 + 构建镜像 "
-                "docker/research-sandbox(docker build -t "
-                f"{settings.research_sandbox_image} docker/research-sandbox)",
+                "请在研究宿主上配置可用的 Windows 原生或 Docker 沙箱",
             )
         if kind != "factor":
             raise McpToolError(
@@ -107,7 +96,7 @@ async def run_enqueue(
                 f"research_code_run v1 仅支持 kind=factor,收到 {kind!r};"
                 "策略代码(kind=strategy)不走独立沙箱 run,经 strategy_spec "
                 "code_artifact 引用后由 finboard_run_queue(声明 "
-                "decision_schedule/rebalance_frequency 走 multi_period)"
+                "decision_schedule 走 multi_period)"
                 "逐决策日执行 decide(issue #218)",
             )
         if not dataset_release_ids:

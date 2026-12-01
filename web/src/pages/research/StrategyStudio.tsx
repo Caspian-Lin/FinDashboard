@@ -208,7 +208,7 @@ function SpecChainPanel({
               return (
                 <Link
                   key={id}
-                  to={`/research/data?release=${encodeURIComponent(id)}`}
+                  to={`/data?release=${encodeURIComponent(id)}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 transition-colors hover:bg-accent"
                 >
                   <span className="font-mono text-[11px] text-foreground">{id}</span>
@@ -689,6 +689,7 @@ export default function StrategyStudio() {
               )}
 
               {/* 数据与信号链路只读视图 */}
+              {selectedKind && history?.map(h => <Button key={h.version} variant="outline" size="sm" asChild><Link to={`/research/strategy-explanation?strategy=${encodeURIComponent(selectedKind)}&version=${h.version}`}>阅读 v{h.version} 策略说明书</Link></Button>)}
               <SpecChainPanel spec={spec} releases={releasesQuery.data ?? []} />
 
               {/* Editor body */}
@@ -836,6 +837,11 @@ export default function StrategyStudio() {
                             </TableCell>
                             <TableCell className="py-1.5 text-xs text-muted-foreground">
                               {formatDateTime(v.created_at)}
+                              {v.published && (
+                                <Link className="mt-1 block text-primary underline" to={`/research/runs?configure=1&strategy=${encodeURIComponent(v.strategy_id)}&version=${v.version}`}>
+                                  {tl({ zh: "用此版本配置运行", en: "Configure a Run with This Version" })}
+                                </Link>
+                              )}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1263,8 +1269,8 @@ function SetupDialog({
             {releases.length === 0 ? (
               <p className="rounded bg-warning/10 p-2 text-xs text-warning">
                 {tl({
-                  zh: "暂无数据发布。请先在「数据与标的」页面拉取行情数据并发布研究数据集。",
-                  en: 'No dataset releases yet. Fetch market data and publish a research dataset on the "Data & Instruments" page first.',
+                  zh: "暂无数据发布。请先在「数据基座」拉取行情数据并发布研究数据集。",
+                  en: 'No dataset releases yet. Fetch market data and publish a research dataset on the "Data Base" page first.',
                 })}
               </p>
             ) : (

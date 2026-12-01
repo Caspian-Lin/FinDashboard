@@ -37,14 +37,17 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -63,8 +66,12 @@ from finboard_backtest.factors.standardize import (
     winsorize,
 )
 from finboard_backtest.research_run.adapters import ResearchStrategyAdapter
+from finboard_backtest.research_run.checkpoint_resume import (
+    ResumeCheckpointSpool,
+    ResumeLedgerSeed,
+    replay_resume_bundles,
+)
 from finboard_backtest.research_run.contracts import (
-    REBALANCE_FREQUENCIES,
     DecisionBundle,
     DecisionLedgerRecord,
     DecisionLedgerView,
@@ -98,10 +105,12 @@ from finboard_backtest.research_run.frozen_loader import (
     SymbolCloseHistory,
 )
 from finboard_backtest.research_run.portfolio_pipeline import (
+    DeferredCovariance,
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
     _ResumeReplayStub,
 )
+from finboard_backtest.research_run.stage_timing import record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     ExecutionTiming,
     FeatureNode,
@@ -128,10 +137,14 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 )
 
 if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
+
     from finboard_backtest.factor_lab import PriceFeatureProcessPool
     from finboard_backtest.portfolio import CovarianceEstimate
     from finboard_data.factor_lab import FeatureSnapshot
     from finboard_data.releases import FrozenReleaseProvider, ReleasedInstrument
+    from finboard_shared.models import Symbol
 
 logger = structlog.get_logger(__name__)
 
@@ -603,6 +616,16 @@ def build_normalized_signals(
 # ---------------------------------------------------------------------------
 
 
+def _symbol_from_release(provider: FrozenReleaseProvider, code: str) -> Symbol:
+    """市场以冻结发布为权威;发布无该标的时才用代码后缀兜底(#496)。"""
+    from finboard_backtest.research_run.frozen_loader import _market_from_value
+    from finboard_shared.models import Symbol
+
+    instrument = next((item for item in provider.release.instruments if item.code == code), None)
+    market = instrument.market if instrument is not None else code
+    return Symbol(code=code, market=_market_from_value(market))
+
+
 async def _load_price_series(
     provider: FrozenReleaseProvider,
     symbols: Sequence[str],
@@ -616,9 +639,6 @@ async def _load_price_series(
     读取,并以 ``asyncio.gather`` + 信号量并发化(结果与异常都按输入顺序
     组装/抛出,与串行实现一致)。
     """
-    from finboard_backtest.research_run.frozen_loader import _market_from_value
-    from finboard_shared.models import Symbol
-
     series: dict[str, list[float]] = {}
     pending: list[str] = []
     for code in symbols:
@@ -636,7 +656,7 @@ async def _load_price_series(
     async def _fetch(code: str) -> list[float]:
         async with semaphore:
             bars = await provider.fetch_point_in_time_bars(
-                Symbol(code=code, market=_market_from_value(code)),
+                _symbol_from_release(provider, code),
                 provider.release.period,
                 provider.release.start_date,
                 as_of.date(),
@@ -671,21 +691,26 @@ async def _load_benchmark_curve(
     ``build_report`` 落 null + 具名 warning。纯离线研究域,只读冻结发布。
     """
     from finboard_backtest.metrics import buy_and_hold_return
-    from finboard_backtest.research_run.frozen_loader import _market_from_value
-    from finboard_shared.models import Symbol
-
     configured = manifest.benchmark_config.get("symbol")
     if not isinstance(configured, str) or not configured:
         return ()
-    symbol = Symbol(code=configured, market=_market_from_value(configured))
-    for release_ref in manifest.dataset_releases:
+    from finboard_backtest.research_run.window import research_window
+
+    window = research_window(manifest.parameters)
+    refs = (
+        (_bars_release_ref(manifest, release_provider_factory),)
+        if window
+        else manifest.dataset_releases
+    )
+    for release_ref in refs:
         try:
             provider = release_provider_factory(release_ref.artifact_id)
+            symbol = _symbol_from_release(provider, configured)
             bars = await provider.fetch_point_in_time_bars(
                 symbol,
                 provider.release.period,
-                provider.release.start_date,
-                provider.release.end_date,
+                window["decision_start"] if window else provider.release.start_date,
+                window["valuation_end"] if window else provider.release.end_date,
                 decision_at=datetime.combine(
                     provider.release.end_date,
                     time(hour=17, tzinfo=ZoneInfo("Asia/Shanghai")),
@@ -827,7 +852,7 @@ async def _release_trading_days(
             bars = await provider.fetch_bars(
                 Symbol(
                     code=instrument.code,
-                    market=_market_from_value(instrument.code),
+                    market=_market_from_value(instrument.market),
                 ),
                 provider.release.period,
                 provider.release.start_date,
@@ -894,11 +919,22 @@ async def _resolve_decision_days(
                 "execution_mode=single_shot:未声明 parameters.decision_schedule,"
                 "该路径的决策时点只能来自冻结因子快照,但 manifest.factor_snapshots"
                 " 为空。请入队时冻结 factor_snapshot_ids,或显式声明 "
-                "parameters.decision_schedule(或 legacy "
-                f"rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})走多期回放"
+                "parameters.decision_schedule 走多期回放"
                 "(多期仅价格因子按发布每日重算,基本面因子仍 PIT 取自冻结快照/"
                 "研究数据发布)。"
             )
+    from finboard_backtest.research_run.window import research_window
+
+    window = research_window(manifest.parameters)
+    if window is not None:
+        decision_days = [(d, s) for d, s in decision_days
+                         if window["decision_start"] <= d.date() <= window["decision_end"]]
+        if not decision_days:
+            raise ValueError("research_window_no_decisions")
+        execution = await _next_execution_at(provider, decision_days[-1][0],
+                                            trading_days_loader=trading_days_loader)
+        if execution.date() > window["valuation_end"]:
+            raise ValueError("research_window_execution_tail_missing")
     return decision_days
 
 
@@ -934,6 +970,48 @@ async def _next_execution_at(
 #: 无法估计风险标的的兜底方差(估计矩阵整体退化时使用;与
 #: ``portfolio.covariance.PSD_MIN_EIGENVALUE`` 同量级的保守下限)。
 PSD_FLOOR_VARIANCE = 1e-12
+
+
+@dataclass(frozen=True, slots=True)
+class _CovariancePriceLayout:
+    estimable: tuple[str, ...]
+    short_history: tuple[str, ...]
+    window: int
+    min_points: int
+
+
+def _covariance_price_layout(
+    price_series: Mapping[str, Sequence[float]],
+) -> _CovariancePriceLayout | None:
+    """与实际估计共用覆盖判定,只依赖冻结价格序列长度。"""
+    from finboard_backtest.portfolio.covariance import MIN_OBS_FOR_FULL_COVARIANCE
+
+    symbols = sorted(symbol for symbol, values in price_series.items() if len(values) >= 2)
+    if len(symbols) < 2:
+        return None
+    min_points = MIN_OBS_FOR_FULL_COVARIANCE + 1
+    estimable = tuple(symbol for symbol in symbols if len(price_series[symbol]) >= min_points)
+    if len(estimable) < 2:
+        min_points = 3
+        estimable = tuple(symbol for symbol in symbols if len(price_series[symbol]) >= min_points)
+        if len(estimable) < 2:
+            return None
+    short_history = tuple(symbol for symbol in symbols if len(price_series[symbol]) < min_points)
+    window = min(len(price_series[symbol]) for symbol in estimable)
+    return _CovariancePriceLayout(estimable, short_history, window, min_points)
+
+
+def _covariance_returns(
+    price_series: Mapping[str, Sequence[float]], layout: _CovariancePriceLayout,
+) -> Iterator[tuple[str, npt.NDArray[np.float64]]]:
+    import numpy as np
+
+    for symbol in layout.estimable:
+        values = np.asarray(price_series[symbol][-layout.window:], dtype=np.float64)
+        previous = values[:-1]
+        # 零前价用零收益占位,保持最短共同窗口的各列等长。
+        safe_previous = np.where(previous == 0.0, 1.0, previous)
+        yield symbol, np.where(previous == 0.0, 0.0, values[1:] / safe_previous - 1.0)
 
 
 def _estimate_covariance(
@@ -980,38 +1058,18 @@ def _estimate_covariance(
     组合流水线按 fail_closed 拒绝(风险贡献硬约束启用时缺协方差必须失败)。
     """
     import numpy as np
-    import numpy.typing as npt
 
     from finboard_backtest.portfolio import estimate_covariance
-    from finboard_backtest.portfolio.covariance import MIN_OBS_FOR_FULL_COVARIANCE
 
-    symbols = sorted(symbol for symbol, values in price_series.items() if len(values) >= 2)
-    if len(symbols) < 2:
+    layout = _covariance_price_layout(price_series)
+    if layout is None:
         return None
-    min_points = MIN_OBS_FOR_FULL_COVARIANCE + 1
-    estimable = [symbol for symbol in symbols if len(price_series[symbol]) >= min_points]
-    short_history = [symbol for symbol in symbols if len(price_series[symbol]) < min_points]
-    if len(estimable) < 2:
-        # 可估计(≥30 期观测)标的不足:退化为旧的最短序列语义 —— 全部标的
-        # 按 ≥2 价点取最短公共窗口;仍不足 2 只可估计时返回 None。
-        estimable = [symbol for symbol in symbols if len(price_series[symbol]) >= 3]
-        short_history = [symbol for symbol in symbols if len(price_series[symbol]) < 3]
-        if len(estimable) < 2:
-            return None
-        min_points = 3
-    window = min(len(price_series[symbol]) for symbol in estimable)
+    window = layout.window
     n_obs = window - 1
-    if n_obs < 2:
-        return None
 
     returns_by_ticker: dict[str, npt.NDArray[np.float64]] = {}
     degenerate: list[str] = []
-    for symbol in estimable:
-        values = np.asarray(price_series[symbol][-window:], dtype=np.float64)
-        prev = values[:-1]
-        # 零前价跳点以 0.0 收益占位(旧实现按条件跳过 → ragged 长度不齐)。
-        safe_prev = np.where(prev == 0.0, 1.0, prev)
-        series_returns = np.where(prev == 0.0, 0.0, values[1:] / safe_prev - 1.0)
+    for symbol, series_returns in _covariance_returns(price_series, layout):
         if float(np.var(series_returns)) == 0.0:
             degenerate.append(symbol)
         returns_by_ticker[symbol] = series_returns
@@ -1027,7 +1085,7 @@ def _estimate_covariance(
     estimate = estimate_covariance(returns_by_ticker, min_observations=2)
     # 退化标的可能同时落在可估计组(价点足够但序列恒定):取并集去重,避免
     # tickers 出现重复行(builder 覆盖校验会把重复判为坏矩阵)。
-    imputed = sorted(set(short_history) | set(degenerate))
+    imputed = sorted(set(layout.short_history) | set(degenerate))
     if imputed:
         estimate = _impute_unestimable_assets(estimate, imputed)
         logger.warning(
@@ -1037,9 +1095,69 @@ def _estimate_covariance(
             n_observations=n_obs,
             window_points=window,
             imputed_variance=float(np.median(np.diag(estimate.matrix))),
-            min_points=min_points,
+            min_points=layout.min_points,
         )
     return estimate
+
+
+def _timed_covariance(
+    price_series: Mapping[str, Sequence[float]], stage: str
+) -> CovarianceEstimate | None:
+    started = perf_counter()
+    try:
+        return _estimate_covariance(price_series)
+    finally:
+        record_stage_timing(stage, started)
+
+
+def _validate_skipped_covariance(
+    price_series: Mapping[str, Sequence[float]], layout: _CovariancePriceLayout,
+) -> None:
+    """复核被跳过的候选池输入,在诊断中注明没有候选池估计矩阵。"""
+    import numpy as np
+
+    started = perf_counter()
+    try:
+        degenerate: list[str] = []
+        # 极端波动回退原估计器处理,避免把样本方差尚可表示而其平方溢出的输入视作正常。
+        variance_limit = math.sqrt(np.finfo(np.float64).max) / len(layout.estimable) ** 2
+        for symbol, values in _covariance_returns(price_series, layout):
+            variance = float(np.var(values))
+            if not math.isfinite(variance) or variance >= variance_limit:
+                # 原估计器允许少量 NaN,共同观测不足或矩阵计算失败时抛出原异常。
+                _timed_covariance(price_series, "initial_covariance")
+                return
+            if variance == 0.0:
+                degenerate.append(symbol)
+        if degenerate:
+            logger.warning(
+                "research_run.covariance_degenerate_symbols",
+                count=len(degenerate), samples=degenerate[:10],
+                n_observations=layout.window - 1, scope="candidate_pool", estimated=False,
+            )
+        imputation_candidates = sorted(set(layout.short_history) | set(degenerate))
+        if imputation_candidates:
+            logger.warning(
+                "research_run.covariance_short_history_symbols",
+                count=len(imputation_candidates), samples=imputation_candidates[:10],
+                n_observations=layout.window - 1, window_points=layout.window,
+                min_points=layout.min_points, scope="candidate_pool", estimated=False,
+            )
+    finally:
+        record_stage_timing("skipped_candidate_covariance_validation", started)
+
+
+def _defer_candidate_covariance(
+    price_series: Mapping[str, Sequence[float]],
+) -> DeferredCovariance | None:
+    layout = _covariance_price_layout(price_series)
+    if layout is None:
+        return None
+    return DeferredCovariance(
+        frozenset((*layout.estimable, *layout.short_history)),
+        partial(_timed_covariance, price_series, "initial_covariance"),
+        partial(_validate_skipped_covariance, price_series, layout),
+    )
 
 
 def _impute_unestimable_assets(
@@ -1086,23 +1204,6 @@ def _impute_unestimable_assets(
     )
 
 
-def _declared_multi_period(parameters: Mapping[str, object]) -> str | None:
-    """读取决策日历声明并渲染入队报错用的短标签;single_shot 返回 ``None``。
-
-    issue #361:multi_period 的判定口径 = 声明 ``decision_schedule``(含
-    custom)或 legacy ``rebalance_frequency``(daily/weekly/monthly/
-    quarterly)。非法值在这里按未声明处理(入队侧 schema 先拒,执行期由
-    ``resolve_decision_schedule`` fail-closed),与 ``execution_mode_for``
-    的容错语义一致。
-    """
-    if isinstance(parameters.get("decision_schedule"), Mapping):
-        return "decision_schedule=已声明"
-    frequency = parameters.get("rebalance_frequency")
-    if isinstance(frequency, str) and frequency in REBALANCE_FREQUENCIES:
-        return f"rebalance_frequency={frequency}"
-    return None
-
-
 def single_shot_snapshot_gate_error(
     *,
     strategy_kind: str,
@@ -1114,16 +1215,14 @@ def single_shot_snapshot_gate_error(
 
     REST 与 MCP 入队共用本口径(报错文案单一来源,不双份漂移):
 
-    * multi_period(显式声明 ``decision_schedule``(含 custom,issue #361)
-      或 legacy ``rebalance_frequency``;非法值已被 ``ResearchRunQueueIn``
-      schema 在入队时拒绝)不要求预建快照 —— 价格因子按发布每期重算,
+    * multi_period(显式声明 decision_schedule)不要求预建快照 —— 价格因子按发布每期重算,
       基本面因子仍 PIT 取自冻结快照/研究数据发布;
     * 未声明日历即 single_shot,其决策时点**只能**来自冻结因子快照:依赖
       因子输入或可执行(multi_factor)的策略缺快照时入队秒级拒绝,报错附
       ``execution_mode`` 与缺失因子源,不再等执行期才失败;
     * 其余 kind 由 worker 报 not_implemented,这里不拦截以免遮蔽真正根因。
     """
-    if _declared_multi_period(parameters) is not None:
+    if resolve_decision_schedule(parameters) is not None:
         return None
     if frozen_snapshot_count > 0:
         return None
@@ -1133,8 +1232,7 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             f"策略依赖因子输入 {sources} 但未冻结 factor_snapshot_ids。"
             "请提供覆盖上述因子源的特征快照,或显式声明 "
-            "parameters.decision_schedule(或 legacy rebalance_frequency="
-            f"{sorted(REBALANCE_FREQUENCIES)})走多期回放"
+            "parameters.decision_schedule 走多期回放"
             "(多期仅价格因子按发布每期重算,基本面因子仍需冻结快照/研究数据发布提供)"
         )
     if strategy_kind in SIGNAL_ENGINE_STRATEGY_KINDS:
@@ -1142,7 +1240,6 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             "该路径的决策时点只能来自冻结因子快照,但 factor_snapshot_ids 为空。"
             "请冻结至少一份特征快照,或声明 parameters.decision_schedule"
-            f"(或 legacy rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})"
             " 走多期回放"
         )
     if strategy_kind == "user_code":
@@ -1152,7 +1249,6 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             "user_code 策略该路径的决策时点只能来自冻结因子快照,但 "
             "factor_snapshot_ids 为空。请声明 parameters.decision_schedule"
-            f"(或 legacy rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})"
             "走多期回放(decide 每期从冻结发布重算),"
             "或冻结至少一份特征快照以提供决策时点"
         )
@@ -1187,16 +1283,15 @@ def multi_period_feature_gate_error(
     """入队期 multi_period 特征可用性校验:拒绝原因或 None(放行,issue #253)。
 
     REST 与 MCP 入队共用本口径(#186/#203 风格):multi_period(显式声明
-    ``decision_schedule``(issue #361,含 custom)或 legacy
-    ``rebalance_frequency``)的财务 / 自定义因子只能来自 attached 研究数据
+    ``decision_schedule``)的财务 / 自定义因子只能来自 attached 研究数据
     发布或冻结快照,此前「identity 节点缺少数据源」拖到执行期才爆 —— run
     已排队、worker 已开跑。本门控在入队秒级判定:规格 identity 源 ⊆ 多期
     可解析集合,否则具名缺失特征与所需发布 kind。single_shot 不受影响
     (决策时点与特征全部来自快照,由 :func:`single_shot_snapshot_gate_error`
     把关);非法声明值由 ``ResearchRunQueueIn`` schema 拒绝,这里不重复拦。
     """
-    declared = _declared_multi_period(parameters)
-    if declared is None:
+    schedule = resolve_decision_schedule(parameters)
+    if schedule is None:
         return None
     resolvable = _multi_period_resolvable_features(
         research_release_kinds=research_release_kinds,
@@ -1225,7 +1320,7 @@ def multi_period_feature_gate_error(
         )
     attached = sorted(str(getattr(kind, "value", kind)) for kind in research_release_kinds)
     return (
-        f"execution_mode=multi_period(已声明 {declared}):"
+        f"execution_mode=multi_period(已声明 decision_schedule={schedule.kind}):"
         f"策略引用的特征 {sorted(missing)} 无法由当前冻结发布派生,多期回放"
         "执行期将报「identity 节点缺少数据源」。"
         f"缺失特征所需数据源: {'; '.join(lines)}。"
@@ -1388,6 +1483,8 @@ def enqueue_decision_dates(
 
 async def _earliest_feasible_decision_start(
     provider: FrozenReleaseProvider,
+    *,
+    trading_days_loader: TradingDaysLoader | None = None,
 ) -> date | None:
     """动量类价格特征可用的最早决策日(#368 方案 A,best effort)。
 
@@ -1399,7 +1496,7 @@ async def _earliest_feasible_decision_start(
     from finboard_backtest.factor_lab import DEFAULT_MOMENTUM_LOOKBACK
 
     try:
-        days = await _release_trading_days(provider)
+        days = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
     except Exception:
         return None
     if len(days) > DEFAULT_MOMENTUM_LOOKBACK:
@@ -1465,6 +1562,7 @@ async def _compute_period_features(
     process_pool: PriceFeatureProcessPool | None = None,
     close_histories: Mapping[str, SymbolCloseHistory | None] | None = None,
     price_precompute: PriceFeaturePrecompute | None = None,
+    trading_days_loader: TradingDaysLoader | None = None,
 ) -> tuple[FeatureValue, ...]:
     """按单个决策时点从冻结发布重算价格特征(issue #183)。
 
@@ -1499,7 +1597,9 @@ async def _compute_period_features(
     async def _data_error(exc: FactorAnalysisError) -> ValueError:
         # issue #368 方案 A:保持 fail-closed,报错具名最早可行决策起点
         # (best effort,日历读不出时降级为原文),拒绝语义零变化。
-        earliest = await _earliest_feasible_decision_start(provider)
+        earliest = await _earliest_feasible_decision_start(
+            provider, trading_days_loader=trading_days_loader
+        )
         hint = ""
         if earliest is not None:
             hint = (
@@ -1512,6 +1612,12 @@ async def _compute_period_features(
             f"(通常发布起点历史不足): {exc}{hint}"
         )
 
+    if price_precompute is not None:
+        # 成功查表时无需再按发布逐标的重建范围。
+        values = price_precompute.feature_values(decision_at, release_id)
+        if values:
+            return values
+        # 空集回落原路径,保持「数据不足」的具名报错。
     explicit_symbols = manifest.strategy_spec.universe.explicit_symbols
     if explicit_symbols:
         symbols_argument: tuple[str, ...] | None = tuple(explicit_symbols)
@@ -1526,13 +1632,6 @@ async def _compute_period_features(
             for inst in provider.release.instruments
             if not is_benchmark_only_instrument(inst)
         )
-    if price_precompute is not None:
-        # issue #450 追续:预计算查表 + FeatureValue 构造(逐值等值于快照
-        # 路径;顺序同为 scoped 标的序 x 特征构造序)。
-        values = price_precompute.feature_values(decision_at, release_id)
-        if values:
-            return values
-        # 空集回落原路径:沿用「数据不足」的具名报错语义(fail-closed 不变)。
     if close_histories:
         # issue #450 追续:close 矩阵已构建时直接切片算价格特征,跳过进程池
         # 逐标的整文件重读(全市场 x 多期的主要加载成本);矩阵缺失标的在
@@ -1634,19 +1733,32 @@ async def _market_close_map(
     issue #287:逐 symbol 串行改 ``asyncio.gather`` + 信号量;异常按输入
     顺序抛出,与串行实现逐值一致。
     """
-    from finboard_backtest.research_run.frozen_loader import _market_from_value
-    from finboard_shared.models import Symbol
-
     semaphore = asyncio.Semaphore(8)
 
     async def _fetch(code: str) -> dict[date, Decimal]:
+        from finboard_data.releases import FrozenReleaseProvider
+        from finboard_shared.types import BarPeriod
+
         async with semaphore:
+            symbol = _symbol_from_release(provider, code)
+            release = provider.release
+            if isinstance(provider, FrozenReleaseProvider) and release.period is BarPeriod.D1:
+                # 权益计算沿用 Decimal 收盘价。日线仅解码 timestamp / close。
+                points = await provider.fetch_point_in_time_prices(
+                    symbol,
+                    release.period,
+                    release.start_date,
+                    release.end_date,
+                    decision_at=datetime.max.replace(tzinfo=UTC),
+                    adjust=release.adjustment,
+                )
+                return {point.timestamp.date(): point.close for point in points}
             bars = await provider.fetch_bars(
-                Symbol(code=code, market=_market_from_value(code)),
-                provider.release.period,
-                provider.release.start_date,
-                provider.release.end_date,
-                adjust=provider.release.adjustment,
+                symbol,
+                release.period,
+                release.start_date,
+                release.end_date,
+                adjust=release.adjustment,
             )
         return {bar.timestamp.date(): bar.close for bar in bars}
 
@@ -1663,6 +1775,8 @@ async def build_daily_equity_curve(
     provider: FrozenReleaseProvider,
     manifest: ResearchRunManifest,
     decisions: Sequence[DecisionLedgerView],
+    *,
+    trading_days_loader: TradingDaysLoader | None = None,
 ) -> tuple[EquityPoint, ...]:
     """决策间每日 mark-to-market 权益曲线(issue #183)。
 
@@ -1677,7 +1791,12 @@ async def build_daily_equity_curve(
     """
     from bisect import bisect_right
 
-    calendar = await _release_trading_days(provider)
+    calendar = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+    from finboard_backtest.research_run.window import research_window
+
+    window = research_window(manifest.parameters)
+    if window is not None:
+        calendar = [d for d in calendar if window["decision_start"] <= d <= window["valuation_end"]]
     if not calendar:
         return ()
     segments: list[tuple[date, Decimal, dict[str, tuple[Decimal, Decimal]]]] = []
@@ -1695,7 +1814,9 @@ async def build_daily_equity_curve(
     segments.sort(key=lambda item: item[0])
 
     held_symbols = sorted({symbol for _, _, positions in segments for symbol in positions})
+    started = perf_counter()
     closes_by_symbol = await _market_close_map(provider, held_symbols)
+    record_stage_timing("equity_market_read", started)
     # 每标的预排好日期键,停牌日用最近历史收盘承载。
     sorted_days: dict[str, list[date]] = {
         symbol: sorted(days) for symbol, days in closes_by_symbol.items()
@@ -1929,6 +2050,7 @@ class DecisionLoadContext:
     close_series_provider: (
         Callable[[Sequence[str]], Mapping[str, Sequence[float]]] | None
     ) = None
+    deferred_covariance: DeferredCovariance | None = None
 
 
 #: 加载期分块大小(issue #288):分块内的期次并发 gather,分块之间顺序推进,
@@ -2178,6 +2300,7 @@ async def iter_decision_load_contexts(
     release_provider_factory: ReleaseProviderFactory,
     snapshot_provider: FeatureSnapshotProvider,
     process_workers: int = 0,
+    process_min_symbols: int = 0,
     chunk_probe: LoadChunkProbe | None = None,
     series_provider: FactorSeriesProvider | None = None,
     suspension_view: SuspensionView | None = None,
@@ -2185,6 +2308,7 @@ async def iter_decision_load_contexts(
     precompute_phase_reporter: LoadPhaseReporter | None = None,
     precompute_cancel_probe: Callable[[], Awaitable[None]] | None = None,
     skip_prefix: int = 0,
+    prefetch_next_batch: bool = True,
 ) -> AsyncIterator[DecisionLoadContext]:
     """逐期流式产出决策的机械上下文(不含信号,issue #218 / #463)。
 
@@ -2197,16 +2321,15 @@ async def iter_decision_load_contexts(
     issue #470 后半场:``skip_prefix`` > 0(断点续算,前缀期已由
     ``resume_from`` 种子覆盖)时前 ``skip_prefix`` 期**零构建** —— 不进入
     ``_load_one``(features / 周期价格特征 / 价格序列 / 协方差全部不构建),
-    本流从第 ``skip_prefix`` 期起按原分块与期序产出;前置预建(close /
-    daily / 价格特征)仍按全决策日构建(续算期需要,期次口径与 checksum
-    不变),前缀期的预计算槽位在预建后即刻释放(本流不再消费)。运行级
+    本流从第 ``skip_prefix`` 期起按原分块与期序产出。close 历史仍提供完整
+    预热数据,daily 与价格特征只为后缀日期预建截面。运行级
     进度帧的 k 从 ``skip_prefix`` 起报(种子前缀已落库 —— 「已完成期数」
     的真实值)。前缀 stub 与 ``skip_prefix`` 期数必须同源(见
     :func:`_resolve_decision_days`)。
 
     single_shot:决策日序列 = manifest.factor_snapshots 的 ``decision_at``
     排序去重;multi_period:决策日由 ``parameters.decision_schedule``
-    (issue #361,含 legacy ``rebalance_frequency`` 映射)按冻结发布交易日历
+    (issue #361)按冻结发布交易日历
     推导,每期重算 price features 并合并冻结快照 PIT 观测。universe 过滤 /
     空池根因 / 降级 warning 语义与信号引擎一致。
 
@@ -2262,6 +2385,7 @@ async def iter_decision_load_contexts(
     )
     # #470 后半场:续跑前缀期(种子已覆盖,本流从 skip_prefix 期起产出)。
     skip = min(max(int(skip_prefix), 0), len(decision_days))
+    remaining_dates = tuple(decision_at for decision_at, _ in decision_days[skip:])
 
     # issue #288:日历与 close 矩阵(#287 的惰性进程内缓存)在进入分块并行
     # 前预建 —— 并发首建只会重复读盘且打穿矩阵收益,预建收敛到单一顺序点。
@@ -2278,98 +2402,92 @@ async def iter_decision_load_contexts(
     # 池是纯性能优化:启动失败返回 None(#288 语义),矩阵预建随即降级进程内
     # 线程路径;multi_period 才启用池(#288 门槛,single_shot 维持线程路径)。
     pool: PriceFeatureProcessPool | None = None
-    if schedule is not None and process_workers > 0:
+    if schedule is not None and process_workers > 0 and (
+        process_min_symbols == 0 or len(provider.release.instruments) >= process_min_symbols
+    ):
         pool = await _start_period_feature_pool(provider, process_workers)
-    await _release_trading_days(provider, trading_days_loader=trading_days_loader)
-    # issue #450:预计算段进度帧(尽力而为)。首帧 0/N 之后到首个分块边界
-    # 之间是 close / daily 矩阵预建的长段,逐标的节流帧只写 phase 文本,
-    # #306 僵尸指纹(逐 phase 变化)在预建期间保持活跃。上报失败一律吞掉。
-    if precompute_phase_reporter is not None:
-        with contextlib.suppress(Exception):
-            await precompute_phase_reporter(
-                "research_run:decision_load precompute start"
-            )
-    await loader.ensure_close_histories(
-        manifest,
-        process_pool=pool,
-        progress=precompute_phase_reporter,
-        cancel_probe=precompute_cancel_probe,
-    )
-    # issue #438:研究观测(daily_metrics)run 级预建与 close 矩阵同类——决策日
-    # 全集在分块前已冻结,每标的一次列式读取覆盖全部决策期;逐期消费查矩阵,
-    # 零 IO 零逐行解析(stub / 对象路径 provider 不预建,逐期路径行为不变)。
-    await loader.ensure_daily_metrics_histories(
-        manifest,
-        tuple(decision_at for decision_at, _ in decision_days),
-        progress=precompute_phase_reporter,
-        cancel_probe=precompute_cancel_probe,
-    )
-    # issue #450 追续:价格特征 run 级预计算(逐期矩阵切片仍要 5000 次
-    # per-symbol 循环 + 快照 checksum,全市场 ≈ 30s/期;预建后逐期查表)。
-    # issue #464:进程池分发 + 进度帧接通(该段此前单线程零帧,全市场 x
-    # 全历史实测 ~17 分钟且 phase 冻结在 daily 段最后一帧)。
-    await loader.ensure_price_feature_precompute(
-        manifest,
-        tuple(decision_at for decision_at, _ in decision_days),
-        progress=precompute_phase_reporter,
-        cancel_probe=precompute_cancel_probe,
-        process_pool=pool,
-    )
-    if precompute_phase_reporter is not None:
-        with contextlib.suppress(Exception):
-            await precompute_phase_reporter(
-                "research_run:decision_load precompute done"
-            )
-    # 内存预算(2026-09-14 归因):预计算段结束后池再无消费方 —— 逐期价格
-    # 特征查 price_precompute 表,未命中走 close 矩阵切片,再退进程内协程
-    # 路径(#288 降级语义,结果逐值一致)。8 个 spawn worker 各 ~160MB 在
-    # 整个决策段(数百期)常驻是纯浪费,即刻退役收回;生成器 finally 的
-    # aclose 幂等,生成器提前关闭也安全。
-    if pool is not None and not pool.broken:
-        pool.retire()
-        await pool.aclose()
+    try:
+        await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+        # issue #450:预计算段进度帧(尽力而为)。首帧 0/N 之后到首个分块边界
+        # 之间是 close / daily 矩阵预建的长段,逐标的节流帧只写 phase 文本,
+        # #306 僵尸指纹(逐 phase 变化)在预建期间保持活跃。上报失败一律吞掉。
+        if precompute_phase_reporter is not None:
+            with contextlib.suppress(Exception):
+                await precompute_phase_reporter(
+                    "research_run:decision_load precompute start"
+                )
+        await loader.ensure_close_histories(
+            manifest,
+            process_pool=pool,
+            progress=precompute_phase_reporter,
+            cancel_probe=precompute_cancel_probe,
+        )
+        # issue #438:研究观测(daily_metrics)run 级预建与 close 矩阵同类——决策日
+        # 全集在分块前已冻结,每标的一次列式读取覆盖待执行的决策期;逐期消费查矩阵,
+        # 零 IO 零逐行解析(stub / 对象路径 provider 不预建,逐期路径行为不变)。
+        await loader.ensure_daily_metrics_histories(
+            manifest,
+            remaining_dates,
+            progress=precompute_phase_reporter,
+            cancel_probe=precompute_cancel_probe,
+        )
+        # issue #450 追续:价格特征 run 级预计算(逐期矩阵切片仍要 5000 次
+        # per-symbol 循环 + 快照 checksum,全市场 ≈ 30s/期;预建后逐期查表)。
+        # issue #464:进程池分发 + 进度帧接通(该段此前单线程零帧,全市场 x
+        # 全历史实测 ~17 分钟且 phase 冻结在 daily 段最后一帧)。
+        await loader.ensure_price_feature_precompute(
+            manifest,
+            remaining_dates,
+            progress=precompute_phase_reporter,
+            cancel_probe=precompute_cancel_probe,
+            process_pool=pool,
+        )
+        if precompute_phase_reporter is not None:
+            with contextlib.suppress(Exception):
+                await precompute_phase_reporter(
+                    "research_run:decision_load precompute done"
+                )
+    finally:
+        # 成功、预计算失败或取消后都释放 spawn 进程。逐期装载使用已建矩阵。
+        if pool is not None:
+            pool.retire()
+            await pool.aclose()
+    if pool is not None:
         logger.info(
             "research_run.process_pool_retired",
             stage="decision_load",
             release_id=release_ref.artifact_id,
-            message="预计算完成,特征计算进程池即刻退役(决策段零子进程驻留)",
-        )
-    if skip:
-        # #470 后半场:前缀期(种子已覆盖)的预计算槽位本流不再消费 ——
-        # 预建后即刻释放(#438 v2 / #463 下半场同契约:被释放期复读回落
-        # 逐期路径,值语义不变)。daily 槽位是独立 numpy 大数组(全市场
-        # 0.45GB/发布),前缀占比按 skip/总期数即时归还 OS。
-        precompute = loader.price_feature_precompute
-        if precompute is not None:
-            for decision_at, _ in decision_days[:skip]:
-                precompute.release_period(decision_at)
-        loader.release_daily_precompute_periods(
-            [decision_at for decision_at, _ in decision_days[:skip]]
         )
 
     async def _load_one(decision_at: datetime, snapshot_id: str | None) -> DecisionLoadContext:
+        started = perf_counter()
         execution_at = await _next_execution_at(
             provider,
             decision_at,
             timing=manifest.strategy_spec.execution_model.timing,
             trading_days_loader=trading_days_loader,
         )
+        phase_started = perf_counter()
         context = await loader.load_context(
             manifest, decision_at=decision_at, execution_at=execution_at
         )
+        record_stage_timing("decision_frozen_input_context", phase_started)
+        phase_started = perf_counter()
         if schedule is not None:
             period_features = await _compute_period_features(
                 provider,
                 manifest,
                 decision_at,
                 release_ref.artifact_id,
-                process_pool=pool,
                 close_histories=loader.close_histories or None,
                 price_precompute=loader.price_feature_precompute,
+                trading_days_loader=trading_days_loader,
             )
             features = (*period_features, *context.features)
         else:
             features = context.features
+        record_stage_timing("decision_price_features", phase_started)
+        phase_started = perf_counter()
         # issue #380:信号引擎特征截面统一收窄到发布可交易域(逐期重算已在
         # 源头收窄,这里对快照 / 研究发布观测兜底,single_shot 同样覆盖)。
         features = _exclude_benchmark_only_features(features, provider, manifest)
@@ -2408,6 +2526,8 @@ async def iter_decision_load_contexts(
         # issue #396:执行日全天停牌的标的不可撮合,不产出新信号(卖出由
         # 组合管线按停牌拒单 fail-visible 处理,持仓保留)。
         signalable -= context.execution_suspended
+        record_stage_timing("decision_universe_evaluation", phase_started)
+        phase_started = perf_counter()
         price_series = await _load_price_series(
             provider,
             tuple(signalable),
@@ -2417,6 +2537,14 @@ async def iter_decision_load_contexts(
         signalable = frozenset(
             symbol for symbol in signalable if len(price_series.get(symbol, ())) >= 2
         )
+        record_stage_timing("decision_price_history", phase_started)
+        record_stage_timing("decision_load_without_covariance", started)
+        covariance = None
+        deferred_covariance = None
+        if manifest.uses_lazy_effective_covariance:
+            deferred_covariance = _defer_candidate_covariance(price_series)
+        else:
+            covariance = await asyncio.to_thread(_timed_covariance, price_series, "initial_covariance")
         return DecisionLoadContext(
             context=context,
             candidates=candidates,
@@ -2426,7 +2554,8 @@ async def iter_decision_load_contexts(
             # 协方差估计是纯 CPU 段(numpy 矩阵运算),经 to_thread 卸载
             # (issue #286);price_series 为普通数据,线程间无共享可变态。
             # 分块 gather(issue #288)下各期的卸载调用互不共享状态,安全。
-            covariance=await asyncio.to_thread(_estimate_covariance, price_series),
+            covariance=covariance,
+            deferred_covariance=deferred_covariance,
             snapshot_id=snapshot_id,
             # 2026-09-13 事故修复:组合阶段按需补齐目标标的覆盖(持仓掉出
             # 选股池 / 停牌);闭包只captured loader 引用与决策时点,矩阵是
@@ -2437,6 +2566,8 @@ async def iter_decision_load_contexts(
     async def _load_chunk(
         chunk_start: int,
         chunk: Sequence[tuple[datetime, str | None]],
+        *,
+        background: bool = False,
     ) -> list[DecisionLoadContext]:
         """加载并释放一个决策批次,供当前批或单个预取任务使用。
 
@@ -2450,6 +2581,7 @@ async def iter_decision_load_contexts(
             return []
         results: list[DecisionLoadContext | BaseException] = []
         loaded: list[DecisionLoadContext] = []
+        started = perf_counter()
         try:
             # gather 也必须位于 finally 内:预取 task 在任一子任务尚未完成时
             # 被取消,仍需释放本批已占用的 price/daily 预计算槽位。
@@ -2475,6 +2607,10 @@ async def iter_decision_load_contexts(
                 loaded.append(result)
             return loaded
         finally:
+            record_stage_timing(
+                "decision_batch_background_load" if background else "decision_batch_foreground_load",
+                started,
+            )
             # issue #463:每批上下文构建完即释放对应预计算槽位。预取批次
             # 也必须在 task 内完成释放,否则「当前批 + 下一批」之外会继续
             # 持有全市场 daily / price feature 大数组。
@@ -2491,6 +2627,8 @@ async def iter_decision_load_contexts(
     ) -> list[DecisionLoadContext]:
         """取得预取结果,并在等待被取消时显式收口子任务。"""
 
+        started = perf_counter()
+        stage = "decision_batch_ready_at_join" if task.done() else "decision_batch_wait_at_join"
         try:
             return await task
         except BaseException:
@@ -2499,6 +2637,8 @@ async def iter_decision_load_contexts(
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
             raise
+        finally:
+            record_stage_timing(stage, started)
 
     # #470 后半场:前缀期已由种子覆盖 —— produced 从 skip 起报(加载帧的
     # k 保持「已完成期数」语义:种子前缀 + 本流已加载期)。
@@ -2508,8 +2648,7 @@ async def iter_decision_load_contexts(
         for chunk_start in range(0, len(decision_days), _DECISION_LOAD_CHUNK):
             chunk = decision_days[chunk_start : chunk_start + _DECISION_LOAD_CHUNK]
             if chunk_start + len(chunk) <= skip:
-                # 整块落在续跑前缀内:零构建、零探针(本块无加载工作),
-                # 槽位已在预建后释放。
+                # 整块落在续跑前缀内:零构建、零探针。
                 continue
             if prefetch_task is None:
                 # 首批没有可复用的预取结果,沿用原有批内 gather。
@@ -2535,25 +2674,29 @@ async def iter_decision_load_contexts(
             # 纯读 / 协方差计算与调用方当前批的信号、组合状态和持久化相重叠;
             # 只有在下一批被取走后才创建再下一批,内存上限为两批。
             next_start = chunk_start + _DECISION_LOAD_CHUNK
-            if next_start < len(decision_days):
+            if prefetch_next_batch and next_start < len(decision_days):
                 next_chunk = decision_days[
                     next_start : next_start + _DECISION_LOAD_CHUNK
                 ]
                 if next_chunk and prefetch_task is None:
                     prefetch_task = asyncio.create_task(
-                        _load_chunk(next_start, next_chunk),
+                        _load_chunk(next_start, next_chunk, background=True),
                         name="research_run.decision_load_prefetch",
                     )
-            # issue #463:块内全部期次加载完成后逐期 yield(期序不变)。
-            for result in loaded:
-                yield result
-            # 不把已消费批次的列表留到下一轮;最后一个循环变量只保留
-            # 一个 context,不会突破「当前批 + 下一批」的双批上限。
-            loaded.clear()
+            # 保持期序,每期交给下游后立即释放本批对它的引用。
+            loaded.reverse()
+            consumer_started = perf_counter()
+            try:
+                while loaded:
+                    yield loaded.pop()
+            finally:
+                record_stage_timing("decision_batch_consumer", consumer_started)
     finally:
         # issue #475:消费者提前关闭 / 下游抛错时,预取任务必须显式
         # cancel + await;否则其 gather 子任务可能继续读盘并把半批对象
         # 留在事件循环中,形成 task 泄漏和额外内存驻留。
+        # to_thread 已开始的原生估计可在异步包装关闭后完成。等待该线程退出
+        # 会让 stall watchdog 无法及时结束加载段。
         if prefetch_task is not None:
             task = prefetch_task
             prefetch_task = None
@@ -2561,10 +2704,6 @@ async def iter_decision_load_contexts(
                 task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        # issue #463:生成器耗尽 / 被关闭(aclose)/ 抛错任一路径都立即
-        # 关闭常驻特征进程池 —— 流式化后池生命周期跟随生成器而非全量加载。
-        if pool is not None:
-            await pool.aclose()
 
 
 async def build_decision_load_contexts(
@@ -2616,6 +2755,7 @@ async def iter_decision_inputs(
     release_provider_factory: ReleaseProviderFactory,
     snapshot_provider: FeatureSnapshotProvider,
     process_workers: int = 0,
+    process_min_symbols: int = 0,
     chunk_probe: LoadChunkProbe | None = None,
     series_provider: FactorSeriesProvider | None = None,
     suspension_view: SuspensionView | None = None,
@@ -2623,6 +2763,7 @@ async def iter_decision_inputs(
     precompute_phase_reporter: LoadPhaseReporter | None = None,
     precompute_cancel_probe: Callable[[], Awaitable[None]] | None = None,
     skip_prefix: int = 0,
+    prefetch_next_batch: bool = True,
 ) -> AsyncIterator[PortfolioDecisionInput]:
     """逐期流式产出 ``PortfolioDecisionInput``(issue #170 / #183 / #463)。
 
@@ -2636,7 +2777,7 @@ async def iter_decision_inputs(
       ``decision_at`` 排序去重,每个决策日由 ``FrozenInputLoader`` 加载机械
       字段 → 价格序列 → universe 过滤 → 信号引擎求值 → 组装输入;
     * multi_period:决策日由 ``parameters.decision_schedule``(issue #361,
-      四频 + custom;含 legacy ``rebalance_frequency`` 映射)按冻结发布
+      四频 + custom)按冻结发布
       交易日历推导,每期由管线重算 price features → 合并冻结快照 PIT 观测
       → 同样的 universe 过滤 / 信号求值;
     * 信号只对「included 且决策 / 成交价格齐备」的标的产出(组合流水线要求
@@ -2659,6 +2800,7 @@ async def iter_decision_inputs(
         release_provider_factory=release_provider_factory,
         snapshot_provider=snapshot_provider,
         process_workers=process_workers,
+        process_min_symbols=process_min_symbols,
         chunk_probe=chunk_probe,
         series_provider=series_provider,
         suspension_view=suspension_view,
@@ -2666,6 +2808,7 @@ async def iter_decision_inputs(
         precompute_phase_reporter=precompute_phase_reporter,
         precompute_cancel_probe=precompute_cancel_probe,
         skip_prefix=skip_prefix,
+        prefetch_next_batch=prefetch_next_batch,
     )
     try:
         async for loaded in source:
@@ -2690,6 +2833,7 @@ async def iter_decision_inputs(
                 lot_info=loaded.context.lot_info,
                 input_artifact_ids=loaded.context.input_artifact_ids,
                 covariance=loaded.covariance,
+                deferred_covariance=loaded.deferred_covariance,
                 suspended_symbols=loaded.context.execution_suspended,
                 # 2026-09-13 事故修复:组合阶段协方差覆盖回退的 close 序列
                 # 来源(close 矩阵切片;None = 矩阵未启用,不启用回退)。
@@ -2867,7 +3011,7 @@ class SignalEnginePipelineAdapter:
 
     * single_shot:决策日来自冻结因子快照,``execution_mode=single_shot``;
     * multi_period:``parameters.decision_schedule``(issue #361 四频 +
-      custom;含 legacy ``rebalance_frequency`` 映射)按发布交易日历推导
+      custom)按发布交易日历推导
       多期决策,每期重算 features,signal_engine 决策间按冻结行情每日
       mark-to-market 产出 ``equity_curve``(issue #183)。
     """
@@ -2879,6 +3023,7 @@ class SignalEnginePipelineAdapter:
         release_provider_factory: ReleaseProviderFactory,
         snapshot_provider: FeatureSnapshotProvider,
         process_workers: int = 0,
+        process_min_symbols: int = 0,
         chunk_probe: LoadChunkProbe | None = None,
         series_provider: FactorSeriesProvider | None = None,
         suspension_view_factory: Callable[[], Awaitable[SuspensionView | None]]
@@ -2886,6 +3031,7 @@ class SignalEnginePipelineAdapter:
         trading_days_loader: TradingDaysLoader | None = None,
         precompute_phase_reporter: LoadPhaseReporter | None = None,
         precompute_cancel_probe: Callable[[], Awaitable[None]] | None = None,
+        prefetch_next_batch: bool = True,
     ) -> None:
         if manifest.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
             raise ValueError(
@@ -2907,6 +3053,8 @@ class SignalEnginePipelineAdapter:
         # issue #288:multi_period 逐期价格特征使用的常驻进程池 worker 数
         # (settings ``research_price_feature_process_workers``;0 = 进程内)。
         self._process_workers = max(0, process_workers)
+        self._process_min_symbols = max(0, process_min_symbols)
+        self._prefetch_next_batch = prefetch_next_batch
         # issue #306:加载期分块探针(run status / cancel 轮询 + 进度上报)。
         self._chunk_probe = chunk_probe
         # issue #450:预计算段 phase 进度上报器(只写 phase 文本,与探针
@@ -2954,7 +3102,8 @@ class SignalEnginePipelineAdapter:
         self._factor_screen: dict[str, Any] | None = None
         # issue #314:断点续算种子(coordinator 从 artifact 读回的已完成决策
         # 前缀,resume_from 接受后非空;decisions() 首次迭代时惰性消费)。
-        self._resume_bundles: tuple[DecisionBundle, ...] | None = None
+        self._resume_bundles: tuple[DecisionBundle, ...] | ResumeCheckpointSpool | None = None
+        self._accepted_checkpoint: DecisionBundle | None = None
 
     @property
     def execution_mode(self) -> ResearchExecutionMode:
@@ -2977,7 +3126,27 @@ class SignalEnginePipelineAdapter:
         self._resume_bundles = tuple(completed)
         return True
 
-    async def _resume_all_completed(self, resume: tuple[DecisionBundle, ...]) -> bool:
+    def resume_from_checkpoint_spool(self, source: ResumeCheckpointSpool) -> bool:
+        if self._input_iterator is not None or self._resume_bundles is not None or not source:
+            return False
+        self._resume_bundles = source
+        return True
+
+    def can_defer_resume_features(self) -> bool:
+        """只为可能进入普通 stub 回放的前缀拆分临时特征截面。"""
+        return (
+            not self._cross_section_series_capture
+            and getattr(self.decisions, "__func__", None) is SignalEnginePipelineAdapter.decisions
+        )
+
+    def is_accepted_checkpoint(self, decision: DecisionBundle) -> bool:
+        """只确认组合管线接受的普通因子种子,在该期 yield 期间有效。"""
+
+        return self._accepted_checkpoint is decision
+
+    async def _resume_all_completed(
+        self, resume: tuple[DecisionBundle, ...] | ResumeCheckpointSpool,
+    ) -> bool:
         """全部决策均已落库时允许跳过整段加载(issue #314)。
 
         快速路径的两个前置:(1) 报告构建不依赖冻结输入 —— 引用用户因子
@@ -2988,13 +3157,7 @@ class SignalEnginePipelineAdapter:
         会在加载期以既有语义重现(fail-closed,不吞错)。
         """
 
-        from finboard_data.factor_lab import is_user_factor_name
-
-        if any(
-            is_user_factor_name(feature.feature_id)
-            for bundle in resume
-            for feature in bundle.features
-        ):
+        if self._resume_observed_user_features(resume):
             return False
         total = await self._resume_schedule_total()
         return total is not None and len(resume) == total
@@ -3076,6 +3239,7 @@ class SignalEnginePipelineAdapter:
                 release_provider_factory=self._release_provider_factory,
                 snapshot_provider=self._snapshot_provider,
                 process_workers=self._process_workers,
+                process_min_symbols=self._process_min_symbols,
                 chunk_probe=self._chunk_probe,
                 series_provider=self._series_provider,
                 suspension_view=suspension_view,
@@ -3083,6 +3247,7 @@ class SignalEnginePipelineAdapter:
                 precompute_phase_reporter=self._precompute_phase_reporter,
                 precompute_cancel_probe=self._precompute_cancel_probe,
                 skip_prefix=skip_prefix,
+                prefetch_next_batch=self._prefetch_next_batch,
             )
             try:
                 async for item in source:
@@ -3099,7 +3264,7 @@ class SignalEnginePipelineAdapter:
         return _stream()
 
     def _resume_prefix_needs_full_load(
-        self, resume: tuple[DecisionBundle, ...]
+        self, resume: tuple[DecisionBundle, ...] | ResumeCheckpointSpool,
     ) -> bool:
         """前缀是否必须走全量装载(#470 后半场消费审计结论,两道门)。
 
@@ -3123,8 +3288,14 @@ class SignalEnginePipelineAdapter:
         warning 具名记录,不静默。
         """
 
-        if self._cross_section_series_capture:
-            return True
+        return self._cross_section_series_capture or self._resume_observed_user_features(resume)
+
+    @staticmethod
+    def _resume_observed_user_features(
+        resume: tuple[DecisionBundle, ...] | ResumeCheckpointSpool,
+    ) -> bool:
+        if isinstance(resume, ResumeCheckpointSpool):
+            return resume.has_user_features
         from finboard_data.factor_lab import is_user_factor_name
 
         return any(
@@ -3134,7 +3305,7 @@ class SignalEnginePipelineAdapter:
         )
 
     def _iter_resume_stub_inputs(
-        self, resume: tuple[DecisionBundle, ...]
+        self, resume: tuple[DecisionBundle, ...] | ResumeCheckpointSpool,
     ) -> AsyncIterator[_ResumeReplayStub]:
         """stub-only 前缀装载流 + business_date 登记(#470 后半场)。
 
@@ -3150,9 +3321,12 @@ class SignalEnginePipelineAdapter:
         错位 / 丢失失败日期)。
         """
 
+        decision_seeds: Sequence[DecisionBundle | ResumeLedgerSeed] = (
+            resume.seeds if isinstance(resume, ResumeCheckpointSpool) else resume
+        )
         symbols = frozenset(
             symbol
-            for bundle in resume
+            for bundle in decision_seeds
             for symbol in (
                 *(fill.symbol for fill in bundle.fills),
                 *(position.symbol for position in bundle.positions),
@@ -3186,7 +3360,7 @@ class SignalEnginePipelineAdapter:
         return _stream()
 
     async def _load(
-        self, *, resume: tuple[DecisionBundle, ...] | None = None
+        self, *, resume: tuple[DecisionBundle, ...] | ResumeCheckpointSpool | None = None,
     ) -> PortfolioPipelineAdapter:
         """装配管线与输入流;``resume`` 非空时按消费审计选择前缀装载方式。
 
@@ -3248,9 +3422,10 @@ class SignalEnginePipelineAdapter:
         manifest: ResearchRunManifest,
     ) -> AsyncIterator[DecisionBundle]:
         resume = self._resume_bundles
-        resume_all: tuple[DecisionBundle, ...] | None = None
+        resume_all: Iterator[DecisionBundle] | None = None
         pipeline: PortfolioPipelineAdapter | None = None
         pipeline_iter: AsyncIterator[DecisionBundle] | None = None
+        accepted_checkpoints = 0
         try:
             if resume is not None:
                 if await self._resume_all_completed(resume):
@@ -3261,13 +3436,12 @@ class SignalEnginePipelineAdapter:
                     # k/N phase(#308)随之不触发 —— 无加载即无加载进度,
                     # phase 直接进入决策执行段。
                     self._fast_path = True
-                    resume_all = resume
+                    resume_all = replay_resume_bundles(resume)
                 else:
                     # #470 后半场:续跑时主线输入流从第 len(resume) 期起产出
                     # (skip_prefix),前缀五字段改由 stub-only 装载流预取 ——
                     # 前缀期不再构建完整输入(协方差 / 特征 / 价格序列),
-                    # 预计算段(close / daily / 价格特征)仍按全决策日构建,
-                    # 前缀期槽位预建后即刻释放。
+                    # close 历史保留预热数据,daily 与价格特征只预建后缀。
                     pipeline = await self._load(resume=resume)
                     # issue #463:流式输入下 resume_from 的种子校验需要前缀
                     # 冻结输入 —— 先从输入流预取 len(resume) 期(#470 前半场:
@@ -3276,12 +3450,18 @@ class SignalEnginePipelineAdapter:
                     # 不构建)。种子被拒时输入流已被预取消费,全量重算经流重建
                     # 从第 0 期重拉(fail-closed,代价 = 预计算重建,罕见路径)。
                     await pipeline.aprefetch_inputs(len(resume))
-                    if not pipeline.resume_from(resume):
+                    if not pipeline.resume_from(
+                        resume, defer_features=self._stub_prefix_periods == len(resume),
+                    ):
                         # 种子被拒(数量/时序与冻结输入不一致):整段回退全量
                         # 重算(#314 fail-closed 兜底,宁重算不漂移)。
                         self._resume_bundles = None
+                        if isinstance(resume, ResumeCheckpointSpool):
+                            resume.close()
                         await self._reset_input_stream()
                         pipeline = await self._load()
+                    elif self._stub_prefix_periods == len(resume):
+                        accepted_checkpoints = len(resume)
                 # #470 前半场:种子已移交快速路径本地变量或组合管线(后者
                 # 消费期破坏性释放);signal_engine 侧两处引用(实例属性 +
                 # 本地变量)即刻放空,不再把整个前缀钉到 run 结束。
@@ -3296,6 +3476,7 @@ class SignalEnginePipelineAdapter:
                     # 账本投影(消费审计:equity 曲线只读 fills/positions/
                     # ledger.cash,candidates 不再钉住)。
                     collected.append(decision_ledger_record(decision))
+                    del decision
                 # 快速路径种子消费完毕,末个整前缀引用随之释放(#470)。
                 resume_all = None
             else:
@@ -3303,7 +3484,13 @@ class SignalEnginePipelineAdapter:
                     pipeline = await self._load()
                 pipeline_iter = pipeline.decisions(manifest)
                 async for decision in pipeline_iter:
-                    yield decision
+                    if accepted_checkpoints:
+                        self._accepted_checkpoint = decision
+                        accepted_checkpoints -= 1
+                    try:
+                        yield decision
+                    finally:
+                        self._accepted_checkpoint = None
                     # issue #473:同上 —— 落库后即弃 candidates/features 重引用,
                     # 列表只留账本级记录;factor_screen 投影在输入拉取时已
                     # 捕获,与本列表无关。
@@ -3320,7 +3507,8 @@ class SignalEnginePipelineAdapter:
                 release_ref = _bars_release_ref(manifest, self._release_provider_factory)
                 provider = self._release_provider_factory(release_ref.artifact_id)
                 self._equity_curve = await build_daily_equity_curve(
-                    provider, manifest, collected
+                    provider, manifest, collected,
+                    trading_days_loader=self._trading_days_loader,
                 )
             # 基准曲线(issue #184):两种执行模式都按 benchmark_config.symbol
             # 从冻结发布取行情;缺失落空曲线,由 build_report 记 warning。
@@ -3466,17 +3654,17 @@ class SignalEnginePipelineAdapter:
         return report
 
 
-def _resolve_period_feature_process_workers(
+def _resolve_period_feature_process_config(
     settings_factory: Callable[[], Any] | None,
-) -> int:
-    """从 settings 解析 research 逐期价格特征进程池 worker 数(issue #288)。
+) -> tuple[int, int]:
+    """从 settings 解析价格特征进程池 worker 数及启用进程池的标的数门槛。
 
     ``research_price_feature_process_workers``(默认 4,0 = 关闭);settings
     工厂缺失 / 抛错 / 返回 None 一律按 0(进程内协程路径)处理 —— 该配置
     只是性能开关,解析失败不能阻断 run 入口。
     """
     if settings_factory is None:
-        return 0
+        return 0, 0
     try:
         settings = settings_factory()
     except Exception:
@@ -3484,14 +3672,15 @@ def _resolve_period_feature_process_workers(
             "research_run.process_workers_settings_unavailable",
             message="settings 工厂抛错,逐期价格特征多进程关闭",
         )
-        return 0
+        return 0, 0
     if settings is None:
-        return 0
+        return 0, 0
     try:
         value = int(getattr(settings, "research_price_feature_process_workers", 0) or 0)
+        minimum = int(getattr(settings, "research_price_feature_process_min_symbols", 0) or 0)
     except (TypeError, ValueError):
-        return 0
-    return max(0, value)
+        return 0, 0
+    return max(0, value), max(0, minimum)
 
 
 def build_signal_engine_adapter_factory(
@@ -3499,6 +3688,7 @@ def build_signal_engine_adapter_factory(
     *,
     release_root: str | Path | None = None,
     settings_factory: Callable[[], Any] | None = None,
+    prefetch_next_batch: bool = True,
 ) -> Callable[[ResearchRunManifest], ResearchStrategyAdapter]:
     """构造 CLI 可注入的 ``AdapterFactory``(multi_factor / user_code 分发)。
 
@@ -3687,6 +3877,7 @@ def build_signal_engine_adapter_factory(
                 series_provider=_series_provider,  # type: ignore[arg-type]
                 precompute_phase_reporter=precompute_phase_reporter,
                 precompute_cancel_probe=precompute_cancel_probe,
+                trading_days_loader=_trading_days_loader,
             )
 
         if manifest.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
@@ -3701,16 +3892,22 @@ def build_signal_engine_adapter_factory(
                 retryable=False,
             )
 
+        process_workers, process_min_symbols = _resolve_period_feature_process_config(
+            settings_factory
+        )
         return SignalEnginePipelineAdapter(
             manifest=manifest,
             release_provider_factory=_release_factory,
             snapshot_provider=_snapshot_provider,  # type: ignore[arg-type]
-            process_workers=_resolve_period_feature_process_workers(settings_factory),
+            process_workers=process_workers,
+            process_min_symbols=process_min_symbols,
             chunk_probe=chunk_probe,
             series_provider=_series_provider,  # type: ignore[arg-type]
             suspension_view_factory=_suspension_view_factory,
             trading_days_loader=_trading_days_loader,
             precompute_phase_reporter=precompute_phase_reporter,
+            precompute_cancel_probe=precompute_cancel_probe,
+            prefetch_next_batch=prefetch_next_batch,
         )
 
     return _factory
