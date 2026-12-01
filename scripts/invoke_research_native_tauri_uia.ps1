@@ -170,7 +170,7 @@ function Get-PostgresErrorLines([string]$LogPath) {
 }
 
 function Get-StartupLogEvidence {
-    $log = Find-Control 'log' @()
+    $log = if (!$manager.HasExited) { Find-Control 'log' @() }
     $lines = @()
     if ($log) {
         $lines += $log.Current.Name
@@ -197,6 +197,25 @@ function Get-StartupLogEvidence {
         gateway_log = $gatewayExists
         migrations_ready = [bool]($gatewayExists -and (Select-String -LiteralPath $gateway -Pattern 'native_migrations_ready' -SimpleMatch -Quiet))
     }
+}
+
+function Get-ManagerCrashEvidence {
+    $recentErrors = Get-WinEvent -FilterHashtable @{
+        LogName = 'Application'; Id = 1000; StartTime = $manager.StartTime
+    } -ErrorAction SilentlyContinue
+    foreach ($event in $recentErrors) {
+        [xml]$details = $event.ToXml()
+        $fields = @{}
+        foreach ($field in $details.Event.EventData.Data) { $fields[$field.Name] = $field.'#text' }
+        if ($fields.AppPath -ieq $ExpectedExecutable) {
+            return @{
+                exit_code = '0x{0:X8}' -f $manager.ExitCode
+                exception = if ($fields.ExceptionCode -match '^[a-fA-F0-9]{8}$') { $fields.ExceptionCode }
+                module = if ($fields.ModuleName -match '^[a-zA-Z0-9_.-]{1,100}$') { $fields.ModuleName }
+            }
+        }
+    }
+    return @{ exit_code = '0x{0:X8}' -f $manager.ExitCode }
 }
 
 function Get-StartupDiagnostic {
@@ -407,6 +426,11 @@ try {
     if (!$manager.HasExited) {
         try { $failure += ' ' + (Get-StartupDiagnostic) }
         catch { $failure += ' Startup UI state was unavailable.' }
+    } else {
+        try {
+            $failure += ' ' + (@{ manager = Get-ManagerCrashEvidence; startup = Get-StartupLogEvidence } |
+                ConvertTo-Json -Depth 4 -Compress)
+        } catch { $failure += ' Startup crash state was unavailable.' }
     }
     throw "UI Automation failed while attempting to ${action}. $failure"
 } finally {

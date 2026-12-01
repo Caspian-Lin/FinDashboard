@@ -116,14 +116,14 @@ jobs:
             $version = "250.$minor.$($build * 256 + $attempt - 1)"
             ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
           }
-      - name: Verify offline MSIX installation, native research and uninstall
+      - name: Verify MSIX installation, native research and uninstall
         shell: pwsh
         run: |
           uv sync --locked --all-packages --no-install-workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $msix = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msix' -File -Recurse)
           if ($msix.Count -ne 1) { throw 'Expected exactly one native MSIX candidate.' }
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msix $msix[0].FullName -EvidenceDirectory .tmp/native-evidence -DisconnectDuringClean
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msix $msix[0].FullName -EvidenceDirectory .tmp/native-evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:

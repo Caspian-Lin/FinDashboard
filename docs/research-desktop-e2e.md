@@ -17,7 +17,7 @@
 
 ## 自动复测
 
-在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。自动复测覆盖真实 MSIX 安装、沙箱权限、WebView2、研究服务停启和管理台彻底卸载。CI 支持 `verify-native-msix` 标签触发，并在托管 Windows 运行器中断开网卡。证据中的 `start_seconds` 从 GUI 启动计至管理台就绪，底层启动另行计时。
+在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。自动复测覆盖真实 MSIX 安装、沙箱权限、WebView2、研究服务停启和管理台彻底卸载。CI 支持 `verify-native-msix` 标签触发。断网验收用可丢弃的 Windows 测试机或虚拟机，提前准备安装包和 Python 测试依赖。证据中的 `start_seconds` 从 GUI 启动计至管理台就绪，底层启动另行计时。
 
 ```powershell
 uv sync --locked --all-packages --no-install-workspace

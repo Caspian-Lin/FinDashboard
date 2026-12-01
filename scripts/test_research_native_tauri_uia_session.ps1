@@ -33,7 +33,9 @@ if ($MsixPackageFullName -and (!$package -or $package.InstallLocation -ine $cand
     throw 'The UI Automation package must match the registered MSIX executable.'
 }
 if ($Mode -ne 'probe') {
-    if (!$package -or !$PythonExe) {
+    $staged = (Split-Path -Parent $candidateDirectory) -ieq $env:ProgramFiles -and
+        (Split-Path -Leaf $candidateDirectory) -match '^FinDashboard-Tauri-E2E-[a-f0-9]{32}$'
+    if ((!$package -and !$staged) -or !$PythonExe) {
         throw 'Full UI Automation requires the isolated installed candidate and its own instance.'
     }
     $manifest = Get-Content -LiteralPath (Join-Path $candidateDirectory 'edition/native-runtime.json') -Raw |
@@ -101,7 +103,7 @@ if ($RunTask) {
                 StateDirectory = $StateDirectory
                 PythonExe = $PythonExe
                 ResearchEvidence = Join-Path $evidence 'research-before-shutdown.json'
-                VerifyMsixSandbox = $true
+                VerifyMsixSandbox = [bool]$package
             }
             $result.interaction = & $fullProbe @options | ConvertFrom-Json
             if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) {
