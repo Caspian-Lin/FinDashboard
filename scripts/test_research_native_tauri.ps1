@@ -3,11 +3,11 @@
 .SYNOPSIS
 Exercises the installed Tauri manager in a disposable Windows user session.
 .EXAMPLE
-./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi .tmp/current.msi -EvidenceDirectory .tmp/tauri-evidence
+./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msix .tmp/current.msix -EvidenceDirectory .tmp/tauri-evidence
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Msi,
+    [Parameter(Mandatory = $true)][string]$Msix,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$DisconnectDuringClean,
     [switch]$IsolatedRunner
@@ -26,12 +26,12 @@ $uninstallRoots = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
-function Get-ResearchInstalls {
+function Get-LegacyResearchInstalls {
     Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
         Where-Object DisplayName -In $researchNames
 }
 
-if (Get-ResearchInstalls) { throw 'The runner already has a Research edition installed.' }
+if ((Get-LegacyResearchInstalls) -or (Get-AppxPackage -Name 'FinDashboard.Research*')) { throw 'The runner already has a Research edition installed.' }
 if (Get-Process -Name 'finboard-research-desktop' -ErrorAction SilentlyContinue) {
     throw 'The runner already has a Research desktop process.'
 }
@@ -46,70 +46,56 @@ if ($existingInstancePaths | Where-Object { Test-Path -LiteralPath $_ }) {
 if ($env:FINBOARD_DESKTOP_TEST_ROOT -or $env:FINBOARD_DESKTOP_TEST_PROJECT) {
     throw 'Unset Desktop test-instance overrides before testing the installed application.'
 }
-function Read-MsiIdentity([string]$Path) {
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $database = $installer.OpenDatabase($Path, 0)
-    $view = $database.OpenView('SELECT Property, Value FROM Property')
+function Read-MsixIdentity([string]$Path) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
-        [void]$view.Execute()
-        $identity = @{}
-        while ($record = $view.Fetch()) {
-            $name = $record.StringData(1)
-            if ($name -in @('ProductName', 'ProductCode', 'ProductVersion')) {
-                $identity[$name] = $record.StringData(2)
-            }
-            [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) | Out-Null
+        $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
+        try { [xml]$manifest = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+        $identity = $manifest.Package.Identity
+        if ($identity.Name -cnotin @('FinDashboard.Research', 'FinDashboard.Research.Preview') -or
+            $identity.ProcessorArchitecture -cne 'x64' -or
+            $identity.Version -notmatch '^\d+\.\d+\.\d+\.0$') {
+            throw 'Expected a FinDashboard Research x64 MSIX.'
         }
-        if ($identity.Count -ne 3 -or $identity.ProductName -notin $researchNames) {
-            throw 'Expected a FinDashboard Research MSI with a product identity and version.'
+        return @{
+            Name = $identity.Name
+            Version = $identity.Version
+            Signed = $null -ne $archive.GetEntry('AppxSignature.p7x')
         }
-        [void][guid]$identity.ProductCode
-        return $identity
-    } finally {
-        [void]$view.Close()
-        foreach ($entry in @($view, $database, $installer)) {
-            [Runtime.InteropServices.Marshal]::FinalReleaseComObject($entry) | Out-Null
-        }
-    }
+    } finally { $archive.Dispose() }
 }
 
-$Msi = (Resolve-Path -LiteralPath $Msi).Path
-$current = Read-MsiIdentity $Msi
-
+$Msix = (Resolve-Path -LiteralPath $Msix).Path
+$current = Read-MsixIdentity $Msix
 $evidence = (New-Item -Path $EvidenceDirectory -ItemType Directory -Force).FullName
-$target = Join-Path $env:ProgramFiles ('FinDashboard-Tauri-E2E-' + [guid]::NewGuid().ToString('N'))
-$exe = Join-Path $target 'finboard-research-desktop.exe'
-$engine = Join-Path $env:WINDIR 'System32/msiexec.exe'
-$preview = $current.ProductName -eq 'FinDashboard Research Preview'
+$preview = $current.Name -eq 'FinDashboard.Research.Preview'
 $channel = if ($preview) { 'preview' } else { 'release' }
 $stateName = if ($preview) { 'ResearchDesktopPreview' } else { 'ResearchDesktop' }
 $instance = Join-Path $localRoot $stateName
+$runtimeVersion = $current.Version -replace '\.0$', ''
 
-function Invoke-Installer([string[]]$Arguments, [string]$LogName) {
-    $log = Join-Path $evidence $LogName
-    $quotedLog = '"' + $log + '"'
-    $result = Start-Process -FilePath $engine -WindowStyle Hidden -Wait -PassThru -ArgumentList (
-        $Arguments + @('/quiet', '/norestart', '/log', $quotedLog))
-    if ($result.ExitCode -ne 0) { throw "Windows Installer exited with code $($result.ExitCode). See $log." }
-}
-
-function Install-Candidate([string]$Path, [hashtable]$Identity, [string]$Stage) {
-    Invoke-Installer @('/i', ('"' + $Path + '"'), ('INSTALLDIR="' + $target + '"')) "$Stage-install.log"
-    $installed = @(Get-ResearchInstalls)
-    if ($installed.Count -ne 1 -or $installed[0].PSChildName -ne $Identity.ProductCode -or
-        $installed[0].DisplayVersion -ne $Identity.ProductVersion) {
-        throw "Expected one Research product registered at version $($Identity.ProductVersion)."
+function Install-Candidate {
+    if ($current.Signed) { Add-AppxPackage -Path $Msix }
+    elseif ($preview) { Add-AppxPackage -Path $Msix -AllowUnsigned }
+    else { throw 'A release MSIX must be signed.' }
+    $installed = Get-AppxPackage -Name $current.Name
+    if (!$installed -or "$($installed.Version)" -cne $current.Version) {
+        throw "Expected the MSIX package registered at version $($current.Version)."
     }
-    $manifest = Get-Content -LiteralPath (Join-Path $target 'edition/native-runtime.json') -Raw | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Join-Path $installed.InstallLocation 'edition/native-runtime.json') -Raw |
+        ConvertFrom-Json
     if ($manifest.backend -cne 'windows-native' -or $manifest.channel -cne $channel -or
-        $manifest.version -cne $Identity.ProductVersion) {
-        throw 'The installed Windows runtime must match the MSI channel and version.'
+        $manifest.version -cne $runtimeVersion) {
+        throw 'The installed Windows runtime must match the MSIX channel and version.'
     }
+    return $installed
 }
 
-function Test-Tauri {
+function Test-Tauri($Installed) {
     $options = @{
-        ProbeExecutable = $exe
+        ProbeExecutable = (Join-Path $Installed.InstallLocation 'finboard-research-desktop.exe')
+        MsixPackageFullName = $Installed.PackageFullName
         EvidenceDirectory = (Join-Path $evidence 'current-clean-uia')
         IsolatedRunner = $true
         Mode = 'clean'
@@ -166,41 +152,25 @@ function Test-CleanInstall {
             throw 'The offline Windows runner has Docker Desktop installed.'
         }
     }
-    $uninstalled = $false
     try {
-        Write-Host 'Verifying clean install, research and restart.'
         $cold = Invoke-OfflinePhase {
-            Install-Candidate $Msi $current 'current-clean'
-            $cold = Test-Tauri
-            # The purge command closes the manager before its helper removes the WebView profile.
-            $purgeDeadline = [DateTime]::UtcNow.AddSeconds(35)
-            while ((Test-Path -LiteralPath $instance) -and [DateTime]::UtcNow -lt $purgeDeadline) {
+            $installed = Install-Candidate
+            $cold = Test-Tauri $installed
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            while (((Test-Path -LiteralPath $instance) -or (Get-AppxPackage -Name $current.Name)) -and
+                [DateTime]::UtcNow -lt $deadline) {
                 Start-Sleep -Milliseconds 250
             }
-            if (Test-Path -LiteralPath $instance) { throw 'The clean-install fixture was not purged by the manager.' }
+            if ((Test-Path -LiteralPath $instance) -or (Get-AppxPackage -Name $current.Name)) {
+                throw 'The manager did not purge the local instance and remove the MSIX registration.'
+            }
             return $cold
         }
-        # The native fault and sandbox probes can run with the runner connected.
-        # Keep this long step outside the adapter outage so evidence reaches GitHub Actions.
-        Write-Host 'Verifying the installed runtime and sandbox with the runner connected.'
-        $runtimeEvidence = Join-Path $evidence 'installed-runtime'
-        & (Join-Path $PSScriptRoot 'test_installed_research_native_runtime.ps1') `
-            -Executable $exe -EvidenceDirectory $runtimeEvidence | Out-Host
     } finally {
-        if (Get-ResearchInstalls | Where-Object PSChildName -EQ $current.ProductCode) {
-            Write-Host 'Verifying uninstall.'
-            $uninstalled = Invoke-OfflinePhase {
-                Invoke-Installer @('/x', $current.ProductCode) 'uninstall.log'
-                $true
-            }
-        }
+        Get-AppxPackage -Name $current.Name | Remove-AppxPackage
     }
-    if (!$uninstalled -or (Get-ResearchInstalls) -or (Test-Path -LiteralPath $exe)) {
-        throw 'Expected Windows Installer to remove the registered product and desktop executable.'
-    }
-    if (Test-Path -LiteralPath $instance) { throw 'MSI uninstall left a local Research instance.' }
     if ($DisconnectDuringClean) {
-        @{ msi_version=$current.ProductVersion; docker_desktop_installed=$false; adapters_up=$false;
+        @{ msix_version=$current.Version; docker_desktop_installed=$false; adapters_up=$false;
             restart_verified=$cold.restart_verified; uninstalled=$true } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
     }
@@ -210,7 +180,7 @@ function Test-CleanInstall {
 $servicePort = if ($preview) { 8376 } else { 8276 }
 $cold = Test-CleanInstall
 @{
-    msi_version = $current.ProductVersion
+    msix_version = $current.Version
     cold_start_seconds = $cold.start_seconds
     restart_seconds = $cold.restart_seconds
     restart_verified = $cold.restart_verified

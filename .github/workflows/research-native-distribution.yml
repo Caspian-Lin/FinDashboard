@@ -55,12 +55,12 @@ jobs:
           python desktop/native-sandbox/tests/smoke_windows.py --launcher desktop/native-sandbox/target/release/finboard-research-sandbox.exe --scratch $scratch.FullName --python .tmp/native-sandbox-runtime/python/python.exe
           exit $LASTEXITCODE
 
-  native-msi:
+  native-msix:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.action == 'labeled' &&
-       github.event.label.name == 'verify-native-msi' &&
+       github.event.label.name == 'verify-native-msix' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
     timeout-minutes: 65
@@ -80,13 +80,31 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             desktop/package-lock.json
-      - name: Build native MSI
+      - name: Build native MSIX
         shell: pwsh
         env:
           CREATE_RELEASE_DRAFT: ${{ inputs.create_release_draft }}
+          SIGNING_PFX: ${{ startsWith(github.ref, 'refs/tags/research-v') && secrets.FINBOARD_MSIX_SIGNING_PFX || '' }}
+          SIGNING_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/research-v') && secrets.FINBOARD_MSIX_SIGNING_PASSWORD || '' }}
         run: |
           if ($env:GITHUB_REF -cmatch '^refs/tags/research-v([0-9]+\.[0-9]+\.[0-9]+)$') {
-            ./scripts/build_research_native_desktop.ps1 -Version $Matches[1] -OutputDirectory .tmp/native-artifacts
+            $version = $Matches[1]
+            if (!$env:SIGNING_PFX -or !$env:SIGNING_PASSWORD) {
+              throw 'Configure FINBOARD_MSIX_SIGNING_PFX and FINBOARD_MSIX_SIGNING_PASSWORD for signed release builds.'
+            }
+            $certificatePath = Join-Path $env:RUNNER_TEMP 'finboard-msix-signing.pfx'
+            try {
+              [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:SIGNING_PFX))
+              $password = ConvertTo-SecureString -String $env:SIGNING_PASSWORD -AsPlainText -Force
+              $certificate = Import-PfxCertificate -FilePath $certificatePath -Password $password -CertStoreLocation Cert:\CurrentUser\My |
+                Where-Object HasPrivateKey | Select-Object -First 1
+              if (!$certificate) { throw 'The MSIX signing PFX does not contain a private key.' }
+            } finally {
+              $env:SIGNING_PFX = $null
+              $env:SIGNING_PASSWORD = $null
+              [IO.File]::Delete($certificatePath)
+            }
+            ./scripts/build_research_native_desktop.ps1 -Version $version -OutputDirectory .tmp/native-artifacts -SigningThumbprint $certificate.Thumbprint
           } else {
             if ($env:CREATE_RELEASE_DRAFT -eq 'true' -or $env:GITHUB_REF_TYPE -eq 'tag') {
               throw 'Select a research-vX.Y.Z tag for a stable native candidate.'
@@ -94,18 +112,18 @@ jobs:
             $build = [int]$env:GITHUB_RUN_NUMBER % 256
             $minor = [math]::Floor([int]$env:GITHUB_RUN_NUMBER / 256)
             $attempt = [int]$env:GITHUB_RUN_ATTEMPT
-            if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSI version.' }
+            if ($minor -gt 255 -or $attempt -gt 256) { throw 'The run no longer fits the preview MSIX version.' }
             $version = "250.$minor.$($build * 256 + $attempt - 1)"
             ./scripts/build_research_native_desktop.ps1 -Version $version -Preview -OutputDirectory .tmp/native-artifacts
           }
-      - name: Verify offline MSI installation, native research and uninstall
+      - name: Verify offline MSIX installation, native research and uninstall
         shell: pwsh
         run: |
           uv sync --locked --all-packages --no-install-workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $msi = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msi' -File -Recurse)
-          if ($msi.Count -ne 1) { throw 'Expected exactly one native MSI candidate.' }
-          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msi $msi[0].FullName -EvidenceDirectory .tmp/native-evidence -DisconnectDuringClean
+          $msix = @(Get-ChildItem -LiteralPath .tmp/native-artifacts -Filter '*.msix' -File -Recurse)
+          if ($msix.Count -ne 1) { throw 'Expected exactly one native MSIX candidate.' }
+          ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -Msix $msix[0].FullName -EvidenceDirectory .tmp/native-evidence -DisconnectDuringClean
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -117,7 +135,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success() && github.event_name == 'workflow_dispatch'
         with:
-          name: windows-native-research-msi
+          name: windows-native-research-msix
           path: .tmp/native-artifacts/**/FinDashboard-Research-Native-*-artifacts.zip
           include-hidden-files: true
           compression-level: 0
@@ -153,7 +171,7 @@ jobs:
           python scripts/package_research_native_runtime.py $edition --config .tmp/native-runtime-verification/tauri.json --version 250.0.0 --preview --sandbox-launcher $launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # PostgreSQL initdb relaunches itself after disabling the administrator SID.
-          # Give the staged binaries the same standard-user access as an installed MSI.
+          # Give the staged binaries the same standard-user access as the installed desktop runtime.
           $root = (Resolve-Path -LiteralPath $env:ProgramFiles).ProviderPath
           $target = Join-Path $root ('FinDashboard-Native-Stage-' + [guid]::NewGuid().ToString('N'))
           [void](New-Item -Path $target -ItemType Directory)
@@ -205,7 +223,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Verify the native management window and controls without building an MSI
+      - name: Verify the native management window and controls without packaging
         shell: pwsh
         run: |
           $env:TAURI_CONFIG = '{"productName":"FinDashboard Research Preview","identifier":"com.findashboard.research.preview"}'
@@ -230,7 +248,7 @@ jobs:
 
   release-draft:
     if: github.event_name == 'workflow_dispatch' && inputs.create_release_draft && startsWith(github.ref, 'refs/tags/research-v')
-    needs: native-msi
+    needs: native-msix
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -238,7 +256,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: windows-native-research-msi
+          name: windows-native-research-msix
           path: candidate
       - name: Verify candidate and attach stable assets to a draft
         env:
@@ -255,11 +273,12 @@ jobs:
           test "$(jq -r .channel "$manifest")" = release
           test "$(jq -r .sandbox_launcher_included "$manifest")" = true
           test "$(jq -r .checkout_commit "$manifest")" = "$(git rev-parse HEAD)"
-          test "$(jq -r .msi.version "$manifest")" = "${GITHUB_REF_NAME#research-v}"
-          msi=(release/*.msi)
-          test "${#msi[@]}" -eq 1
-          test "${msi[0]##*/}" = "$(jq -r .msi.file "$manifest")"
+          test "$(jq -r .msix_signed "$manifest")" = true
+          test "$(jq -r .msix.version "$manifest")" = "${GITHUB_REF_NAME#research-v}.0"
+          msix=(release/*.msix)
+          test "${#msix[@]}" -eq 1
+          test "${msix[0]##*/}" = "$(jq -r .msix.file "$manifest")"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
             --title "FinDashboard Research ${GITHUB_REF_NAME#research-v}" \
             --notes-file docs/research-desktop.md \
-            "${msi[0]}" release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"
+            "${msix[0]}" release/synthetic-starter-v1.zip release/SHA256SUMS "$manifest"

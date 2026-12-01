@@ -105,8 +105,8 @@ fn execute_desktop(
 ) -> Result<OperationResult, String> {
     let state = app.state::<DesktopRuntime>();
     let runtime = state.0.as_ref().map_err(|error| match error.as_str() {
-        "desktop_native_manifest_missing" => "研究版安装资源缺失，请重新安装原生 MSI。".into(),
-        "desktop_native_manifest_invalid" => "研究版安装资源损坏，请重新安装原生 MSI。".into(),
+        "desktop_native_manifest_missing" => "研究版安装资源缺失，请重新安装研究版。".into(),
+        "desktop_native_manifest_invalid" => "研究版安装资源损坏，请重新安装研究版。".into(),
         _ => error.clone(),
     })?;
     let result = runtime
@@ -165,21 +165,35 @@ async fn desktop_operation(
     let invocation = Invocation::try_from(operation)?;
     let host = app.clone();
     let closes_workbench = invocation.closes_workbench();
+    #[cfg(windows)]
+    let preserves_data = matches!(invocation, Invocation::UninstallPreserve);
     let removes_native_profile =
         matches!(invocation, Invocation::UninstallPurge) && desktop_native_root(&app).is_some();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        execute_desktop(&host, &invocation, |progress| {
+        let result = execute_desktop(&host, &invocation, |progress| {
             let _ = on_progress.send(progress);
-        })
+        })?;
+        #[cfg(windows)]
+        let removes_package = if result.exit_code == 0 && preserves_data {
+            native_runtime::msix::remove_current().map_err(|error| {
+                format!("Windows 无法移除应用包，可从 Windows 设置重试。{error}")
+            })?
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let removes_package = false;
+        Ok::<_, String>((result, removes_package))
     })
     .await
     .map_err(|_| "本机操作意外终止，可刷新状态后重试。")??;
+    let (result, removes_package) = result;
     if result.exit_code == 0 && closes_workbench {
         if let Some(workbench) = app.get_webview_window("research") {
             let _ = workbench.close();
         }
     }
-    if result.exit_code == 0 && removes_native_profile {
+    if result.exit_code == 0 && (removes_native_profile || removes_package) {
         tauri::async_runtime::spawn(async move { app.exit(0) });
     }
     Ok(result)
@@ -350,10 +364,6 @@ async fn show_workbench(
 }
 
 fn main() {
-    #[cfg(windows)]
-    if let Some(exit_code) = native_runtime::detach_if_requested() {
-        std::process::exit(exit_code);
-    }
     #[cfg(windows)]
     if let Some(exit_code) = native_runtime::run_if_requested() {
         std::process::exit(exit_code);

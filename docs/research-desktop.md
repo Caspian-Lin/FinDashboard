@@ -2,15 +2,15 @@
 
 ## Windows 原生运行时（#597）
 
-Windows 桌面研究版以原生离线 MSI 发行，支持带系统 WebView2 的 Windows 11 x64。
-MSI 携带 Python 3.12、PostgreSQL 16、研究 Web 和合成入门包。系统 WebView2 可用时，首次安装、启动和样例研究均可断网完成。
+Windows 桌面研究版以原生离线 MSIX 发行，支持带系统 WebView2 的 Windows 11 x64。
+MSIX 携带 Python 3.12、PostgreSQL 16、研究 Web 和合成入门包。系统 WebView2 可用时，首次安装、启动和样例研究均可断网完成。
 
 Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 worker。数据库及
 网关仅监听本机回环。系统进程列表中可见这些子进程，系统服务列表里无需新增 PostgreSQL 服务。
 开发仓库通过 `make dev` 独立启动并使用自己的数据库与工作区。独立 Docker 研究服务采用自己的 Compose 项目、服务镜像和数据卷。 [Docker 服务部署](research-edition.md)
 
-启用自定义研究代码时，Windows AppContainer 的文件访问限定在共享 Python 运行时、
-本次冻结输入和独立输出目录。共享运行时和冻结输入只读。Windows 加载器使用唯一的
+启用自定义研究代码时，宿主以安装包清单校验并复制一份共享 Python 运行时，供 Windows AppContainer 使用。
+AppContainer 可只读访问该运行时和本次冻结输入，并写入独立输出目录。Windows 加载器使用唯一的
 `registryRead` capability 读取系统程序集配置，网络能力保持关闭。Job Object 管理 CPU、
 内存、进程数和墙钟限额。
 宿主与沙箱共享 Windows 内核，隔离适用于个人本机研究；多租户需要独立虚拟机边界。
@@ -18,12 +18,12 @@ Rust 宿主用 Windows Job Object 托管私有数据库、Web/MCP 网关和 work
 
 ## 安装和首次研究
 
-1. 从同一个 `research-vX.Y.Z` Release 下载 `FinDashboard-Research-Native-X.Y.Z-windows-amd64.msi` 和 `SHA256SUMS`。用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 计算安装包的校验和，与清单中同名文件比较，再双击 MSI 并打开 FinDashboard Research。 [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases)
+1. 从同一个 `research-vX.Y.Z` Release 下载 `FinDashboard-Research-Native-X.Y.Z-windows-amd64.msix` 和 `SHA256SUMS`。用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对安装包校验和。双击已签名的 MSIX 安装，再从开始菜单打开 FinDashboard Research。 [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases)
 2. 在管理窗口确认本机端口后点击「安装并启动」。正式版默认 `8276`，预览版默认 `8376`。管理台校验离线运行时，初始化或恢复私有 PostgreSQL，再启动网关与 worker。
 3. 打开「研究工作台」，在「数据基座 → 同步与发布 → 冻结发布包」选择「预览随包合成样例」，核对 `synthetic-starter-v1` 和冻结发布校验和后确认导入。任务成功后，用合成候选 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，按研究版指南中的周频样例保存、发布无代码策略并发起研究。
 4. 打开「Agent 接入」，展开「检测本机客户端」。在「一键接入」选择客户端，点击「接入并验连」，按客户端旁的步骤打开项目或启用插件。 [固定样例的输入与步骤](research-edition.md#离线入门包)
 
-「运行诊断」显示进度、退出码和耗时。展开「日志与命令」可查看脱敏输出并复制等价 PowerShell 命令。端口占用时填写其他本机端口。安装包校验失败时重新下载同一 Release 的 MSI。
+「运行诊断」显示进度、退出码和耗时。展开「日志与命令」可查看脱敏输出并复制等价 PowerShell 命令。端口占用时填写其他本机端口。安装包校验失败时重新下载同一 Release 的 MSIX。
 
 管理台顶部可切换中英文及浅色、深色主题，重开管理台时沿用上次选择。向下滚动可访问数据源、诊断和维护。研究工作台的语言和主题在工作台内设置。如果服务不可用，内嵌窗口的恢复页使用创建窗口时的管理台偏好。管理台主标题下方显示当前版本，安装预览版后可用它核对下载文件中的版本号。
 
@@ -89,11 +89,11 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 ### 原生实例
 
 - 正式版数据位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktop`，预览版位于 `%LOCALAPPDATA%\FinDashboard\ResearchDesktopPreview`。退出管理台后备份完整实例目录，把数据库和实例私有配置保存在同一份备份。需要还原时先停止服务，使用原 Windows 用户恢复到对应渠道的目录，再核对原课题、运行和冻结发布校验和。更换 Windows 用户或电脑后重新接入 Harness，DPAPI 凭据依赖原 Windows 用户。
-- 在「安装维护与卸载」选择「卸载并保留研究数据」，再从 Windows「已安装的应用」卸载管理程序。该操作会解除当前实例的 Harness 接入，并在本机留下研究数据，供手动备份。其他部署导出的冻结发布包可在原生工作台导入。
-- 「彻底卸载」会先显示当前实例清理范围。确认后关闭研究服务，清理该实例的数据、接入与 WebView2 配置，再从 Windows 卸载管理程序。手动导出的包与其他文档由用户管理。
-- 直接从 Windows「已安装的应用」卸载时，安装程序会以当前普通用户身份尝试解除接入。使用管理员终端或系统账户静默卸载时，先在对应用户的管理台解除接入。
+- 「卸载并保留研究数据」会解除本实例的 Harness 接入、停止研究服务并移除应用包。重装同渠道后可用原 Windows 用户回读研究数据。
+- 「彻底卸载」会先显示当前实例清理范围。确认后关闭研究服务，清理该实例的数据、接入和 WebView2 配置，再移除应用包。手动导出的包与其他文档由用户管理。
+- Windows「已安装的应用」会移除包注册和 Windows 管理的应用数据。研究实例目录和外部 Harness 配置需要在管理台清理。 [MSIX 卸载行为](https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-behind-the-scenes#uninstallation)
 
-首次安装正式版之前，先在 Windows「已安装的应用」卸载试装版本，并在各 Harness 中移除试装时添加的插件或 MCP 服务器。需要保留的研究结果可以先手动导出。确认无需保留试装数据后，再删除对应的实例目录。
+首次安装正式版之前，在预览版管理台卸载并按需保留研究数据。旧 MSI 预览和 MSIX 使用不同的 Windows 安装身份。迁移前先在 MSI 预览的管理台保留数据卸载，再在 Windows 设置移除旧 MSI。安装 MSIX 后继续使用对应渠道的研究目录。
 
 首发初始化使用独立的空库并执行 Alembic 首发基线。原生宿主遇到仍采用预览期 revision 的数据库时会停止启动并保留数据。
 
@@ -107,12 +107,12 @@ make research-desktop VERSION=250.0.18043 OFFLINE=1
 make research-desktop PRODUCTS=starter
 ```
 
-`make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时，从本地预览构建的最新版本递增。显式版本使用尚未产出的三段 Windows Installer 版本号。可用 `PRODUCTS` 选择 `msi`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 复用本地下载、npm 和 Cargo 缓存。默认产物位于 `.tmp/desktop-native-msi/<版本>/`，包含 MSI、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
+`make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时从本地预览构建的最新版本递增。三段产品版本在 MSIX 清单中追加 `.0`。可用 `PRODUCTS` 选择 `msix`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 只适用于依赖已齐全的缓存。默认产物位于 `.tmp/desktop-native-msix/<版本>/`，包含 MSIX、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
 
-可从普通 PowerShell 执行。脚本优先使用当前环境中的 Cargo，再查找 `CARGO_HOME`、用户默认的 Rust 安装目录和 FinDashboard 的本地构建工具。需要时通过 Visual Studio Installer 定位 x64 C++ 工具链，并在本次构建进程中载入环境。
+可从普通 PowerShell 构建。脚本在仓库目录先检查 `uv.lock`，再组装 Python 运行时。可用 `UV` 指定绝对的 `uv` 路径。脚本查找 Cargo 和 x64 C++ 工具链，最后使用 Windows SDK 的 MakeAppx 打包。
 
-如果 Windows Installer 服务拒绝当前会话运行 WiX 的 ICE 验证，本地预览会复用已编译的 WiX 对象重新链接，仍会核对 MSI 版本并记录校验和。候选清单用 `wix_ice_validation` 记录验证结果。CI 和正式构建要求 WiX 验证成功。
+本地预览默认不签名，仅用于 Windows 11 测试。可在管理员 PowerShell 执行 `Add-AppxPackage -Path <MSIX绝对路径> -AllowUnsigned`，再从开始菜单打开 FinDashboard Research Preview。正式构建从当前用户的证书存储签名，可通过 `FINBOARD_MSIX_SIGNING_THUMBPRINT` 指定证书。 [Microsoft 无签名 MSIX 测试说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
 
-正式发行由 `research-vX.Y.Z` 定版。GitHub Release 附件包含 Windows 原生 MSI、`SHA256SUMS` 和发布清单，也可提供可单独导入的合成样例 ZIP。
+正式发行由 `research-vX.Y.Z` 定版。签名 CI 使用 `FINBOARD_MSIX_SIGNING_PFX` 和 `FINBOARD_MSIX_SIGNING_PASSWORD`。GitHub Release 附件包含已签名的 MSIX、`SHA256SUMS` 和发布清单，也可提供合成样例 ZIP。
 
-验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读和彻底卸载。使用同一个 MSI 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)
+验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读和卸载。使用同一个 MSIX 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)

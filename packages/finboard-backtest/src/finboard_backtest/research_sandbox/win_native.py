@@ -49,7 +49,7 @@ class _LauncherReport(BaseModel):
     usage: dict[str, Any]
 
 
-def _verified_runtime(root: Path) -> str:
+def _verified_runtime(root: Path, python: Path) -> str:
     try:
         marker = json.loads((root / "native-runtime.json").read_bytes())
         files = marker["files"]
@@ -61,10 +61,12 @@ def _verified_runtime(root: Path) -> str:
         }
         if not all(isinstance(digest, str) and _SHA256.fullmatch(digest) for digest in shared.values()):
             raise ValueError("invalid runtime digest")
-        for relative in (_PYTHON, _LAUNCHER):
-            path = (root / relative).resolve(strict=True)
-            if not path.is_relative_to(root):
-                raise ValueError("runtime executable outside installation")
+        launcher = (root / _LAUNCHER).resolve(strict=True)
+        if not launcher.is_relative_to(root):
+            raise ValueError("launcher outside installation")
+        if python == root / _PYTHON and not python.resolve(strict=True).is_relative_to(root):
+            raise ValueError("bundled interpreter outside installation")
+        for relative, path in ((_PYTHON, python), (_LAUNCHER, launcher)):
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != shared[relative]:
                     raise ValueError("runtime executable digest mismatch")
@@ -107,17 +109,20 @@ def _publish_outputs(staging: Path, destination: Path) -> None:
 
 
 class WinNativeSandboxDriver:
-    def __init__(self, root: str | None, profile_ledger: str | None) -> None:
+    def __init__(self, root: str | None, profile_ledger: str | None, python: str | None = None) -> None:
         if not _IS_WINDOWS or not root or not Path(root).is_absolute():
             raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱需要有效的 Windows 安装目录")
         if not profile_ledger or not Path(profile_ledger).is_absolute():
             raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱需要当前实例的私有清理目录")
         self._root = Path(root).resolve()
         self._profile_ledger = Path(profile_ledger)
+        self._python = Path(python) if python else self._root / _PYTHON
+        if not self._python.is_absolute():
+            raise SandboxError(SANDBOX_UNAVAILABLE, "Windows 原生研究沙箱需要有效的 Python 路径")
 
     @cached_property
     def _digest(self) -> str:
-        return _verified_runtime(self._root)
+        return _verified_runtime(self._root, self._python)
 
     async def image_digest(self, image: str) -> str:
         # 保留已有运行记录的 image_digest 字段, 值由安装包的原生运行时决定。
@@ -140,8 +145,8 @@ class WinNativeSandboxDriver:
         run_id = f"win-native-{uuid.uuid4().hex}"
         try:
             payload = json.dumps({
-                "python": str(self._root / _PYTHON),
-                "runtime_root": str(self._root / "runtime" / "python"),
+                "python": str(self._python),
+                "runtime_root": str(self._python.parent),
                 "profile_ledger": str(self._profile_ledger),
                 # 原生端需要看到原始路径上的重解析点。
                 "code_dir": str(spec.code_dir.absolute()),

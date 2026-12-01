@@ -55,11 +55,18 @@ async def test_native_runtime_rejects_changed_launcher(
     assert error.value.code == SANDBOX_UNAVAILABLE
 
 
+@pytest.mark.parametrize("msix", [False, True])
 async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_credentials(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, msix: bool,
 ) -> None:
     root = tmp_path / "edition"
     _runtime(root)
+    source = root / "runtime/python/python.exe"
+    python = source
+    if msix:
+        python = tmp_path / "sandbox-python/python.exe"
+        python.parent.mkdir()
+        python.write_bytes(source.read_bytes())
     workspace = tmp_path / "outside edition"
     for name in ("code", "data"):
         (workspace / name).mkdir(parents=True)
@@ -81,8 +88,8 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
             assert not any(output.iterdir())
             (output / "metrics.json").write_text("{}", encoding="utf-8")
             assert request == {
-                "python": str(root / "runtime/python/python.exe"),
-                "runtime_root": str(root / "runtime/python"),
+                "python": str(python),
+                "runtime_root": str(python.parent),
                 "profile_ledger": str(tmp_path / "profiles"),
                 "code_dir": str(spec.code_dir.resolve()),
                 "data_dir": str(spec.data_dir.resolve()),
@@ -107,7 +114,11 @@ async def test_driver_uses_the_launcher_with_only_explicit_paths_and_no_host_cre
     monkeypatch.setenv("FINBOARD_DB_URL", "private-db-url")
     monkeypatch.setenv("FINBOARD_TUSHARE_TOKEN", "private-token")
     monkeypatch.setattr(subprocess, "Popen", launch)
-    driver = win_native.WinNativeSandboxDriver(str(root), str(tmp_path / "profiles"))
+    driver = build_sandbox_driver(SimpleNamespace(
+        research_sandbox_driver="win_native", research_sandbox_native_root=str(root),
+        research_sandbox_native_profile_ledger=str(tmp_path / "profiles"),
+        research_sandbox_native_python=str(python) if msix else None,
+    ))
     spec.out_dir.mkdir()
     (spec.out_dir / "factor_series.json").write_text("stale", encoding="utf-8")
     result = await driver.run(spec)

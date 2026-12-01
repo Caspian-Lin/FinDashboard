@@ -313,12 +313,15 @@ def main() -> None:
     cli.add_argument("--launcher", required=True, type=Path)
     cli.add_argument("--scratch", required=True, type=Path, help="existing writable NTFS directory")
     cli.add_argument("--python", type=Path, default=Path(sys.base_prefix) / "python.exe")
+    cli.add_argument("--public-runtime", type=Path, help="use an installed host's prepared Python directory")
+    cli.add_argument("--private-path", type=Path, action="append", default=[])
     cli.add_argument("--local-address", type=ipaddress.IPv4Address, help="optional host IPv4 interface")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(prefix="finboard-native-smoke-", dir=args.scratch.resolve()) as staging:
         base = Path(staging)
-        public = base / "public"
-        clone_python(args.python.resolve(), public)
+        public = args.public_runtime.resolve(strict=True) if args.public_runtime else base / "public"
+        if not args.public_runtime:
+            clone_python(args.python.resolve(), public)
         private = base / "private"
         private.mkdir()
         for name in ("app.py", "postgres.dat", "tushare.txt", "mcp.txt"):
@@ -345,7 +348,7 @@ def main() -> None:
             out, request = prepare(
                 base, public, "isolation",
                 action="isolation",
-                private=[str(path) for path in private.iterdir()],
+                private=[str(path) for path in (*private.iterdir(), *args.private_path)],
                 addresses=[listener.getsockname() for listener in listeners],
                 host_local_app_data=os.environ["LOCALAPPDATA"],
                 private_registry=private_registry,

@@ -102,7 +102,9 @@ pub(crate) fn run_if_requested() -> Option<i32> {
                 ));
             }
         }
-        finish(&root)
+        finish(&root)?;
+        super::msix::remove_current()?;
+        Ok(())
     };
     Some(if complete().is_ok() { 0 } else { 1 })
 }

@@ -1,6 +1,6 @@
 # FinDashboard 独立 Docker 研究服务
 
-独立 Docker 部署适用于在 Linux 容器中运行研究 Web、HTTP MCP、后台 worker 和数据库。源码开发使用 `make dev` 和开发数据库，Windows 桌面使用原生离线 MSI 及其私有数据目录。 [开发指南](dev-guide.md) · [Windows 桌面研究版](research-desktop.md)
+独立 Docker 部署适用于在 Linux 容器中运行研究 Web、HTTP MCP、后台 worker 和数据库。源码开发使用 `make dev` 和开发数据库，Windows 桌面使用原生离线 MSIX 及其私有数据目录。 [开发指南](dev-guide.md) · [Windows 桌面研究版](research-desktop.md)
 
 ## 启动服务
 

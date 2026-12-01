@@ -2,12 +2,12 @@
 
 ## Windows 原生离线候选
 
-在干净的 Windows 11 x64 测试机或虚拟机上使用系统 WebView2。开始前确认系统没有研究版安装及实例状态。固定候选的 Git 提交、MSI 产品版本、字节数和 SHA-256。从 `windows-native-research-msi` 取候选时，使用同一执行的内部验收 ZIP。正式候选使用同一 `research-vX.Y.Z` Release 的 MSI、`SHA256SUMS` 和 `desktop-local-candidate.json`。若单独下载了合成样例，也核对其文件校验和。
+在干净的 Windows 11 x64 测试机或虚拟机上使用系统 WebView2。开始前确认系统没有研究版安装及实例状态。固定候选的 Git 提交、MSIX 包版本、字节数和 SHA-256。从 `windows-native-research-msix` 取候选时，使用同一执行的内部验收 ZIP。正式候选使用同一 `research-vX.Y.Z` Release 的 MSIX、`SHA256SUMS` 和 `desktop-local-candidate.json`。若单独下载了合成样例，也核对其文件校验和。
 
-1. 断开外网后双击 MSI，完成图形首装并打开管理台。核对管理台版本和当前渠道。在管理台启动私有 PostgreSQL、应用迁移、研究 Web/MCP 网关和 worker。记录首次就绪时间以及 `/api/research-edition/health` 返回的版本、沙箱状态和驱动。
+1. 断开外网后安装 MSIX 并从开始菜单打开管理台。核对管理台版本和当前渠道。在管理台启动私有 PostgreSQL、应用迁移、研究 Web/MCP 网关和 worker。记录首次就绪时间以及 `/api/research-edition/health` 返回的版本、沙箱状态和驱动。
 2. 在「数据基座 → 同步与发布 → 冻结发布包」预览并确认导入随包合成样例。复核第二次导入返回同一发布 ID 和校验和。完成一次无代码 ResearchRun，记录课题 `RT-`、运行 `RR-`、冻结数据校验和、导入耗时、worker 运行耗时及结果可读时间。
 3. 停止服务并重新打开工作台，确认启动后能读取同一课题、运行和冻结发布。测试退出管理台、重新启动与强制终止后的子进程回收，核对该实例使用私有 PostgreSQL 进程。
-4. 在管理台执行「彻底卸载」，再通过 Windows「已安装的应用」卸载 MSI。确认当前实例目录、WebView2 配置、当前实例的 MCP 接入和 Windows 产品注册已清理。
+4. 在管理台选择「卸载并保留研究数据」。确认 MSIX 已移除、研究目录仍在、客户端接入已解除。重装同渠道，读回同一个课题和冻结发布。再执行「彻底卸载」，核对当前实例目录、WebView2、接入及 MSIX 注册均已清理。另用测试实例从 Windows 设置直接卸载，检查研究目录仍可用于重装。
 
 后台任务验收使用同一台测试机。在样例导入或研究运行期间尝试彻底退出，确认窗口给出任务提示，选「否」后任务继续。再次退出并确认，重开后通过同一个 `BJ-` 查询恢复状态。请求取消后刷新任务中心，核对状态收敛到「已取消」。在冻结发布提交前取消，核对发布列表和工件目录。在提交完成后终止进程，重启后核对发布校验和及任务终态。
 
@@ -17,12 +17,12 @@
 
 ## 自动复测
 
-在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。一次真实 MSI 安装同时验证安装布局、ACL、资源、沙箱、WebView2、研究服务停启和卸载。CI 支持 `verify-native-msi` 标签触发，并在托管 Windows 运行器中断开网卡。证据中的 `start_seconds` 从 GUI 启动计至管理台就绪，底层启动另行计时。
+在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。自动复测覆盖真实 MSIX 安装、沙箱权限、WebView2、研究服务停启和管理台彻底卸载。CI 支持 `verify-native-msix` 标签触发，并在托管 Windows 运行器中断开网卡。证据中的 `start_seconds` 从 GUI 启动计至管理台就绪，底层启动另行计时。
 
 ```powershell
 uv sync --locked --all-packages --no-install-workspace
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner `
-    -Msi C:/test/current.msi -EvidenceDirectory .tmp/tauri-evidence
+    -Msix C:/test/current.msix -EvidenceDirectory .tmp/tauri-evidence
 ```
 
 使用候选自带的 Python 和沙箱启动器检查回环及外网隔离、冻结输入只读、私有资料隔离、输出可写、Job Object 资源限额、超时和取消。复用冻结研究 E2E 比较因子与逐期策略输出、PIT 清单、质量门、验证链路及产物校验和。`scripts/smoke_research_native.py --sandbox-tests` 还覆盖原生因子的样本外验证与晋级证据回读。测试使用独立 PostgreSQL 数据库。

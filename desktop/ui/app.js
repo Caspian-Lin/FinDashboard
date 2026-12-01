@@ -36,8 +36,8 @@ const done = {
   workspace_open: copy('已打开默认工作区。', 'Opened the default workspace.'),
   client_workspace: copy('已打开客户端工作区。', 'Opened the client workspace.'),
   client_revoke: copy('本机连接已解除。可从客户端移除对应配置。', 'The local connection was disconnected. You can remove its client entry.'),
-  uninstall_preserve: copy('服务已卸载，研究数据已保留。可从 Windows「已安装的应用」移除管理程序。', 'Services were removed and research data was kept. You can remove the manager from Windows Installed apps.'),
-  uninstall_purge: copy('本实例已清理。可从 Windows「已安装的应用」移除管理程序。', 'This instance was removed. You can remove the manager from Windows Installed apps.'),
+  uninstall_preserve: copy('服务已停止，研究数据已保留。Windows 正在处理应用卸载。', 'Services stopped and research data was kept. Windows is processing the uninstall.'),
+  uninstall_purge: copy('管理台退出后继续清理本实例并卸载应用。', 'Cleanup and app removal will continue after the manager exits.'),
 };
 const phaseHints = {
   retained: copy('启动后可继续使用保留的研究数据。', 'Start the service to resume with your saved research data.'),

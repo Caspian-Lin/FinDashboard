@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory = $true)][ValidateRange(1024, 65535)][int]$ServicePort,
     [Parameter(Mandatory = $true)][string]$StateDirectory,
     [Parameter(Mandatory = $true)][string]$PythonExe,
-    [Parameter(Mandatory = $true)][string]$ResearchEvidence
+    [Parameter(Mandatory = $true)][string]$ResearchEvidence,
+    [switch]$VerifyMsixSandbox
 )
 
 $ErrorActionPreference = 'Stop'
@@ -340,6 +341,16 @@ try {
 
     $action = 'verify research and MCP state'
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
+    if ($VerifyMsixSandbox) {
+        $action = 'verify the installed MSIX sandbox runtime and private files'
+        $sandbox = Join-Path $PSScriptRoot '../desktop/native-sandbox/tests/smoke_windows.py'
+        $sandboxOutput = Join-Path (Split-Path -Parent $ResearchEvidence) 'msix-sandbox.log'
+        & $PythonExe $sandbox --launcher (Join-Path $edition 'runtime/finboard-research-sandbox.exe') `
+            --scratch (Split-Path -Parent $ResearchEvidence) --public-runtime (Join-Path $StateDirectory 'sandbox-python') `
+            --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
+            --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') > $sandboxOutput
+        if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
+    }
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
     Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')

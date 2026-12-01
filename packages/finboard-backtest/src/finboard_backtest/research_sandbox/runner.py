@@ -362,6 +362,7 @@ def build_sandbox_driver(settings: Any) -> SandboxDriver:
         return WinNativeSandboxDriver(
             getattr(settings, "research_sandbox_native_root", None),
             getattr(settings, "research_sandbox_native_profile_ledger", None),
+            getattr(settings, "research_sandbox_native_python", None),
         )
     raise SandboxError(SANDBOX_UNAVAILABLE, f"研究沙箱驱动尚不可用: {backend}")
 

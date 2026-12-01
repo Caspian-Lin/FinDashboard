@@ -27,10 +27,7 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": ["msi"],
-    "icon": ["icons/icon.ico"],
-    "useLocalToolsDir": true,
-    "windows": { "webviewInstallMode": { "type": "skip" } }
+    "active": false,
+    "icon": ["icons/icon.ico"]
   }
 }

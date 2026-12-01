@@ -169,6 +169,7 @@ class Settings(BaseSettings):
     research_sandbox_enabled: bool = False
     research_sandbox_driver: Literal["docker", "win_native", "linux_native", "macos_native"] = "docker"
     research_sandbox_native_root: str | None = None
+    research_sandbox_native_python: str | None = None
     research_sandbox_native_profile_ledger: str | None = None
     # 沙箱镜像(tag 与 finboard-research-kit 版本绑定,构建见
     # docker/research-sandbox/;run 记录同时归档镜像 digest)。

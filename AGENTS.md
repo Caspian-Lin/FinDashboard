@@ -102,7 +102,7 @@ LLM（包括本 agent 自身）**不允许**：直接连接实盘账户、直接
 
 ### 研究版分发
 
-- Windows 桌面研究版只发行原生离线 MSI。`research-vX.Y.Z` 的 Release 附件为 MSI、SHA-256 校验清单与发布元数据，可附带独立入门数据 ZIP。验收在干净的 Windows 11 x64 断网环境覆盖图形首装、首次研究、停启回读和卸载。 [端到端验收](docs/research-desktop-e2e.md)
+- Windows 桌面研究版发行原生离线 MSIX。`research-vX.Y.Z` 的 Release 附件为签名 MSIX、SHA-256 校验清单与发布元数据，可附带独立入门数据 ZIP。验收在干净的 Windows 11 x64 断网环境覆盖首装、首次研究、停启回读和卸载。 [端到端验收](docs/research-desktop-e2e.md)
 - 源码开发继续使用 `make dev`，可按需要用 Docker 启动数据库和研究沙箱。独立 Docker 研究服务使用 `research-docker-v*` 镜像及仓库 Compose 配置，单独管理版本、数据卷和凭据。 [Docker 部署](docs/research-edition.md)
 
 ### 分支模型

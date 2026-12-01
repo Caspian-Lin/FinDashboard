@@ -76,8 +76,17 @@ fn current_sid() -> io::Result<String> {
 }
 
 pub(super) fn create(path: &Path) -> io::Result<()> {
+    create_with_access(path, "")
+}
+
+pub(super) fn create_public_runtime(path: &Path) -> io::Result<()> {
+    create_with_access(path, "(A;OICI;RC;;;OW)(A;OICI;FRFX;;;S-1-15-2-2)")
+}
+
+fn create_with_access(path: &Path, additional_access: &str) -> io::Result<()> {
     let sid = current_sid()?;
-    let access = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
+    let access =
+        format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid}){additional_access}");
     let sddl = wide(OsStr::new(&access))?;
     let mut descriptor = null_mut();
     if unsafe {

@@ -8,6 +8,7 @@ param(
     [int]$ServicePort,
     [string]$StateDirectory,
     [string]$PythonExe,
+    [string]$MsixPackageFullName,
     [Parameter(DontShow = $true)][switch]$RunTask,
     [Parameter(DontShow = $true)][string]$ExpectedSid
 )
@@ -25,10 +26,14 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $appRoot = Join-Path $env:LOCALAPPDATA 'FinDashboard'
 $candidateDirectory = Split-Path -Parent $exe
+$package = if ($MsixPackageFullName) {
+    Get-AppxPackage -Name 'FinDashboard.Research*' | Where-Object PackageFullName -CEQ $MsixPackageFullName
+}
+if ($MsixPackageFullName -and (!$package -or $package.InstallLocation -ine $candidateDirectory)) {
+    throw 'The UI Automation package must match the registered MSIX executable.'
+}
 if ($Mode -ne 'probe') {
-    if ((Split-Path -Parent $candidateDirectory) -ine $env:ProgramFiles -or
-        (Split-Path -Leaf $candidateDirectory) -notmatch '^FinDashboard-Tauri-E2E-[a-f0-9]{32}$' -or
-        !$PythonExe) {
+    if (!$package -or !$PythonExe) {
         throw 'Full UI Automation requires the isolated installed candidate and its own instance.'
     }
     $manifest = Get-Content -LiteralPath (Join-Path $candidateDirectory 'edition/native-runtime.json') -Raw |
@@ -61,8 +66,22 @@ if ($RunTask) {
             !$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             throw 'The task did not start under the expected elevated interactive runner account.'
         }
-        $manager = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru -RedirectStandardOutput (
-            Join-Path $evidence 'candidate.stdout.log') -RedirectStandardError (Join-Path $evidence 'candidate.stderr.log')
+        if ($package) {
+            $explorer = Join-Path $env:WINDIR 'explorer.exe'
+            Start-Process -FilePath $explorer -ArgumentList "shell:AppsFolder\$($package.PackageFamilyName)!Research" -WindowStyle Hidden
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+                $manager = Get-Process -Name 'finboard-research-desktop' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -ieq $exe -and $_.SessionId -eq $sessionId } |
+                    Select-Object -First 1
+                if ($manager) { break }
+                Start-Sleep -Milliseconds 150
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (!$manager) { throw 'Windows did not activate the registered MSIX application.' }
+        } else {
+            $manager = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru -RedirectStandardOutput (
+                Join-Path $evidence 'candidate.stdout.log') -RedirectStandardError (Join-Path $evidence 'candidate.stderr.log')
+        }
         [void]$manager.Handle
         if ($manager.SessionId -ne $sessionId -or $manager.Path -ine $exe) {
             throw 'The candidate did not start in the task desktop.'
@@ -82,6 +101,7 @@ if ($RunTask) {
                 StateDirectory = $StateDirectory
                 PythonExe = $PythonExe
                 ResearchEvidence = Join-Path $evidence 'research-before-shutdown.json'
+                VerifyMsixSandbox = $true
             }
             $result.interaction = & $fullProbe @options | ConvertFrom-Json
             if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) {
@@ -135,7 +155,7 @@ $arguments = @(
 $timeoutSeconds = 60
 if ($Mode -ne 'probe') {
     $arguments += @('-ServicePort', $ServicePort, '-StateDirectory', ('"' + $StateDirectory + '"'),
-        '-PythonExe', ('"' + $PythonExe + '"'))
+        '-PythonExe', ('"' + $PythonExe + '"'), '-MsixPackageFullName', $MsixPackageFullName)
     $timeoutSeconds = 660
 }
 $action = New-ScheduledTaskAction -Execute $taskShell -Argument ($arguments -join ' ') -WorkingDirectory $PSScriptRoot

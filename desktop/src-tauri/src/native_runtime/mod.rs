@@ -1,7 +1,9 @@
 mod integrity;
+pub(crate) mod msix;
 mod private_directory;
 mod process;
 mod profile_cleanup;
+mod sandbox_runtime;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,12 +26,7 @@ use windows_sys::Win32::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     },
     Networking::WinSock::AF_INET,
-    Security::{
-        Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-    },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
-    UI::Shell::FOLDERID_LocalAppData,
+    Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
 };
 
 use crate::operator::{self, Invocation, OperationResult, Progress, SourceRestart, Status};
@@ -486,15 +483,34 @@ impl NativeRuntime {
         }
         File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         noteline(emit, "stdout", "Applying database migrations...");
+        let sandbox_python = if self.manifest.files.contains_key(SANDBOX_LAUNCHER)
+            && msix::package_full_name().is_some()
+        {
+            Some(sandbox_runtime::prepare(
+                &self.edition,
+                &state,
+                &self.manifest,
+            )?)
+        } else {
+            None
+        };
         let gateway = job
             .spawn(
-                &self.python("migrate-gateway", &database, port),
+                &self.python(
+                    "migrate-gateway",
+                    &database,
+                    port,
+                    sandbox_python.as_deref(),
+                ),
                 &gateway_log,
             )
             .map_err(|_| "desktop_native_migration_failed")?;
         await_migrating_gateway(&gateway, port, &gateway_log, emit)?;
         let worker = job
-            .spawn(&self.python("worker", &database, port), &log)
+            .spawn(
+                &self.python("worker", &database, port, sandbox_python.as_deref()),
+                &log,
+            )
             .map_err(|_| "desktop_native_worker_start_failed")?;
         if !matches!(worker.wait(Duration::from_millis(300)), Ok(None)) {
             return Err("desktop_native_worker_start_failed".into());
@@ -509,11 +525,18 @@ impl NativeRuntime {
         })
     }
 
-    fn python(&self, mode: &str, database: &str, port: u16) -> Command {
+    fn python(
+        &self,
+        mode: &str,
+        database: &str,
+        port: u16,
+        sandbox_python: Option<&Path>,
+    ) -> Command {
         let mut command = Command::new(self.edition.join(PYTHON));
         let sandbox_enabled =
             self.manifest.files.contains_key(SANDBOX_LAUNCHER) && !self.sandbox_recovery_pending;
         command
+            .env_remove("FINBOARD_RESEARCH_SANDBOX_NATIVE_PYTHON")
             .args(["-I", "-B", "-u"])
             .arg(self.edition.join(ENTRY))
             .arg(mode)
@@ -531,6 +554,9 @@ impl NativeRuntime {
                 "FINBOARD_RESEARCH_SANDBOX_ENABLED",
                 if sandbox_enabled { "true" } else { "false" },
             );
+        if let Some(python) = sandbox_python {
+            command.env("FINBOARD_RESEARCH_SANDBOX_NATIVE_PYTHON", python);
+        }
         command
     }
 
@@ -571,6 +597,9 @@ impl NativeRuntime {
         } else {
             self.client_operation(&Invocation::UninstallPreserve, &mut empty_reply(), emit)?;
             self.stop()?;
+            if msix::package_full_name().is_some() {
+                remove_directory_if_present(&self.state_directory().join("sandbox-python"))?;
+            }
             if saved.is_some() {
                 self.save(port, Phase::Retained)?;
             }
@@ -733,60 +762,6 @@ impl NativeRuntime {
 }
 
 pub(crate) use profile_cleanup::run_if_requested;
-
-pub(crate) fn detach_if_requested() -> Option<i32> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--finboard-detach-on-uninstall")) {
-        return None;
-    }
-    let result = (|| -> HostResult<()> {
-        if args.next().is_some() {
-            return Err("desktop_native_invalid_uninstall_arguments".into());
-        }
-        // MSI can be called by SYSTEM or a high-integrity administrator. Never run a
-        // user-installed Harness CLI from an elevated token or target its profile.
-        let mut token = null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err("desktop_native_uninstall_user_unavailable".into());
-        }
-        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut size = 0;
-        let read = unsafe {
-            let result = GetTokenInformation(
-                token,
-                TokenElevation,
-                (&mut elevation as *mut TOKEN_ELEVATION).cast(),
-                size_of::<TOKEN_ELEVATION>() as u32,
-                &mut size,
-            );
-            windows_sys::Win32::Foundation::CloseHandle(token);
-            result
-        };
-        if read == 0 || elevation.TokenIsElevated != 0 {
-            return Err("desktop_native_uninstall_user_unavailable".into());
-        }
-        let program = std::env::current_exe().map_err(|_| "desktop_native_edition_unavailable")?;
-        let edition = program
-            .parent()
-            .ok_or("desktop_native_edition_unavailable")?
-            .join("edition");
-        let manifest = load_manifest(&edition)?;
-        let root = profile_cleanup::known_folder(&FOLDERID_LocalAppData)
-            .map_err(|_| "desktop_native_uninstall_user_unavailable")?
-            .join("FinDashboard")
-            .join(manifest.channel.directory());
-        let mut runtime = NativeRuntime {
-            edition,
-            root,
-            manifest,
-            services: None,
-            verified_files: BTreeMap::new(),
-            sandbox_recovery_pending: false,
-        };
-        runtime.client_operation(&Invocation::UninstallPreserve, &mut empty_reply(), &|_| {})
-    })();
-    Some(if result.is_ok() { 0 } else { 1 })
-}
 
 fn finish_ledger_cleanup(ledger: &Path, uninstalling: bool) -> HostResult<()> {
     if uninstalling {
