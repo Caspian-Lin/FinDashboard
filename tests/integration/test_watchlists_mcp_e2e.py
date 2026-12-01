@@ -162,30 +162,25 @@ async def test_watchlist_mcp_full_lifecycle(
     assert update_env.error is not None
     assert update_env.error.kind == "not_found"
 
-    # 12) 全部写工具在只读模式(使用只读客户端作用域)下拒绝
-    from finboard_mcp.context import McpAppContext as _McpAppContext
+    # 12) 已授权客户端删除不存在的标的组时返回 not_found
+    delete_env = await wl_tools.watchlist_delete(app, watchlist_id=watchlist_id)
+    assert delete_env.status == "error"
+    assert delete_env.error is not None
+    assert delete_env.error.kind == "not_found"
 
+    # 13) 只读客户端调用写工具时直接拒绝
     readonly_mcp()
-    readonly_app = _McpAppContext(
-        settings=app.settings,
-        session_maker=app.session_maker,
-        audit=AuditRecorder(),
-        engine=_engine,
-        feature_snapshot_jobs=app.feature_snapshot_jobs,
-    )
-    denied = await wl_tools.watchlist_create(readonly_app, name="x")
+    denied = await wl_tools.watchlist_create(app, name="x")
     assert denied.status == "denied"
     assert denied.error is not None
     assert denied.error.kind == "permission_denied"
     denied = await wl_tools.watchlist_add_symbols(
-        readonly_app, watchlist_id=1, symbols=["510300.SH"]
+        app, watchlist_id=watchlist_id, symbols=["510300.SH"]
     )
     assert denied.status == "denied"
-
-    # 13) 不存在的标的组删除 → not_found
-    delete_env = await wl_tools.watchlist_delete(
-        app, watchlist_id=watchlist_id
-    )
-    assert delete_env.status == "error"
-    assert delete_env.error is not None
-    assert delete_env.error.kind == "not_found"
+    assert denied.error is not None
+    assert denied.error.kind == "permission_denied"
+    denied = await wl_tools.watchlist_delete(app, watchlist_id=watchlist_id)
+    assert denied.status == "denied"
+    assert denied.error is not None
+    assert denied.error.kind == "permission_denied"
