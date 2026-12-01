@@ -31,6 +31,7 @@ class _ArtifactRow:
     path: str = "factors/mom20"
     checksum: str = "deadbeef"
     status: str = "active"
+    promotion_status: str = "passed"
     created_by: str = "agent:mcp"
     created_at: datetime = field(
         default_factory=lambda: datetime(2026, 8, 29, tzinfo=UTC)

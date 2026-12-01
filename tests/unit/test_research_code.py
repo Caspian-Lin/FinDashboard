@@ -370,6 +370,7 @@ def _artifact_model(**overrides) -> ResearchCodeArtifactModel:
         "path": "factors/momentum",
         "checksum": "deadbeef",
         "status": "active",
+        "promotion_status": "passed",
         "created_by": "agent:mcp",
     }
     kwargs.update(overrides)
