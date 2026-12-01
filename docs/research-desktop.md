@@ -111,6 +111,8 @@ make research-desktop PRODUCTS=starter
 
 可从普通 PowerShell 执行。脚本优先使用当前环境中的 Cargo，再查找 `CARGO_HOME`、用户默认的 Rust 安装目录和 FinDashboard 的本地构建工具。需要时通过 Visual Studio Installer 定位 x64 C++ 工具链，并在本次构建进程中载入环境。
 
+如果 Windows Installer 服务拒绝当前会话运行 WiX 的 ICE 验证，本地预览会复用已编译的 WiX 对象重新链接，仍会核对 MSI 版本并记录校验和。候选清单用 `wix_ice_validation` 记录验证结果。CI 和正式构建要求 WiX 验证成功。
+
 正式发行由 `research-vX.Y.Z` 定版。GitHub Release 附件包含 Windows 原生 MSI、`SHA256SUMS` 和发布清单，也可提供可单独导入的合成样例 ZIP。
 
 验收在干净的 Windows 11 x64 机器上进行，用系统 WebView2 验证断网首装、首次研究、停启回读和彻底卸载。使用同一个 MSI 候选记录构建提交、安装包校验和、结果标识和脱敏证据。 [桌面端到端验收](research-desktop-e2e.md#windows-原生离线候选)

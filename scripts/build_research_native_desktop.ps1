@@ -35,6 +35,36 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE." }
 }
 
+function Invoke-LocalPreviewBuild([string]$Npm, [string[]]$Arguments, [string]$Target, [string]$FallbackMsi) {
+    # Windows PowerShell 5.1 reports redirected native stderr as non-terminating errors.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $installerUnavailable = $false
+    & $Npm @Arguments 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        Write-Host $line
+        if ($line -match 'LGHT0217.*The Windows Installer Service could not be accessed') {
+            $installerUnavailable = $true
+        }
+    }
+    if ($LASTEXITCODE -eq 0) { return $false }
+    if (!$installerUnavailable) { throw "$Npm exited with code $LASTEXITCODE." }
+
+    # Tauri CLI 2.12.6 leaves the WiX objects and locale ready to link after an ICE failure.
+    $wixTools = Join-Path $Target '.tauri/WixTools314'
+    $wixObjects = Join-Path $Target 'x86_64-pc-windows-msvc/release/wix/x64'
+    Write-Warning 'Windows Installer ICE validation is unavailable in this session. Linking this local preview without ICE validation.'
+    Push-Location -LiteralPath $wixObjects -ErrorAction Stop
+    try {
+        Invoke-Checked (Join-Path $wixTools 'light.exe') @(
+            '-sval', '-o', $FallbackMsi, '-cultures:en-us', '-loc', 'locale.wxl',
+            '-ext', (Join-Path $wixTools 'WixUIExtension.dll'),
+            '-ext', (Join-Path $wixTools 'WixUtilExtension.dll'), '*.wixobj'
+        ) | Out-Host
+    } finally { Pop-Location }
+    return $true
+}
+
 function Resolve-BuildPath([string]$Path) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 }
@@ -202,6 +232,8 @@ try {
     Invoke-Checked $PythonExe $args
 
     $npm = (Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
+    $fallbackMsi = Join-Path $scratch 'local-preview.msi'
+    $iceSkipped = $false
     Push-Location -LiteralPath $stage
     try {
         $npmArgs = @('ci', '--no-audit', '--no-fund')
@@ -212,11 +244,21 @@ try {
         }
         Invoke-Checked $npm $npmArgs
         $builtAfter = [DateTime]::UtcNow
-        Invoke-Checked $npm $buildArgs
+        if ($Preview -and !$env:CI) {
+            $iceSkipped = Invoke-LocalPreviewBuild $npm $buildArgs $cargoTarget $fallbackMsi
+        } else {
+            Invoke-Checked $npm $buildArgs
+        }
     } finally { Pop-Location }
-    $bundleDir = Join-Path $cargoTarget 'x86_64-pc-windows-msvc/release/bundle/msi'
-    $built = @(Get-ChildItem -LiteralPath $bundleDir -File -Filter "*_$($Version)_*.msi" |
-        Where-Object LastWriteTimeUtc -GE $builtAfter)
+    $built = @(
+        if ($iceSkipped) {
+            Get-Item -LiteralPath $fallbackMsi
+        } else {
+            $bundleDir = Join-Path $cargoTarget 'x86_64-pc-windows-msvc/release/bundle/msi'
+            Get-ChildItem -LiteralPath $bundleDir -File -Filter "*_$($Version)_*.msi" |
+                Where-Object LastWriteTimeUtc -GE $builtAfter
+        }
+    )
     if ($built.Count -ne 1) { throw "Expected one newly built x64 MSI for $Version." }
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = $installer.OpenDatabase($built[0].FullName, 0)
@@ -245,6 +287,7 @@ try {
         runtime_manifest_sha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
         sources = $manifest.sources; lock_sha256 = $manifest.lock_sha256
         sandbox_launcher_included = [bool]$SandboxLauncher
+        wix_ice_validation = if ($iceSkipped) { 'unavailable' } else { 'passed' }
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receipt -Encoding utf8
     if ('bundle' -in $selected) {
         $bundle = Join-Path $scratch "$stem-artifacts.zip"
