@@ -49,6 +49,7 @@ from finboard_persistence import (
     BackgroundJobPersistenceConflictError,
     BackgroundJobRepository,
 )
+from finboard_persistence.data_backfill_repo import DataBackfillRepository
 from finboard_shared.background_jobs import BackgroundJobStatus
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ WORKER_FORCE_EXIT_CODE = 130
 #: 处理器只在主线程从 select 返回后的字节码边界执行 —— 等待按短窗口分片,
 #: 保证第二次停止信号的反应延迟有界(≤ ~0.4s),而不是被整个宽限窗口卡住。
 _DRAIN_POLL_SECONDS = 0.2
+_CANCEL_POLL_SECONDS = 1.0
 
 #: 停滞看门狗线程的轮询粒度上界(秒):实际取 ``阈值/4`` 与本值的小者 ——
 #: 15 分钟阈值下每 5s 醒一次(开销可忽略),测试注入亚秒级阈值时同步收缩,
@@ -329,7 +331,7 @@ class BackgroundWorker:
             list(self._config.queues) if self._config.queues else "all",
             self._config.max_concurrent,
         )
-        await self._recover_stale()
+        await self._maintenance()
         next_maintenance = asyncio.get_running_loop().time() + (
             self._config.maintenance_interval_seconds
         )
@@ -362,7 +364,7 @@ class BackgroundWorker:
 
     # ------------------------------------------------------------- 内部流程
     async def _recover_stale(self) -> None:
-        """回收 lease 已过期的 running / cancel_requested 任务(interrupted)。
+        """回收过期任务并保留已发出的取消请求。
 
         启动时与周期性维护都会调用 —— 长期存活的 worker 不再依赖崩溃后重启
         才回收,僵尸 running 不会永久占用 per-kind 并发额度(issue #161)。
@@ -392,6 +394,9 @@ class BackgroundWorker:
                     len(requeued),
                     len(exhausted),
                 )
+            await repo.reconcile_cancelled_research_runs()
+            await DataBackfillRepository(session).reconcile_stopped_jobs()
+            await repo.checkpoint()
         await self._detect_zombie_jobs()
 
     async def _detect_zombie_jobs(self) -> None:
@@ -500,6 +505,7 @@ class BackgroundWorker:
         行锁会与 finalize 内部再次 ``get(for_update=True)`` 互相等待,造成死锁。
         """
 
+        attempt: int | None = None
         try:
             early_result: JobResult | None = None
             record: JobRecord | None = None
@@ -511,9 +517,13 @@ class BackgroundWorker:
             async with self._session_maker() as session:
                 repo = BackgroundJobRepository(session)
                 row = await repo.get(job_id, for_update=True)
-                if row is None or row.status != BackgroundJobStatus.RUNNING.value:
+                if row is None or row.worker_id != self._config.worker_id or row.status not in {
+                    BackgroundJobStatus.RUNNING.value,
+                    BackgroundJobStatus.CANCEL_REQUESTED.value,
+                }:
                     # 在排队后被取消 / 被其他 worker 抢走 —— 直接放弃。
                     return
+                attempt = row.attempt
                 if row.status == BackgroundJobStatus.CANCEL_REQUESTED.value:
                     early_result = JobResult(status=BackgroundJobStatus.CANCELLED.value)
                 else:
@@ -537,10 +547,11 @@ class BackgroundWorker:
                             progress_total=row.progress_total,
                             progress_done=row.progress_done,
                             phase=row.phase,
+                            worker_id=row.worker_id,
                         )
             # 外层领取 session 已关闭,行锁释放 —— 此后才能开新 session 收口。
             if early_result is not None:
-                await self._finalize(job_id, early_result)
+                await self._finalize(job_id, early_result, attempt=attempt)
                 return
             assert executor is not None
             assert record is not None
@@ -563,13 +574,15 @@ class BackgroundWorker:
                 parquet_stats.read_ops,
                 parquet_stats.read_elapsed_ms,
             )
-            await self._finalize(job_id, result)
+            await self._finalize(job_id, result, attempt=attempt)
         except asyncio.CancelledError:
             # 进程关闭时取消 in-flight task:把任务留在 running,由 lease 过期回收。
             raise
         except Exception as exc:
             # worker 不得让单任务崩溃带垮主循环 —— 兜底为 failed/retry_waiting。
             logger.exception("background_worker.job_crash job_id=%s", job_id)
+            if attempt is None:
+                return
             status = (
                 BackgroundJobStatus.RETRY_WAITING.value
                 if isinstance(exc, ExecutorError) and exc.retryable
@@ -592,6 +605,7 @@ class BackgroundWorker:
                     ),
                     timing=timing,
                 ),
+                attempt=attempt,
             )
 
     async def _execute_with_heart(
@@ -602,13 +616,14 @@ class BackgroundWorker:
     ) -> JobResult:
         """跑 executor,后台心跳 + 协作式取消检测 + 停滞看门狗(#471)。"""
 
-        cancel_state = {"cancelled": False, "aborted_by_progress": False}
+        cancel_requested = False
         watchdog = _StallWatchdog(
             job_id=job_id,
             timeout_seconds=self._config.stall_timeout_seconds,
         )
 
         async def progress(done: int, total: int | None, phase: str | None) -> None:
+            nonlocal cancel_requested
             # #471:progress 回调是执行体活性的唯一信号,先喂看门狗再做 DB
             # 写 —— 回调自身若在黑洞连接上挂死,计时已重置、下一个窗口仍会
             # 截杀(连接级防线由引擎 keepalive 先行,不依赖此路径)。
@@ -616,56 +631,59 @@ class BackgroundWorker:
             async with self._session_maker() as session:
                 repo = BackgroundJobRepository(session)
                 row = await repo.get(job_id, for_update=True)
-                if row is None:
-                    return
+                if row is None or row.worker_id != self._config.worker_id or row.attempt != record.attempt:
+                    raise BackgroundJobPersistenceConflictError(f"任务 {job_id} 执行租约已转移")
                 if row.status == BackgroundJobStatus.CANCEL_REQUESTED.value:
-                    cancel_state["cancelled"] = True
-                    # issue #306:标记「执行器经 progress 回调自愿中止」,让
-                    # _execute_with_heart 把这次 CancelledError 收口为 cancelled
-                    # 终态,而不是把孤儿 cancel_requested 行留给 lease 回收
-                    # (旧路径最长悬挂一个 lease 周期,且 reclaim+requeue 会把
-                    # 被取消的任务原样重放)。
-                    cancel_state["aborted_by_progress"] = True
+                    cancel_requested = True
                     raise asyncio.CancelledError()
+                if row.status != BackgroundJobStatus.RUNNING.value:
+                    raise BackgroundJobPersistenceConflictError(f"任务 {job_id} 已离开执行状态")
                 await repo.update_progress(job_id, done=done, total=total, phase=phase)
                 await repo.checkpoint()
 
         async def heartbeat() -> None:
-            while not cancel_state["cancelled"]:
-                await asyncio.sleep(self._config.heartbeat_interval_seconds)
-                async with self._session_maker() as session:
-                    repo = BackgroundJobRepository(session)
-                    row = await repo.get(job_id, for_update=True)
-                    if row is None:
-                        return
-                    if row.status == BackgroundJobStatus.CANCEL_REQUESTED.value:
-                        cancel_state["cancelled"] = True
-                        return
-                    # issue #306:任务已离开本 worker 名下(僵尸检测转
-                    # retry_waiting / reclaim 回收 / 重试被其他 worker 重新领取)
-                    # 时停止续租 —— 否则僵尸检测击杀任务后,旧心跳仍把 lease
-                    # 不断推远,重试编排与属主判定(research_run 启动恢复的
-                    # job_ownership 探针)都会被污染。
-                    if (
-                        row.status != BackgroundJobStatus.RUNNING.value
-                        or row.worker_id != self._config.worker_id
-                    ):
-                        return
-                    await repo.update_heartbeat(
-                        job_id,
-                        worker_id=self._config.worker_id,
-                        lease_until=datetime.now(UTC)
-                        + timedelta(seconds=self._config.lease_timeout_seconds),
-                    )
-                    await repo.checkpoint()
+            nonlocal cancel_requested
+            loop = asyncio.get_running_loop()
+            interval = self._config.heartbeat_interval_seconds
+            next_renewal = loop.time() + interval
+            while not cancel_requested:
+                await asyncio.sleep(min(_CANCEL_POLL_SECONDS, interval))
+                renew = loop.time() >= next_renewal
+                try:
+                    async with self._session_maker() as session:
+                        repo = BackgroundJobRepository(session)
+                        row = await repo.get(job_id, for_update=renew)
+                        if row is None or row.worker_id != self._config.worker_id or row.attempt != record.attempt:
+                            execute_task.cancel()
+                            return
+                        if row.status == BackgroundJobStatus.CANCEL_REQUESTED.value:
+                            cancel_requested = True
+                            execute_task.cancel()
+                            return
+                        if row.status != BackgroundJobStatus.RUNNING.value:
+                            # 导入可在业务事务内自行完成任务。保留其正常返回与耗时统计。
+                            if row.status != BackgroundJobStatus.SUCCEEDED.value:
+                                execute_task.cancel()
+                            return
+                        if renew:
+                            await repo.update_heartbeat(
+                                job_id,
+                                worker_id=self._config.worker_id,
+                                lease_until=datetime.now(UTC)
+                                + timedelta(seconds=self._config.lease_timeout_seconds),
+                            )
+                            await repo.checkpoint()
+                            next_renewal = loop.time() + interval
+                except Exception:
+                    logger.exception("background_worker.heartbeat_failed job_id=%s", job_id)
 
-        heart = asyncio.create_task(heartbeat(), name=f"heart:{job_id}")
         # #471:执行体独立成 task —— 看门狗线程需要可取消的任务句柄,直接
         # await 协程拿不到引用、call_soon_threadsafe 无从投递取消。行为等价:
         # 异常(含 CancelledError)经 await 原样透传,与直接 await 无差别。
         execute_task = asyncio.create_task(
             executor.execute(record, progress), name=f"exec:{job_id}"
         )
+        heart = asyncio.create_task(heartbeat(), name=f"heart:{job_id}")
         result: JobResult | None = None
         try:
             if watchdog.enabled:
@@ -673,7 +691,12 @@ class BackgroundWorker:
             try:
                 result = await execute_task
             except asyncio.CancelledError:
-                if watchdog.fired:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+                if cancel_requested:
+                    result = JobResult(status=BackgroundJobStatus.CANCELLED.value)
+                elif watchdog.fired:
                     # #471 停滞击杀:挂死原因具名落 error_summary,job 收敛
                     # retry_waiting(与 #306 僵尸击杀同语义,requeue_due 自动
                     # 重排;research_run 的 run 行残留 RUNNING 由下次 attempt
@@ -691,14 +714,8 @@ class BackgroundWorker:
                             "recv 挂起 / 休眠唤醒后 await 永不完成)"
                         ),
                     )
-                elif not cancel_state["aborted_by_progress"]:
-                    # 外部(task/进程级)取消原样上抛,维持「留在 running 由
-                    # lease 回收」的停机语义不变。
-                    raise
                 else:
-                    # issue #306:协作式取消经 progress 回调中止执行器 —— 立即按
-                    # cancelled 收口。
-                    result = JobResult(status=BackgroundJobStatus.CANCELLED.value)
+                    raise
         finally:
             watchdog.stop()
             heart.cancel()
@@ -710,8 +727,6 @@ class BackgroundWorker:
                     await execute_task
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await heart
-        if cancel_state["cancelled"]:
-            return JobResult(status=BackgroundJobStatus.CANCELLED.value)
         if watchdog.fired and result is not None and result.error_code != "stall_watchdog":
             # 击杀竞态:取消投递前 executor 已正常返回 —— 保留原结果,只留痕。
             logger.info(
@@ -722,21 +737,30 @@ class BackgroundWorker:
         assert result is not None  # executor.execute 正常返回即非 None
         return result
 
-    async def _finalize(self, job_id: str, result: JobResult) -> None:
+    async def _finalize(self, job_id: str, result: JobResult, *, attempt: int) -> None:
         """把执行结果落库(running/cancel_requested → succeeded/failed/cancelled)。"""
 
         async with self._session_maker() as session:
             repo = BackgroundJobRepository(session)
             try:
-                await repo.finish(
+                row = await repo.finish(
                     job_id,
                     target=result.status,
                     result_ref=result.result_ref,
                     error_code=result.error_code,
                     error_summary=result.error_summary,
                     timing=result.timing,
+                    owner=(self._config.worker_id, attempt),
                 )
                 await repo.checkpoint()
+                if result.status != BackgroundJobStatus.SUCCEEDED.value and (
+                    row.status == BackgroundJobStatus.CANCELLED.value and row.kind == "research_run"
+                ):
+                    await repo.reconcile_cancelled_research_runs(job_id)
+                    await repo.checkpoint()
+                if result.status == BackgroundJobStatus.CANCELLED.value and row.kind == "data_backfill":
+                    await DataBackfillRepository(session).reconcile_stopped_jobs(job_id)
+                    await repo.checkpoint()
             except BackgroundJobPersistenceConflictError as exc:
                 # 状态已被取消 / 回收等流转改变 —— 不强行覆盖,保留真实终态。
                 logger.warning(

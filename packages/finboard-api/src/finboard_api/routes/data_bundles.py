@@ -70,6 +70,7 @@ async def _stage_preview(
     bundle_id = new_bundle_id()
     local_path = managed_bundle_path(bundle_id, pending=True)
     path = anyio.Path(local_path)
+    receipt = anyio.Path(local_path.with_suffix(".sha256"))
     retained = False
     context = ResearchOperationContext.for_web()
     recorder = ResearchAuditRecorder(session_maker=request.app.state.session_maker)
@@ -82,6 +83,7 @@ async def _stage_preview(
         preview = await preview_registered_bundle(
             session, local_path, root=release_root(),
         )
+        await receipt.write_text(checksum, encoding="ascii")
         await recorder.record(session, ResearchAuditEvent(
             operation="bundle.preview", outcome="succeeded", context=context,
             entity_type="release_bundle", entity_id=bundle_id,
@@ -108,6 +110,7 @@ async def _stage_preview(
         if not retained:
             with anyio.CancelScope(shield=True):
                 await path.unlink(missing_ok=True)
+                await receipt.unlink(missing_ok=True)
 
 
 async def _write_bundle(

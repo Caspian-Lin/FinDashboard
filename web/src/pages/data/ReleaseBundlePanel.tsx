@@ -1,10 +1,10 @@
 import * as React from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, fetchJSON, TERMINAL_JOB_STATUSES, type JobOut } from "@/lib/api";
+import { api, ApiError, fetchJSON, isJobRecovering, isJobRunning, type JobOut } from "@/lib/api";
 import { catalogApi, type CatalogEntry, type CatalogRelease } from "@/lib/data-catalog";
 import { useT } from "@/i18n";
 
@@ -63,30 +63,58 @@ function prettySize(bytes: number): string {
 
 function useBundleJob(jobId: string | undefined) {
   return useQuery({
-    queryKey: ["release-bundle-job", jobId],
+    queryKey: ["job", jobId],
     queryFn: () => api.getJob(jobId ?? ""),
     enabled: Boolean(jobId),
-    refetchInterval: (query) =>
-      query.state.data && TERMINAL_JOB_STATUSES.has(query.state.data.status) ? false : 1500,
+    refetchInterval: ({ state: { data, error } }) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      return !data || isJobRunning(data) || isJobRecovering(data) ? 1500 : false;
+    },
   });
+}
+
+function useStoredBundleJob(action: "import" | "export") {
+  const key = `finboard-release-bundle-${action}-job`;
+  const [id, setId] = React.useState(() => localStorage.getItem(key) ?? undefined);
+  function remember(jobId: string | undefined) {
+    if (jobId) localStorage.setItem(key, jobId);
+    else localStorage.removeItem(key);
+    setId(jobId);
+  }
+  return [id, remember] as const;
 }
 
 function BundleActivity({ job, jobId }: { job?: JobOut; jobId: string }) {
   const { tl } = useT();
+  const queryClient = useQueryClient();
+  const cancellation = useMutation({
+    mutationFn: () => api.cancelJob(jobId),
+    onSuccess: async (updated) => {
+      await queryClient.cancelQueries({ queryKey: ["job", jobId] });
+      queryClient.setQueryData(["job", jobId], updated);
+      void queryClient.invalidateQueries({ queryKey: ["job", jobId] });
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    },
+  });
   const phase = job?.phase;
   const labels = {
     bundle_validate: tl({ zh: "核对清单", en: "Checking manifests" }),
     bundle_export: tl({ zh: "正在导出", en: "Exporting" }),
-    bundle_import: tl({ zh: "正在校验并登记", en: "Verifying and registering" }),
+    bundle_import: tl({ zh: "正在校验归档", en: "Verifying archive" }),
+    bundle_extract: tl({ zh: "正在解包并校验文件", en: "Extracting and verifying files" }),
+    bundle_register: tl({ zh: "正在登记发布", en: "Registering releases" }),
     bundle_complete: tl({ zh: "已完成", en: "Complete" }),
   };
   const status = job?.status;
   let message = tl({ zh: "已提交任务", en: "Job submitted" });
   if (status === "succeeded") message = labels.bundle_complete;
   else if (status === "failed") message = tl({ zh: "任务失败", en: "Job failed" });
-  else if (status === "interrupted" || status === "cancelled")
-    message = tl({ zh: "任务已停止，可以重新提交", en: "Job stopped. You can submit it again." });
-  else if (phase && phase in labels) message = labels[phase as keyof typeof labels];
+  else if (status === "cancelled") message = tl({ zh: "已取消", en: "Cancelled" });
+  else if (status === "cancel_requested") message = tl({ zh: "正在取消", en: "Cancelling" });
+  else if (status === "retry_waiting" || isJobRecovering(job))
+    message = tl({ zh: "等待恢复", en: "Waiting to resume" });
+  else if (status === "interrupted") message = tl({ zh: "任务已中断", en: "Job interrupted" });
+  else if (status === "running" && phase && phase in labels) message = labels[phase as keyof typeof labels];
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <span>{message}</span>
@@ -96,6 +124,13 @@ function BundleActivity({ job, jobId }: { job?: JobOut; jobId: string }) {
       <Link className="underline" to={`/jobs?job=${encodeURIComponent(jobId)}`}>
         {tl({ zh: "查看任务", en: "View job" })}
       </Link>
+      {(isJobRunning(job) || isJobRecovering(job)) && status !== "cancel_requested" && (
+        <Button type="button" size="sm" variant="outline" disabled={cancellation.isPending}
+          onClick={() => cancellation.mutate()}>
+          {tl({ zh: "取消", en: "Cancel" })}
+        </Button>
+      )}
+      {cancellation.isError && <span className="text-destructive">{tl({ zh: "取消请求失败", en: "Cancel request failed" })}</span>}
     </div>
   );
 }
@@ -113,8 +148,8 @@ export function ReleaseBundlePanel({
   const [file, setFile] = React.useState<File>();
   const [preview, setPreview] = React.useState<BundlePreview>();
   const [percent, setPercent] = React.useState(0);
-  const [exportId, setExportId] = React.useState<string>();
-  const [importId, setImportId] = React.useState<string>();
+  const [exportId, setExportId] = useStoredBundleJob("export");
+  const [importId, setImportId] = useStoredBundleJob("import");
   const notified = React.useRef<string | null>(null);
 
   React.useEffect(() => {
@@ -165,8 +200,10 @@ export function ReleaseBundlePanel({
     onSuccess: (job) => setExportId(job.job_id),
   });
   const imported = importJob.data?.status === "succeeded";
-  const busyImport = Boolean(importId && !TERMINAL_JOB_STATUSES.has(importJob.data?.status ?? "queued"));
-  const busyExport = Boolean(exportId && !TERMINAL_JOB_STATUSES.has(exportJob.data?.status ?? "queued"));
+  const busyImport = Boolean(importId && !importJob.isError
+    && (!importJob.data || isJobRunning(importJob.data) || isJobRecovering(importJob.data)));
+  const busyExport = Boolean(exportId && !exportJob.isError
+    && (!exportJob.data || isJobRunning(exportJob.data) || isJobRecovering(exportJob.data)));
   const hadConflict = preview && (preview.calendar_conflict || preview.release_conflicts.length > 0);
   const verifiedExport = exportJob.data?.status === "succeeded" ? exportJob.data.result_ref : null;
 

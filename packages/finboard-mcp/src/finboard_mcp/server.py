@@ -400,6 +400,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   (echo/research_run/feature_snapshot/bulk_download/dataset_publish/
   backtest_run/data_sync/quality_repair/dataset_sync);
   实盘交易内核任务不进入队列。
+  任务取消和重启恢复以原 BJ- 的持久化状态为准。运行中先返回 cancel_requested。
+  清理完毕后变为 cancelled。已收到取消请求的失效 worker 作业不会重排。
+  普通中断按重试预算恢复。冻结发布包的发布登记和成功作业状态同事务生效。
   dataset_sync payload 入队期契约(#392,自 #260 的 research_data_sync 改名,
   REST /api/jobs 与 MCP 共用):
   未知键(如误把 datasets 写成 data_types)/缺 start_date|end_date/

@@ -29,6 +29,7 @@ class JobRecord:
     progress_total: int = 0
     progress_done: int = 0
     phase: str | None = None
+    worker_id: str | None = None
 
 
 @dataclass(slots=True)

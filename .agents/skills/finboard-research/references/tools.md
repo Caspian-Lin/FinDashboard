@@ -1499,10 +1499,11 @@ SDK fail-fast。
     (batch 发布后 selection 可命中)
 
 ### finboard_job_cancel **[写]**
-请求协作式取消后台任务(running → cancel_requested,executor checkpoint 时退出)。
+请求协作式取消后台任务。运行中先返回 `cancel_requested`，清理完成后变为 `cancelled`。
+排队、等待重试或尚未归档的中断任务可直接取消。
 - 参数:`job_id: str`
 - 返回:更新后的 `JobOut`
-- 已在终态(succeeded/failed/cancelled/interrupted)的任务返回当前状态不报错。
+- 已成功、失败、取消或归档的任务返回当前状态。应用重启后沿用原 `BJ-` 查询，已收到取消请求的作业不会再次执行。
 - 错误:`permission_denied`(只读模式)、`not_found`
 
 ### finboard_job_archive **[写,#221]**

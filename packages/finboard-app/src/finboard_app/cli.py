@@ -1616,9 +1616,8 @@ async def _run_worker(
         lease_active_seconds=settings.worker_lease_timeout_seconds,
     )
 
-    registry = build_executor_registry(
-        settings, sessions, worker_id=default_worker_id()
-    )
+    worker_id = default_worker_id()
+    registry = build_executor_registry(settings, sessions, worker_id=worker_id)
     # issue #518:worker 进程内的拒绝/失败审计走独立会话(成功写在各服务同事务)。
     from finboard_app.research_audit import (
         ResearchAuditRecorder as _AuditRecorder,
@@ -1632,7 +1631,7 @@ async def _run_worker(
         q.strip() for q in settings.worker_queues.split(",") if q.strip()
     ] or None
     config = WorkerConfig(
-        worker_id=default_worker_id(),
+        worker_id=worker_id,
         poll_interval_seconds=settings.worker_poll_interval_seconds,
         max_concurrent=settings.worker_max_concurrent,
         lease_timeout_seconds=settings.worker_lease_timeout_seconds,
@@ -1747,7 +1746,7 @@ async def _recover_stale(settings: Settings) -> None:
         await components.engine.dispose()
     typer.echo(f"回收过期 lease 任务: {len(rows)}")
     for row in rows:
-        typer.echo(f"  {row.job_id} kind={row.kind} -> interrupted")
+        typer.echo(f"  {row.job_id} kind={row.kind} -> {row.status}")
 
 
 app.add_typer(worker_app, name="worker")

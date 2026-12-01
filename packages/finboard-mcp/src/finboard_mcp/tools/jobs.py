@@ -456,7 +456,7 @@ async def job_enqueue(
 async def job_cancel(
     app: McpAppContext, job_id: str
 ) -> ToolEnvelope:
-    """请求协作式取消(running → cancel_requested);终态任务返回当前状态不报错。"""
+    """请求协作式取消。正在执行的任务先进入 cancel_requested 并等待清理。"""
 
     async def _do() -> dict[str, Any]:
         async with app.session_maker() as session:
@@ -788,10 +788,9 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_job_cancel",
         description=(
-            "[写] 请求协作式取消后台任务(running → cancel_requested,"
-            "executor checkpoint 时退出)。"
-            "已在终态(succeeded/failed/cancelled/interrupted)的任务返回当前"
-            "状态不报错。未找到返回 not_found。"
+            "[写] 请求协作式取消后台任务。正在执行的任务先进入 cancel_requested。"
+            "清理后进入 cancelled。排队、等待重试或未归档的中断任务可直接取消。"
+            "其他任务返回当前状态。未找到返回 not_found。"
             "写操作需要对应客户端作用域。"
         ),
     )

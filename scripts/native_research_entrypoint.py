@@ -129,6 +129,20 @@ async def _revoke_clients(client_ids: list[str]) -> None:
         await engine.dispose()
 
 
+async def _recover_background_jobs() -> None:
+    from finboard_app.release_bundle_jobs import recover_private_worker_state
+    from finboard_persistence import create_async_engine, session_factory
+
+    engine = create_async_engine(os.environ["FINBOARD_DB_URL"])
+    try:
+        state = Path(os.environ["FINBOARD_RESEARCH_STATE_DIR"])
+        await recover_private_worker_state(
+            session_factory(engine), state_dir=await asyncio.to_thread(state.resolve),
+        )
+    finally:
+        await engine.dispose()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("gateway", "worker", "migrate", "migrate-gateway", "operator"))
@@ -149,6 +163,7 @@ def main() -> None:
                 started = time.monotonic()
                 _migrate()
                 _revoke_detached_clients()
+                asyncio.run(_recover_background_jobs())
                 print(json.dumps({
                     "event": "native_migrations_ready",
                     "elapsed_ms": round((time.monotonic() - started) * 1000, 3),

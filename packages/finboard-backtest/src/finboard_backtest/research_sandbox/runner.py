@@ -215,7 +215,7 @@ class SubprocessDockerDriver:
 
     async def _capture(self, argv: list[str]) -> str:
         proc = await asyncio.to_thread(
-            subprocess.run, argv, capture_output=True, check=False
+            subprocess.run, argv, capture_output=True, check=False, timeout=30,
         )
         if proc.returncode != 0:
             err = (proc.stderr or b"").decode("utf-8", errors="replace")
@@ -245,34 +245,44 @@ class ResearchSandboxRunner:
         with contextlib.suppress(OSError):
             await asyncio.to_thread(spec.out_dir.chmod, 0o777)
         command = self.build_command(name=name, spec=spec)
-        container = await self._driver.run_detached(command)
+        launch = asyncio.create_task(self._driver.run_detached(command))
+        try:
+            container = await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            # Docker 可能已经收到创建请求。等待命令收口后按本次唯一名称清理。
+            await asyncio.gather(launch, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await self._driver.rm(name)
+            raise
 
         started = time.monotonic()
         timed_out = False
         max_mem_mb = 0.0
         max_cpu = 0.0
         samples = 0
-        while True:
-            state = await self._driver.inspect_state(container)
-            if not state.get("Running", False):
-                break
-            if time.monotonic() - started > spec.timeout_seconds:
-                timed_out = True
-                await self._driver.kill(container)
-                break
-            sample = await self._driver.stats(container)
-            if sample is not None:
-                samples += 1
-                max_mem_mb = max(max_mem_mb, _mem_usage_mb(sample.get("MemUsage")))
-                with contextlib.suppress(TypeError, ValueError):
-                    max_cpu = max(max_cpu, float(sample.get("CPUPerc", "0%")[:-1]))
-            await asyncio.sleep(min(_STATS_INTERVAL_SECONDS, spec.timeout_seconds))
+        try:
+            while True:
+                state = await self._driver.inspect_state(container)
+                if not state.get("Running", False):
+                    break
+                if time.monotonic() - started > spec.timeout_seconds:
+                    timed_out = True
+                    await self._driver.kill(container)
+                    break
+                sample = await self._driver.stats(container)
+                if sample is not None:
+                    samples += 1
+                    max_mem_mb = max(max_mem_mb, _mem_usage_mb(sample.get("MemUsage")))
+                    with contextlib.suppress(TypeError, ValueError):
+                        max_cpu = max(max_cpu, float(sample.get("CPUPerc", "0%")[:-1]))
+                await asyncio.sleep(min(_STATS_INTERVAL_SECONDS, spec.timeout_seconds))
 
-        final = await self._driver.inspect_state(container)
-        exit_code = final.get("ExitCode")
-        oom_killed = bool(final.get("OOMKilled", False))
-        stdout, stderr = await self._driver.logs(container)
-        await self._driver.rm(container)
+            final = await self._driver.inspect_state(container)
+            exit_code = final.get("ExitCode")
+            oom_killed = bool(final.get("OOMKilled", False))
+            stdout, stderr = await self._driver.logs(container)
+        finally:
+            await self._driver.rm(container)
         if timed_out:
             exit_code = exit_code if exit_code is not None else 137
         return SandboxRunResult(

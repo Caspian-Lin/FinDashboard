@@ -220,9 +220,9 @@ async def cancel_job(
     _body: JobCancelIn,
     session: AsyncSession = Depends(get_db_session),
 ) -> JobOut:
-    """请求协作式取消(running → cancel_requested);executor checkpoint 时退出。
+    """请求协作式取消。正在运行的任务先返回 cancel_requested。
 
-    若任务已在终态(succeeded/failed/cancelled/interrupted),返回当前状态不报错。
+    排队、等待重试或未归档的中断任务可直接取消。其他状态返回当前值。
     """
 
     repo = BackgroundJobRepository(session)

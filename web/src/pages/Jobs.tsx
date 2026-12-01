@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  isJobRecovering,
   isJobRunning,
   type JobArchivedFilter,
   type JobOut,
@@ -128,7 +129,7 @@ export default function Jobs() {
     // 轮询只在还有非终态任务时进行;全部终态后自动停止,避免静态页面持续请求。
     refetchInterval: (query) => {
       const items = query.state.data?.items;
-      return items && items.some(isJobRunning) ? POLL_MS : false;
+      return items?.some((job) => isJobRunning(job) || isJobRecovering(job)) ? POLL_MS : false;
     },
   });
 
@@ -152,9 +153,18 @@ export default function Jobs() {
 
   const cancelMutation = useMutation({
     mutationFn: (jobId: string) => api.cancelJob(jobId),
-    onSuccess: () => {
+    onSuccess: async (job) => {
       setActionError(null);
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["jobs"] }),
+        queryClient.cancelQueries({ queryKey: ["job", job.job_id] }),
+      ]);
+      queryClient.setQueryData<JobOut>(["job", job.job_id], (previous) =>
+        ({ ...job, run_status: previous?.run_status ?? job.run_status }));
+      queryClient.setQueriesData<{ items: JobOut[]; total: number }>({ queryKey: ["jobs"] }, (old) =>
+        old && { ...old, items: old.items.map((item) => item.job_id === job.job_id ? job : item) });
       invalidateJobs();
+      void queryClient.invalidateQueries({ queryKey: ["job", job.job_id] });
     },
     onError: (err: Error) => setActionError(err.message),
   });
@@ -198,14 +208,15 @@ export default function Jobs() {
     queryKey: ["job", directJobId],
     queryFn: () => api.getJob(directJobId ?? ""),
     enabled: showDirect,
-    refetchInterval: (query) => query.state.data && isJobRunning(query.state.data) ? POLL_MS : false,
+    refetchInterval: ({ state: { data } }) =>
+      isJobRunning(data) || isJobRecovering(data) ? POLL_MS : false,
   });
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   // 页码越界(过滤/归档后总页数缩水)自动回退到最后一页。
   React.useEffect(() => {
     if (!isLoading && total > 0 && page > totalPages) setPage(totalPages);
   }, [isLoading, total, page, totalPages, setPage]);
-  const activeCount = jobs.filter(isJobRunning).length;
+  const activeCount = jobs.filter((job) => isJobRunning(job) || isJobRecovering(job)).length;
   const bulkTargetCount = bulkData?.total ?? 0;
 
   return (
@@ -465,7 +476,7 @@ function JobRow({
   unarchiving,
 }: JobRowProps) {
   const { t, tl, lang } = useT();
-  const active = isJobRunning(job);
+  const active = isJobRunning(job) || isJobRecovering(job);
   const archived = job.archived_at != null;
   const leaseExpired = active && job.lease_until != null && Date.parse(job.lease_until) < Date.now();
   return (
@@ -514,10 +525,10 @@ function JobRow({
               variant="outline"
               size="sm"
               onClick={onCancel}
-              disabled={cancelling}
+              disabled={cancelling || job.status === "cancel_requested"}
               aria-label={t("jobs.cancelJobAria", { id: job.job_id })}
             >
-              {cancelling ? t("jobs.cancelling") : t("common.cancel")}
+              {cancelling || job.status === "cancel_requested" ? t("jobs.cancelling") : t("common.cancel")}
             </Button>
           ) : archived ? (
             <Button
@@ -567,7 +578,7 @@ function JobDetail({ job }: { job: JobOut }) {
     queryKey: ["job", job.job_id],
     queryFn: () => api.getJob(job.job_id),
     enabled: isResearchRun,
-    refetchInterval: isJobRunning(job) ? POLL_MS : false,
+    refetchInterval: isJobRunning(job) || isJobRecovering(job) ? POLL_MS : false,
   });
   const runStatus = live?.run_status ?? job.run_status ?? null;
   const lease = (live ?? job).lease_until;

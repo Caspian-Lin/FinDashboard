@@ -68,7 +68,7 @@ import {
   type ResearchRunQueueIn,
   type ResearchRunSummary,
 } from "@/lib/research";
-import { api, isJobRunning, isJobTerminal } from "@/lib/api";
+import { api, isJobRecovering, isJobRunning, isJobTerminal } from "@/lib/api";
 import { cn, formatCurrency, formatDateTime, timeAgo } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
 
@@ -457,22 +457,22 @@ export default function ResearchRuns() {
   // 展示 phase / progress / worker / 失败原因 / result_ref;job 终态后刷新运行。
   const detailJobId = detail?.job_id ?? null;
   const jobQuery = useQuery({
-    queryKey: ["research-runs", "job", detailJobId],
+    queryKey: ["job", detailJobId],
     queryFn: () => api.getJob(detailJobId as string),
     enabled:
       detailJobId != null &&
       detail != null &&
-      !TERMINAL_STATUSES.includes(detail.status),
-    refetchInterval: (query) =>
-      query.state.data && isJobRunning(query.state.data) ? 5_000 : false,
+      (detail.status === "interrupted" || !TERMINAL_STATUSES.includes(detail.status)),
+    refetchInterval: ({ state: { data } }) =>
+      isJobRunning(data) || isJobRecovering(data) ? 5_000 : false,
   });
 
-  const jobData = jobQuery.data;
+  const jobStatus = jobQuery.data?.status;
   useEffect(() => {
-    if (jobData && isJobTerminal(jobData)) {
+    if (jobStatus && (isJobTerminal({ status: jobStatus }) || jobStatus === "running")) {
       void queryClient.invalidateQueries({ queryKey: ["research-runs"] });
     }
-  }, [jobData, queryClient]);
+  }, [jobStatus, queryClient]);
 
   const filteredRuns = useMemo(() => listQuery.data ?? [], [listQuery.data]);
 

@@ -100,6 +100,7 @@ class TestFinalizePassesTiming:
         await worker._finalize(
             generate_background_job_id(),
             JobResult(status="succeeded", timing=timing),
+            attempt=1,
         )
         assert captured["timing"] == timing
 
@@ -126,6 +127,7 @@ class TestFinalizePassesTiming:
         await worker._finalize(
             generate_background_job_id(),
             JobResult(status="succeeded", timing=None),
+            attempt=1,
         )
         assert captured["timing"] is None
 
@@ -155,4 +157,5 @@ class TestFinalizePassesTiming:
         await worker._finalize(
             generate_background_job_id(),
             JobResult(status="succeeded", timing={"a": 1}),
+            attempt=1,
         )
