@@ -208,10 +208,12 @@ function Get-ManagerCrashEvidence {
         $fields = @{}
         foreach ($field in $details.Event.EventData.Data) { $fields[$field.Name] = $field.'#text' }
         if ($fields.AppPath -ieq $ExpectedExecutable) {
+            $exception = if ($fields.ExceptionCode -match '^[a-fA-F0-9]{8}$') { $fields.ExceptionCode }
+            $module = if ($fields.ModuleName -match '^[a-zA-Z0-9_.-]{1,100}$') { $fields.ModuleName }
             return @{
                 exit_code = '0x{0:X8}' -f $manager.ExitCode
-                exception = if ($fields.ExceptionCode -match '^[a-fA-F0-9]{8}$') { $fields.ExceptionCode }
-                module = if ($fields.ModuleName -match '^[a-zA-Z0-9_.-]{1,100}$') { $fields.ModuleName }
+                exception = $exception
+                module = $module
             }
         }
     }
