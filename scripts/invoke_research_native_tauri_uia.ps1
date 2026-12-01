@@ -185,16 +185,31 @@ function Get-StartupLogEvidence {
     $runtimeItem = Get-Item -LiteralPath $runtime -ErrorAction SilentlyContinue
     $runtimeExists = [bool]($runtimeItem -and !$runtimeItem.PSIsContainer -and
         !($runtimeItem.Attributes -band [IO.FileAttributes]::ReparsePoint))
-    $gatewayExists = Test-Path -LiteralPath $gateway -PathType Leaf
+    $gatewayItem = Get-Item -LiteralPath $gateway -ErrorAction SilentlyContinue
+    $gatewayExists = [bool]($gatewayItem -and !$gatewayItem.PSIsContainer -and
+        !($gatewayItem.Attributes -band [IO.FileAttributes]::ReparsePoint))
+    $runtimeStages = if ($runtimeExists) {
+        Get-Content -LiteralPath $runtime -Tail 12 | Where-Object {
+            $_ -cmatch '^native-startup (sandbox_python_copy|gateway_spawn|gateway_spawned)$'
+        }
+    }
+    $gatewayStages = if ($gatewayExists -and $gatewayItem.Length -gt 0) {
+        Get-Content -LiteralPath $gateway -TotalCount 12 | Where-Object {
+            $_ -cmatch '^\{"event":"native_gateway_(entrypoint|configured|schema_ready)"\}$'
+        }
+    }
     return @{
         codes = $codes
         database_created = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-data/PG_VERSION') -PathType Leaf
         database_staging = Test-Path -LiteralPath (Join-Path $StateDirectory 'postgres-initializing/PG_VERSION') -PathType Leaf
         runtime_log = $runtimeExists
         runtime_log_bytes = if ($runtimeExists) { $runtimeItem.Length } else { $null }
+        runtime_stages = @($runtimeStages)
         postgres_errors = @(if ($runtimeExists -and $runtimeItem.Length -gt 0) { Get-PostgresErrorLines $runtime })
         pg_ready = [bool]($runtimeExists -and (Select-String -LiteralPath $runtime -Pattern 'database system is ready to accept connections' -SimpleMatch -Quiet))
         gateway_log = $gatewayExists
+        gateway_log_bytes = if ($gatewayExists) { $gatewayItem.Length } else { $null }
+        gateway_stages = @($gatewayStages)
         migrations_ready = [bool]($gatewayExists -and (Select-String -LiteralPath $gateway -Pattern 'native_migrations_ready' -SimpleMatch -Quiet))
     }
 }
@@ -326,7 +341,7 @@ function Start-ResearchGateway {
         if (Find-Control '' $serviceFailureMessages) {
             throw 'The manager reported that the native start operation failed.'
         }
-    } 180)
+    } 360)
     $seconds = $timer.Elapsed.TotalSeconds
 
     # The manager publishes its instance state after the gateway answers.

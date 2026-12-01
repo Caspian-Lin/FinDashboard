@@ -153,6 +153,8 @@ def main() -> None:
 
     stage = "migrate" if args.role == "migrate-gateway" else None
     try:
+        if stage == "migrate":
+            print('{"event":"native_gateway_entrypoint"}', flush=True)
         identity = _configure_runtime()
         match args.role:
             case "gateway":
@@ -160,8 +162,10 @@ def main() -> None:
             case "migrate":
                 _migrate()
             case "migrate-gateway":
+                print('{"event":"native_gateway_configured"}', flush=True)
                 started = time.monotonic()
                 _migrate()
+                print('{"event":"native_gateway_schema_ready"}', flush=True)
                 _revoke_detached_clients()
                 asyncio.run(_recover_background_jobs())
                 print(json.dumps({

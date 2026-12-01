@@ -495,8 +495,9 @@ impl NativeRuntime {
             fs::remove_file(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         }
         File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
-        noteline(emit, "stdout", "Applying database migrations...");
         let sandbox_python = if msix && self.manifest.files.contains_key(SANDBOX_LAUNCHER) {
+            noteline(emit, "stdout", "Preparing the research sandbox runtime...");
+            record_startup_stage(&log, "sandbox_python_copy");
             Some(runtime_subset::sandbox_python(
                 &self.edition,
                 &state.join("sandbox-python"),
@@ -505,6 +506,8 @@ impl NativeRuntime {
         } else {
             None
         };
+        noteline(emit, "stdout", "Applying database migrations...");
+        record_startup_stage(&log, "gateway_spawn");
         let gateway = job
             .spawn(
                 &self.python(
@@ -516,6 +519,7 @@ impl NativeRuntime {
                 &gateway_log,
             )
             .map_err(|_| "desktop_native_migration_failed")?;
+        record_startup_stage(&log, "gateway_spawned");
         await_migrating_gateway(&gateway, port, &gateway_log, emit)?;
         let worker = job
             .spawn(
@@ -1365,6 +1369,12 @@ fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
         stream,
         line: line.into(),
     });
+}
+
+fn record_startup_stage(log: &Path, stage: &str) {
+    if let Ok(mut output) = fs::OpenOptions::new().append(true).open(log) {
+        let _ = writeln!(output, "native-startup {stage}");
+    }
 }
 
 #[cfg(test)]
