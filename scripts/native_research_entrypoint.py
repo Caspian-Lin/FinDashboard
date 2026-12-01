@@ -17,8 +17,9 @@ from urllib.parse import urlsplit
 
 def _configure_runtime() -> dict[str, str]:
     app = Path(__file__).resolve().parent
-    runtime = app.parent
-    manifest = json.loads((runtime.parent / "native-runtime.json").read_text(encoding="utf-8"))
+    edition = Path(os.environ.get("FINBOARD_RESEARCH_INSTALLED_EDITION") or app.parent.parent)
+    runtime = edition / "runtime"
+    manifest = json.loads((edition / "native-runtime.json").read_text(encoding="utf-8"))
     identity: dict[str, str] = {
         key: manifest[key] for key in ("backend", "channel", "version", "source_revision")
     }
@@ -36,7 +37,7 @@ def _configure_runtime() -> dict[str, str]:
     os.environ["FINBOARD_MCP_TRANSPORT"] = "streamable-http"
     os.environ.setdefault("FINBOARD_WORKER_POLL_INTERVAL_SECONDS", "0.5")
     os.environ.setdefault("FINBOARD_RESEARCH_WEB_ROOT", str(runtime / "web"))
-    os.environ.setdefault("FINBOARD_RESEARCH_STARTER_BUNDLE", str(runtime.parent / "starter.zip"))
+    os.environ.setdefault("FINBOARD_RESEARCH_STARTER_BUNDLE", str(edition / "starter.zip"))
     os.environ.setdefault("FINBOARD_RESEARCH_ALEMBIC_ROOT", str(runtime))
     os.environ.setdefault("FINBOARD_RESEARCH_DOCS_DIR", str(runtime / "docs" / "research"))
     os.environ.setdefault("FINBOARD_RESEARCH_DOCS_SOURCE_INDEX", str(runtime / "docs" / "source-index.json"))

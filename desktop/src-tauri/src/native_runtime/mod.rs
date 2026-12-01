@@ -495,16 +495,14 @@ impl NativeRuntime {
             fs::remove_file(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
         }
         File::create_new(&gateway_log).map_err(|_| "desktop_native_state_unavailable")?;
-        let service_python = if msix {
+        let service_runtime = if msix {
             noteline(emit, "stdout", "Preparing the research service runtime...");
-            record_startup_stage(&log, "service_python_copy");
-            runtime_subset::service_python(
-                &self.edition,
-                &private.join("service-python"),
-                &self.manifest,
-            )?
+            record_startup_stage(&log, "service_runtime_copy");
+            let staged = private.join("service-runtime");
+            runtime_subset::service_runtime(&self.edition, &staged, &self.manifest)?;
+            staged
         } else {
-            self.edition.join(PYTHON)
+            self.edition.join("runtime")
         };
         let sandbox_python = if msix && self.manifest.files.contains_key(SANDBOX_LAUNCHER) {
             noteline(emit, "stdout", "Preparing the research sandbox runtime...");
@@ -522,7 +520,7 @@ impl NativeRuntime {
         let gateway = job
             .spawn(
                 &self.python(
-                    &service_python,
+                    &service_runtime,
                     "migrate-gateway",
                     &database,
                     port,
@@ -536,7 +534,7 @@ impl NativeRuntime {
         let worker = job
             .spawn(
                 &self.python(
-                    &service_python,
+                    &service_runtime,
                     "worker",
                     &database,
                     port,
@@ -561,22 +559,23 @@ impl NativeRuntime {
 
     fn python(
         &self,
-        executable: &Path,
+        service_runtime: &Path,
         mode: &str,
         database: &str,
         port: u16,
         sandbox_python: Option<&Path>,
     ) -> Command {
-        let mut command = Command::new(executable);
+        let mut command = Command::new(service_runtime.join("python/python.exe"));
         let sandbox_enabled =
             self.manifest.files.contains_key(SANDBOX_LAUNCHER) && !self.sandbox_recovery_pending;
         command
             .env_remove("FINBOARD_RESEARCH_SANDBOX_NATIVE_PYTHON")
             .args(["-I", "-B", "-u"])
-            .arg(self.edition.join(ENTRY))
+            .arg(service_runtime.join("app/native_entrypoint.py"))
             .arg(mode)
             .current_dir(self.state_directory())
             .env("FINBOARD_RESEARCH_STATE_DIR", self.state_directory())
+            .env("FINBOARD_RESEARCH_INSTALLED_EDITION", &self.edition)
             .env("FINBOARD_PORT", port.to_string())
             .env("FINBOARD_DB_URL", database)
             .env("FINBOARD_RESEARCH_SANDBOX_DRIVER", "win_native")
@@ -639,6 +638,9 @@ impl NativeRuntime {
                 )?;
                 remove_directory_if_present(
                     &self.state_directory().join("private/service-python"),
+                )?;
+                remove_directory_if_present(
+                    &self.state_directory().join("private/service-runtime"),
                 )?;
             }
             if saved.is_some() {

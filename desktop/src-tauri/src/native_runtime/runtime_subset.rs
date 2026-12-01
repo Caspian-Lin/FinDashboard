@@ -21,20 +21,26 @@ pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> Host
     )
 }
 
-pub(super) fn service_python(
-    edition: &Path,
-    root: &Path,
-    manifest: &Manifest,
-) -> HostResult<PathBuf> {
+pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+    let error = "desktop_native_service_python_unavailable";
+    private_directory::create(root).map_err(|_| error)?;
     copy(
         edition,
-        root,
+        &root.join("python"),
         manifest,
         "runtime/python/",
         private_directory::create,
-        "desktop_native_service_python_unavailable",
+        error,
     )?;
-    Ok(root.join("python.exe"))
+    // Private Python dependencies include extension DLLs loaded by the service process.
+    copy(
+        edition,
+        &root.join("app"),
+        manifest,
+        "runtime/app/",
+        private_directory::create,
+        error,
+    )
 }
 
 pub(super) fn sandbox_python(

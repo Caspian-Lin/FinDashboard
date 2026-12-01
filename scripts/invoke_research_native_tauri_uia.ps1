@@ -190,7 +190,7 @@ function Get-StartupLogEvidence {
         !($gatewayItem.Attributes -band [IO.FileAttributes]::ReparsePoint))
     $runtimeStages = if ($runtimeExists) {
         foreach ($line in (Get-Content -LiteralPath $runtime -Tail 12)) {
-            if ($line -cmatch '^native-startup (service_python_copy|sandbox_python_copy|gateway_spawn|gateway_spawned)$') {
+            if ($line -cmatch '^native-startup (service_runtime_copy|sandbox_python_copy|gateway_spawn|gateway_spawned)$') {
                 $Matches[1]
             }
         }
@@ -199,6 +199,13 @@ function Get-StartupLogEvidence {
         foreach ($line in (Get-Content -LiteralPath $gateway -TotalCount 12)) {
             if ($line -cmatch '^\{"event":"(native_gateway_(?:entrypoint|configured|schema_ready))"\}$') {
                 $Matches[1]
+            }
+        }
+    }
+    $gatewayErrors = if ($gatewayExists -and $gatewayItem.Length -gt 0) {
+        foreach ($line in (Get-Content -LiteralPath $gateway -Tail 12)) {
+            if ($line -cmatch '^\{"error": "([A-Z][A-Za-z]{0,63})", "role": "migrate-gateway", "stage": "(migrate|gateway)"\}$') {
+                "$($Matches[2]):$($Matches[1])"
             }
         }
     }
@@ -214,6 +221,7 @@ function Get-StartupLogEvidence {
         gateway_log = $gatewayExists
         gateway_log_bytes = if ($gatewayExists) { $gatewayItem.Length } else { $null }
         gateway_stages = @($gatewayStages)
+        gateway_errors = @($gatewayErrors)
         migrations_ready = [bool]($gatewayExists -and (Select-String -LiteralPath $gateway -Pattern 'native_migrations_ready' -SimpleMatch -Quiet))
     }
 }
@@ -390,7 +398,8 @@ try {
             --private-path (Join-Path $edition 'runtime/app/native_entrypoint.py') `
             --private-path (Join-Path $edition 'runtime/postgres/bin/postgres.exe') `
             --private-path (Join-Path $StateDirectory 'private/postgres-runtime/bin/postgres.exe') `
-            --private-path (Join-Path $StateDirectory 'private/service-python/python.exe') > $sandboxOutput
+            --private-path (Join-Path $StateDirectory 'private/service-runtime/python/python.exe') `
+            --private-path (Join-Path $StateDirectory 'private/service-runtime/app/native_entrypoint.py') > $sandboxOutput
         if ($LASTEXITCODE -ne 0) { throw "MSIX sandbox isolation failed. See $sandboxOutput." }
     }
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
