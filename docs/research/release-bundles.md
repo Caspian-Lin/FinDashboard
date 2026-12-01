@@ -38,3 +38,5 @@ finboard data bundle import export.zip
 | MCP 查询 | `finboard_data_bundle_status` 需要 `research.read`，传文件标识或数据包作业 ID |
 
 审计登记操作和脱敏摘要。浏览器预览、队列提交、协作取消、冻结包导入和导出按[研究审计契约](audit-operations.md)记录。CLI 的文件操作归属 `user:cli`，来源为 `system`。文件字节、宿主路径和凭据不写入审计摘要。
+
+Windows MSI 和 Docker 随附的合成样例直接构建为冻结发布包，与普通冻结发布包共用预览、校验和导入入口。

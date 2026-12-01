@@ -90,6 +90,7 @@ from tests.integration.test_promotion_chain_closure import (
     U_FACTOR,
     _make_app,
 )
+from tests.integration.test_research_code_repository import seed_promoted_artifact
 from tests.integration.test_research_run_signal_engine_worker import SYMBOLS
 
 pytestmark = pytest.mark.asyncio
@@ -210,14 +211,14 @@ async def _register_bars_release(session: AsyncSession, release_id: str) -> None
 
 async def _register_active_artifact(session: AsyncSession) -> Any:
     """登记 active+passed 因子 artifact(#219 正式流程的终态快照)。"""
-    return await ResearchCodeArtifactRepository(session).register(
+    return await seed_promoted_artifact(
+        ResearchCodeArtifactRepository(session),
         kind="factor",
         name=FACTOR_NAME,
         commit=FACTOR_COMMIT,
         path=f"factors/{FACTOR_NAME}",
         checksum="d" * 16,
         created_by="integration-test",
-        status="active",
     )
 
 

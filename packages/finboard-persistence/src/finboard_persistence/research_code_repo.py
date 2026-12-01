@@ -70,27 +70,13 @@ class ResearchCodeArtifactRepository:
         path: str,
         checksum: str,
         created_by: str,
-        status: str = ACTIVE,
-        promotion_status: str | None = None,
-        validation_experiment_id: str | None = None,
-        screen_run_id: str | None = None,
-        promotion_evidence: dict[str, Any] | None = None,
+        status: str = DRAFT,
     ) -> ResearchCodeArtifact:
-        """登记一次提交或草稿。
-
-        新的 MCP 提交使用 ``status=draft``,不会影响当前 active 版本;
-        ``status=active`` 保留 #215 直接登记调用的兼容语义,并视为已通过
-        晋级门(历史测试/迁移数据没有机器证据,正式新流程不应调用该默认值)。
-        """
+        """登记待验证草稿。正式生效由晋级操作持久化证据。"""
         _require_kind(kind)
-        _require_status(status)
-        resolved_promotion_status = promotion_status or (
-            PROMOTION_PASSED if status == ACTIVE else PROMOTION_PENDING
-        )
-        _require_promotion_status(resolved_promotion_status)
+        if status != DRAFT:
+            raise ValueError(f"research_code_registration_requires_draft: status={status!r}")
         now = datetime.now(UTC)
-        if status == ACTIVE:
-            await self._retire_active(kind=kind, name=name, now=now)
         model = ResearchCodeArtifactModel(
             artifact_id=generate_artifact_id(),
             kind=kind,
@@ -99,11 +85,7 @@ class ResearchCodeArtifactRepository:
             path=path,
             checksum=checksum,
             status=status,
-            promotion_status=resolved_promotion_status,
-            validation_experiment_id=validation_experiment_id,
-            screen_run_id=screen_run_id,
-            promotion_evidence=promotion_evidence,
-            promoted_at=now if resolved_promotion_status == PROMOTION_PASSED else None,
+            promotion_status=PROMOTION_PENDING,
             created_by=created_by,
             created_at=now,
             updated_at=now,
@@ -111,25 +93,6 @@ class ResearchCodeArtifactRepository:
         self._session.add(model)
         await self._session.flush()
         return _to_record(model)
-
-    async def rollback_to(self, *, kind: str, name: str, commit: str) -> ResearchCodeArtifact:
-        """兼容旧仓储 API:把指定历史 commit 重新登记为 active。
-
-        正式 MCP 回滚走 :meth:`rollback_to_draft`,旧版本必须重新执行
-        screen + OOS 后才能晋级;保留此方法是为了不破坏 #215/#216 的
-        低层调用方与历史测试,新的正式入口不会绕过 #219 晋级门。
-        """
-        target = await self._get_model(kind=kind, name=name, commit=commit)
-        if target is None:
-            raise LookupError(f"历史版本不存在: kind={kind} name={name} commit={commit}")
-        return await self.register(
-            kind=kind,
-            name=name,
-            commit=target.commit,
-            path=target.path,
-            checksum=target.checksum,
-            created_by=target.created_by,
-        )
 
     async def rollback_to_draft(self, *, kind: str, name: str, commit: str) -> ResearchCodeArtifact:
         """按旧 commit 建立待验证草稿,不绕过晋级门。"""
@@ -159,7 +122,7 @@ class ResearchCodeArtifactRepository:
         if target is None:
             raise LookupError(f"研究代码产物不存在: {artifact_id}")
         current_status = target.status
-        current_promotion = _promotion_status(target)
+        current_promotion = target.promotion_status
         if current_status == ACTIVE and current_promotion == PROMOTION_PASSED:
             # 重复 promote 是幂等操作;不重写审计证据。
             return _to_record(target)
@@ -314,7 +277,6 @@ class ResearchCodeArtifactRepository:
 
 
 def _to_record(model: ResearchCodeArtifactModel) -> ResearchCodeArtifact:
-    promotion_status = _promotion_status(model)
     return ResearchCodeArtifact(
         artifact_id=model.artifact_id,
         kind=model.kind,
@@ -326,25 +288,13 @@ def _to_record(model: ResearchCodeArtifactModel) -> ResearchCodeArtifact:
         created_by=model.created_by,
         created_at=model.created_at,
         updated_at=model.updated_at,
-        promotion_status=promotion_status,
+        promotion_status=model.promotion_status,
         validation_experiment_id=getattr(model, "validation_experiment_id", None),
         screen_run_id=getattr(model, "screen_run_id", None),
         promotion_evidence=getattr(model, "promotion_evidence", None),
         promoted_at=getattr(model, "promoted_at", None),
         retired_at=getattr(model, "retired_at", None),
     )
-
-
-def _promotion_status(model: ResearchCodeArtifactModel) -> str:
-    """旧数据库/测试 double 没有晋级列时安全回退。
-
-    迁移会把既有 active 行回填为 passed;这里的回退只服务于尚未迁移的
-    mock/旧读取路径,draft/retired 默认仍不可正式消费。
-    """
-    raw = getattr(model, "promotion_status", None)
-    if raw in _VALID_PROMOTION_STATUSES:
-        return str(raw)
-    return PROMOTION_PASSED if model.status == ACTIVE else PROMOTION_PENDING
 
 
 def _require_kind(value: str) -> None:

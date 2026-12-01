@@ -310,7 +310,7 @@ async def test_frozen_factor_formula_overrides_and_drift(db_session):
         window_start=date(2024, 1, 1),
         window_end=date(2024, 2, 1),
         dates=[],
-        values=None,
+        artifact_relpath="cc/frozen.parquet",
         content_checksum="d" * 64,
     )
     db_session.add(series)

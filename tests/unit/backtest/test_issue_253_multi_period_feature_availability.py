@@ -234,7 +234,7 @@ class TestMultiPeriodFeatureGate:
         """引用 pb 但只挂 bars 发布:具名缺失特征与所需发布 kind。"""
         error = multi_period_feature_gate_error(
             identity_sources={"pb", "momentum", "close"},
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS],
         )
         assert error is not None
@@ -249,7 +249,7 @@ class TestMultiPeriodFeatureGate:
         """引用 roe 但缺 financial_indicators 发布:具名指向。"""
         error = multi_period_feature_gate_error(
             identity_sources={"roe"},
-            parameters={"rebalance_frequency": "quarterly"},
+            parameters={"decision_schedule": {"kind": "quarterly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS, ReleaseDatasetKind.DAILY_METRICS],
         )
         assert error is not None
@@ -259,7 +259,7 @@ class TestMultiPeriodFeatureGate:
         """非标准 / 无提供者的特征:明说无发布 kind 可提供并给修复路径。"""
         error = multi_period_feature_gate_error(
             identity_sources={"volume", "my_custom_factor"},
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
             research_release_kinds=[ReleaseDatasetKind.BARS],
         )
         assert error is not None
@@ -280,7 +280,7 @@ class TestMultiPeriodFeatureGate:
                     "volatility_20d",
                     "close",
                 },
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=[
                     ReleaseDatasetKind.BARS,
                     ReleaseDatasetKind.DAILY_METRICS,
@@ -295,7 +295,7 @@ class TestMultiPeriodFeatureGate:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={"my_snapshot_factor"},
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=[ReleaseDatasetKind.BARS],
                 snapshot_feature_names=["my_snapshot_factor"],
             )
@@ -322,7 +322,7 @@ class TestMultiPeriodFeatureGate:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={"pb"},
-                parameters={"rebalance_frequency": "yearly"},
+                parameters={"decision_schedule": {"kind": "yearly"}},
                 research_release_kinds=[ReleaseDatasetKind.BARS],
             )
             is None
@@ -341,7 +341,7 @@ class TestMultiPeriodFeatureGate:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={"pb"},
-                parameters={"rebalance_frequency": "monthly"},
+                parameters={"decision_schedule": {"kind": "monthly"}},
                 research_release_kinds=["daily_metrics"],
             )
             is None

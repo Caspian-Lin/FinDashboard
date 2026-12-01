@@ -124,6 +124,7 @@ from finboard_shared.types import (
     InstrumentType,
     Market,
 )
+from tests.integration.test_research_code_repository import seed_promoted_artifact
 from tests.integration.test_research_run_signal_engine_worker import (
     SYMBOLS,
     _build_worker,
@@ -737,14 +738,14 @@ class TestScreenBindingGates:
             assert error2 is None
 
             # retired 拒绝
-            retired = await ResearchCodeArtifactRepository(session).register(
+            retired = await seed_promoted_artifact(
+                ResearchCodeArtifactRepository(session),
                 kind="factor",
                 name="retired_factor",
                 commit="e" * 40,
                 path="factors/retired_factor",
                 checksum="e" * 16,
                 created_by="test",
-                status="active",
             )
             await session.commit()
             await ResearchCodeArtifactRepository(session).retire(retired.artifact_id)
@@ -1649,7 +1650,7 @@ class TestStrategyScreenChannel:
                 "strategy_id": "screen_strategy_v1",
                 "strategy_version": 1,
                 "dataset_release_ids": [MULTI_RELEASE_ID],
-                "parameters": {"rebalance_frequency": "monthly"},
+                "parameters": {"decision_schedule": {"kind": "monthly"}},
                 "code_version": "abcdef0123456789",
                 "initial_capital": "200000",
                 "requested_by": "integration-test",

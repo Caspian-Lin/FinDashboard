@@ -72,7 +72,6 @@ from finboard_backtest.research_run.checkpoint_resume import (
     replay_resume_bundles,
 )
 from finboard_backtest.research_run.contracts import (
-    REBALANCE_FREQUENCIES,
     DecisionBundle,
     DecisionLedgerRecord,
     DecisionLedgerView,
@@ -920,8 +919,7 @@ async def _resolve_decision_days(
                 "execution_mode=single_shot:未声明 parameters.decision_schedule,"
                 "该路径的决策时点只能来自冻结因子快照,但 manifest.factor_snapshots"
                 " 为空。请入队时冻结 factor_snapshot_ids,或显式声明 "
-                "parameters.decision_schedule(或 legacy "
-                f"rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})走多期回放"
+                "parameters.decision_schedule 走多期回放"
                 "(多期仅价格因子按发布每日重算,基本面因子仍 PIT 取自冻结快照/"
                 "研究数据发布)。"
             )
@@ -1206,23 +1204,6 @@ def _impute_unestimable_assets(
     )
 
 
-def _declared_multi_period(parameters: Mapping[str, object]) -> str | None:
-    """读取决策日历声明并渲染入队报错用的短标签;single_shot 返回 ``None``。
-
-    issue #361:multi_period 的判定口径 = 声明 ``decision_schedule``(含
-    custom)或 legacy ``rebalance_frequency``(daily/weekly/monthly/
-    quarterly)。非法值在这里按未声明处理(入队侧 schema 先拒,执行期由
-    ``resolve_decision_schedule`` fail-closed),与 ``execution_mode_for``
-    的容错语义一致。
-    """
-    if isinstance(parameters.get("decision_schedule"), Mapping):
-        return "decision_schedule=已声明"
-    frequency = parameters.get("rebalance_frequency")
-    if isinstance(frequency, str) and frequency in REBALANCE_FREQUENCIES:
-        return f"rebalance_frequency={frequency}"
-    return None
-
-
 def single_shot_snapshot_gate_error(
     *,
     strategy_kind: str,
@@ -1234,16 +1215,14 @@ def single_shot_snapshot_gate_error(
 
     REST 与 MCP 入队共用本口径(报错文案单一来源,不双份漂移):
 
-    * multi_period(显式声明 ``decision_schedule``(含 custom,issue #361)
-      或 legacy ``rebalance_frequency``;非法值已被 ``ResearchRunQueueIn``
-      schema 在入队时拒绝)不要求预建快照 —— 价格因子按发布每期重算,
+    * multi_period(显式声明 decision_schedule)不要求预建快照 —— 价格因子按发布每期重算,
       基本面因子仍 PIT 取自冻结快照/研究数据发布;
     * 未声明日历即 single_shot,其决策时点**只能**来自冻结因子快照:依赖
       因子输入或可执行(multi_factor)的策略缺快照时入队秒级拒绝,报错附
       ``execution_mode`` 与缺失因子源,不再等执行期才失败;
     * 其余 kind 由 worker 报 not_implemented,这里不拦截以免遮蔽真正根因。
     """
-    if _declared_multi_period(parameters) is not None:
+    if resolve_decision_schedule(parameters) is not None:
         return None
     if frozen_snapshot_count > 0:
         return None
@@ -1253,8 +1232,7 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             f"策略依赖因子输入 {sources} 但未冻结 factor_snapshot_ids。"
             "请提供覆盖上述因子源的特征快照,或显式声明 "
-            "parameters.decision_schedule(或 legacy rebalance_frequency="
-            f"{sorted(REBALANCE_FREQUENCIES)})走多期回放"
+            "parameters.decision_schedule 走多期回放"
             "(多期仅价格因子按发布每期重算,基本面因子仍需冻结快照/研究数据发布提供)"
         )
     if strategy_kind in SIGNAL_ENGINE_STRATEGY_KINDS:
@@ -1262,7 +1240,6 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             "该路径的决策时点只能来自冻结因子快照,但 factor_snapshot_ids 为空。"
             "请冻结至少一份特征快照,或声明 parameters.decision_schedule"
-            f"(或 legacy rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})"
             " 走多期回放"
         )
     if strategy_kind == "user_code":
@@ -1272,7 +1249,6 @@ def single_shot_snapshot_gate_error(
             "execution_mode=single_shot(未声明 parameters.decision_schedule):"
             "user_code 策略该路径的决策时点只能来自冻结因子快照,但 "
             "factor_snapshot_ids 为空。请声明 parameters.decision_schedule"
-            f"(或 legacy rebalance_frequency={sorted(REBALANCE_FREQUENCIES)})"
             "走多期回放(decide 每期从冻结发布重算),"
             "或冻结至少一份特征快照以提供决策时点"
         )
@@ -1315,8 +1291,8 @@ def multi_period_feature_gate_error(
     (决策时点与特征全部来自快照,由 :func:`single_shot_snapshot_gate_error`
     把关);非法声明值由 ``ResearchRunQueueIn`` schema 拒绝,这里不重复拦。
     """
-    declared = _declared_multi_period(parameters)
-    if declared is None:
+    schedule = resolve_decision_schedule(parameters)
+    if schedule is None:
         return None
     resolvable = _multi_period_resolvable_features(
         research_release_kinds=research_release_kinds,
@@ -1345,7 +1321,7 @@ def multi_period_feature_gate_error(
         )
     attached = sorted(str(getattr(kind, "value", kind)) for kind in research_release_kinds)
     return (
-        f"execution_mode=multi_period(已声明 {declared}):"
+        f"execution_mode=multi_period(已声明 decision_schedule={schedule.kind}):"
         f"策略引用的特征 {sorted(missing)} 无法由当前冻结发布派生,多期回放"
         "执行期将报「identity 节点缺少数据源」。"
         f"缺失特征所需数据源: {'; '.join(lines)}。"

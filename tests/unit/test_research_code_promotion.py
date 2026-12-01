@@ -174,6 +174,7 @@ def test_artifact_lifecycle_requires_active_and_passed() -> None:
     assert not is_promoted_artifact(draft)
     assert not is_promoted_artifact(failed)
     assert is_promoted_artifact(active)
+    assert not is_promoted_artifact(SimpleNamespace(status="active"))
     assert not is_promoted_artifact(retired)
 
 

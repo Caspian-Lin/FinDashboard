@@ -218,7 +218,7 @@ class TestGetRun:
 
     async def test_returns_detail_multi_period(self, monkeypatch: Any) -> None:
         row = _run_model()
-        row.manifest = {"parameters": {"rebalance_frequency": "monthly"}}
+        row.manifest = {"parameters": {"decision_schedule": {"kind": "monthly"}}}
         row.result = {
             "strategy_return": 0.5,
             "equity_curve": [{"date": "2026-01-01", "equity": 1.0}] * 3,
@@ -379,16 +379,16 @@ class TestQueueRun:
         assert env.error.kind == "invalid_argument"
         message = env.error.message or ""
         assert "decision_schedule" in message
-        assert "不可同时声明" in message
+        assert "已退役" in message
 
-    async def test_decision_schedule_accepts_daily_and_legacy_weekly(self) -> None:
-        """issue #361:daily schedule 与 legacy weekly 通过 schema 形状校验
+    async def test_decision_schedule_accepts_daily_and_weekly(self) -> None:
+        """issue #361:daily 与 weekly 决策日历 通过 schema 形状校验
         (后续门控因 strategy 不存在先拒,不得因参数形状失败)。"""
         for index, parameters in enumerate(
             (
                 {"decision_schedule": {"kind": "daily"}},
                 {"decision_schedule": {"kind": "custom", "dates": ["2024-01-02"]}},
-                {"rebalance_frequency": "weekly"},
+                {"decision_schedule": {"kind": "weekly"}},
             )
         ):
             app = _make_app(_session_maker())

@@ -759,7 +759,9 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
           </dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "决策窗口", en: "Decision window" })}</dt><dd className="font-medium tabular-nums">{typeof start === "string" && typeof end === "string" ? `${start} – ${end}` : "—"}</dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "费用口径", en: "Fee policy" })}</dt><dd className="break-all font-medium">
-            {feePolicy === "explicit_overrides_v1"
+            {feePolicy === "explicit_overrides_v2"
+              ? tl({ zh: "逐标的生效费率", en: "Effective fees by instrument" })
+              : feePolicy === "explicit_overrides_v1"
               ? tl({ zh: "显式费用覆盖", en: "Explicit fee overrides" })
               : typeof feePolicy === "string" ? feePolicy : tl({ zh: "历史资产规则优先", en: "Legacy asset rules take precedence" })}
           </dd></div>

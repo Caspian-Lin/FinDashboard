@@ -290,7 +290,7 @@ async def test_build_report_multi_period_metrics_from_curve(manifest_factory) ->
 
     manifest = replace(
         _manifest(manifest_factory),
-        parameters={"rebalance_frequency": "monthly"},
+        parameters={"decision_schedule": {"kind": "monthly"}},
     )
     adapter = PortfolioPipelineAdapter(
         strategy_kind="ma_cross",

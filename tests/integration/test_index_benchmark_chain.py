@@ -350,7 +350,7 @@ def _manifest() -> ResearchRunManifest:
                 capabilities=("stock", "index"),
             ),
         ),
-        parameters={"rebalance_frequency": "monthly"},
+        parameters={"decision_schedule": {"kind": "monthly"}},
         benchmark_config={"symbol": _BENCHMARK},
         # 3 只候选 RANK_TOP 0.5 只选 1 只,1/n=1.0 会撞默认 0.35 风险贡献上限
         # (数学不可行,fail-closed);测试关注基准链路,放宽到 1.0。

@@ -59,10 +59,10 @@
 - 重放来源 `replay_of_run_id`。
 
 API 会从已发布策略规格补齐验证、组合、退出风控、成交费用和基准默认值，再保存
-显式 overrides。执行模式由 `parameters.rebalance_frequency` 决定（issue #183，
+显式 overrides。执行模式由 `parameters.decision_schedule` 决定（issue #183，
 措辞经 #203 澄清）：
 
-- **multi_period**：必须显式声明 `rebalance_frequency=monthly|quarterly`，
+- **multi_period**：必须显式声明 `decision_schedule`，支持日、周、月、季与自定义日期，
   决策日由冻结发布交易日历推导（每期期末之后须存在下一成交日），每期重算
   价格因子（momentum/volatility 等）。「不要求预建因子快照」**仅限**决策日
   推导与价格因子——基本面因子（pb/ROE 等）仍 PIT 取自冻结快照 / 研究数据

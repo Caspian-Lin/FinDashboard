@@ -40,7 +40,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
 
 投影阶段：universe/features/signals/targets_before_constraints/constraints/targets_after_constraints/risk_exits/targets_after_risk/rebalance_plan/orders/fills/ledger。没有decisions/ranking通用阶段。字段取当前schema描述与服务端白名单，超限缩字段/limit或分页，不下载全量绕行。
-新版费用优先级explicit_overrides_v1冻结四项合并费率并进入可行性/手数/成交；免税资产保留零税。旧manifest维持资产规则优先，旧基线须先cost_x1控制，再做费用归因。
+首发研究统一冻结 explicit_overrides_v2，逐标的费率贯穿可行性、手数和成交，免税资产保留零税。成本倍率独立于滑点。既有不同版本的基线须先核对 cost_x1 控制。
 validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。当前multi_factor仅支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
 异步任务返回job_id后统一优先finboard_job_wait；超时继续同job，终态看error_summary/result_ref，缓存命中复用。job_get仅用于按需状态检查，旧轮询表述不授权重复入队或全量载荷。
 
@@ -113,16 +113,14 @@ issue #170 起 `multi_factor` 已发布规格可由 worker 端到端执行
 其余 strategy kind(etf_rotation / mean_reversion / convertible_double_low /
 futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
 可见 error_code / error_summary,`research_runs` 不停留在 QUEUED。
-issue #183 起 `parameters.rebalance_frequency`(monthly|quarterly)启用**多期
-再平衡回放**;issue #361 起决策频率泛化为日历服务
+**多期再平衡回放**通过决策日历声明
 `parameters.decision_schedule = {"kind": daily|weekly|monthly|quarterly|custom,
 "dates": [...]}`(weekly = 每周最后一个交易日;custom 必须显式声明
-`dates`,须 ⊆ 发布交易日且升序去重;legacy `rebalance_frequency` 扩展接受
-daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻结发布
+`dates`,须 ⊆ 发布交易日且升序去重):按冻结发布
 交易日历每期重算 universe/features/signals 与组合,
 决策间每日 mark-to-market 产出全区间权益曲线与绩效指标(总收益/年化/夏普/
 最大回撤),返回值与 report 标注 `execution_mode=multi_period`。**multi_period
-必须显式声明决策日历(`decision_schedule` 或 legacy `rebalance_frequency`)**;
+必须显式声明决策日历(`decision_schedule`)**;
 未声明即 single_shot,其决策时点**只能**
 来自冻结因子快照 —— 缺快照入队秒级 `invalid_argument`(报错附
 `execution_mode` 与缺失因子源,#203),非法声明值同样在入队时拒绝。
@@ -165,8 +163,7 @@ daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻�
   - `parameters`: `{}` —— 不声明即 single_shot(需冻结快照);声明
     `decision_schedule={"kind": daily|weekly|monthly|quarterly|custom}`
     触发多期回放(#361;custom 须给 `dates`,⊆ 发布交易日且升序去重);
-    legacy `rebalance_frequency=daily|weekly|monthly|quarterly` 仍接受
-    (等价同名 kind),非法值入队即拒
+    旧 `rebalance_frequency` 字段和非法日历值均在入队时拒绝
   - `validation_config` / `execution_config`: `{}` —— 留空;非空入队即拒
     (#482,死分区不接覆盖):验证门控 / timing 等执行语义须发布新规格版本调整
   - `fee_config`: `{}` —— 成交费用覆盖(#482 接线),overrides 按键名与规格
@@ -195,7 +192,7 @@ daily/weekly,旧值零变化,与 `decision_schedule` 不可同时声明):按冻�
   - `requested_by`*: 归属人(如 `user:xxx` / `agent:mcp`)
   - `actor_type`: `"agent"`(MCP 通道固定,#312 与 `requested_by` 对齐;
     llm 不能触发运行)
-  (`parameters` 声明 `decision_schedule` 或 legacy `rebalance_frequency` 时
+  (`parameters` 声明 `decision_schedule` 时
   multi_period,#361)
 - 返回:精简回执(#206)`{run_id, job_id, strategy_id, strategy_kind, status,
   checksum(manifest_checksum), execution_mode, created_at, view: "ack"}`;
@@ -1058,9 +1055,7 @@ research_run 管线轻路由(#174)。
     `queue_payload: dict`(与 `finboard_run_queue` payload 同构,不含
     strategy_id/strategy_version;必填 idempotency_key /
     dataset_release_ids / code_version / initial_capital / requested_by;
-    `queue_payload.parameters` 声明 `decision_schedule`(四频 + custom)或
-    legacy `rebalance_frequency ∈ {daily, weekly, monthly, quarterly}`
-    时为多期再平衡回放,#183/#361)
+    `queue_payload.parameters` 声明 `decision_schedule`(四频 + custom)时为多期再平衡回放,#183/#361)
   - 校验:规格版本存在且 `status == "published"`,否则 `invalid_argument`;
     入队时同样做 universe 候选池非空预检(issue #186,与 run_queue 一致),
     空池秒级 `invalid_argument` 并附排除统计与缺失字段
@@ -1946,8 +1941,7 @@ def decide(ctx):
   commit?}]` 显式绑定 → 编译期放行,入队按 DB 实绑校验并把
   commit + artifact_id 冻结进 manifest(code_artifact);screen RR 的
   `strategy_screen` + `sandbox_provenance` 即 promote 证据,四向校验兜底。
-- 执行:建议 `parameters.decision_schedule`(四频 + custom)或 legacy
-  `parameters.rebalance_frequency=daily|weekly|monthly|quarterly`
+- 执行:声明 `parameters.decision_schedule`(四频 + custom)走 multi_period
   (multi_period,决策日由发布日历推导);single_shot 需冻结快照提供决策
   时点。每个决策日一个一次性容器(`--network none` / 只读 / PIT 物理隔离,
   挂载清单含权重回显与约束视图)。

@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import time
-import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 from pathlib import Path
@@ -20,7 +19,6 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
-from finboard_app.starter_data import convert_starter_bundle
 from finboard_data.release_bundle import (
     MAX_BUNDLE_BYTES,
     BundleCalendarDay,
@@ -107,17 +105,6 @@ async def _complete_file_io[T](func: Callable[[], T]) -> T:
     except asyncio.CancelledError:
         await asyncio.gather(task, return_exceptions=True)
         raise
-
-
-async def stage_starter_bundle(source: Path, destination: Path, *, budget: int) -> tuple[int, str]:
-    def write() -> tuple[int, str]:
-        convert_starter_bundle(source, destination)
-        count = destination.stat().st_size
-        if count > budget:
-            raise ReleaseBundleError("bundle_preview_capacity")
-        return count, bundle_file_checksum(destination)
-
-    return await _complete_file_io(write)
 
 
 async def _calendar(
@@ -325,11 +312,3 @@ async def import_registered_bundle(
         return bundle
     finally:
         await _complete_file_io(temporary.cleanup)
-
-
-def is_legacy_starter(path: Path) -> bool:
-    try:
-        with zipfile.ZipFile(path) as archive:
-            return "starter.json" in archive.namelist()
-    except zipfile.BadZipFile as exc:
-        raise ReleaseBundleError("bundle_unreadable_archive") from exc

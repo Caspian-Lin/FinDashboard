@@ -66,9 +66,11 @@ from finboard_backtest.research_run.checkpoint_resume import (
     replay_resume_bundles,
 )
 from finboard_backtest.research_run.config_overrides import (
+    FEE_POLICY_VERSION,
     effective_max_risk_contribution,
     merge_fee_overrides,
     merge_risk_exit_policy,
+    research_fee_multiplier,
     section_overrides,
 )
 from finboard_backtest.research_run.contracts import (
@@ -732,8 +734,15 @@ class PortfolioPipelineAdapter:
         conflict_policy: SignalConflictPolicy,
         target_gross: float,
     ) -> DecisionBundle:
-        # 新版压力/验证显式启用,旧manifest仍保留资产规则优先的回放语义。
-        if manifest.parameters.get("fee_policy_version") == "explicit_overrides_v1":
+        fee_policy = manifest.parameters.get("fee_policy_version")
+        if fee_policy == FEE_POLICY_VERSION:
+            overrides = section_overrides(manifest.fee_config)
+            multiplier = research_fee_multiplier(manifest.fee_config.get("cost_multiplier", 1))
+            item = replace(item, lot_info={
+                code: _effective_research_lot_fees(info, execution_model, overrides, multiplier)
+                for code, info in item.lot_info.items()
+            })
+        elif fee_policy == "explicit_overrides_v1":
             overrides = section_overrides(manifest.fee_config)
             item = replace(item, lot_info={code: replace(info,
                 commission_rate=execution_model.commission_rate if "commission_rate" in overrides else info.commission_rate,
@@ -1020,6 +1029,40 @@ def _risk_exit_policy_from_manifest(
     return merge_risk_exit_policy(
         manifest.strategy_spec.risk_exit_policy,
         overrides,
+    )
+
+
+def _effective_research_lot_fees(
+    info: AssetLotInfo,
+    execution: ExecutionModel,
+    overrides: Mapping[str, object],
+    multiplier: float,
+) -> AssetLotInfo:
+    """给可行性、手数求解和成交统一提供逐标的费率。"""
+    rate = (
+        execution.commission_rate
+        if "commission_rate" in overrides or info.commission_rate is None
+        else info.commission_rate
+    )
+    minimum = (
+        execution.minimum_commission
+        if "minimum_commission" in overrides or info.commission_min is None
+        else info.commission_min
+    )
+    tax = info.stamp_tax_rate
+    if tax is None or ("sell_tax_rate" in overrides and tax != 0):
+        tax = execution.sell_tax_rate
+    slippage = (
+        execution.slippage_bps
+        if "slippage_bps" in overrides or info.slippage_bps == 0
+        else info.slippage_bps
+    )
+    return replace(
+        info,
+        commission_rate=rate * multiplier,
+        commission_min=minimum * multiplier,
+        stamp_tax_rate=tax * multiplier,
+        slippage_bps=slippage,
     )
 
 

@@ -18,7 +18,12 @@ from finboard_backtest.background_jobs.executors.research_run import (
     SessionPerOperationResearchRunStore,
     default_store_factory,
 )
-from finboard_backtest.research_run.config_overrides import merge_fee_overrides, section_overrides
+from finboard_backtest.research_run.config_overrides import (
+    FEE_POLICY_VERSION,
+    merge_fee_overrides,
+    research_fee_multiplier,
+    section_overrides,
+)
 from finboard_backtest.research_run.contracts import (
     ResearchRunManifest,
     ResearchRunStatus,
@@ -213,35 +218,27 @@ async def preflight_spec_window(session: AsyncSession, source: ResearchRunManife
         raise ValueError(f"validation_factor_series_required: {sorted(missing)}")
 
 
-def stress_fee_values(execution: Any, overrides: dict[str, object]) -> dict[str, Any]:
+def stress_fee_configuration(source: ResearchRunManifest, overrides: dict[str, object]) -> dict[str, Any]:
+    """继承基线费率。只有压力轴明确指定的参数才会变化。"""
     if set(overrides) - {"cost_multiplier", "slippage_bps", "execution_delay_bars"}:
         raise ValueError("unsupported_config_override")
     delay = overrides.get("execution_delay_bars", 1)
     if isinstance(delay, bool) or delay != 1:
         raise ValueError("unsupported_execution_delay: only baseline next bar is supported")
-    values: dict[str, Any] = {}
+    fee: dict[str, Any] = dict(source.fee_config)
     if "cost_multiplier" in overrides:
-        try:
-            multiplier = Decimal(str(overrides["cost_multiplier"]))
-        except InvalidOperation as exc:
-            raise ValueError("invalid_cost_multiplier") from exc
-        if not multiplier.is_finite() or not 0 < multiplier <= 10:
-            raise ValueError("invalid_cost_multiplier")
-        for key in ["commission_rate", "minimum_commission", "sell_tax_rate"]:
-            values[key] = float(Decimal(str(getattr(execution, key))) * multiplier)
+        base = research_fee_multiplier(fee.get("cost_multiplier", 1))
+        multiplier = research_fee_multiplier(overrides["cost_multiplier"])
+        fee["cost_multiplier"] = research_fee_multiplier(base * multiplier)
     if "slippage_bps" in overrides:
         try:
-            value = Decimal(str(overrides["slippage_bps"]))
+            slippage = Decimal(str(overrides["slippage_bps"]))
         except InvalidOperation as exc:
             raise ValueError("invalid_slippage_bps") from exc
-        if not value.is_finite() or not 0 <= value <= 1000:
+        if not slippage.is_finite() or not 0 <= slippage <= 1000:
             raise ValueError("invalid_slippage_bps")
-        values["slippage_bps"] = float(value)
-    return values
-
-
-def explicit_fee_base(execution: Any) -> dict[str, Any]:
-    return {key: getattr(execution, key) for key in ("commission_rate", "minimum_commission", "sell_tax_rate", "slippage_bps")}
+        fee["overrides"] = {**section_overrides(fee), "slippage_bps": float(slippage)}
+    return fee
 
 
 def child_manifest(
@@ -257,20 +254,10 @@ def child_manifest(
     selected = [d for d in dates if start <= d < end]
     if not selected:
         raise ValueError("validation_window_no_decisions")
-    effective = merge_fee_overrides(
-        source.strategy_spec.execution_model, section_overrides(source.fee_config)
-    )
-    fee = {
-        **source.fee_config,
-        "overrides": {
-            **explicit_fee_base(effective),
-            **section_overrides(source.fee_config),
-            **stress_fee_values(effective, overrides),
-        },
-    }
+    fee = stress_fee_configuration(source, overrides)
     params: dict[str, Any] = {
         **source.parameters,
-        "fee_policy_version": "explicit_overrides_v1",
+        "fee_policy_version": FEE_POLICY_VERSION,
         "decision_schedule": {"kind": "custom", "dates": [d.isoformat() for d in selected]},
         "research_window": {
             "warmup_start": warmup_start.isoformat(),
@@ -286,7 +273,6 @@ def child_manifest(
             "runner_schema": "spec_validation_v1",
         },
     }
-    params.pop("rebalance_frequency", None)
     key = stable_checksum(
         {"experiment": experiment_id, "source": source.input_checksum, "params": params, "fee": fee}
     )

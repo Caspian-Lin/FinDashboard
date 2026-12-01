@@ -707,7 +707,7 @@ class TestUnchangedPaths:
                 )
                 for snapshot_id in ("snap-dup-a", "snap-dup-b", "snap-dup-c")
             ),
-            parameters={"rebalance_frequency": "monthly"},
+            parameters={"decision_schedule": {"kind": "monthly"}},
             code_version="abcdef0123456789",
             initial_capital=Decimal("100000"),
             requested_by="unit-test",

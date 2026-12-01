@@ -228,7 +228,7 @@ def _queue_payload(spec: Any, record: FactorSeriesRecord, key: str) -> dict[str,
         "factor_snapshot_ids": [],
         "factor_series_ids": [record.series_id],
         # multi_period:序列按决策日索引提供 p_ 因子观测。
-        "parameters": {"rebalance_frequency": "monthly"},
+        "parameters": {"decision_schedule": {"kind": "monthly"}},
         "code_version": "abcdef0123456789",
         "initial_capital": "200000",
         "requested_by": "integration-test",
@@ -384,7 +384,7 @@ class TestBuildAndConsume:
             "issue398-single-1",
         )
         payload["factor_series_ids"] = []
-        del payload["parameters"]["rebalance_frequency"]
+        del payload["parameters"]["decision_schedule"]
         response = await client.post("/api/research/runs", json=payload)
         assert response.status_code == 422, response.text
         detail = str(response.json()["detail"])

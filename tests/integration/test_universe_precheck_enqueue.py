@@ -319,7 +319,7 @@ def _queue_payload(spec: ResearchStrategySpec) -> dict[str, object]:
         "strategy_id": spec.strategy_id,
         "strategy_version": 1,
         "dataset_release_ids": list(spec.validation_plan.dataset_release_ids),
-        "parameters": {"rebalance_frequency": "monthly"},
+        "parameters": {"decision_schedule": {"kind": "monthly"}},
         "code_version": "abcdef0123456789",
         "initial_capital": "200000",
         "requested_by": "integration-test",
@@ -419,7 +419,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     assert "factor_snapshot_ids" in detail
     # 根因细分:指向缺失的因子源与修复路径(声明 decision_schedule 或冻结快照)。
     assert "parameters.decision_schedule" in detail
-    assert "rebalance_frequency" in detail
+    assert "decision_schedule" in detail
     # 快速失败:不产生 queued research_runs 行,不双写 background_jobs。
     rows = await ResearchRunRepository(db_session).list_recent(limit=10)
     assert all(row.strategy_kind != spec.strategy_kind for row in rows)

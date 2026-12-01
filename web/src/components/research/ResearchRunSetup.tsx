@@ -119,7 +119,6 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
     factor_series_ids: seriesIds,
     parameters: {
       ...(schedule ? { decision_schedule: { kind: schedule } } : {}),
-      ...(commission || slippage ? { fee_policy_version: "explicit_overrides_v1" } : {}),
     },
     validation_config: {},
     portfolio_config: maxRisk ? { overrides: { max_risk_contribution: Number(maxRisk) } } : {},

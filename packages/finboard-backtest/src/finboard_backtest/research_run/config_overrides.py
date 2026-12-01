@@ -45,6 +45,22 @@ from finboard_backtest.strategy_spec.contracts import (
 )
 from finboard_backtest.strategy_spec.universe_precheck import UniversePoolPreview
 
+FEE_POLICY_VERSION = "explicit_overrides_v2"
+
+
+def research_fee_multiplier(value: object) -> float:
+    """校验独立压力档的费用倍率。"""
+    if isinstance(value, bool):
+        raise ValueError("invalid_cost_multiplier")
+    try:
+        multiplier = float(str(value))
+    except ValueError as exc:
+        raise ValueError("invalid_cost_multiplier") from exc
+    if not 0 < multiplier <= 10:
+        raise ValueError("invalid_cost_multiplier")
+    return multiplier
+
+
 #: ``max_risk_contribution`` 的缺省值(``_constraints_from_manifest`` 既有默认,
 #: 隐含买入池 n >= ceil(1/0.35) = 3)。
 DEFAULT_MAX_RISK_CONTRIBUTION = 0.35

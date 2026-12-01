@@ -21,7 +21,6 @@ from finboard_app.release_bundle import (
     new_bundle_id,
     preview_registered_bundle,
     release_root,
-    stage_starter_bundle,
 )
 from finboard_app.release_bundle_jobs import (
     bundle_receipt,
@@ -33,7 +32,7 @@ from finboard_app.research_operation import ResearchOperationContext
 from finboard_data.release_bundle import MAX_BUNDLE_BYTES, ReleaseBundleError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterable, Awaitable, Callable
     from pathlib import Path
 
 router = APIRouter(prefix="/api/data/bundles", tags=["data-bundles"])
@@ -111,6 +110,23 @@ async def _stage_preview(
                 await path.unlink(missing_ok=True)
 
 
+async def _write_bundle(
+    chunks: AsyncIterable[bytes], path: Path, budget: int,
+) -> tuple[int, str]:
+    checksum = hashlib.sha256()
+    count = 0
+    async with await anyio.Path(path).open("xb") as output:
+        async for chunk in chunks:
+            count += len(chunk)
+            if count > MAX_BUNDLE_BYTES:
+                raise ReleaseBundleError("bundle_quota_exceeded")
+            if count > budget:
+                raise ReleaseBundleError("bundle_preview_capacity")
+            checksum.update(chunk)
+            await output.write(chunk)
+    return count, checksum.hexdigest()
+
+
 @router.post("/preview")
 async def preview_upload(
     request: Request,
@@ -121,18 +137,7 @@ async def preview_upload(
         raise HTTPException(status_code=415, detail="bundle_archive_required")
 
     async def write_upload(path: Path, budget: int) -> tuple[int, str]:
-        checksum = hashlib.sha256()
-        count = 0
-        async with await anyio.Path(path).open("xb") as output:
-            async for chunk in request.stream():
-                count += len(chunk)
-                if count > MAX_BUNDLE_BYTES:
-                    raise ReleaseBundleError("bundle_quota_exceeded")
-                if count > budget:
-                    raise ReleaseBundleError("bundle_preview_capacity")
-                checksum.update(chunk)
-                await output.write(chunk)
-        return count, checksum.hexdigest()
+        return await _write_bundle(request.stream(), path, budget)
 
     return await _stage_preview(request, session, write_upload)
 
@@ -159,7 +164,12 @@ async def preview_starter(
         raise HTTPException(status_code=404, detail="starter_bundle_unavailable")
 
     async def write_starter(path: Path, budget: int) -> tuple[int, str]:
-        return await stage_starter_bundle(source, path, budget=budget)
+        async def chunks() -> AsyncIterable[bytes]:
+            async with await anyio.Path(source).open("rb") as sample:
+                while chunk := await sample.read(1024 * 1024):
+                    yield chunk
+
+        return await _write_bundle(chunks(), path, budget)
 
     return await _stage_preview(request, session, write_starter)
 

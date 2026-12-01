@@ -19,12 +19,12 @@ from finboard_api.routes.data_bundles import router
 from finboard_app import release_bundle as bundle_service
 from finboard_app.release_bundle import import_registered_bundle, preview_registered_bundle
 from finboard_app.release_bundle_jobs import BUNDLE_JOB_KIND, ReleaseBundleExecutor
-from finboard_app.starter_data import _read_bundle
 from finboard_backtest.background_jobs.contracts import JobRecord
 from finboard_data.release_bundle import (
     BundleCalendarDay,
     ReleaseBundleError,
     export_release_bundle,
+    unpack_release_bundle,
 )
 from finboard_persistence import ResearchDatasetReleaseRepository, session_factory
 from finboard_persistence.models import (
@@ -50,7 +50,10 @@ async def test_bundle_import_registers_all_indexes_and_keeps_existing_metadata(
     old_zip = tmp_path / "legacy.zip"
     await build(old_zip)
     source = tmp_path / "source"
-    release, dates = _read_bundle(old_zip, source)
+    source.mkdir()
+    generated = unpack_release_bundle(old_zip, source)
+    release, = generated.releases
+    dates = {item.cal_date for item in generated.calendar}
     first = release.instruments[0]
     days = tuple(BundleCalendarDay("SSE", day, True, "bundle-fixture") for day in sorted(dates))
     archive = tmp_path / "release.zip"
@@ -109,7 +112,10 @@ async def test_bundle_recovers_if_interrupted_after_file_activation(
     legacy = tmp_path / "legacy.zip"
     await build(legacy)
     fixture = tmp_path / "fixture"
-    release, dates = _read_bundle(legacy, fixture)
+    fixture.mkdir()
+    generated = unpack_release_bundle(legacy, fixture)
+    release, = generated.releases
+    dates = {item.cal_date for item in generated.calendar}
     archive = tmp_path / "portable.zip"
     calendar = tuple(BundleCalendarDay("SSE", day, True, "fixture") for day in sorted(dates))
     export_release_bundle(archive, fixture, [release], calendar)
@@ -162,7 +168,10 @@ async def test_web_preview_then_explicit_import_runs_data_worker(
     old_zip = tmp_path / "legacy.zip"
     await build(old_zip)
     source = tmp_path / "source"
-    release, dates = _read_bundle(old_zip, source)
+    source.mkdir()
+    generated = unpack_release_bundle(old_zip, source)
+    release, = generated.releases
+    dates = {item.cal_date for item in generated.calendar}
     export_release_bundle(
         archive, source, [release],
         [BundleCalendarDay("SSE", day, True, "fixture") for day in sorted(dates)],
@@ -189,7 +198,7 @@ async def test_web_preview_then_explicit_import_runs_data_worker(
             api.state.research_starter_bundle = corrupt
             invalid = await client.post(f"{starter_url}/preview")
             assert invalid.status_code == 422
-            assert invalid.json()["detail"] == "starter_bundle_invalid"
+            assert invalid.json()["detail"] == "bundle_unreadable_archive"
             api.state.research_starter_bundle = old_zip
             assert (await client.get(starter_url)).json() == {"available": True}
 

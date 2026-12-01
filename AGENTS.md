@@ -37,8 +37,8 @@
 - **DataScope fail-closed（#510）**：`DataScopeSpec` 解析除 #509 逐标的读模型自愈外只读、不落库；**声明 `data_scope` 时**提交 run 必须带预览返回的 `data_scope_resolution_id`，服务端重算比对，数据或日历变化即 409 要求重新预览（禁止「旧预览 + 新数据」静默执行）；窗口按 `trade_cal` 交易日落位并写进 `parameters.research_window`，benchmark 必须在 bars 主发布内，空标的池/未映射资产大类一律阻塞，旧发布只读（扩范围走 #511 新发布）。
 - **研究 Symbol 市场**：以冻结发布 manifest 的 `ReleasedInstrument.market` 为权威，代码后缀仅在发布无该标的时兜底；基准、日历与价格读取采用同一口径。
 - **PIT fail-closed 上界**：一切决策输入 `available_at <= decision_at`；财务数据 `available_at = ann_date + 1`；窗口外/前视数据具名拒绝、不静默截断。
-- **multi_period 必须显式 `decision_schedule`**（legacy `rebalance_frequency` 兼容，两键互斥）；single_shot 决策时点只能来自冻结因子快照（入队 fail-closed）。
-- **用户因子（`u_` 前缀）**：仅 active+passed 可引用；multi_period 引用须有 factor_series 覆盖；factor_series 仅接受 `compute_series` 入口（v1 逐日入口已废弃），PIT = 窗口物理隔离 + 前缀不变性审计（截断不变 + 扰动不变）。
+- **multi_period 必须显式 `decision_schedule`**（旧字段 `rebalance_frequency` 具名拒绝）；single_shot 决策时点只能来自冻结因子快照（入队 fail-closed）。
+- **用户因子（`u_` 前缀）**：仅显式 active+passed 可引用；multi_period 引用须有文件工件格式的 factor_series 覆盖；factor_series 仅接受 `compute_series` 入口（v1 逐日入口已废弃），PIT = 窗口物理隔离 + 前缀不变性审计（截断不变 + 扰动不变）。
 - **晋级链不放松**：研究 → 回测 → OOS(#57) → 模拟 → 影子 → 小资金；screen 门 rank_ic 取绝对值（只证信号存在性，方向责任在因子 preference 与权益复测）；读验证结论先看 `oos_outcome` 再看 `status`（OOS 流程完成 ≠ 假设获支持）。
 - **组合硬约束 fail-closed**：`max_risk_contribution` 默认 0.35，不可行必须在研究订单前失败关闭；入队预检与运行期双重防线；`portfolio_config`（组合约束）/ `risk_config`（风险退出）/ `fee_config`（成交费用，#482）三分区键位不可混，overrides 合并只发生在消费端、manifest 原样冻结；`execution_config` / `validation_config` 是死分区不接覆盖，非空入队即拒。
 - **幂等键部分唯一索引**：failed/cancelled 放行同键重建，succeeded 幂等命中，interrupted 保持单行（lease 重排与 run replay 依赖此语义）。
@@ -80,7 +80,7 @@
 ### 确定性复核与正式验证（#501–#505）
 - 区间/逐年数值用 `research_diagnostics` 同源计算（252交易日年化、rf0/ddof1，另列日历年化）；单决策 detail/export 也必须在 SQL 加载前估字节，超限走白名单字段投影分页。
 - 正式规格验证显式 `runner.kind=research_spec`，冻结 completed 发布版本并复用正式组合管线；参数网格、缺覆盖、已使用的最终窗口必须拒绝，不用 registry 策略代验。最终揭盲执行前持久化；中断后已揭盲不可重开。
-- 新费用语义由 `parameters.fee_policy_version=explicit_overrides_v1` 显式选择，覆盖须贯穿可行性/手数/成交且保留免税资产；旧 manifest 保持原资产规则优先。旧口径压力须先重跑同语义 cost_x1 控制，不更改历史 checksum。
+- 普通研究、正式验证和压力档统一冻结 `parameters.fee_policy_version=explicit_overrides_v2`。逐标的生效费率贯穿可行性、手数与成交，保留免税语义。压力倍率作用于逐标的佣金率、最低佣金和卖出税。既有费用口径保留历史校验和，跨版本对比须复核 cost_x1 控制。
 - 压力计划与 executed/failed/unsupported 分开；成本倍率只缩放佣金率/最低佣金/卖出税，滑点独立。2 Bar 延迟、订单簿冲击、参数邻域当前 unsupported；最差 WF 只叫窗口敏感性，不能假称邻域或完整通过。
 - 复核是有限预注册证据工作，已看窗口不是 fresh OOS；负结果/证据不足有效，不调优、不放松目标、不启动模拟/影子/实盘。操作手册与精确契约见 `docs/research/verification-playbook.md`、`formal-validation-contract.md`。
 

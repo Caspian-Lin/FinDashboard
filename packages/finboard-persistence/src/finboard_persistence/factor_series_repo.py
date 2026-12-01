@@ -7,11 +7,8 @@
 float|null}}`` 逐决策日截面,research_run 加载器按 (因子名, 决策日)
 索引消费(#360 双轨优先路径,回退既有快照路径)。
 
-两种存储模式(#463,按 ``artifact_relpath`` 判别):旧行内 JSONB
-(checksum = 逐日截面 canonical json sha256,values 即反序列化 dict);
-新 canonical parquet 工件(values 为 NULL,content_checksum = 工件文件
-sha256,record.values 为 :class:`LazySeriesValues` 惰性映射,首访才读
-文件并验 sha256)。写入路径(执行器)一律落工件。
+PostgreSQL 只保存工件相对路径和 SHA-256。值按日期从 canonical parquet
+工件惰性读取。首次读文件时校验 SHA-256。
 
 并发 upsert 沿用 #204 ``INSERT ... ON CONFLICT DO NOTHING RETURNING``
 复查先例:两个 worker 并发保存同一 series_key 时(互相看不到对方未提交
@@ -29,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -128,13 +125,8 @@ class FactorSeriesRecord:
     ``dataset_release_ids`` 排序冻结(与 series_key 的 canonical 规则一致);
     ``dates`` 升序决策日;``values`` 为 ``{date(ISO): {symbol: float|null}}``。
 
-    两种存储模式(issue #463,按 ``artifact_relpath`` 判别):
-
-    * 行内(旧行,``artifact_relpath=None``)—— values 为反序列化 dict,
-      ``content_checksum`` = 逐日截面的 canonical json sha256(#360 原语义);
-    * 工件(新写入,``artifact_relpath`` 非 None)—— values 为
-      :class:`LazySeriesValues` 惰性映射(首次访问才读 parquet 并验
-      sha256),``content_checksum`` = 工件文件 sha256。
+    构建、审计期间可在内存中持有尚未写入的逐日值。持久化记录必须绑定
+    parquet 工件。content_checksum 冻结工件文件 SHA-256。
     """
 
     series_id: str
@@ -155,15 +147,6 @@ class FactorSeriesRecord:
     artifact_relpath: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    # issue #450:content_checksum 校验开关(仅 __post_init__ 行为,不属于
-    # 内容 —— compare/repr 均排除,不影响相等性与序列化)。写入路径与用户
-    # 直接构造保持默认 True(逐位不变);持久化读取行经 _record_from_row 传
-    # False —— 写入时已校验过,读取路径重算需对全量 dates+values 做
-    # canonical json dumps(75 期 x 4 序列的 run 每期重复这份数秒级开销),
-    # 信任已落库内容。series_key 校验廉价,读取路径保留。
-    verify_content_checksum: bool = field(
-        default=True, compare=False, repr=False
-    )
 
     def __post_init__(self) -> None:
         expected_key = compute_series_key(
@@ -192,7 +175,7 @@ class FactorSeriesRecord:
             if not self.content_checksum:
                 raise ValueError("工件行(artifact_relpath 非空)缺少 content_checksum")
             return
-        if self.verify_content_checksum and self.content_checksum != (
+        if self.content_checksum != (
             compute_content_checksum(self.dates, self.values)
         ):
             raise ValueError("content_checksum 与 dates/values 内容不一致")
@@ -332,7 +315,8 @@ class FactorSeriesRepository:
         content_checksum 不一致是确定性破坏(非确定代码产出不同值),
         fail-closed 抛 :class:`FactorSeriesConflictError`,不静默覆盖。
         """
-        is_artifact = record.artifact_relpath is not None
+        if not record.artifact_relpath:
+            raise ValueError("factor_series_artifact_required")
         statement = (
             pg_insert(ResearchFactorSeriesModel)
             .values(
@@ -347,8 +331,6 @@ class FactorSeriesRepository:
                 window_start=record.window_start,
                 window_end=record.window_end,
                 dates=[item.isoformat() for item in record.dates],
-                # 工件行:values 落 NULL(内容在 parquet + sha256 锚定)
-                values=None if is_artifact else record.values,
                 artifact_relpath=record.artifact_relpath,
                 content_checksum=record.content_checksum,
                 quality=record.quality,
@@ -500,27 +482,11 @@ class FactorSeriesRepository:
     def _record_from_row(
         self, row: ResearchFactorSeriesModel
     ) -> FactorSeriesRecord:
-        artifact_relpath = (
-            str(row.artifact_relpath) if row.artifact_relpath else None
+        if not row.artifact_relpath:
+            raise ValueError("factor_series_artifact_required")
+        values = LazySeriesValues(
+            self._artifact_root, row.artifact_relpath, row.content_checksum,
         )
-        if artifact_relpath is not None:
-            # #463 工件行:values 惰性映射(首访才读文件并验 sha256);
-            # 行内 JSONB 为 NULL,不解析。
-            values: Mapping[str, Mapping[str, float | None]] = LazySeriesValues(
-                self._artifact_root, artifact_relpath, str(row.content_checksum)
-            )
-        else:
-            raw_values = cast(
-                "dict[str, object]", dict(row.values) if row.values else {}
-            )
-            parsed: dict[str, dict[str, float | None]] = {}
-            for day, day_values_obj in raw_values.items():
-                day_values = cast("dict[str, object]", day_values_obj)
-                parsed[str(day)] = {
-                    str(sym): None if val is None else float(str(val))
-                    for sym, val in day_values.items()
-                }
-            values = parsed
         params = dict(row.params) if row.params is not None else {}
         return FactorSeriesRecord(
             series_id=row.series_id,
@@ -538,12 +504,9 @@ class FactorSeriesRepository:
             content_checksum=row.content_checksum,
             quality=dict(row.quality) if row.quality is not None else None,
             source_run_id=row.source_run_id,
-            artifact_relpath=artifact_relpath,
+            artifact_relpath=row.artifact_relpath,
             created_at=row.created_at,
             updated_at=row.updated_at,
-            # issue #450:持久化读取信任写入时已校验的 content_checksum,
-            # 跳过全量 canonical json 重算(读取路径主导开销)。
-            verify_content_checksum=False,
         )
 
 

@@ -14,7 +14,6 @@ import pyarrow.parquet as pq
 import pytest
 from scripts.build_research_starter import build
 
-from finboard_app.starter_data import _read_bundle
 from finboard_data.release_bundle import (
     BUNDLE_INDEX,
     BundleCalendarDay,
@@ -41,7 +40,10 @@ async def _fixture(root: Path) -> tuple[Path, ResearchDatasetRelease, tuple[Bund
     starter = root / "starter.zip"
     await build(starter)
     source = root / "source"
-    release, days = _read_bundle(starter, source)
+    source.mkdir()
+    bundle = unpack_release_bundle(starter, source)
+    release, = bundle.releases
+    days = {item.cal_date for item in bundle.calendar}
     calendar = tuple(BundleCalendarDay("SSE", day, True, "fixture") for day in sorted(days))
     return source, release, calendar
 

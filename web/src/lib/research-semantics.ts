@@ -33,18 +33,16 @@ export function runSchedule(
     (s.kind === "custom"
       ? validDates && dates.length === (s.dates as unknown[]).length
       : dates.length === 0);
-  const legacy = ["daily", "weekly", "monthly", "quarterly"].includes(
-    String(p.rebalance_frequency),
-  );
+  const unsupported = Object.prototype.hasOwnProperty.call(p, "rebalance_frequency");
   const reported = run.result?.execution_mode;
   const mode =
     reported === "multi_period" || reported === "single_shot"
       ? reported
-      : conflict
+      : unsupported
         ? "unknown"
-        : validSchedule || legacy
+        : validSchedule
           ? "multi_period"
-          : p.decision_schedule != null || p.rebalance_frequency != null
+          : Object.prototype.hasOwnProperty.call(p, "decision_schedule")
             ? "unknown"
             : Array.isArray(run.manifest?.factor_snapshots) &&
                 run.manifest.factor_snapshots.length > 0
@@ -55,14 +53,12 @@ export function runSchedule(
     conflict,
     frequency: conflict
       ? (lang === "zh" ? "配置冲突" : "Conflicting schedules")
-      : validSchedule
+      : validSchedule && !unsupported
         ? String(s.kind)
-        : legacy
-          ? String(p.rebalance_frequency)
-          : (lang === "zh" ? "未记录" : "Not recorded"),
-    count: s.kind === "custom" && validDates && !conflict ? dates.length : null,
-    first: s.kind === "custom" && validDates && !conflict ? dates[0] : null,
-    last: s.kind === "custom" && validDates && !conflict ? dates.at(-1) : null,
+        : (lang === "zh" ? "未记录" : "Not recorded"),
+    count: s.kind === "custom" && validDates && !unsupported ? dates.length : null,
+    first: s.kind === "custom" && validDates && !unsupported ? dates[0] : null,
+    last: s.kind === "custom" && validDates && !unsupported ? dates.at(-1) : null,
   };
 }
 

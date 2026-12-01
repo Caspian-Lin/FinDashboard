@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,6 +26,7 @@ from finboard_persistence import (
     ResearchCodeArtifactRepository,
     ResearchDatasetReleaseRepository,
 )
+from tests.factor_series_fixtures import write_test_series
 
 _COMMIT = "c" * 40
 
@@ -224,9 +226,10 @@ class TestBuildEnqueueGuards:
 
 
 class TestBuildEnqueueAndCache:
-    async def test_cache_hit_returns_unchanged_without_job(self) -> None:
-        cached = _cached_record()
+    async def test_cache_hit_returns_unchanged_without_job(self, tmp_path: Path) -> None:
+        cached = _cached_record(tmp_path)
         app = _make_app()
+        app.settings.factor_series_artifact_root = str(tmp_path)
         with patch.object(
             BackgroundJobRepository, "create_or_get"
         ) as create:
@@ -263,8 +266,8 @@ class TestBuildEnqueueAndCache:
         assert env.data["kind"] == "factor_series_build"
 
 
-def _cached_record() -> FactorSeriesRecord:
-    return FactorSeriesRecord.build(
+def _cached_record(root: Path) -> FactorSeriesRecord:
+    record = FactorSeriesRecord.build(
         code_artifact="mom20",
         code_commit=_COMMIT,
         kind="factor",
@@ -276,12 +279,14 @@ def _cached_record() -> FactorSeriesRecord:
         dates=[date(2024, 1, 31)],
         values={"2024-01-31": {"600000.SH": 1.0}},
     )
+    return write_test_series(root, record)
 
 
 class TestSeriesGet:
-    async def test_get_summary_excludes_values(self) -> None:
-        record = _cached_record()
+    async def test_get_summary_excludes_values(self, tmp_path: Path) -> None:
+        record = _cached_record(tmp_path)
         app = _make_app()
+        app.settings.factor_series_artifact_root = str(tmp_path)
         with patch.object(
             FactorSeriesRepository,
             "get",
@@ -295,9 +300,10 @@ class TestSeriesGet:
         assert "values" not in env.data
         assert "dates" not in env.data
 
-    async def test_get_detail_includes_values(self) -> None:
-        record = _cached_record()
+    async def test_get_detail_includes_values(self, tmp_path: Path) -> None:
+        record = _cached_record(tmp_path)
         app = _make_app()
+        app.settings.factor_series_artifact_root = str(tmp_path)
         with patch.object(
             FactorSeriesRepository,
             "get",

@@ -11,6 +11,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from finboard_data.factor_series_store import write_series_artifact
 from finboard_mcp.tools.factor_series import _series_payload
 from finboard_persistence import FactorSeriesRecord
@@ -70,8 +72,7 @@ class TestSeriesPayloadArtifact:
         assert data["values"] == _values()
         assert data["dates"] == ["2024-01-31", "2024-02-29"]
 
-    def test_inline_row_summary_unchanged(self, tmp_path: Path) -> None:
+    def test_mcp_requires_artifact(self, tmp_path: Path) -> None:
         inline = FactorSeriesRecord.build(**_kwargs(), values=_values())
-        data = _series_payload(inline, "summary", tmp_path)
-        assert data["symbol_count"] == 2
-        assert data["artifact"] is None
+        with pytest.raises(ValueError, match="factor_series_artifact_required"):
+            _series_payload(inline, "summary", tmp_path)

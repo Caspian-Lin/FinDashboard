@@ -8,7 +8,7 @@
 
 ResearchRun 是冻结输入后执行的离线研究回放，不等同所有研究活动。因子实验检验信号，OOS实验检验预注册假设，模拟盘观察持续纸面执行；其结果不互相代替。
 
-运行执行模式优先读取 result.execution_mode，无结果时解析 parameters.decision_schedule（daily/weekly/monthly/quarterly/custom），再兼容 rebalance_frequency。冲突或未知形态显示未知/冲突，不猜单次运行；自定义日历只展示首末日、次数与类型。历史无足够证据时保持未知。
+运行执行模式优先读取 result.execution_mode，无结果时解析 parameters.decision_schedule（daily/weekly/monthly/quarterly/custom）。旧预览期频率字段或无法解析的形态显示未知，冲突时提示配置冲突；自定义日历只展示首末日、次数与类型。历史无足够证据时保持未知。
 
 实验流程状态和 `oos_outcome` 分开展示与筛选。validated_oos 不等于 supported，not_supported 与 inconclusive 必须显式呈现；缺字段是未知。前端结论筛选明确限定当前获取列表，不能作为全库统计。published/completed 只表示发布/执行，不授予晋级。
 

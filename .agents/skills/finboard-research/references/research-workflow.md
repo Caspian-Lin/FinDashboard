@@ -133,4 +133,4 @@ agent 的闭环能力(以当前注册schema为准):
 
 
 
-多期运行必须显式decision_schedule(legacy rebalance_frequency兼容且互斥)，u_与p_系列以冻结factor_series绑定，用户compute_series入口经PIT隔离及前缀不变审计。研究诊断/正式规格验证/压力范围见verification-playbook.md。
+多期运行必须显式 decision_schedule，旧 rebalance_frequency 具名拒绝，u_与p_系列以冻结factor_series绑定，用户compute_series入口经PIT隔离及前缀不变审计。研究诊断/正式规格验证/压力范围见verification-playbook.md。

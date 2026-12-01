@@ -140,7 +140,6 @@ def _check_execution_tail(
 
     multi_period = (
         parameters.get("decision_schedule") is not None
-        or parameters.get("rebalance_frequency") is not None
     )
     if not multi_period:
         return

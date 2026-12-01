@@ -67,7 +67,10 @@ def _execution_mode_from_manifest(manifest: object) -> str:
     parameters = manifest.get("parameters")
     if not isinstance(parameters, dict):
         return "single_shot"
-    return execution_mode_for(parameters).value
+    try:
+        return execution_mode_for(parameters).value
+    except ValueError:
+        return "unknown"
 
 
 def _run_detail(row: ResearchRunModel) -> dict[str, Any]:
@@ -597,7 +600,7 @@ def register(mcp: MCPServer) -> None:
             "(,dates: [YYYY-MM-DD...] 仅 custom 必填)} 触发多期回放"
             "(#361;weekly=每周最后交易日,custom dates 须 ⊆ 发布交易日且"
             "升序去重,非法值入队即拒);legacy "
-            "rebalance_frequency=daily|weekly|monthly|quarterly 仍接受"
+            "rebalance_frequency 字段已退役"
             "(等价同名 kind,旧值零变化)。multi_period 特征"
             "可用性入队即判(#253):规格引用的特征必须可由多期供给派生"
             "(标准价格特征/close/attached daily_metrics 与 financial_indicators"

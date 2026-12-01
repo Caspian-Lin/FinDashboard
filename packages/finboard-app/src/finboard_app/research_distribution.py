@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from finboard_app.config import load_settings
-from finboard_app.starter_data import import_starter_bundle
+from finboard_app.release_bundle import import_registered_bundle, release_root
+from finboard_app.starter_data import STARTER_ID
+from finboard_data.release_bundle import inspect_release_bundle
 from finboard_data.releases import DatasetReleaseError
 from finboard_data.trading_calendar import install_calendar_store
 from finboard_mcp.scopes import preset_scopes
@@ -187,15 +189,17 @@ async def _run(command: str) -> None:
             await _run_worker(settings, database=(engine, sessions))
             return
         if command == "import":
-            with tempfile.NamedTemporaryFile(suffix=".zip") as bundle:
+            with tempfile.TemporaryDirectory(prefix="finboard-starter-") as directory:
                 body = sys.stdin.buffer.read(_STARTER_LIMIT + 1)
                 if len(body) > _STARTER_LIMIT:
                     raise ValueError("starter_bundle_too_large")
-                bundle.write(body)
-                bundle.flush()
-                release = await import_starter_bundle(
-                    Path(bundle.name), root=Path("data_releases"), sessions=sessions,
-                )
+                path = Path(directory) / "starter.zip"
+                path.write_bytes(body)
+                preview = await asyncio.to_thread(inspect_release_bundle, path, limit=_STARTER_LIMIT)
+                if [item.release_id for item in preview.releases] != [STARTER_ID]:
+                    raise ValueError("starter_bundle_release_mismatch")
+                bundle = await import_registered_bundle(sessions, path, root=release_root())
+                release = bundle.releases[0]
             result: dict[str, Any] = {
                 "release_id": release.release_id, "checksum": release.release_checksum,
                 "source": release.source, "version": release.version,

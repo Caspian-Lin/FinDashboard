@@ -53,6 +53,7 @@ from finboard_persistence import (
     ResearchRunRepository,
     ResearchStrategySpecRepository,
 )
+from tests.factor_series_fixtures import write_test_series
 
 # ---------------------------------------------------------------------------
 # fixtures / helpers(test_mcp_tools_reports.py 同款 mock 形态)
@@ -673,8 +674,8 @@ class TestReportingRegression:
 # ---------------------------------------------------------------------------
 
 
-def _series_record() -> FactorSeriesRecord:
-    return FactorSeriesRecord.build(
+def _series_record(root: Path) -> FactorSeriesRecord:
+    record = FactorSeriesRecord.build(
         code_artifact="mom20",
         code_commit=_COMMIT,
         kind="factor",
@@ -686,6 +687,7 @@ def _series_record() -> FactorSeriesRecord:
         dates=[date(2024, 1, 31)],
         values={"2024-01-31": {"600000.SH": 1.0}},
     )
+    return write_test_series(root, record)
 
 
 def _fake_series_get(record: Any):
@@ -696,10 +698,11 @@ def _fake_series_get(record: Any):
 
 
 class TestFactorSeriesGetGuard:
-    async def test_series_detail_over_limit_raises(self, monkeypatch: Any) -> None:
+    async def test_series_detail_over_limit_raises(self, monkeypatch: Any, tmp_path: Path) -> None:
         monkeypatch.setattr(fs_tools, "SERIES_DETAIL_MAX_ESTIMATED_BYTES", 8)
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id, view="detail")
         assert env.status == "error"
@@ -708,20 +711,22 @@ class TestFactorSeriesGetGuard:
         assert "view=summary" in env.error.message
 
     async def test_series_summary_unaffected_by_guard(
-        self, monkeypatch: Any
+        self, monkeypatch: Any, tmp_path: Path
     ) -> None:
         monkeypatch.setattr(fs_tools, "SERIES_DETAIL_MAX_ESTIMATED_BYTES", 8)
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id)
         assert env.status == "ok", env.error
         assert env.data["date_count"] == 1
         assert "values" not in env.data
 
-    async def test_series_detail_under_limit_ok(self) -> None:
+    async def test_series_detail_under_limit_ok(self, tmp_path: Path) -> None:
         app = _make_app()
-        record = _series_record()
+        app.settings.factor_series_artifact_root = str(tmp_path)
+        record = _series_record(tmp_path)
         with patch.object(FactorSeriesRepository, "get", _fake_series_get(record)):
             env = await fs_tools.series_get(app, record.series_id, view="detail")
         assert env.status == "ok", env.error

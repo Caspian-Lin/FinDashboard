@@ -168,27 +168,19 @@ def require_promotion_gates(**kwargs: Any) -> PromotionGateResult:
 
 
 def is_promoted_artifact(artifact: object | None) -> bool:
-    """判断 artifact 是否可以进入正式 composite/ResearchRun/模拟盘。
-
-    旧 mock/旧数据库对象没有 ``promotion_status`` 时,只有 active 才按
-    legacy 兼容路径视为 passed;draft/retired 永远不能放行。
-    """
-    if artifact is None or getattr(artifact, "status", None) != "active":
-        return False
-    raw = getattr(artifact, "promotion_status", None)
-    if raw is None:
-        return True
-    return bool(raw == PROMOTION_PASSED)
+    """只允许具有明确通过证据的 active 产物。"""
+    return (
+        getattr(artifact, "status", None) == "active"
+        and promotion_status(artifact) == PROMOTION_PASSED
+    )
 
 
 def promotion_status(artifact: object | None) -> str:
-    """读取 artifact 晋级状态并对旧对象提供安全兼容回退。"""
-    if artifact is None:
-        return PROMOTION_PENDING
+    """缺少晋级状态的产物仍待核验。"""
     raw = getattr(artifact, "promotion_status", None)
     if raw in {PROMOTION_PENDING, PROMOTION_PASSED, PROMOTION_FAILED}:
         return str(raw)
-    return PROMOTION_PASSED if getattr(artifact, "status", None) == "active" else PROMOTION_PENDING
+    return PROMOTION_PENDING
 
 
 def _screen_metrics_and_failures(

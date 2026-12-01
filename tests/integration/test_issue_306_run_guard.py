@@ -745,7 +745,7 @@ def _load_phase_manifest(suffix: str) -> ResearchRunManifest:
                 capabilities=("stock",),
             ),
         ),
-        parameters={"rebalance_frequency": "monthly"},
+        parameters={"decision_schedule": {"kind": "monthly"}},
         code_version="abcdef0123456789",
         initial_capital=Decimal("200000"),
         requested_by="issue-306-test",
