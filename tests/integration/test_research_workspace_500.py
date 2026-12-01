@@ -432,47 +432,6 @@ async def test_rest_actor_conflict_and_no_execution(db_session):
     ]
 
 
-async def test_topic_migration_roundtrip_isolated_schema(db_session):
-    import importlib.util
-    from uuid import uuid4
-
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-    from sqlalchemy import text
-
-    spec = importlib.util.spec_from_file_location(
-        "research_topic_migration", "migrations/versions/62f8b1e7a905_research_topics_500.py"
-    )
-    assert spec
-    assert spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    schema = "migration_probe_" + uuid4().hex
-    conn = await db_session.connection()
-    await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-    await conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-
-    def probe(sync_conn):
-        with Operations.context(MigrationContext.configure(sync_conn)):
-            module.upgrade()
-            assert sync_conn.execute(text("SELECT to_regclass('research_topics')")).scalar()
-            sync_conn.execute(
-                text(
-                    "INSERT INTO research_topics(topic_id,payload,revision,created_by) VALUES ('RT-probe','{}',1,'test')"
-                )
-            )
-            module.downgrade()
-            assert sync_conn.execute(text("SELECT to_regclass('research_topics')")).scalar() is None
-            assert sync_conn.execute(text("SELECT to_regclass('public.research_runs')")).scalar()
-            module.upgrade()
-            assert (
-                sync_conn.execute(text("SELECT count(*) FROM research_topic_entries")).scalar() == 0
-            )
-
-    await conn.run_sync(probe)
-    await db_session.rollback()  # Entire disposable schema and probes disappear.
-
-
 async def test_stale_identity_map_cannot_overwrite_new_goal(db_session):
     from finboard_persistence import session_factory
     from finboard_persistence.research_topic_repo import ResearchTopicRepository

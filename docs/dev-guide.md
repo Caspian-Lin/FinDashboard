@@ -117,6 +117,8 @@ cp .env.example .env
 
 ### 3. 应用迁移 + 跑测试
 
+首发使用空 PostgreSQL 数据库。`alembic upgrade head` 直接建立首发结构 `d32a17e8b649`，后续 schema 演进继续通过 Alembic。遇到旧预览库时迁移会停止，请保留原库并为首发创建并配置独立数据库。
+
 ```bash
 make migrate          # alembic upgrade head
 make lint             # ruff check

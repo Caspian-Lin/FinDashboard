@@ -21,6 +21,8 @@ docker compose -f docker/research/compose.yaml up -d --wait
 
 默认在容器宿主机打开 `http://127.0.0.1:8176`。通过 `FINBOARD_PORT` 可改用其他本机端口。Compose 服务先等待 PostgreSQL 就绪，再应用迁移并启动网关和 worker。`/api/research-edition/health` 可核对研究服务和沙箱状态。部署端为外部 Harness 配置 HTTP MCP 及按客户端签发的 Bearer 凭据。 [外部 Agent 接入](agent-integration.md) · [MCP 客户端认证](mcp-client-auth.md)
 
+首次部署使用空 PostgreSQL 卷。预览部署请先备份，在新 Compose 项目中启动首发版。迁移遇到预览期 revision 会停止，保留原卷内容。
+
 ```bash
 docker compose -f docker/research/compose.yaml ps
 docker compose -f docker/research/compose.yaml logs --tail=80 gateway worker

@@ -252,8 +252,6 @@ futures_tsmom、validation 统计）统一委托 `finboard_backtest.metrics` 的
 §3.4 1-2 的券商连接、真实账户资金和真实持仓不属于本模块。恢复实盘验证必须仍按
 AGENTS.md 的 QMT 门槛和安全红线执行。
 
-## 数据库与回滚
+## 数据库
 
-迁移 `d41e7b9c2a80` 只创建 `research_runs` 和 `research_run_artifacts`。两表没有
-账户字段，也不引用任何实盘表。回滚可执行 `alembic downgrade c29d8e3f0a79`，
-只会删除离线研究运行和 artifact 历史，不影响旧 `backtest_runs` 或实盘数据。
+`research_runs` 和 `research_run_artifacts` 随首发基线建立。两表使用独立的研究标识，也不引用任何实盘表。研究历史随研究数据库备份和恢复。
