@@ -77,13 +77,14 @@ def _gateway(identity: dict[str, str]) -> None:
         raise SystemExit(1)
 
 
-def _migrate() -> None:
+def _migrate(channel: str) -> None:
     from alembic import command
     from alembic.config import Config
 
     root = Path(os.environ["FINBOARD_RESEARCH_ALEMBIC_ROOT"]).resolve(strict=True)
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "migrations").replace("%", "%%"))
+    config.attributes["finboard_native_preview"] = channel == "preview"
     command.upgrade(config, "head")
 
 
@@ -161,11 +162,11 @@ def main() -> None:
             case "gateway":
                 _gateway(identity)
             case "migrate":
-                _migrate()
+                _migrate(identity["channel"])
             case "migrate-gateway":
                 print('{"event":"native_gateway_configured"}', flush=True)
                 started = time.monotonic()
-                _migrate()
+                _migrate(identity["channel"])
                 print('{"event":"native_gateway_schema_ready"}', flush=True)
                 _revoke_detached_clients()
                 asyncio.run(_recover_background_jobs())
@@ -188,6 +189,8 @@ def main() -> None:
         error = {"error": type(exc).__name__, "role": args.role}
         if stage is not None:
             error["stage"] = stage
+        if str(exc) == "native_preview_inline_factor_series":
+            error["code"] = "native_preview_inline_factor_series"
         print(json.dumps(error), file=sys.stderr)
         raise SystemExit(1) from None
 

@@ -96,7 +96,7 @@ Antigravity Desktop 单独检测，接入写入所选工作区的 \`.agents/mcp_
 
 首次安装正式版之前，在预览版管理台卸载并按需保留研究数据。旧 MSI 预览和 MSIX 使用不同的 Windows 安装身份。迁移前先在 MSI 预览的管理台保留数据卸载，再在 Windows 设置移除旧 MSI。安装 MSIX 后继续使用对应渠道的研究目录。
 
-首发初始化使用独立的空库并执行 Alembic 首发基线。原生宿主遇到仍采用预览期 revision 的数据库时会停止启动并保留数据。
+首发初始化使用独立的空库并执行 Alembic 首发基线。Windows 预览版管理台可从末版 MSI 使用的 `b7d1e94c3a26` 升级到首发基线，保留同一实例的研究记录和文件。迁移前先停止服务并备份实例。含行内因子序列的旧库会停止升级并保留数据，`gateway.log` 记录 `native_preview_inline_factor_series`。正式版和其他旧 revision 仍使用独立数据库。
 
 ## 构建与验收
 

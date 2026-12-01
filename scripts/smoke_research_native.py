@@ -155,7 +155,7 @@ class NativeProbe:
             client.settimeout(0.2)
             assert client.connect_ex(("127.0.0.1", port)) != 0
 
-    def verify_restart_recovery(self) -> None:
+    def verify_restart_recovery(self, *, preview: bool) -> None:
         revoked, preserved = (research.credential("readonly") for _ in range(2))
         cancel_job = f"BJ-{secrets.token_hex(10)}"
         self.pg(
@@ -175,7 +175,23 @@ class NativeProbe:
         marker = pending / revoked.split("_", 2)[1]
         marker.touch()
         self._start_database()
+        if preview:
+            # Recreate the last MSI schema in this disposable database before restarting.
+            self.pg(
+                "psql", "-h", "127.0.0.1", "-p", str(self.db_port), "-U", "findashboard",
+                "-d", "findashboard", "-v", "ON_ERROR_STOP=1", "-c",
+                'ALTER TABLE research_factor_series ADD COLUMN "values" jsonb, '
+                'ALTER COLUMN artifact_relpath DROP NOT NULL; '
+                "UPDATE alembic_version SET version_num = 'b7d1e94c3a26'",
+                auth=True,
+            )
         self._start_app()
+        if preview:
+            revision = self.pg(
+                "psql", "-h", "127.0.0.1", "-p", str(self.db_port), "-U", "findashboard",
+                "-d", "findashboard", "-Atc", "SELECT version_num FROM alembic_version", auth=True,
+            ).stdout.strip()
+            assert revision == b"d32a17e8b649", revision
         assert not marker.exists()
         payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
         research.request(self.base, "/mcp", payload, token=revoked, expected=401)
@@ -284,7 +300,8 @@ def main() -> None:
                 probe.base, edition / "starter.zip", restart=True, preinstalled_release=release,
                 enforce_reference_worker_budget=False,
             )
-            probe.verify_restart_recovery()
+            probe.verify_restart_recovery(preview=manifest["channel"] == "preview")
+        assert research.import_included_sample(probe.base) == release
         worker_build = json.dumps({"event": "native_worker_build", **runtime})
         assert worker_build in (evidence / "worker.log").read_text(encoding="utf-8").splitlines()
         report.update(
