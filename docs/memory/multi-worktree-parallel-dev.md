@@ -6,7 +6,7 @@
 
 ## 结论 / 事实(2026-09-03)
 
-- wt2 位于 `C:\Users\28491\Desktop\Lab\FinDashboard-wt2`,分支
+- wt2 位于主工作区的同级目录 `../FinDashboard-wt2`,分支
   `feat/multi-agent-worktree-dev-289`(base `origin/m/research-backtest` = 94f06db;
   本地 `m/research-backtest` 当时落后 8 个 merge,已顺手 fast-forward)。
 - `data_cache`(≈680MB)/ `data_releases`(≈2.0GB)是 junction 指向主目录,零拷贝;
