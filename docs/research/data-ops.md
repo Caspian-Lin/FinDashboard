@@ -715,7 +715,7 @@ MCP 侧只读入口是 `finboard_data_scope_preview`;写侧不新增工具,提�
 - **窗口来自交易日历**,不是自然日:解析落位到 `trade_cal` 并集,预热不足/
   尾部不足给 warning;决策日不在日历内则具名拒绝(不用自然日兜底)。
 - **尾部与执行期一次性闭合**:`tail_sessions=0` 时预览给具名 warning;提交期若
-  运行声明了 multi_period(`decision_schedule` / legacy `rebalance_frequency`)
+  运行声明了 multi_period(`decision_schedule`)
   且 `valuation_end <= decision_end` → 422 `scope_window_tail_too_short`(dev
   #502 的最后一个决策日要按下一交易日撮合)。single_shot 一般不需要尾部,但若
   最后一个快照决策日恰为 `decision_end`,执行期同样会报

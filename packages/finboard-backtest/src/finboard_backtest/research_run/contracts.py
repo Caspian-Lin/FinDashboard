@@ -647,8 +647,7 @@ class DecisionSchedule:
     * ``kind`` ∈ :data:`DECISION_SCHEDULE_KINDS`;
     * ``dates`` 仅 ``custom`` 必填(严格升序、去重;入队期另校验 ⊆ 发布
       交易日),其余 kind 恒为空(决策日由发布交易日历推导);
-    * legacy ``parameters.rebalance_frequency``(daily/weekly/monthly/
-      quarterly)解析为同名 kind 的 schedule,旧值语义零变化。
+    * 旧频率字段具名拒绝。
 
     manifest 冻结 ``parameters`` 原文(含 ``decision_schedule`` 原始 dict),
     归一化只发生在消费端(确定性重放,#183 语义不变)。

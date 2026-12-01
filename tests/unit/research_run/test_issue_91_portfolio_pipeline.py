@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -22,6 +23,7 @@ from finboard_backtest.research_run import (
     UniverseCandidate,
     stable_checksum,
 )
+from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
@@ -175,6 +177,83 @@ async def test_formal_pipeline_generates_complete_research_lifecycle(
     }
     assert len(decision.fills) == 2
     assert {item.symbol for item in decision.positions} == {"A.SH", "B.SH"}
+
+
+@pytest.mark.asyncio
+async def test_frozen_fee_policy_connects_feasibility_sizing_and_ledger(manifest_factory) -> None:
+    manifest = _manifest(manifest_factory)
+    manifest = replace(
+        manifest,
+        parameters={**manifest.parameters, "fee_policy_version": FEE_POLICY_VERSION},
+    )
+    first = _input(covariance=_covariance())
+    lot_info = {
+        "A.SH": AssetLotInfo("A.SH", commission_rate=0.001, commission_min=19, stamp_tax_rate=0.002),
+        "B.SH": AssetLotInfo("B.SH", commission_rate=0.004, commission_min=13, stamp_tax_rate=0),
+        "C.SH": AssetLotInfo("C.SH", commission_rate=0.002, commission_min=7, stamp_tax_rate=0.001),
+    }
+    second = _input(day=4, covariance=_covariance())
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind="ma_cross",
+        decision_inputs=(
+            replace(first, lot_info=lot_info),
+            replace(
+                second,
+                lot_info=lot_info,
+                signals=tuple(replace(signal, score=-1, action="sell") for signal in second.signals),
+            ),
+        ),
+    )
+    baseline = await _collect_decisions(adapter, manifest)
+    stressed = await _collect_decisions(
+        adapter,
+        replace(
+            manifest,
+            fee_config={"overrides": {
+                "commission_rate": 0.08,
+                "minimum_commission": 9500,
+                "sell_tax_rate": 0.03,
+                "slippage_bps": 12,
+            }},
+        ),
+    )
+
+    buy, sell = stressed
+    assert {item.symbol for item in buy.fills} == set(lot_info)
+    assert {item.symbol for item in sell.fills} == set(lot_info)
+    assert all(
+        stressed_tier.estimated_costs > baseline_tier.estimated_costs
+        for stressed_tier, baseline_tier in zip(
+            buy.capital_feasibility, baseline[0].capital_feasibility, strict=True
+        )
+    )
+    assert sum(item.target_quantity for item in buy.rebalance_plan) < sum(
+        item.target_quantity for item in baseline[0].rebalance_plan
+    )
+    for item in baseline[0].fills:
+        terms = lot_info[item.symbol]
+        assert item.commission == max(
+            Decimal(str(terms.commission_min)),
+            item.quantity * item.price * Decimal(str(terms.commission_rate)),
+        )
+    for item in (*buy.fills, *sell.fills):
+        notional = item.quantity * item.price
+        assert item.commission == max(Decimal("9500"), notional * Decimal("0.08"))
+        assert item.slippage == notional * Decimal("0.0012")
+        expected_tax = (
+            notional * Decimal("0.03")
+            if item.action is ResearchFillAction.CLOSE_LONG and item.symbol != "B.SH"
+            else Decimal()
+        )
+        assert item.tax == expected_tax
+    assert sell.ledger.fees_paid == sum(item.commission for item in (*buy.fills, *sell.fills))
+    assert sell.ledger.tax_paid == sum(item.tax for item in sell.fills)
+    assert sell.ledger.slippage_paid == sum(item.slippage for item in (*buy.fills, *sell.fills))
+    assert not sell.positions
+    assert sell.ledger.equity == (
+        manifest.initial_capital - sell.ledger.fees_paid - sell.ledger.tax_paid
+        - sell.ledger.slippage_paid
+    )
 
 
 @pytest.mark.asyncio

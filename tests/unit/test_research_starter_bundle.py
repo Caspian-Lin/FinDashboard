@@ -21,6 +21,15 @@ from finboard_data.releases import (
 
 
 @pytest.mark.asyncio
+async def test_build_starter_is_byte_reproducible(tmp_path: Path) -> None:
+    first = tmp_path / "first.zip"
+    second = tmp_path / "second.zip"
+    await build(first)
+    await build(second)
+    assert first.read_bytes() == second.read_bytes()
+
+
+@pytest.mark.asyncio
 async def test_rejects_duplicate_parquet_row_even_with_valid_file_checksums(tmp_path: Path) -> None:
     bundle = tmp_path / "sample.zip"
     await build(bundle)

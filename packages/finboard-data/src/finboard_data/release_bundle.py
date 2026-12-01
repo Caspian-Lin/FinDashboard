@@ -444,7 +444,7 @@ def export_release_bundle(
                 key = f"{release_id}/{RELEASE_MANIFEST_FILENAME}"
                 if key in files:
                     raise ReleaseBundleError("bundle_duplicate_release")
-                archive.writestr(key, manifest)
+                archive.writestr(zipfile.ZipInfo(key), manifest)
                 files[key] = hashlib.sha256(manifest).hexdigest()
                 total += len(manifest)
                 refs.append({"release_id": release_id, "release_checksum": claim})
@@ -464,7 +464,7 @@ def export_release_bundle(
                         raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{key}")
                     files[key] = digest
                     total += count
-            archive.writestr(BUNDLE_INDEX, _json({
+            archive.writestr(zipfile.ZipInfo(BUNDLE_INDEX), _json({
                 "format": BUNDLE_FORMAT,
                 "releases": refs,
                 "calendar": [day.as_dict() for day in calendar],

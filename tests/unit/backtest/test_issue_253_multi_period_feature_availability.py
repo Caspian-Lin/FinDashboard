@@ -21,6 +21,8 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import pytest
+
 from finboard_backtest.factors.extract import extract_factor_matrix
 from finboard_backtest.research_run.signal_engine import multi_period_feature_gate_error
 from finboard_backtest.strategy_spec.universe_precheck import (
@@ -313,20 +315,15 @@ class TestMultiPeriodFeatureGate:
             is None
         )
 
-    def test_invalid_frequency_not_gated(self) -> None:
-        """非法频率值不在本门控拦截(schema 与 fail-closed 读取负责)。
-
-        issue #361:weekly 已成为合法多期频率(legacy 扩展),非法值改用
-        "yearly";weekly 与 decision_schedule 声明同样进入本门控判定。
-        """
-        assert (
+    def test_invalid_frequency_rejected(self) -> None:
+        with pytest.raises(ValueError, match=r"decision_schedule\.kind"):
             multi_period_feature_gate_error(
                 identity_sources={"pb"},
                 parameters={"decision_schedule": {"kind": "yearly"}},
                 research_release_kinds=[ReleaseDatasetKind.BARS],
             )
-            is None
-        )
+
+    def test_weekly_schedule_supported(self) -> None:
         assert (
             multi_period_feature_gate_error(
                 identity_sources={},

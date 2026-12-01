@@ -197,7 +197,7 @@ class TestGetRun:
         assert data["fills"] == {"total": 1, "by_decision": {"D-1": 1}}
         assert data["artifact_count"] == 2
         assert data["metrics"] == {"nav": [1.0]}
-        # issue #183:单快照(未设置 rebalance_frequency)标注 single_shot。
+        # issue #183:单快照(未设置 decision_schedule)标注 single_shot。
         assert data["execution_mode"] == "single_shot"
 
     async def test_detail_view_keeps_full_payload(self) -> None:
@@ -357,7 +357,7 @@ class TestQueueRun:
             assert "decision_schedule" in (env.error.message or ""), label
 
     async def test_decision_schedule_with_legacy_frequency_rejected(self) -> None:
-        """issue #361:decision_schedule 与 legacy rebalance_frequency 不可同时声明。"""
+        """同时声明现行日历与旧频率字段也会拒绝。"""
         app = _make_app(_session_maker())
         env = await runs.queue_run(
             app,

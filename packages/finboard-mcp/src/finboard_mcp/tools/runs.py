@@ -54,14 +54,18 @@ def _run_summary(row: ResearchRunModel) -> dict[str, Any]:
         "completed_at": to_jsonable(row.completed_at),
         "error_code": row.error_code,
         # issue #183:执行模式(single_shot|multi_period),入队即标注。
-        "execution_mode": _execution_mode_from_manifest(row.manifest),
+        "execution_mode": _execution_mode_from_manifest(row.manifest, row.result),
     }
 
 
-def _execution_mode_from_manifest(manifest: object) -> str:
+def _execution_mode_from_manifest(manifest: object, result: object = None) -> str:
     """从存储的 manifest dict 推导 execution_mode(issue #183 quick win)。"""
     from finboard_backtest.research_run.contracts import execution_mode_for
 
+    if isinstance(result, dict):
+        recorded = result.get("execution_mode")
+        if recorded in ("single_shot", "multi_period"):
+            return str(recorded)
     if not isinstance(manifest, dict):
         return "single_shot"
     parameters = manifest.get("parameters")
@@ -86,8 +90,6 @@ def _run_detail(row: ResearchRunModel) -> dict[str, Any]:
             "manifest": row.manifest,
             "result": row.result,
             "error_summary": row.error_summary,
-            # issue #183:agent 用 execution_mode 区分单时点决策与全区间回放。
-            "execution_mode": _execution_mode_from_manifest(row.manifest),
             # issue #482:生效费用参数与来源(规格 vs 队列覆盖)读侧派生回显,
             # 纯视图不参与 checksum;overrides 非空时 effective ≠ spec。
             "fee_policy": (

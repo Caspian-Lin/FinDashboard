@@ -1101,7 +1101,7 @@ class TestMultiPeriodDecisionInputs:
         assert {item.month for item in decision_dates} == {3, 6, 9}
 
     async def test_invalid_frequency_fails_closed(self) -> None:
-        """非法 rebalance_frequency:fail-closed(不会静默降级)。"""
+        """非法 decision_schedule:fail-closed(不会静默降级)。"""
         from finboard_backtest.research_run.signal_engine import build_decision_inputs
 
         provider = _multi_provider(date(2024, 1, 1), date(2024, 3, 31))

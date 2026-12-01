@@ -363,7 +363,7 @@ async def test_enqueue_succeeds_when_metadata_complete(
 ) -> None:
     """元数据齐备(list_date 有值):预检放行,入队成功生成 queued 行(正对照)。
 
-    同时也是 issue #203 的 multi_period 正对照:声明 rebalance_frequency 后
+    同时也是 issue #203 的 multi_period 正对照:声明 decision_schedule 后
     不要求预建因子快照;issue #253 起 multi_factor 模板引用的 pb 需要附加
     daily_metrics 研究发布(特征可用性门控),不再只挂 bars 主发布。
     """
@@ -392,7 +392,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """issue #203:未声明 rebalance_frequency(single_shot)且无快照:入队即 422。
+    """issue #203:未声明 decision_schedule(single_shot)且无快照:入队即 422。
 
     single_shot 的决策时点只能来自冻结因子快照 —— 缺快照秒级失败并附
     execution_mode 与缺失因子源,不再等执行期才报;multi_period 不受影响
@@ -408,7 +408,7 @@ async def test_enqueue_seconds_fail_when_single_shot_missing_snapshots(
     )
     spec = await _register_published_spec(db_session)
     payload = _queue_payload(spec)
-    # 去掉 rebalance_frequency → single_shot;未提供 factor_snapshot_ids。
+    # 去掉 decision_schedule → single_shot;未提供 factor_snapshot_ids。
     payload.pop("parameters")
 
     response = await client.post("/api/research/runs", json=payload)

@@ -1283,8 +1283,7 @@ def multi_period_feature_gate_error(
     """入队期 multi_period 特征可用性校验:拒绝原因或 None(放行,issue #253)。
 
     REST 与 MCP 入队共用本口径(#186/#203 风格):multi_period(显式声明
-    ``decision_schedule``(issue #361,含 custom)或 legacy
-    ``rebalance_frequency``)的财务 / 自定义因子只能来自 attached 研究数据
+    ``decision_schedule``)的财务 / 自定义因子只能来自 attached 研究数据
     发布或冻结快照,此前「identity 节点缺少数据源」拖到执行期才爆 —— run
     已排队、worker 已开跑。本门控在入队秒级判定:规格 identity 源 ⊆ 多期
     可解析集合,否则具名缺失特征与所需发布 kind。single_shot 不受影响
@@ -2330,7 +2329,7 @@ async def iter_decision_load_contexts(
 
     single_shot:决策日序列 = manifest.factor_snapshots 的 ``decision_at``
     排序去重;multi_period:决策日由 ``parameters.decision_schedule``
-    (issue #361,含 legacy ``rebalance_frequency`` 映射)按冻结发布交易日历
+    (issue #361)按冻结发布交易日历
     推导,每期重算 price features 并合并冻结快照 PIT 观测。universe 过滤 /
     空池根因 / 降级 warning 语义与信号引擎一致。
 
@@ -2778,7 +2777,7 @@ async def iter_decision_inputs(
       ``decision_at`` 排序去重,每个决策日由 ``FrozenInputLoader`` 加载机械
       字段 → 价格序列 → universe 过滤 → 信号引擎求值 → 组装输入;
     * multi_period:决策日由 ``parameters.decision_schedule``(issue #361,
-      四频 + custom;含 legacy ``rebalance_frequency`` 映射)按冻结发布
+      四频 + custom)按冻结发布
       交易日历推导,每期由管线重算 price features → 合并冻结快照 PIT 观测
       → 同样的 universe 过滤 / 信号求值;
     * 信号只对「included 且决策 / 成交价格齐备」的标的产出(组合流水线要求
@@ -3012,7 +3011,7 @@ class SignalEnginePipelineAdapter:
 
     * single_shot:决策日来自冻结因子快照,``execution_mode=single_shot``;
     * multi_period:``parameters.decision_schedule``(issue #361 四频 +
-      custom;含 legacy ``rebalance_frequency`` 映射)按发布交易日历推导
+      custom)按发布交易日历推导
       多期决策,每期重算 features,signal_engine 决策间按冻结行情每日
       mark-to-market 产出 ``equity_curve``(issue #183)。
     """
