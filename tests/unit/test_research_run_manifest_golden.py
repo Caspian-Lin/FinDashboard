@@ -306,6 +306,10 @@ class _FakeRunRepo:
         del run_id
         return SimpleNamespace(job_id="BJ-golden")
 
+    async def get_by_idempotency_key(self, idempotency_key: str) -> object | None:
+        del idempotency_key
+        return None
+
 
 class _FakeStore:
     def __init__(self, repository: object) -> None:
@@ -415,7 +419,7 @@ HISTORICAL_GOLDEN_CHECKSUMS = {
 }
 
 
-NEW_GOLDEN_CHECKSUMS = {
+ALPHA_GOLDEN_CHECKSUMS = {
     "minimal": "16996e2cafb63a5f6b50291f9c70e1c6997d689dac836400b9d8fef024e9e2ed",
     "full": "27fb229d26d9d570aff8ea93428022633b751ede1fa2551f9dab1d0aa815d59f",
     "data_scope": "11fd12bd050eaf2f38629406cd46c1ec8333afd650745d2014f7d0a24327d7c8",
@@ -426,11 +430,24 @@ NEW_GOLDEN_CHECKSUMS = {
 }
 
 
+ALPHA2_GOLDEN_CHECKSUMS = {
+    "minimal": "9181dceb7e21c2f863508c0228f946d92a2a08051f99c2b0f4a0517e2aced544",
+    "full": "9f73000ed58d0d5f29fd641a03c7a6298d4a08f73e22f606e91b8c9d209b369a",
+    "data_scope": "eb98b3b17cfbe602a2e42ec5521b6418d3a5fffb235e75e4ca72c9e7b83897f0",
+    "user_code": "bf3eaf2c0b9523c103bf697710ab99345a444672dcf2755a6f77e092add82433",
+    "factor_series": "77087842b1640aa7dc994719b1268bd6591f9cf6b52ca2226f42444c6406a238",
+    "factor_snapshot": "af84bc4b863c505969fa4c3b29109e90a088b88603d2bb6ba2bdb102ab4d41d1",
+    "replay": "630b863017179814766970643810faf753c9c6a5aa3ef9a604eb828890e7ad44",
+}
+
+
 def _read_historical_manifest(
     manifest: ResearchRunManifest, *, fee_policy: str | None = None
 ) -> ResearchRunManifest:
     wire = cast(dict[str, Any], to_json_value(manifest))
     wire["parameters"].pop("fee_policy_version")
+    wire["parameters"].pop("position_limit_policy_version", None)
+    wire["parameters"].pop("execution_price_adjustment", None)
     if fee_policy is not None:
         wire["parameters"]["fee_policy_version"] = fee_policy
     return manifest_from_json(wire)
@@ -438,10 +455,14 @@ def _read_historical_manifest(
 
 def _assert_golden(manifest: ResearchRunManifest, sample: str) -> None:
     assert manifest.parameters["fee_policy_version"] == "explicit_overrides_v2"
-    assert manifest.checksum == NEW_GOLDEN_CHECKSUMS[sample]
+    assert manifest.parameters["position_limit_policy_version"] == "ranked_targets_and_fills_v1"
+    assert manifest.parameters["execution_price_adjustment"] == "qfq"
+    alpha = _read_historical_manifest(manifest, fee_policy="explicit_overrides_v2")
+    assert alpha.checksum == ALPHA_GOLDEN_CHECKSUMS[sample]
     historical = _read_historical_manifest(manifest)
     assert "fee_policy_version" not in historical.parameters
     assert historical.checksum == HISTORICAL_GOLDEN_CHECKSUMS[sample]
+    assert manifest.checksum == ALPHA2_GOLDEN_CHECKSUMS[sample]
 
 @pytest.mark.asyncio
 async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -451,6 +472,23 @@ async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
     assert report.run_id == GOLDEN_RUN_IDS["minimal"]
     assert report.manifest_checksum == report.manifest.checksum
     _assert_golden(report.manifest, "minimal")
+
+
+@pytest.mark.asyncio
+async def test_alpha_idempotency_keeps_frozen_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(monkeypatch, _ma_cross_spec())
+    body = ResearchRunSubmitInput.model_validate(_payload("golden-minimal-key"))
+    new = await service.preflight(body, REST_AGENT)
+    original = _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
+
+    class _ExistingRepo(_FakeRunRepo):
+        async def get_by_idempotency_key(self, idempotency_key: str) -> object:
+            assert idempotency_key == body.idempotency_key
+            return SimpleNamespace(manifest=to_json_value(original))
+
+    monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
+    retry = await service.preflight(body, REST_AGENT)
+    assert retry.manifest_checksum == ALPHA_GOLDEN_CHECKSUMS["minimal"]
 
 
 @pytest.mark.asyncio
