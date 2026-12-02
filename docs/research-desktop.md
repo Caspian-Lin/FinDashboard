@@ -108,7 +108,7 @@ make research-desktop VERSION=250.0.18043 OFFLINE=1
 make research-desktop PRODUCTS=starter
 ```
 
-`make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时从本地预览构建的最新版本递增。三段产品版本在 MSIX 清单中追加 `.0`。可用 `PRODUCTS` 选择 `msix`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 只适用于依赖已齐全的缓存。默认产物位于 `.tmp/desktop-native-msix/<版本>/`，包含 MSIX、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
+`make research-desktop-native` 使用同一构建入口。省略 `VERSION` 时从本地预览构建的最新版本递增。三段产品版本在 MSIX 清单中追加 `.0`。本机签名热更新可传 `-Version X.Y.Z-alpha.N`，对应 MSIX `X.Y.Z.N`。覆盖安装须沿用当前包的发布者证书和包名。可用 `PRODUCTS` 选择 `msix`、`starter` 和 `bundle`，以逗号分隔。`OFFLINE=1` 只适用于依赖已齐全的缓存。默认产物位于 `.tmp/desktop-native-msix/<版本>/`，包含 MSIX、合成样例、候选清单和内部验收用 ZIP。ZIP 内附 `SHA256SUMS`。
 
 可从普通 PowerShell 构建。脚本在仓库目录先检查 `uv.lock`，再组装 Python 运行时。可用 `UV` 指定绝对的 `uv` 路径。脚本查找 Cargo 和 x64 C++ 工具链，最后使用 Windows SDK 的 MakeAppx 打包。
 

@@ -80,6 +80,7 @@ _EXPECTED_TOOLS = {
     "finboard_data_cache_status",
     "finboard_data_quality_check",
     "finboard_tushare_quota",
+    "finboard_tushare_probe",
     # #509 全局数据目录工具(5 只读;不触发 sync/publish)
     "finboard_data_catalog_list",
     "finboard_data_catalog_get",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 import numpy as np
@@ -117,9 +118,20 @@ def test_non_positive_portfolio_variance_fails_closed() -> None:
         shrinkage=0.0,
         n_observations=252,
     )
-    with pytest.raises(RiskBudgetError, match="组合方差必须为正且有限"):
+    with pytest.raises(RiskBudgetError, match=r"variance=0\.0, limit=0"):
         enforce_risk_contribution_cap(
             {"A": 0.30, "B": 0.30, "C": 0.30},
             covariance,
             threshold=0.40,
         )
+
+
+def test_tiny_positive_variance_preserves_risk_contribution_projection() -> None:
+    covariance = _covariance()
+    weights = {"A": 0.30, "B": 0.30, "C": 0.30}
+    reference = enforce_risk_contribution_cap(weights, covariance, threshold=0.40)
+    result = enforce_risk_contribution_cap(
+        weights, replace(covariance, matrix=covariance.matrix * 1e-8), threshold=0.40,
+    )
+    assert result.weights == pytest.approx(reference.weights)
+    assert result.after_max_contribution <= 0.40 + 1e-8

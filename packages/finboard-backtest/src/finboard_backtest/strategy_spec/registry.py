@@ -190,7 +190,13 @@ def build_strategy_template(
 ) -> ResearchStrategySpec:
     """把现有研究框架的默认配置适配成统一规格。"""
 
-    get_strategy_capability(kind)
+    capability = get_strategy_capability(kind)
+    if not capability.supports_no_code_template:
+        raise StrategySpecError(
+            f"{kind} 需要手工构造 ResearchStrategySpec,"
+            "声明 strategy_kind=user_code 和 code_artifact={name, commit},"
+            "然后用 finboard_strategy_validate 校验。"
+        )
     builders = {
         "multi_factor": _multi_factor_template,
         "etf_rotation": _etf_rotation_template,

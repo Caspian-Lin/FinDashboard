@@ -266,9 +266,14 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   screen RR → finboard_validation_experiment_run → promote。
 - finboard.memory.*(7) —— 研究记忆:remember / list / get / forget / correct
   / confirm / archive(跨会话长期上下文,操作 research_memories 独立表)
-- 数据查询(10,✅ #124):instrument list/get/search、dataset_release list/get/
+- 新建研究运行冻结 position_limit_policy_version。组合分配前按有效信号排名执行
+  max_positions,换仓时先卖后买,旧仓尚占满额度时拒绝新开仓。旧运行按冻结版本重放。
+  parameters.execution_price_adjustment 记录成交所用 bars 主发布的复权口径。
+- 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
-  (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 配额,只读)。
+  (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 本地请求预算,只读)。
+  finboard_tushare_probe 需 data.write,用当前账号向 daily / adj_factor / namechange
+  发起单标的小样本请求,返回脱敏状态,不写行情缓存。
   dataset_release_get 默认 view=summary(#206):头部+capabilities+覆盖统计,
   不含逐标的 instruments 数组(全市场发布可达几十 MB);view=detail 走
   as_dict() 诊断;传 symbols(≤500 只)返回 summary+symbol_check
@@ -584,6 +589,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   validated_oos、screen 阈值与四向审计引用;与 multi_factor 同一决策日/候选池
   口径,报告同屏可比。逐日决策函数协议 v1 不做事件驱动
   on_bar(日内形态另行立项)。纯离线研究域,不连 broker 不下单。
+  strategy_template 不提供 user_code 模板,手工构造规格后调用 strategy_validate。
+  job_wait 的 phase 提供候选数据、挂载批次、沙箱执行及模拟成交阶段。
 
 分阶段扩展计划见 `packages/finboard-mcp/ROADMAP.md`。
 

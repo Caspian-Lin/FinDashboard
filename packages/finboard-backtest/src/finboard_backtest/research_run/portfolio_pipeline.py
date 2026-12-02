@@ -158,6 +158,7 @@ class PortfolioDecisionInput:
         None
     )
     deferred_covariance: DeferredCovariance | None = None
+    position_scores: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -254,6 +255,8 @@ class PortfolioDecisionInput:
         # (replay_source_status / factor_series 条件键同先例)。
         if self.suspended_symbols:
             checksum_payload["suspended_symbols"] = sorted(self.suspended_symbols)
+        if self.position_scores:
+            checksum_payload["position_scores"] = self.position_scores
         return checksum_payload
 
     @property
@@ -778,15 +781,11 @@ class PortfolioPipelineAdapter:
         from finboard_backtest.research_run.signal_engine import _features_by_source
 
         declared_factors = {limit.factor for limit in constraints.risk_factor_limits}
-        factor_exposures: dict[str, dict[str, float]] = (
-            {
-                factor: observations
-                for factor, observations in _features_by_source(item.features).items()
-                if factor in declared_factors
-            }
-            if declared_factors
-            else {}
-        )
+        max_positions = manifest.max_positions
+        observations = _features_by_source(item.features) if declared_factors else {}
+        factor_exposures = {
+            factor: values for factor, values in observations.items() if factor in declared_factors
+        }
         covariance = _covariance_with_target_coverage(item, current_weights=current_weights)
         built = build_portfolio(
             PortfolioBuildInput(
@@ -802,6 +801,8 @@ class PortfolioPipelineAdapter:
                 max_drawdown=portfolio_drawdown,
                 conflict_policy=conflict_policy,
                 factor_exposures=factor_exposures,
+                max_positions=max_positions,
+                position_scores=item.position_scores,
             )
         )
         constraint_outcomes = to_research_constraint_outcomes(built)
@@ -1403,6 +1404,12 @@ def _execute_research_plan(
                 str(trade.unfilled_shares * price * multiplier)
             )
 
+    max_positions = manifest.max_positions
+    held = {symbol for symbol, book in state.positions.items() if book.quantity > 0}
+    if max_positions is not None:
+        typed_instructions = tuple(sorted(
+            typed_instructions, key=lambda instruction: instruction.action != ResearchFillAction.CLOSE_LONG
+        ))
     for offset, instruction in enumerate(typed_instructions):
         info = item.lot_info[instruction.symbol]
         order_quantity = abs(instruction.delta_quantity)
@@ -1421,6 +1428,14 @@ def _execute_research_plan(
             fill_quantity = 0
         elif instruction.symbol in item.suspended_symbols:
             reject_reason = "停牌日拒绝成交(execution_suspended)"
+            fill_quantity = 0
+        elif (
+            max_positions is not None
+            and instruction.action is ResearchFillAction.OPEN_LONG
+            and instruction.symbol not in held
+            and len(held) >= max_positions
+        ):
+            reject_reason = "已成交持仓达到数量上限(max_positions)"
             fill_quantity = 0
         elif fill_quantity <= 0:
             reject_reason = "成交比例不足一个合法交易单位"
@@ -1559,6 +1574,11 @@ def _execute_research_plan(
             filled_at=item.execution_at,
         )
         _apply_research_fill(state, fill, info, item.business_date)
+        if max_positions is not None:
+            if state.positions[fill.symbol].quantity > 0:
+                held.add(fill.symbol)
+            else:
+                held.discard(fill.symbol)
         fills.append(fill)
     return tuple(orders), tuple(fills)
 

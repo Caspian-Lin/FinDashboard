@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [ValidatePattern('^\d+\.\d+\.\d+(-alpha\.[1-9]\d*)?$')]
     [string]$Version,
     [string]$Products = 'msix,starter,bundle',
     [string]$PythonExe,
@@ -27,6 +27,9 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $arch -ne [R
 }
 if ($SkipSandbox -and $SandboxLauncher) { throw 'Choose a launcher or skip the sandbox.' }
 if (!$Preview -and !$Version) { throw 'A release build requires an explicit -Version.' }
+if ($Version -match '-alpha\.' -and ($Preview -or !$SigningThumbprint)) {
+    throw 'An alpha upgrade must use the signed release package identity.'
+}
 $selected = @($Products -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
 if (!$selected.Count -or ($selected | Where-Object { $_ -cnotin @('msix', 'starter', 'bundle') })) {
     throw 'PRODUCTS must contain one or more of msix,starter,bundle.'
@@ -42,7 +45,7 @@ function Write-MsixManifest([string]$Directory, [string]$Tauri, [string]$Publish
     [xml]$package = Get-Content -LiteralPath (Join-Path $Tauri 'windows/AppxManifest.xml') -Raw
     $identity = $package.Package.Identity
     $identity.Publisher = $Publisher
-    $identity.Version = "$Version.0"
+    $identity.Version = $msixVersion
     if ($Preview) {
         $identity.Name = 'FinDashboard.Research.Preview'
         $name = 'FinDashboard Research Preview'
@@ -191,8 +194,13 @@ function Get-BuildVersion {
 }
 
 if (!$Version) { $Version = Get-BuildVersion }
-$parts = [version]$Version
-if ($parts.Major -gt 65535 -or $parts.Minor -gt 65535 -or $parts.Build -gt 65535) {
+$msixVersion = if ($Version -match '^(\d+\.\d+\.\d+)-alpha\.(\d+)$') {
+    "$($Matches[1]).$($Matches[2])"
+} else {
+    "$Version.0"
+}
+$parts = [version]$msixVersion
+if ($parts.Major -gt 65535 -or $parts.Minor -gt 65535 -or $parts.Build -gt 65535 -or $parts.Revision -gt 65535) {
     throw 'Each product version component must fit the MSIX range 0-65535.'
 }
 $artifactDir = Join-Path $output $Version
@@ -300,7 +308,8 @@ try {
     $receipt = Join-Path $scratch 'desktop-native-candidate.json'
     @{
         schema_version = 2; channel = $manifest.channel; backend = $manifest.backend
-        checkout_commit = $manifest.source_revision; msix_version = "$Version.0"
+        checkout_commit = $manifest.source_revision; msix_version = $msixVersion
+        product_version = $Version
         runtime_manifest_sha256 = $manifestHash
         sources = $manifest.sources; lock_sha256 = $manifest.lock_sha256
         sandbox_launcher_included = [bool]$SandboxLauncher

@@ -325,9 +325,13 @@ def enforce_risk_contribution_cap(
         for symbol, weight in candidate.items():
             vector[index[symbol]] = weight
         variance = float(vector @ covariance.matrix @ vector)
-        if not np.isfinite(variance) or variance <= MAX_WEIGHT_EPSILON:
+        if not np.isfinite(variance):
             raise RiskBudgetError(
-                f"组合方差必须为正且有限,实际为 {variance}"
+                f"组合方差为非有限值: variance={variance}"
+            )
+        if variance <= 0.0:
+            raise RiskBudgetError(
+                f"组合方差必须大于零: variance={variance}, limit=0"
             )
         raw = vector * (covariance.matrix @ vector)
         ratios = np.asarray(raw / variance, dtype=np.float64)

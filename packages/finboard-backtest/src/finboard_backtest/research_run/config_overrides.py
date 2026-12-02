@@ -279,6 +279,7 @@ def research_portfolio_gate_error(
     portfolio_overrides: Mapping[str, object],
     risk_overrides: Mapping[str, object],
     decision_date: date,
+    max_positions: int | None = None,
 ) -> str | None:
     """入队期组合可行性预检:返回拒绝原因,放行返回 None(issue #303)。
 
@@ -309,6 +310,11 @@ def research_portfolio_gate_error(
         # 与 builder 同口径:=1 不启用风险贡献投影,不构成买入池规模约束。
         return None
     required = min_pool_for_risk_cap(threshold)
+    if max_positions is not None and max_positions < required:
+        return (
+            f"入队预检失败: max_positions={max_positions} 小于 "
+            f"风险贡献上限 max_risk_contribution={threshold:g} 所需的至少 {required} 只标的。"
+        )
     if preview.included >= required:
         return None
     stats = "、".join(

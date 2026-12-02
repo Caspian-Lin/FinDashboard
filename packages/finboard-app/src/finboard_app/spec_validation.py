@@ -155,7 +155,7 @@ def preflight_frozen_policies(source: ResearchRunManifest) -> None:
         raise ValueError("frozen_candidate_pool_empty")
     error = research_portfolio_gate_error(preview=preview, risk_exit_policy=source.strategy_spec.risk_exit_policy,
         portfolio_overrides=section_overrides(source.portfolio_config), risk_overrides=section_overrides(source.risk_config),
-        decision_date=bars.release.end_date)
+        decision_date=bars.release.end_date, max_positions=source.max_positions)
     if error:
         raise ValueError(error)
 

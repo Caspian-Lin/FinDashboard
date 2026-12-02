@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 
@@ -91,6 +92,8 @@ class PortfolioBuildInput:
     # 声明了 risk_factor_limits 却缺观测时按具名 warning 降级而非静默。
     factor_exposures: dict[str, dict[str, float]] = field(default_factory=dict)
     neutralization_baseline: dict[str, float] = field(default_factory=dict)
+    max_positions: int | None = None
+    position_scores: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.signals:
@@ -314,6 +317,22 @@ def _risk_report(
 def build_portfolio(build_input: PortfolioBuildInput) -> PortfolioBuildResult:
     """执行信号聚合→分配→约束→波动率→再平衡带→风险报告。"""
     resolved, resolutions = _resolve_signals(build_input)
+    before_count = len(resolved)
+    position_limit = build_input.max_positions
+    if position_limit is not None and before_count > position_limit:
+        selected = {
+            signal.symbol
+            for signal in sorted(
+                resolved,
+                key=lambda s: (-build_input.position_scores.get(s.symbol, abs(s.score)), s.symbol),
+            )[:position_limit]
+        }
+        resolved = tuple(signal for signal in resolved if signal.symbol in selected)
+        resolutions = tuple(
+            replace(row, included=False, reason="超过目标持仓数量上限")
+            if row.included and row.symbol not in selected else row
+            for row in resolutions
+        )
     if not resolved:
         first = build_input.signals[0]
         empty = TargetWeight(
@@ -507,6 +526,12 @@ def build_portfolio(build_input: PortfolioBuildInput) -> PortfolioBuildResult:
                 difference <= build_input.constraints.rebalance_threshold
                 or difference < build_input.constraints.min_weight_to_trade
             )
+            if (
+                build_input.max_positions is not None
+                and len(banded) >= build_input.max_positions
+                and symbol not in banded
+            ):
+                hold = False
             if hold and abs(current) <= build_input.constraints.max_weight_per_asset:
                 if abs(current) > MAX_WEIGHT_EPSILON:
                     banded[symbol] = current
@@ -655,6 +680,18 @@ def build_portfolio(build_input: PortfolioBuildInput) -> PortfolioBuildResult:
             reason="约束后保留最小现金缓冲",
         )
     )
+    if build_input.max_positions is not None:
+        adjustments.append(
+            ConstraintAdjustment(
+                constraint="max_positions",
+                symbol=None,
+                before_value=float(before_count),
+                after_value=float(len(after.weights)),
+                limit=float(build_input.max_positions),
+                passed=len(after.weights) <= build_input.max_positions,
+                reason="按信号排序限制目标持仓数量",
+            )
+        )
     adjustment_tuple = tuple(adjustments)
     return PortfolioBuildResult(
         resolutions=resolutions,

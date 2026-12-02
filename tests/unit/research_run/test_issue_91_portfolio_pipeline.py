@@ -24,6 +24,7 @@ from finboard_backtest.research_run import (
     stable_checksum,
 )
 from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION
+from finboard_backtest.research_run.contracts import POSITION_LIMIT_POLICY_VERSION
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
@@ -127,6 +128,41 @@ def _input(
         fill_ratio_by_symbol=fill_ratios or {},
         rejected_symbols=rejected,
     )
+
+
+@pytest.mark.asyncio
+async def test_ranked_target_cap_and_unclosed_position_block_replacement(manifest_factory) -> None:
+    manifest = _manifest(manifest_factory)
+    policy = manifest.strategy_spec.portfolio_policy.model_copy(update={"max_positions": 1})
+    spec = manifest.strategy_spec.model_copy(update={"portfolio_policy": policy})
+    manifest = replace(
+        manifest,
+        strategy_spec=spec,
+        strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        parameters={**manifest.parameters, "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION},
+        portfolio_config={"overrides": {"max_risk_contribution": 1.0}},
+    )
+    first = replace(_input(), position_scores={"A.SH": 2.0, "B.SH": 2.0, "C.SH": 1.0})
+    second = replace(
+        _input(day=4, rejected=frozenset({"A.SH"})),
+        position_scores={"A.SH": 1.0, "B.SH": 2.0, "C.SH": 3.0},
+    )
+    third = replace(_input(day=6), position_scores=second.position_scores)
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind="ma_cross", decision_inputs=(first, second, third),
+    )
+    opened, blocked, switched = await _collect_decisions(adapter, manifest)
+    assert [target.symbol for target in opened.targets_before_constraints] == ["A.SH"]
+    assert [position.symbol for position in blocked.positions] == ["A.SH"]
+    assert not blocked.fills
+    assert any(
+        order.symbol == "C.SH" and "max_positions" in (order.reject_reason or "")
+        for order in blocked.orders
+    )
+    assert [position.symbol for position in switched.positions if position.quantity > 0] == ["C.SH"]
+    assert [fill.action for fill in switched.fills] == [
+        ResearchFillAction.CLOSE_LONG, ResearchFillAction.OPEN_LONG,
+    ]
 
 
 @pytest.mark.asyncio

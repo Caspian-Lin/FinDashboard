@@ -807,7 +807,9 @@ def _item_blockers(
                 code="backfill_adjustment_unsupported",
                 message=(
                     f"bars 缓存补数只支持 {_SUPPORTED_BARS_ADJUSTMENT},"
-                    f"请求 adjustment={adjustment};请改用 qfq 或换数据源链路"
+                    f"请求 adjustment={adjustment}。未复权 Tushare 股票日线可用 "
+                    "finboard_data_fetch 逐标的拉取,再用 finboard_dataset_release_publish "
+                    "冻结 source=tushare、adjustment=none 的独立发布。"
                 ),
                 dataset=dataset,
             )

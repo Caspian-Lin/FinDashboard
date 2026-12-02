@@ -131,6 +131,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
     explicit_symbol_domain,
     is_benchmark_only_instrument,
     is_st_at_decision,
+    name_at_decision,
     research_release_derived_features,
     resolvable_feature_names,
     universe_filter_warnings,
@@ -594,6 +595,7 @@ def build_normalized_signals(
     included_symbols: frozenset[str],
     factor_snapshot_id: str | None,
     price_series: Mapping[str, Sequence[float]] | None = None,
+    position_scores: dict[str, float] | None = None,
 ) -> tuple[NormalizedSignal, ...]:
     """单个决策时点的完整信号求值(特征重组 → 特征图 → 规则)。"""
     node_series, node_finals = evaluate_feature_graph(
@@ -602,6 +604,18 @@ def build_normalized_signals(
         prices=prices,
         price_series=price_series,
     )
+    if position_scores is not None:
+        buy_rules = [rule for rule in spec.signal_rules.rules if rule.action is SignalAction.BUY]
+        if len(buy_rules) == 1 and buy_rules[0].comparator in (
+            SignalComparator.RANK_TOP, SignalComparator.RANK_BOTTOM
+        ):
+            rule = buy_rules[0]
+            direction = 1 if rule.comparator is SignalComparator.RANK_TOP else -1
+            position_scores.update(
+                (symbol, direction * value)
+                for symbol, value in node_finals.get(rule.feature_id, {}).items()
+                if symbol in included_symbols and math.isfinite(value)
+            )
     return evaluate_signal_rules(
         spec,
         node_finals=node_finals,
@@ -1906,6 +1920,8 @@ def _apply_universe_filter(
     provider: FrozenReleaseProvider,
     context: LoadedDecisionContext,
     features_by_source: Mapping[str, Mapping[str, float]],
+    *,
+    annotate_st_coverage: bool = False,
 ) -> tuple[UniverseCandidate, ...]:
     """``UniverseSpec`` 过滤候选池(ranking / selection_limit / 排除规则)。
 
@@ -1926,16 +1942,25 @@ def _apply_universe_filter(
         spec.universe, _spec_universe_candidates(domain, context, features_by_source)
     )
     by_symbol = {item.symbol: item for item in decisions}
+    st_coverage: dict[str, str] = {}
+    if annotate_st_coverage and spec.universe.exclude_st:
+        for instrument in domain:
+            name, exact = name_at_decision(instrument, context.business_date)
+            if not exact:
+                st_coverage[instrument.code] = (
+                    "st_name_pit_approximate" if name is not None else "st_name_missing"
+                )
     out: list[UniverseCandidate] = []
     for candidate in context.candidates:
         decision = by_symbol.get(candidate.symbol)
         if decision is None:
             continue
+        coverage = st_coverage.get(candidate.symbol)
         out.append(
             UniverseCandidate(
                 symbol=candidate.symbol,
                 included=decision.included,
-                reasons=decision.reasons,
+                reasons=(*decision.reasons, coverage) if coverage else decision.reasons,
                 asset_class=candidate.asset_class,
                 market=candidate.market,
             )
@@ -2203,12 +2228,12 @@ def build_run_phase_reporter(
             ResearchRunRepository,
         )
 
-        async with session_maker() as session:
-            row = await ResearchRunRepository(session).get(run_id)
-            job_id = None if row is None else row.job_id
-        if job_id is None:
-            return
         with contextlib.suppress(Exception):
+            async with session_maker() as session:
+                row = await ResearchRunRepository(session).get(run_id)
+                job_id = None if row is None else row.job_id
+            if job_id is None:
+                return
             async with session_maker() as session:
                 repo = BackgroundJobRepository(session)
                 await repo.update_progress(job_id, done=0, total=None, phase=phase)
@@ -2460,6 +2485,10 @@ async def iter_decision_load_contexts(
         )
 
     async def _load_one(decision_at: datetime, snapshot_id: str | None) -> DecisionLoadContext:
+        if precompute_phase_reporter is not None and manifest.strategy_kind == "user_code":
+            await precompute_phase_reporter(
+                f"research_run:user_code candidate_data {decision_at.date().isoformat()}"
+            )
         started = perf_counter()
         execution_at = await _next_execution_at(
             provider,
@@ -2493,7 +2522,8 @@ async def iter_decision_load_contexts(
         features = _exclude_benchmark_only_features(features, provider, manifest)
         features_by_source = _features_by_source(features)
         candidates = _apply_universe_filter(
-            manifest.strategy_spec, provider, context, features_by_source
+            manifest.strategy_spec, provider, context, features_by_source,
+            annotate_st_coverage=manifest.max_positions is not None,
         )
         included = frozenset(item.symbol for item in candidates if item.included)
         # issue #186:运行时降级 warning —— 元数据/特征缺失时声明该过滤未生效,
@@ -2812,6 +2842,7 @@ async def iter_decision_inputs(
     )
     try:
         async for loaded in source:
+            position_scores: dict[str, float] | None = {} if manifest.max_positions is not None else None
             signals = await asyncio.to_thread(
                 build_normalized_signals,
                 manifest.strategy_spec,
@@ -2820,6 +2851,7 @@ async def iter_decision_inputs(
                 included_symbols=loaded.signalable,
                 factor_snapshot_id=None if schedule is not None else loaded.snapshot_id,
                 price_series=loaded.price_series,
+                position_scores=position_scores,
             )
             yield PortfolioDecisionInput(
                 business_date=loaded.context.business_date,
@@ -2834,6 +2866,7 @@ async def iter_decision_inputs(
                 input_artifact_ids=loaded.context.input_artifact_ids,
                 covariance=loaded.covariance,
                 deferred_covariance=loaded.deferred_covariance,
+                position_scores=position_scores or {},
                 suspended_symbols=loaded.context.execution_suspended,
                 # 2026-09-13 事故修复:组合阶段协方差覆盖回退的 close 序列
                 # 来源(close 矩阵切片;None = 矩阵未启用,不启用回退)。
@@ -3878,6 +3911,7 @@ def build_signal_engine_adapter_factory(
                 precompute_phase_reporter=precompute_phase_reporter,
                 precompute_cancel_probe=precompute_cancel_probe,
                 trading_days_loader=_trading_days_loader,
+                suspension_view_factory=_suspension_view_factory,
             )
 
         if manifest.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:

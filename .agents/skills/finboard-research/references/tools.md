@@ -379,9 +379,16 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
   anomalies, passed, primary_source, error?}]`(逐 code 容错)
 
 ### finboard_tushare_quota
-查询 Tushare API 配额状态。
+查询 FinDashboard 本地 Tushare 请求预算。
 - 参数:无
-- 返回:`{date, requests_per_minute, daily_limit, used, remaining}`
+- 返回本地 RPM、日预算与使用计数。账号接口权限用 `finboard_tushare_probe` 实测。
+
+### finboard_tushare_probe
+使用当前研究实例的 Tushare 账号，消耗一次本地请求预算并返回脱敏上游结果。
+- 需 `data.write`。必填 `endpoint`（`daily`、`adj_factor` 或 `namechange`），可选 `symbol` 与 `trade_date`。
+- 返回单次状态。成功时含样本行数。积分余额和上游配额须到 Tushare 核对。
+
+未复权股票行情可按标的通过 `finboard_data_fetch(source="tushare", adjust="none")` 拉取，再用 `finboard_dataset_release_publish(source="tushare", adjustment="none")` 冻结为独立发布。批量缓存补数仍限 `qfq`。研究回放用唯一 bars 主发布供给信号和成交，`parameters.execution_price_adjustment` 记录实际口径。前复权成交结果只能用于相应研究口径的核查，真实资金容量仍需独立核验。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 
@@ -851,6 +858,7 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 生成指定 kind 的策略规格模板(无代码起点)。
 - 参数:`kind: str`、`strategy_id: str`、`dataset_release_ids: list[str]`
 - 返回:完整 `ResearchStrategySpec` payload;未知 kind → `invalid_argument`
+- `user_code` 用手工规格声明 `strategy_kind=user_code` 和 `code_artifact={name, commit}`，再调用 `finboard_strategy_validate`。
 
 ### finboard_strategy_list
 列出策略规格(每个 strategy_id 的最新版本)。

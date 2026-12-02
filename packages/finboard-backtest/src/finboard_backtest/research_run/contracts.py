@@ -169,6 +169,7 @@ class FrozenArtifactRef:
 
 
 LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
+POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -260,6 +261,10 @@ class ResearchRunManifest:
         if not MIN_RESEARCH_CAPITAL <= self.initial_capital <= MAX_RESEARCH_CAPITAL:
             raise ValueError("研究资金必须位于 10 万至 50 万元")
         validate_covariance_policy_version(self.parameters.get("covariance_policy_version"))
+        if self.parameters.get("position_limit_policy_version") not in (
+            None, POSITION_LIMIT_POLICY_VERSION
+        ):
+            raise ValueError("未知 position_limit_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
         reject_executable_payload(self.validation_config, path="$.validation_config")
         reject_executable_payload(self.portfolio_config, path="$.portfolio_config")
@@ -271,6 +276,12 @@ class ResearchRunManifest:
     @property
     def uses_lazy_effective_covariance(self) -> bool:
         return self.parameters.get("covariance_policy_version") == LAZY_COVARIANCE_POLICY_VERSION
+
+    @property
+    def max_positions(self) -> int | None:
+        if self.parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION:
+            return self.strategy_spec.portfolio_policy.max_positions
+        return None
 
     @property
     def checksum(self) -> str:

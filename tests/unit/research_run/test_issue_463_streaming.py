@@ -613,6 +613,7 @@ class _ScriptedSandbox:
         symbols: tuple[str, ...],
         current_weights: Any,
         strategy_constraints: Any,
+        progress: Any = None,
     ) -> Any:
         del decision_at, current_weights, strategy_constraints
         weights = self._weights[decision_index]

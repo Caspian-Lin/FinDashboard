@@ -103,6 +103,7 @@ from finboard_backtest.research_run.config_overrides import (
     research_portfolio_gate_error,
 )
 from finboard_backtest.research_run.contracts import (
+    POSITION_LIMIT_POLICY_VERSION,
     JsonValue,
     stable_checksum,
     validate_covariance_policy_version,
@@ -720,6 +721,7 @@ class ResearchRunSubmissionService:
             portfolio_overrides=payload.portfolio_config,
             risk_overrides=payload.risk_config,
             decision_date=primary.end_date,
+            max_positions=spec.portfolio_policy.max_positions,
         )
         if portfolio_gate_error is not None:
             raise ResearchInvalidInputError(
@@ -786,6 +788,8 @@ class ResearchRunSubmissionService:
                     {
                         **(scope_parameters if scope_parameters is not None else payload.parameters),
                         "fee_policy_version": FEE_POLICY_VERSION,
+                        "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+                        "execution_price_adjustment": primary.adjustment,
                     },
                 ),
                 validation_config=cast(
