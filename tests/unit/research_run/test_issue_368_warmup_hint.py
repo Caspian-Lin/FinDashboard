@@ -62,6 +62,7 @@ class _StubStrategySpec:
 class _StubManifest:
     strategy_spec: _StubStrategySpec = field(default_factory=_StubStrategySpec)
     code_version: str = "v1"
+    scoped_execution_symbols: frozenset[str] | None = None
 
 
 @dataclass

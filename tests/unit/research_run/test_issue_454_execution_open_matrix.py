@@ -574,7 +574,11 @@ class TestCloseOnlyMatrixStillFallsBack:
 @pytest.mark.asyncio
 async def test_execution_suspension_does_not_change_decision_signals(tmp_path: Path) -> None:
     provider, _ = await _build_multiproc_release(tmp_path)
-    source = _real_manifest(_price_only_spec())
+    spec = _price_only_spec()
+    spec = spec.model_copy(update={
+        "universe": spec.universe.model_copy(update={"exclude_st": False}),
+    })
+    source = _real_manifest(spec)
     manifest = replace(source, parameters={
         "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
         "decision_schedule": {"kind": "custom", "dates": [_month_end_decisions()[-1].isoformat()]},
@@ -595,3 +599,12 @@ async def test_execution_suspension_does_not_change_decision_signals(tmp_path: P
     assert actual.suspended_symbols == {symbol}
     assert actual.candidates == reference.candidates
     assert actual.signals == reference.signals
+    late, = await build_decision_inputs(
+        manifest, release_provider_factory=lambda _: provider,
+        snapshot_provider=_noop_snapshot_provider,
+        suspension_view=SuspensionView([
+            (reference.execution_at.date(), symbol, reference.execution_at + timedelta(seconds=1)),
+        ]),
+    )
+    assert not late.suspended_symbols
+    assert late.signals == reference.signals
