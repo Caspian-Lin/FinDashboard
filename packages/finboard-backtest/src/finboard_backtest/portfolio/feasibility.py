@@ -56,6 +56,7 @@ class CapitalFeasibilityInput:
     current_positions: dict[str, PositionSnapshot] = field(default_factory=dict)
     constraints: PortfolioConstraints | None = None
     tiers: tuple[str, ...] = ("100k", "200k", "500k")
+    minimum_order_quantities: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         unknown = sorted(set(self.tiers) - set(CAPITAL_TIERS))
@@ -106,6 +107,7 @@ def _evaluate_tier(
                 lot_info=feasibility_input.lot_info,
                 prices=feasibility_input.prices,
                 current_positions=feasibility_input.current_positions,
+                minimum_order_quantities=feasibility_input.minimum_order_quantities,
             ),
             constraints=feasibility_input.constraints,
         )

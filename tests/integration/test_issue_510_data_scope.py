@@ -178,7 +178,8 @@ async def _publish_daily(
 
 
 async def _publish_bars(
-    session: AsyncSession, release_id: str, *, published_at: datetime
+    session: AsyncSession, release_id: str, *, published_at: datetime,
+    symbols: tuple[str, ...] = SYMBOLS,
 ) -> None:
     release = ResearchDatasetRelease(
         release_id=release_id,
@@ -194,13 +195,13 @@ async def _publish_bars(
         availability_rules=(("instrument_metadata", "available_at <= decision_at"),),
         code_version="abcdef0123456789",
         published_at=published_at,
-        instruments=tuple(_instrument(code) for code in SYMBOLS),
+        instruments=tuple(_instrument(code) for code in symbols),
         capabilities=(
             AssetCapability(
                 key="stock",
                 status=CapabilityStatus.READY,
-                symbol_count=len(SYMBOLS),
-                ready_count=len(SYMBOLS),
+                symbol_count=len(symbols),
+                ready_count=len(symbols),
             ),
         ),
         quality_status=DatasetQualityStatus.PASSED,
@@ -444,6 +445,45 @@ class TestResolvePreview:
         codes = {item.code for item in resolution.blockers}
         assert "scope_release_no_match" in codes
         assert resolution.releases == ()
+
+    async def test_release_selection_checks_symbols_beyond_the_preview(
+        self, seeded: AsyncEngine,
+    ) -> None:
+        codes = tuple(f"Z{n:06d}.SH" for n in range(2001))
+        spec = DataScopeSpec.model_validate(_scope(universe={
+            "asset_classes": ["equity"], "selection_limit": 3,
+        }))
+        async with session_factory(seeded)() as session:
+            session.add_all([
+                InstrumentModel(
+                    code=code, name=code, market=Market.A_SHARE.value,
+                    instrument_type=InstrumentType.STOCK.value, exchange="SSE",
+                    listing_board="main", status="active", list_date=date(2020, 1, 1),
+                )
+                for code in codes
+            ])
+            await session.commit()
+            try:
+                await _publish_bars(
+                    session, BARS_V2, published_at=datetime(2024, 2, 1, tzinfo=UTC),
+                    symbols=(*SYMBOLS, *codes[:-1]),
+                )
+                incomplete = await resolve_data_scope(session, spec)
+                assert incomplete.blockers
+                assert any(item.code == "scope_release_no_match" for item in incomplete.blockers)
+                assert incomplete.gaps.missing_in_bars == (codes[-1],)
+                await _publish_bars(
+                    session, "DR-bars-510-complete", published_at=datetime(2024, 2, 2, tzinfo=UTC),
+                    symbols=(*SYMBOLS, *codes),
+                )
+                complete = await resolve_data_scope(session, spec)
+                assert complete.blockers == ()
+                assert complete.universe.preview_count == 3
+                assert complete.universe.resolved_count == len(SYMBOLS) + len(codes)
+                assert codes[-1] in complete.execution_symbols
+            finally:
+                await session.execute(delete(InstrumentModel).where(InstrumentModel.code.in_(codes)))
+                await session.commit()
 
     async def test_research_release_missing_symbols_is_tolerated(
         self, seeded: AsyncEngine

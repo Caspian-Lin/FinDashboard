@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import finboard_app.research_run_submission as submission
-from finboard_app.research_operation import ResearchOperationContext
+from finboard_app.research_operation import ResearchInvalidInputError, ResearchOperationContext
 from finboard_app.research_run_submission import (
     ResearchRunReplayInput,
     ResearchRunSubmissionService,
@@ -83,7 +83,7 @@ def _instrument(code: str) -> ReleasedInstrument:
     return ReleasedInstrument(
         code=code,
         name=code,
-        name_history=(),
+        name_history=((code, date(2020, 1, 1), None),),
         market=Market.A_SHARE,
         instrument_type=InstrumentType.STOCK,
         asset_class=AssetClass.EQUITY,
@@ -457,6 +457,12 @@ def _as_alpha2(manifest: ResearchRunManifest) -> ResearchRunManifest:
     return manifest_from_json(wire)
 
 
+def _as_alpha3(manifest: ResearchRunManifest) -> ResearchRunManifest:
+    wire = cast(dict[str, Any], to_json_value(manifest))
+    wire["parameters"]["decision_execution_policy_version"] = "session_aligned_v1"
+    return manifest_from_json(wire)
+
+
 def _read_historical_manifest(
     manifest: ResearchRunManifest, *, fee_policy: str | None = None
 ) -> ResearchRunManifest:
@@ -474,14 +480,14 @@ def _assert_golden(manifest: ResearchRunManifest, sample: str) -> None:
     assert manifest.parameters["fee_policy_version"] == "explicit_overrides_v2"
     assert manifest.parameters["position_limit_policy_version"] == "ranked_targets_and_fills_v1"
     assert manifest.parameters["execution_price_adjustment"] == "qfq"
-    assert manifest.parameters["decision_execution_policy_version"] == "session_aligned_v1"
+    assert manifest.parameters["decision_execution_policy_version"] == "market_session_v2"
     alpha = _read_historical_manifest(manifest, fee_policy="explicit_overrides_v2")
     assert alpha.checksum == ALPHA_GOLDEN_CHECKSUMS[sample]
     historical = _read_historical_manifest(manifest)
     assert "fee_policy_version" not in historical.parameters
     assert historical.checksum == HISTORICAL_GOLDEN_CHECKSUMS[sample]
     assert _as_alpha2(manifest).checksum == ALPHA2_GOLDEN_CHECKSUMS[sample]
-    assert manifest.checksum == ALPHA3_GOLDEN_CHECKSUMS[sample]
+    assert _as_alpha3(manifest).checksum == ALPHA3_GOLDEN_CHECKSUMS[sample]
 
 @pytest.mark.asyncio
 async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,17 +500,31 @@ async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("alpha", [1, 2])
+async def test_verified_raw_preflight_discloses_missing_execution_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(monkeypatch, _ma_cross_spec())
+    payload = _payload("golden-verified-raw")
+    payload["parameters"] = {"execution_price_mode": "verified_raw"}
+    with pytest.raises(ResearchInvalidInputError) as rejected:
+        await service.preflight(ResearchRunSubmitInput.model_validate(payload), REST_AGENT)
+    assert rejected.value.code == "unadjusted_execution_inputs_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alpha", [1, 2, 3])
 async def test_alpha_idempotency_keeps_frozen_manifest(
     monkeypatch: pytest.MonkeyPatch, alpha: int
 ) -> None:
     service = _service(monkeypatch, _ma_cross_spec())
     body = ResearchRunSubmitInput.model_validate(_payload("golden-minimal-key"))
     new = await service.preflight(body, REST_AGENT)
-    original = (
-        _as_alpha2(new.manifest) if alpha == 2
-        else _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
-    )
+    if alpha == 3:
+        original = _as_alpha3(new.manifest)
+    elif alpha == 2:
+        original = _as_alpha2(new.manifest)
+    else:
+        original = _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
 
     class _ExistingRepo(_FakeRunRepo):
         async def get_by_idempotency_key(self, idempotency_key: str) -> object:
@@ -513,7 +533,7 @@ async def test_alpha_idempotency_keeps_frozen_manifest(
 
     monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
     retry = await service.preflight(body, REST_AGENT)
-    expected = ALPHA2_GOLDEN_CHECKSUMS if alpha == 2 else ALPHA_GOLDEN_CHECKSUMS
+    expected = (ALPHA_GOLDEN_CHECKSUMS, ALPHA2_GOLDEN_CHECKSUMS, ALPHA3_GOLDEN_CHECKSUMS)[alpha - 1]
     assert retry.manifest_checksum == expected["minimal"]
 
 

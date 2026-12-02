@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
+from sqlalchemy.orm.attributes import flag_modified
 
 from finboard_persistence.models import (
     ResearchRunArtifactModel,
@@ -295,6 +296,9 @@ class ResearchRunRepository:
         row.error_code = error_code
         row.error_summary = error_summary
         row.updated_at = now
+        # 即使时钟和原值相同,也发出显式赋值,避免 SQL 表达式 onupdate
+        # 使该列过期并在异步调用方中触发隐式查询。
+        flag_modified(row, "updated_at")
         if target == "running" and row.started_at is None:
             row.started_at = now
         if target in {"completed", "failed", "rejected", "cancelled"}:
@@ -317,6 +321,7 @@ class ResearchRunRepository:
         row.result = result
         row.result_checksum = result_checksum
         row.updated_at = datetime.now(UTC)
+        flag_modified(row, "updated_at")
         await self._session.flush()
         return row
 

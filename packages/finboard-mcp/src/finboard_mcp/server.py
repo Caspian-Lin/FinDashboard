@@ -220,9 +220,11 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   新 run 自动继承原 manifest 全部冻结输入(含 factor_snapshots 全部 ID,
   零手工),血缘标注 replay_of_run_id + replay_source_status;cancelled
   是显式用户意图仍拒绝,completed 保持确定性重放对照。
-  新清单冻结 session_aligned_v1: 决策候选和信号只看决策时点,执行日
-  停牌或缺执行日行情不会改变当期排名,模拟订单可因 execution_suspended 或
-  execution_bar_missing 被拒。前复权撮合的价格口径由清单显式披露。
+  新清单冻结 market_session_v2。沪深日线决策在北京时间 15:30,次交易日
+  撮合按 09:30 或 15:00,工件存 UTC。候选完整性使用决策时可见的近 60 个交易日。
+  exclude_st 缺少当日历史名称的股票会被排除(st_history_unavailable)。
+  执行日停牌或缺行情只影响成交,订单分别记录 execution_suspended 或
+  execution_bar_missing。目标及成交换手均有约束回执,首期建仓和强制卖出按契约豁免。
   入队预检(#186):queue 与 backtest_run
   (strategy_spec 形态)入队时对主数据发布做 universe 候选池非空校验,
   空池秒级 invalid_argument(不再等执行期跑完后报泛化错误),错误信息附
@@ -272,6 +274,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 - 新建研究运行冻结 position_limit_policy_version。组合分配前按有效信号排名执行
   max_positions,换仓时先卖后买,旧仓尚占满额度时拒绝新开仓。旧运行按冻结版本重放。
   parameters.execution_price_adjustment 记录成交所用 bars 主发布的复权口径。
+  parameters.execution_price_mode=verified_raw 在缺少独立执行输入时返回
+  unadjusted_execution_inputs_unavailable。科创板从生效日起最低申报 200 股、递增 1 股。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
   (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 本地请求预算,只读)。
@@ -298,7 +302,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   (warmup_start / decision_start / decision_end / valuation_end)+ 缺口 +
   阻塞 + 候选替代;返回 resolution_id,提交 run 时连同 data_scope 一起回填
   finboard_research_run_queue,服务端重算比对(数据变了 409 要求重新预览),
-  并把 research_window 冻结进 manifest。view=summary 只回计数,detail 才回
+  并冻结 research_window 与完整执行域。preview_count 单列回执预览条数,
+  resolved_count 统计完整标的域。view=summary 只回计数,detail 才回
   alternatives / affected_strategies;locked 模式必须恰好锁定一份可发布 bars
   主发布且含全部 required 数据集;空标的池/未映射资产大类直接阻塞。
   除 #509 逐标的读模型自愈外只读,不落库、不触发同步、不发布。
@@ -307,8 +312,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   (显式提交,幂等;expected_plan_checksum 不一致即 conflict
   backfill_plan_drift,必须重新预览)、finboard_data_backfill_list(列表/详情)、
   finboard_data_backfill_cancel(协作式取消,已发布不回滚)。补数只产生新发布,
-  只补冻结的缺口区间;异源/不同复权不混接(身份含 adjustment),bars 缓存只
-  支持 qfq;受阻 blocked 请求可 retry;POST /api/jobs 与 job_enqueue 不开放
+  只补冻结的缺口区间;异源/不同复权不混接(身份含 adjustment)。批量下载路径
+  支持 qfq,另支持用 Tushare 对有界的已登记 A 股股票池补 none 日线。
+  受阻 blocked 请求可 retry;POST /api/jobs 与 job_enqueue 不开放
   data_backfill kind。
 - 因子实验室(12,✅ #125):factor_catalog、feature_snapshot list/get/create/
   job_start/job_status、factor_signal list/get、factor_experiment list/get/create/

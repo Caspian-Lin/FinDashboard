@@ -196,6 +196,9 @@ def _declared_domain_instruments(
     narrowed, _missing = explicit_symbol_domain(
         manifest.strategy_spec.universe, instruments
     )
+    scope = manifest.scoped_execution_symbols
+    if scope is not None:
+        narrowed = [item for item in narrowed if item.code in scope]
     if len(narrowed) != len(instruments):
         logger.debug(
             "frozen_loader.close_matrix_domain_narrowed",
@@ -660,7 +663,7 @@ class FrozenInputLoader:
     _price_precompute_built: bool = field(default=False, init=False, repr=False)
     # 发布和显式标的域冻结后,所有期次共用候选与执行元数据值。
     _market_metadata: tuple[
-        tuple[FrozenArtifactRef, tuple[str, ...]],
+        tuple[FrozenArtifactRef, tuple[str, ...], frozenset[str] | None],
         tuple[UniverseCandidate, ...],
         dict[str, AssetLotInfo],
     ] | None = field(default=None, init=False, repr=False)
@@ -818,7 +821,8 @@ class FrozenInputLoader:
         release_ref: FrozenArtifactRef,
         provider: FrozenReleaseProvider,
     ) -> tuple[tuple[UniverseCandidate, ...], dict[str, AssetLotInfo]]:
-        key = (release_ref, tuple(manifest.strategy_spec.universe.explicit_symbols))
+        key = (release_ref, tuple(manifest.strategy_spec.universe.explicit_symbols),
+               manifest.scoped_execution_symbols)
         cached = self._market_metadata
         if cached is None or cached[0] != key:
             candidates, lots = _build_candidates_and_lots(
@@ -1237,6 +1241,48 @@ class FrozenInputLoader:
         if fallback:
             prices.update(await _load_close_prices(provider, fallback, as_of))
         return prices
+
+    async def decision_history_coverage(
+        self,
+        provider: FrozenReleaseProvider,
+        candidates: Sequence[UniverseCandidate],
+        decision_at: datetime,
+        sessions: Sequence[date],
+    ) -> dict[str, float]:
+        """近 60 个已到交易日内,按上市日起算的 PIT 日线覆盖率。"""
+        days = tuple(day for day in sessions if day <= decision_at.date())[-60:]
+        if not days:
+            return {}
+        dates = np.asarray([day.toordinal() - _EPOCH_ORDINAL for day in days])
+        listed = {item.code: item.list_date for item in provider.release.instruments}
+        semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
+
+        async def coverage(candidate: UniverseCandidate) -> float:
+            first = listed.get(candidate.symbol) or days[0]
+            expected = dates[np.searchsorted(dates, first.toordinal() - _EPOCH_ORDINAL):]
+            if not expected.size:
+                return 0.0
+            history = self._close_histories.get(candidate.symbol)
+            if history is not None:
+                end = history.visible_index(decision_at) + 1
+                start = int(np.searchsorted(history.date_days, expected[0]))
+                observed = history.date_days[start:end]
+            else:
+                from finboard_shared.models import Symbol
+
+                async with semaphore:
+                    bars = await provider.fetch_point_in_time_bars(
+                        Symbol(code=candidate.symbol, market=_market_from_value(candidate.market)),
+                        provider.release.period, max(first, days[0]), days[-1],
+                        decision_at=decision_at, adjust=provider.release.adjustment,
+                    )
+                observed = np.asarray([
+                    item.bar.timestamp.date().toordinal() - _EPOCH_ORDINAL for item in bars
+                ])
+            return float(np.intersect1d(expected, observed).size / expected.size)
+
+        results = await asyncio.gather(*(coverage(candidate) for candidate in candidates))
+        return dict(zip((candidate.symbol for candidate in candidates), results, strict=True))
 
     def _bars_release_ref(self, manifest: ResearchRunManifest) -> FrozenArtifactRef:
         """取 bars 主发布引用;缺少或存在多个时 fail-closed。"""

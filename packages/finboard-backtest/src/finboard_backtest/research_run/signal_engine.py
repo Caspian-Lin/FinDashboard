@@ -134,6 +134,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
     name_at_decision,
     research_release_derived_features,
     resolvable_feature_names,
+    stock_name_history_missing,
     universe_filter_warnings,
 )
 
@@ -914,7 +915,8 @@ async def _resolve_decision_days(
     schedule = resolve_decision_schedule(manifest.parameters)
     if schedule is not None:
         decision_days = await _derive_schedule_decision_days(
-            provider, schedule, trading_days_loader=trading_days_loader
+            provider, schedule, trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         if not decision_days:
             # issue #203:区分根因 —— 日历声明已给出(multi_period)但发布日历
@@ -946,7 +948,8 @@ async def _resolve_decision_days(
         if not decision_days:
             raise ValueError("research_window_no_decisions")
         execution = await _next_execution_at(provider, decision_days[-1][0],
-                                            trading_days_loader=trading_days_loader)
+                                            trading_days_loader=trading_days_loader,
+                                            market_session_policy=manifest.uses_market_session_policy)
         if execution.date() > window["valuation_end"]:
             raise ValueError("research_window_execution_tail_missing")
     return decision_days
@@ -958,6 +961,7 @@ async def _next_execution_at(
     *,
     timing: ExecutionTiming | None = None,
     trading_days_loader: TradingDaysLoader | None = None,
+    market_session_policy: bool = False,
 ) -> datetime:
     """推断决策时点之后最近的交易日(#396 起 DB 优先,超限 fail-closed)。
 
@@ -974,6 +978,8 @@ async def _next_execution_at(
     fill_time = time(9, 30) if timing is ExecutionTiming.NEXT_OPEN else time(15, 0)
     for day in calendar:
         if day > decision_at.date():
+            if market_session_policy:
+                return datetime.combine(day, fill_time, ZoneInfo("Asia/Shanghai")).astimezone(UTC)
             return datetime.combine(day, fill_time, tzinfo=decision_at.tzinfo)
     raise ValueError(
         f"决策时点 {decision_at.date().isoformat()} 之后无可用成交日"
@@ -1409,11 +1415,12 @@ async def _derive_schedule_decision_days(
     schedule: DecisionSchedule,
     *,
     trading_days_loader: TradingDaysLoader | None = None,
+    market_session_policy: bool = False,
 ) -> list[tuple[datetime, str | None]]:
     """从发布交易日历推导多期回放的决策时点(issue #361 泛化)。
 
     决策日推导全部委托 :func:`_derive_decision_dates`(四频 + custom 同一
-    实现);每个决策日收盘后 15:00 决策,``factor_snapshot_id`` 恒为
+    实现);新版在日线发布的上海时间 15:30 截止,``factor_snapshot_id`` 恒为
     ``None``(决策日与 features 由管线按冻结发布重算,不绑定单一快照)。
     成交发生在决策后的下一交易日,因此发布末尾没有后续交易日的期次不产生
     决策(该期无法成交,fail-closed 语义下直接排除)。
@@ -1423,10 +1430,13 @@ async def _derive_schedule_decision_days(
     )
     if not calendar:
         raise ValueError("发布无可用行情,无法推导多期决策时点")
-    return [
-        (datetime.combine(day, time(15, 0), tzinfo=UTC), None)
-        for day in _derive_decision_dates(calendar, schedule)
-    ]
+    days = _derive_decision_dates(calendar, schedule)
+    if market_session_policy:
+        from finboard_data.releases import d1_available_at
+        from finboard_shared.types import Market
+
+        return [(d1_available_at(Market.A_SHARE, day), None) for day in days]
+    return [(datetime.combine(day, time(15, 0), tzinfo=UTC), None) for day in days]
 
 
 async def enqueue_trading_days(
@@ -1553,9 +1563,11 @@ def _exclude_benchmark_only_features(
     """
     exempt = frozenset(manifest.strategy_spec.universe.explicit_symbols or ())
     banned = _benchmark_only_symbols(provider, exempt)
-    if not banned:
+    scope = manifest.scoped_execution_symbols
+    if not banned and scope is None:
         return features
-    kept = tuple(item for item in features if item.symbol not in banned)
+    kept = tuple(item for item in features
+                 if item.symbol not in banned and (scope is None or item.symbol in scope))
     excluded = sorted({item.symbol for item in features} & banned)
     if excluded:
         logger.debug(
@@ -1646,6 +1658,9 @@ async def _compute_period_features(
             for inst in provider.release.instruments
             if not is_benchmark_only_instrument(inst)
         )
+    scope = manifest.scoped_execution_symbols
+    if scope is not None and symbols_argument is not None:
+        symbols_argument = tuple(symbol for symbol in symbols_argument if symbol in scope)
     if close_histories:
         # issue #450 追续:close 矩阵已构建时直接切片算价格特征,跳过进程池
         # 逐标的整文件重读(全市场 x 多期的主要加载成本);矩阵缺失标的在
@@ -1864,6 +1879,7 @@ def _spec_universe_candidates(
     features_by_source: Mapping[str, Mapping[str, float]],
     *,
     decision_session_only: bool = False,
+    history_coverage: Mapping[str, float] | None = None,
 ) -> tuple[SpecUniverseCandidate, ...]:
     """把发布标的映射为 ``UniverseSpec`` 候选(近似字段见函数体)。
 
@@ -1909,7 +1925,10 @@ def _spec_universe_candidates(
                 ),
                 delisted=delisted,
                 is_st=is_st_at_decision(instrument, decision_date),
-                data_completeness=float(instrument.coverage_pct),
+                data_completeness=(
+                    float(instrument.coverage_pct)
+                    if history_coverage is None else history_coverage.get(instrument.code, 0.0)
+                ),
                 fields=fields,
             )
         )
@@ -1924,6 +1943,8 @@ def _apply_universe_filter(
     *,
     annotate_st_coverage: bool = False,
     decision_session_only: bool = False,
+    history_coverage: Mapping[str, float] | None = None,
+    require_historical_st: bool = False,
 ) -> tuple[UniverseCandidate, ...]:
     """``UniverseSpec`` 过滤候选池(ranking / selection_limit / 排除规则)。
 
@@ -1940,22 +1961,34 @@ def _apply_universe_filter(
             missing_symbols=missing_explicit[:20],
             message="explicit_symbols 声明的标的不在发布 instruments 中,已按缺失处理",
         )
-    decisions = explain_universe(
-        spec.universe, _spec_universe_candidates(
-            domain, context, features_by_source, decision_session_only=decision_session_only
-        )
+    pool = _spec_universe_candidates(
+        domain, context, features_by_source, decision_session_only=decision_session_only,
+        history_coverage=history_coverage,
     )
-    by_symbol = {item.symbol: item for item in decisions}
+    if require_historical_st:
+        eligible_for_context = {item.symbol for item in context.candidates}
+        pool = tuple(item for item in pool if item.symbol in eligible_for_context)
     st_coverage: dict[str, str] = {}
-    if annotate_st_coverage and spec.universe.exclude_st:
+    missing_st: set[str] = set()
+    if (annotate_st_coverage or require_historical_st) and spec.universe.exclude_st:
         for instrument in domain:
             name, exact = name_at_decision(instrument, context.business_date)
             if not exact:
                 st_coverage[instrument.code] = (
                     "st_name_pit_approximate" if name is not None else "st_name_missing"
                 )
+                if require_historical_st and stock_name_history_missing(instrument, context.business_date):
+                    missing_st.add(instrument.code)
+                    st_coverage[instrument.code] = "st_history_unavailable"
+    decisions = explain_universe(
+        spec.universe, tuple(item for item in pool if item.symbol not in missing_st)
+    )
+    by_symbol = {item.symbol: item for item in decisions}
     out: list[UniverseCandidate] = []
     for candidate in context.candidates:
+        if candidate.symbol in missing_st:
+            out.append(replace(candidate, included=False, reasons=("st_history_unavailable",)))
+            continue
         decision = by_symbol.get(candidate.symbol)
         if decision is None:
             continue
@@ -1990,6 +2023,8 @@ def _emit_universe_degradation_warnings(
     provider: FrozenReleaseProvider,
     features_by_source: Mapping[str, Mapping[str, float]],
     decision_at: datetime,
+    *,
+    market_session_policy: bool = False,
 ) -> None:
     """逐条声明「该过滤因缺元数据/特征未生效」的运行时 warning(issue #186)。"""
     for warning in universe_filter_warnings(
@@ -1997,6 +2032,7 @@ def _emit_universe_degradation_warnings(
         provider.release.instruments,
         available_features=_runtime_available_features(spec, features_by_source),
         decision_date=decision_at.date(),
+        market_session_policy=market_session_policy,
     ):
         logger.warning(
             "research_run.universe_filter_degraded",
@@ -2039,6 +2075,8 @@ def _empty_pool_error_message(
             missing.add("list_date")
         elif reason == "delisted":
             missing.add("delist_date")
+        elif reason == "st_history_unavailable":
+            missing.add("name_history (universe_st_history_missing)")
     missing_text = "、".join(sorted(missing)) if missing else "无"
     explicit_note = ""
     if spec.universe.explicit_symbols:
@@ -2499,6 +2537,7 @@ async def iter_decision_load_contexts(
             decision_at,
             timing=manifest.strategy_spec.execution_model.timing,
             trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         phase_started = perf_counter()
         context = await loader.load_context(
@@ -2525,10 +2564,21 @@ async def iter_decision_load_contexts(
         # 源头收窄,这里对快照 / 研究发布观测兜底,single_shot 同样覆盖)。
         features = _exclude_benchmark_only_features(features, provider, manifest)
         features_by_source = _features_by_source(features)
+        history_coverage = None
+        if (
+            manifest.uses_market_session_policy
+            and manifest.strategy_spec.universe.min_data_completeness > 0
+        ):
+            sessions = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+            history_coverage = await loader.decision_history_coverage(
+                provider, context.candidates, decision_at, sessions
+            )
         candidates = _apply_universe_filter(
             manifest.strategy_spec, provider, context, features_by_source,
             annotate_st_coverage=manifest.max_positions is not None,
             decision_session_only=manifest.requires_execution_session_bar,
+            history_coverage=history_coverage,
+            require_historical_st=manifest.uses_market_session_policy,
         )
         included = frozenset(item.symbol for item in candidates if item.included)
         # issue #186:运行时降级 warning —— 元数据/特征缺失时声明该过滤未生效,
@@ -2538,6 +2588,7 @@ async def iter_decision_load_contexts(
             provider,
             features_by_source,
             decision_at,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         if not included:
             # issue #186:执行期空池错误附根因(缺失字段名 + 排除统计),
@@ -2970,6 +3021,7 @@ async def iter_resume_stub_inputs(
             decision_at,
             timing=timing,
             trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         yield await loader.load_resume_stub(
             manifest,
@@ -3209,6 +3261,7 @@ class SignalEnginePipelineAdapter:
                         provider,
                         schedule,
                         trading_days_loader=self._trading_days_loader,
+                        market_session_policy=self._manifest.uses_market_session_policy,
                     )
                 )
             return len(await _snapshot_decision_days(self._manifest, self._snapshot_provider))

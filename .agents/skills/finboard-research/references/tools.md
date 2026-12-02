@@ -197,10 +197,13 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 - 返回:精简回执(#206)`{run_id, job_id, strategy_id, strategy_kind, status,
   checksum(manifest_checksum), execution_mode, created_at, view: "ack"}`;
   全量详情走 `finboard_run_get(run_id)`(含 manifest 与 execution_mode)
-- 新运行的 `parameters.decision_execution_policy_version=session_aligned_v1`
-  使用决策时可见的停牌记录，执行日只影响撮合。执行日无成交行情时订单记录
-  `execution_bar_missing`，已有持仓估值沿用最新可见决策价。验证新口径时以新
-  幂等键提交；replay 沿用源清单冻结的口径。
+- 新运行冻结 `parameters.decision_execution_policy_version=market_session_v2`。
+  沪深多期决策按北京时间 15:30 截止，次交易日 09:30 或 15:00 撮合，工件用 UTC。
+  完整性取决策时可见的近 60 个交易日。要求排除 ST 时，缺历史名称的股票以
+  `st_history_unavailable` 排除。无执行日行情以 `execution_bar_missing` 拒单。
+  新口径使用新幂等键，replay 沿用源清单的口径。
+- 科创板指定生效日后，最低申报 200 股，递增单位为 1 股。不足 200 股可全量卖出。
+  `turnover` 为半双边名义换手，按决策前权益计。首期建仓豁免，强制风控卖出单独披露。
 - **入队预检(issue #186)**:入队时对主数据发布的 instruments 做 universe
   候选池非空校验(与 data_sync 后的元数据状态一致);空池秒级
   `invalid_argument`,错误信息附各过滤条件的排除统计(如
@@ -392,7 +395,11 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 - 需 `data.write`。必填 `endpoint`（`daily`、`adj_factor` 或 `namechange`），可选 `symbol` 与 `trade_date`。
 - 返回单次状态。成功时含样本行数。积分余额和上游配额须到 Tushare 核对。
 
-未复权股票行情可按标的通过 `finboard_data_fetch(source="tushare", adjust="none")` 拉取，再用 `finboard_dataset_release_publish(source="tushare", adjustment="none")` 冻结为独立发布。批量缓存补数仍限 `qfq`。研究回放用唯一 bars 主发布供给信号和成交，`parameters.execution_price_adjustment` 记录实际口径。前复权成交结果只能用于相应研究口径的核查，真实资金容量仍需独立核验。
+未复权 A 股日线可用 `finboard_data_backfill_preview` 按已登记的有界标的名单预检。
+补数项使用 `source="tushare", adjustment="none"`，同源缓存逐段补差，按独立身份发布。
+研究回放仍用唯一 bars 主发布供给信号和成交，`parameters.execution_price_adjustment` 披露价格口径。
+声明 `parameters.execution_price_mode="verified_raw"` 时，独立原价、限价及公司行动账本缺失会返回
+`unadjusted_execution_inputs_unavailable`。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 
@@ -478,6 +485,8 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
   预热不足、研究发布缺标的)
 - 提交 run 时把预览返回的 `resolution_id` 作为 `data_scope_resolution_id` 与同一份
   `scope` 一起回填;服务端重算比对,数据变了 → `conflict`(重新预览,不静默换最新发布)
+- `resolved_count` 统计完整核验域，`preview_count` 统计回执中的样本。运行清单
+  冻结完整执行域，`selection_limit` 控制预览样本数。缺必需 bars 标的或声明字段会阻塞。
 
 ## finboard_data_write_* / finboard_etf_*(✅ #137,数据准备闭环)
 

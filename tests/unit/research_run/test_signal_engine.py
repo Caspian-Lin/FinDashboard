@@ -18,6 +18,7 @@ from finboard_backtest.research_run.contracts import (
     FeatureValue,
     FrozenArtifactRef,
     ResearchRunManifest,
+    UniverseCandidate,
     stable_checksum,
 )
 from finboard_backtest.research_run.failure_context import (
@@ -1061,6 +1062,56 @@ def _price_only_spec() -> ResearchStrategySpec:
 
 @pytest.mark.asyncio
 class TestMultiPeriodDecisionInputs:
+    async def test_completeness_only_counts_observations_visible_at_decision(self) -> None:
+        provider = _multi_provider(date(2024, 1, 1), date(2024, 3, 29))
+        code = "000001.SZ"
+        closes = provider.closes_by_symbol[code]
+        sessions = sorted(closes)
+        decision_day = date(2024, 3, 15)
+        decision_at = datetime(2024, 3, 15, 7, 30, tzinfo=UTC)
+        loader = FrozenInputLoader(lambda _: provider, lambda _: None)  # type: ignore[arg-type]
+        candidates = (UniverseCandidate(
+            symbol=code, included=True, reasons=("固定样本",), asset_class="equity", market="a_share",
+        ),)
+
+        async def coverage() -> float:
+            values = await loader.decision_history_coverage(
+                provider, candidates, decision_at, sessions,  # type: ignore[arg-type]
+            )
+            return values[code]
+
+        assert await coverage() == 1.0
+        for day in sessions:
+            if day > decision_day:
+                closes.pop(day)
+        assert await coverage() == 1.0
+        closes.pop(date(2024, 3, 14))
+        assert await coverage() == pytest.approx(54 / 55)
+
+    async def test_shanghai_session_clock_uses_d1_availability(self) -> None:
+        from finboard_backtest.research_run.contracts import DecisionSchedule
+        from finboard_backtest.research_run.signal_engine import (
+            _derive_schedule_decision_days,
+            _next_execution_at,
+        )
+        from finboard_backtest.strategy_spec.contracts import ExecutionTiming
+
+        day = date(2022, 3, 31)
+        provider = _multi_provider(day, date(2022, 4, 1))
+        decisions = await _derive_schedule_decision_days(
+            provider, DecisionSchedule(kind="custom", dates=(day,)),  # type: ignore[arg-type]
+            market_session_policy=True,
+        )
+        assert decisions == [(datetime(2022, 3, 31, 7, 30, tzinfo=UTC), None)]
+        for timing, hour, minute in [
+            (ExecutionTiming.NEXT_OPEN, 1, 30),
+            (ExecutionTiming.NEXT_CLOSE, 7, 0),
+        ]:
+            executed_at = await _next_execution_at(
+                provider, decisions[0][0], timing=timing, market_session_policy=True,  # type: ignore[arg-type]
+            )
+            assert executed_at == datetime(2022, 4, 1, hour, minute, tzinfo=UTC)
+
     async def test_monthly_derives_multiple_decision_days(self) -> None:
         """monthly 推导:每自然月最后一个交易日决策;发布末尾无成交日的期末剔除。"""
         from finboard_backtest.research_run.contracts import DecisionSchedule

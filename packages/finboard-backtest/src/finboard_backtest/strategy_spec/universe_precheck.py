@@ -191,6 +191,11 @@ def is_st_at_decision(instrument: object, decision_date: date) -> bool:
     return name is not None and is_st_name(name)
 
 
+def stock_name_history_missing(instrument: object, decision_date: date) -> bool:
+    return (_attr(instrument, "instrument_type", None) == "stock"
+            and not name_at_decision(instrument, decision_date)[1])
+
+
 def static_universe_candidates(
     instruments: Sequence[object],
     *,
@@ -355,6 +360,7 @@ def _metadata_warnings(
     *,
     available_features: frozenset[str],
     decision_date: date,
+    market_session_policy: bool = False,
 ) -> list[UniversePrecheckWarning]:
     """universe 条件依赖字段的缺失诊断(具名 warning,不抛错)。
 
@@ -430,7 +436,14 @@ def _metadata_warnings(
             )
         )
 
-    if spec.exclude_st:
+    if spec.exclude_st and market_session_policy:
+        missing = sum(stock_name_history_missing(item, decision_date) for item in instruments)
+        if missing:
+            warnings.append(UniversePrecheckWarning(
+                code="universe_st_history_missing", condition="exclude_st", field="name_history",
+                message=f"{missing} 只股票缺决策日名称历史,将按 st_history_unavailable 排除",
+            ))
+    if spec.exclude_st and not market_session_policy:
         unknown = 0
         approximate = 0
         for item in instruments:
@@ -561,6 +574,7 @@ def universe_filter_warnings(
     *,
     available_features: frozenset[str],
     decision_date: date,
+    market_session_policy: bool = False,
 ) -> tuple[UniversePrecheckWarning, ...]:
     """运行时 / 静态共用的过滤降级 warning(待生效与否的具名声明)。
 
@@ -573,6 +587,7 @@ def universe_filter_warnings(
             instruments,
             available_features=available_features,
             decision_date=decision_date,
+            market_session_policy=market_session_policy,
         )
     )
 
@@ -584,6 +599,7 @@ def preview_universe_pool(
     decision_date: date,
     available_features: frozenset[str] = frozenset(STANDARD_PRICE_FEATURE_NAMES),
     legacy_suspension_count: bool = False,
+    market_session_policy: bool = False,
 ) -> UniversePoolPreview:
     """评估发布 instruments 在给定决策日下的静态候选池。
 
@@ -605,7 +621,11 @@ def preview_universe_pool(
         instruments,
         available_features=available_features,
         decision_date=decision_date,
+        market_session_policy=market_session_policy,
     )
+    missing_st = {str(_attr(item, "code", "")) for item in domain
+                  if market_session_policy and spec.exclude_st
+                  and stock_name_history_missing(item, decision_date)}
 
     excluded_events = set(spec.excluded_event_types)
     list_date_by_symbol = {
@@ -642,11 +662,14 @@ def preview_universe_pool(
             reasons.append(_REASON_SUSPENDED)
         if spec.exclude_delisted and candidate.delisted:
             reasons.append(_REASON_DELISTED)
-        if spec.exclude_st and candidate.is_st:
+        if candidate.symbol in missing_st:
+            reasons.append("st_history_unavailable")
+            missing_fields.add("name_history")
+        elif spec.exclude_st and candidate.is_st:
             reasons.append(_REASON_ST)
         if excluded_events.intersection(candidate.active_events):
             reasons.append(_REASON_EVENT)
-        if candidate.data_completeness < spec.min_data_completeness:
+        if not market_session_policy and candidate.data_completeness < spec.min_data_completeness:
             reasons.append(_REASON_COMPLETENESS)
         for field in spec.required_data_fields:
             if not _field_resolvable(field, available_features=available_features):

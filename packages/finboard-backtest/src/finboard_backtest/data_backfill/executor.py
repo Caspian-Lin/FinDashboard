@@ -350,6 +350,10 @@ class DataBackfillExecutor:
     ) -> None:
         """bars 缓存同步(逐缺口区间;``bulk_download`` 契约无 ``adjust`` 键)."""
 
+        if item.source == "tushare" and item.adjustment == "none":
+            await self._run_unadjusted_stock_sync(item, progress=progress)
+            return
+
         # ``bulk_download`` 契约只有 ``start``(结束日由 provider 取 today,并按
         # 缓存 sidecar 的 covered_ranges 只补未覆盖区间),故区间终点不单独下传。
         market = await self._resolve_market(item)
@@ -372,6 +376,49 @@ class DataBackfillExecutor:
                 ),
                 progress,
             )
+
+    async def _run_unadjusted_stock_sync(
+        self, item: DataBackfillRequestItemModel, *, progress: ProgressCallback,
+    ) -> None:
+        from finboard_backtest.background_jobs.executors._providers import (
+            build_bar_provider,
+            default_settings_factory,
+        )
+        from finboard_data.cache import make_symbol
+        from finboard_data.tushare_budget import TushareRequestLimitError
+        from finboard_shared.types import BarPeriod
+
+        symbols = tuple(item.symbols or ())
+        if not symbols or any(not code.endswith((".SH", ".SZ", ".BJ")) for code in symbols):
+            raise ExecutorError(code="backfill_raw_stock_scope_required",
+                                summary="未复权补数缺少冻结的股票范围", retryable=False)
+        provider = build_bar_provider(
+            "tushare", self._settings_factory or default_settings_factory,
+            allow_foreign_cache=False,
+        )
+        ranges = _frozen_ranges(item)
+        for start, end in ranges:
+            for code in symbols:
+                await progress(0, None, f"data_backfill:raw:{code}:{start}:{end}")
+                try:
+                    found = await provider.update_cache(
+                        make_symbol(code), BarPeriod.D1, start, end, adjust="none"
+                    )
+                except TushareRequestLimitError as exc:
+                    raise ExecutorError(code="backfill_quota_insufficient",
+                                        summary="Tushare 未复权请求预算耗尽", retryable=True) from exc
+                except Exception as exc:
+                    raise ExecutorError(
+                        code="backfill_raw_fetch_failed",
+                        summary=f"{code} {start}~{end} Tushare 日线请求失败({type(exc).__name__})",
+                        retryable=False,
+                    ) from exc
+                if not found:
+                    raise ExecutorError(
+                        code="backfill_raw_no_data",
+                        summary=f"{code} {start}~{end} 暂无 Tushare 未复权行情",
+                        retryable=False,
+                    )
 
     async def _run_repair(
         self,
@@ -401,7 +448,7 @@ class DataBackfillExecutor:
                 payload={
                     "symbols": repair_symbols,
                     "source": item.source.strip().lower(),
-                    "adjust": "qfq",
+                    "adjust": item.adjustment,
                 },
                 attempt=job.attempt,
                 max_attempts=job.max_attempts,

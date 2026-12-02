@@ -170,7 +170,8 @@ class FrozenArtifactRef:
 
 LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
 POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
-DECISION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
+LEGACY_SESSION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
+DECISION_EXECUTION_POLICY_VERSION = "market_session_v2"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -267,7 +268,7 @@ class ResearchRunManifest:
         ):
             raise ValueError("未知 position_limit_policy_version")
         if self.parameters.get("decision_execution_policy_version") not in (
-            None, DECISION_EXECUTION_POLICY_VERSION
+            None, LEGACY_SESSION_EXECUTION_POLICY_VERSION, DECISION_EXECUTION_POLICY_VERSION
         ):
             raise ValueError("未知 decision_execution_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
@@ -284,9 +285,26 @@ class ResearchRunManifest:
 
     @property
     def requires_execution_session_bar(self) -> bool:
+        return self.parameters.get("decision_execution_policy_version") in (
+            LEGACY_SESSION_EXECUTION_POLICY_VERSION, DECISION_EXECUTION_POLICY_VERSION
+        )
+
+    @property
+    def uses_market_session_policy(self) -> bool:
         return self.parameters.get("decision_execution_policy_version") == (
             DECISION_EXECUTION_POLICY_VERSION
         )
+
+    @property
+    def scoped_execution_symbols(self) -> frozenset[str] | None:
+        if self.data_scope is None or "execution_symbols" not in self.data_scope:
+            return None
+        symbols = self.data_scope["execution_symbols"]
+        if not isinstance(symbols, list) or not symbols:
+            raise ValueError("scope_execution_symbols_invalid")
+        if any(not isinstance(symbol, str) or not symbol for symbol in symbols):
+            raise ValueError("scope_execution_symbols_invalid")
+        return frozenset(symbol for symbol in symbols if isinstance(symbol, str))
 
     @property
     def max_positions(self) -> int | None:

@@ -16,7 +16,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from finboard_data.datasets import CatalogDataset
 from finboard_shared.types import AssetClass, InstrumentType, Market
@@ -24,7 +24,7 @@ from finboard_shared.types import AssetClass, InstrumentType, Market
 SCOPE_VERSION: Literal["v1"] = "v1"
 #: 解析器版本:进入 ``resolution_id``。窗口/选择语义变化必须 bump(改版后
 #: 旧预览 id 全部失效 → 强制重新预览,不静默按旧口径执行)。
-RESOLVER_VERSION = "v2"
+RESOLVER_VERSION = "v3"
 
 ReleaseRole = Literal["bars_primary", "research"]
 
@@ -48,7 +48,8 @@ class ScopeUniverse(_Frozen):
     instrument_types: tuple[InstrumentType, ...] = ()
     explicit_symbols: tuple[str, ...] = ()
     filters: ScopeFilters = Field(default_factory=ScopeFilters)
-    selection_limit: int | None = Field(default=None, ge=1, le=5000)
+    #: 回执的标的预览条数,发布核验和运行域均不受此项截断。
+    selection_limit: int | None = Field(default=None, ge=1)
 
     @field_validator("explicit_symbols")
     @classmethod
@@ -231,6 +232,11 @@ class ScopeUniverseResult(_Frozen):
     symbols_preview: tuple[str, ...]
     excluded: dict[str, int] = Field(default_factory=dict)
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def preview_count(self) -> int:
+        return len(self.symbols_preview)
+
 
 class ScopeGaps(_Frozen):
     missing_in_bars: tuple[str, ...] = ()
@@ -272,6 +278,7 @@ class ScopeResolution(_Frozen):
     alternatives: tuple[ScopeAlternative, ...] = ()
     affected_strategies: tuple[AffectedStrategy, ...] = ()
     resolver_version: str = RESOLVER_VERSION
+    execution_symbols: tuple[str, ...] = Field(default=(), exclude=True)
 
     @property
     def release_ids(self) -> tuple[str, ...]:
@@ -290,7 +297,7 @@ class ScopeResolution(_Frozen):
         只会误导读者。``resolution_id`` 可复算校验,不需要重跑解析。
         """
 
-        return {
+        payload: dict[str, Any] = {
             "resolution_id": self.resolution_id,
             "scope_checksum": self.scope_checksum,
             "resolver_version": self.resolver_version,
@@ -308,6 +315,9 @@ class ScopeResolution(_Frozen):
             ],
             "warnings": list(self.warnings),
         }
+        if self.execution_symbols:
+            payload["execution_symbols"] = list(self.execution_symbols)
+        return payload
 
 
 class ScopePreviewRequest(_Frozen):

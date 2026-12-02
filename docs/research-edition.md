@@ -49,7 +49,7 @@ docker compose -f docker/research/compose.yaml exec -T gateway python /opt/finbo
 
 导入会验证发布清单、逐文件校验和和交易日轴，再原子登记发布、标的与日历。终端显示发布版本、来源、日期和校验和。重复导入复用原发布。入门包仅含合成行情，包含 8 只样例标的、1 个仅作基准的指数和预热历史。
 
-让 Agent 用 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，锁定 `synthetic-starter-v1` 发布。在策略 Studio 保存并发布使用 `momentum` 与 `volatility_20d` 的无代码规格。在课题下预览 2024-01-02 至 2024-02-23、每周调仓、有至少一个尾部交易日的数据范围。将预览返回的 `resolution_id` 与 scope 一起提交 `finboard_topic_run_start`，沿用原 `BJ-` 等待，再读取原 `RR-` 的摘要和冻结依据。固定复测规格见 `scripts/smoke_research_distribution.py`。
+让 Agent 用 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，锁定 `synthetic-starter-v1` 发布。在策略 Studio 保存并发布使用 `momentum` 与 `volatility_20d` 的无代码规格。样例标的是合成股票，样例规格设 `universe.exclude_st=false`。在课题下预览 2024-01-02 至 2024-02-23、每周调仓、有至少一个尾部交易日的数据范围。将预览返回的 `resolution_id` 与 scope 一起提交 `finboard_topic_run_start`，沿用原 `BJ-` 等待，再读取原 `RR-` 的摘要和冻结依据。固定复测规格见 `scripts/smoke_research_distribution.py`。
 
 ### 自备数据源
 

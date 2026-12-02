@@ -149,6 +149,7 @@ def strategy(base: str) -> None:
     query = urlencode({"strategy_id": _STRATEGY, "dataset_release_ids": _RELEASE})
     spec = request(base, f"{path}/templates/multi_factor?{query}")
     spec.update(name="Synthetic starter momentum", description="Synthetic starter data only")
+    spec["universe"]["exclude_st"] = False
     spec["validation_plan"]["benchmark_symbol"] = "FBDEMOIDX.SH"
     graph = spec["feature_graph"]
     graph["nodes"] = [node for node in graph["nodes"] if node["node_id"] in {

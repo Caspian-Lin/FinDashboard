@@ -121,12 +121,14 @@ def _instrument(
     list_date: date | None,
     *,
     name: str | None = None,
-    name_history: tuple[tuple[str, date, date | None], ...] = (),
+    name_history: tuple[tuple[str, date, date | None], ...] | None = None,
 ) -> ReleasedInstrument:
     return ReleasedInstrument(
         code=code,
         name=name if name is not None else code,
-        name_history=name_history,
+        name_history=(
+            ((name or code, date(2020, 1, 1), None),) if name_history is None else name_history
+        ),
         market=Market.A_SHARE,
         instrument_type=InstrumentType.STOCK,
         asset_class=AssetClass.EQUITY,
@@ -517,6 +519,21 @@ async def test_enqueue_seconds_fail_when_all_st_by_names(
 
 
 # ---- issue #253:multi_period 特征可用性入队门控 ----
+
+
+async def test_pro_stock_without_history_cannot_pass_st_gate(
+    client: httpx.AsyncClient, db_session: AsyncSession,
+) -> None:
+    listed = date(2020, 1, 1)
+    await _register_release(
+        db_session, (("000673.SZ", listed),),
+        instruments=(_instrument("000673.SZ", listed, name="当代退(退)", name_history=()),),
+    )
+    spec = await _register_published_spec(db_session, feature_graph=_price_only_feature_graph())
+    response = await client.post("/api/research/runs", json=_queue_payload(spec))
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "universe_st_history_missing"
+    assert "st_history_unavailable=1" in response.json()["detail"]["message"]
 
 
 async def test_enqueue_seconds_fail_when_financial_factor_without_research_release(

@@ -16,7 +16,7 @@ issue #59 的核心可行性要求:10万 / 20万 / 50万元三档资金,在 A �
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 
 from finboard_backtest.portfolio.contracts import (
@@ -76,6 +76,7 @@ class SizingInput:
     commission_rate: float = DEFAULT_COMMISSION_RATE
     commission_min: float = DEFAULT_COMMISSION_MIN
     stamp_tax_rate: float = DEFAULT_STAMP_TAX_RATE
+    minimum_order_quantities: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.capital <= 0:
@@ -259,6 +260,15 @@ def solve_sizing(
                 target_shares = max(0, target_shares)
                 reject_reason = "成交量参与率限制导致部分可成交"
         delta_shares = target_shares - current_shares
+        minimum_quantity = sizing_input.minimum_order_quantities.get(code)
+        if (
+            minimum_quantity is not None
+            and 0 < abs(delta_shares) < minimum_quantity
+            and target_shares != 0
+        ):
+            target_shares = current_shares
+            delta_shares = 0
+            reject_reason = "申报数量低于板块最低限制(minimum_order_quantity)"
 
         target_value = target_shares * price * info.multiplier
         current_value = current_shares * price * info.multiplier

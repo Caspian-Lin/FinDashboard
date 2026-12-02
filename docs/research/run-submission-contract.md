@@ -69,12 +69,23 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 从原 manifest 读取政策。新版仅在目标覆盖需要时计算首次协方差，输入摘要记录
 组合阶段采用的矩阵，各版本分别验证摘要，跨版本比较实际业务轨迹。
 
-新运行由服务端冻结 `parameters.decision_execution_policy_version=session_aligned_v1`。
-停牌过滤只读取决策日且在决策时点可见的停牌记录。执行日的停牌、开盘价和收盘价
-只用于成交，不参与前一日的信号或排名。若执行日无对应行情，模拟订单记录
-`execution_bar_missing`，已有持仓按决策时最新可见价格估值。同键重试、重放和断点
-续算遵循原运行保存的执行政策。复验新口径应按原冻结发布和同参数提交新 run。
-成交价的复权口径仍由 `execution_price_adjustment` 披露。
+新运行由服务端冻结 `parameters.decision_execution_policy_version=market_session_v2`。
+沪深多期研究按北京时间 15:30 的日线可得时间决策，次交易日 09:30 开盘或 15:00
+收盘撮合，工件使用 UTC。执行日停牌和价格只影响成交。执行日无行情时以
+`execution_bar_missing` 拒单，已有持仓按决策时最新可见价格估值。
+完整性分母取最近 60 个交易日与上市日起的交集，分子取决策时已可见的日线日期。
+启用 `exclude_st` 时，决策日历史名称无法确认的股票以 `st_history_unavailable` 排除。
+科创板竞价研究订单自 2019-07-22 起最低申报 200 股，递增单位为 1 股，允许全量卖出不足 200 股的持仓。
+
+`turnover.limit` 计为权重差绝对值之和除以 2。成交阶段按自主买卖名义金额
+之和除以决策前权益的两倍核验。首期建仓豁免，强制风控卖出豁免成交换手限制。
+组合硬约束与换手限制无法同时满足时拒绝该期。运行工件记录目标与成交换手。
+
+同键重试、重放和断点续算遵循源清单的执行政策。新口径复验使用新幂等键。
+`data_scope` 冻结完整执行域，回执分别报告预览条数与完整核验条数。
+成交复权口径由 `execution_price_adjustment` 披露。选择
+`parameters.execution_price_mode=verified_raw` 时，服务端要求独立原价、
+每日限价与公司行动账本，当前返回 `unadjusted_execution_inputs_unavailable`。
 
 **身份只来自服务端上下文**（`ResearchOperationContext`）：
 

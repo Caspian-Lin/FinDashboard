@@ -35,6 +35,7 @@ from finboard_backtest.portfolio.builder import (
     to_research_targets,
 )
 from finboard_backtest.portfolio.contracts import (
+    MAX_WEIGHT_EPSILON,
     AssetLotInfo,
     CovarianceFailureMode,
     PortfolioConstraints,
@@ -76,6 +77,7 @@ from finboard_backtest.research_run.config_overrides import (
 from finboard_backtest.research_run.contracts import (
     LAZY_COVARIANCE_POLICY_VERSION,
     CapitalTierOutcome,
+    ConstraintOutcome,
     DecisionBundle,
     DecisionLedgerView,
     EquityPoint,
@@ -103,6 +105,7 @@ from finboard_backtest.research_run.contracts import (
 )
 from finboard_backtest.strategy_spec.contracts import (
     AllocationMethod,
+    ConstraintName,
     ExecutionModel,
     RiskExitPolicy,
 )
@@ -741,6 +744,12 @@ class PortfolioPipelineAdapter:
         conflict_policy: SignalConflictPolicy,
         target_gross: float,
     ) -> DecisionBundle:
+        order_minimums = _research_order_minimums(manifest, item)
+        if order_minimums:
+            item = replace(item, lot_info={
+                symbol: replace(info, lot_size=1) if symbol in order_minimums else info
+                for symbol, info in item.lot_info.items()
+            })
         fee_policy = manifest.parameters.get("fee_policy_version")
         if fee_policy == FEE_POLICY_VERSION:
             overrides = section_overrides(manifest.fee_config)
@@ -791,8 +800,7 @@ class PortfolioPipelineAdapter:
             factor: values for factor, values in observations.items() if factor in declared_factors
         }
         covariance = _covariance_with_target_coverage(item, current_weights=current_weights)
-        built = build_portfolio(
-            PortfolioBuildInput(
+        build_input = PortfolioBuildInput(
                 signals=signals,
                 method=allocation_method,
                 constraints=constraints,
@@ -807,8 +815,37 @@ class PortfolioPipelineAdapter:
                 factor_exposures=factor_exposures,
                 max_positions=max_positions,
                 position_scores=item.position_scores,
-            )
         )
+        built = build_portfolio(build_input)
+        target_after_constraints = built.target_after_constraints
+        turnover_limit = _turnover_limit(manifest)
+        turnover_outcomes: tuple[ConstraintOutcome, ...] = ()
+        if turnover_limit is not None:
+            requested_turnover = _target_turnover(current_weights, target_after_constraints.weights)
+            if index > 0 and requested_turnover > turnover_limit + MAX_WEIGHT_EPSILON:
+                bounded = _turnover_bounded_weights(
+                    current_weights, target_after_constraints.weights, turnover_limit, max_positions,
+                )
+                bounded_signals = tuple(
+                    replace(signals[0], symbol=symbol, score=weight)
+                    for symbol, weight in bounded.items()
+                ) or (replace(signals[0], score=0.0),)
+                built_with_turnover = build_portfolio(replace(
+                    build_input, method="direct_weights", signals=bounded_signals, current_weights={},
+                ))
+                target_after_constraints = built_with_turnover.target_after_constraints
+                actual_turnover = _target_turnover(current_weights, target_after_constraints.weights)
+                if actual_turnover > turnover_limit + MAX_WEIGHT_EPSILON:
+                    raise ResearchConstraintViolationError(
+                        "换手上限与组合硬约束冲突(turnover_hard_constraints_conflict)"
+                    )
+                built = replace(built, adjustments=built_with_turnover.adjustments)
+            turnover_outcomes = (ConstraintOutcome(
+                constraint="turnover", passed=True, before_value=requested_turnover,
+                after_value=_target_turnover(current_weights, target_after_constraints.weights),
+                limit=turnover_limit, hard=index > 0,
+                reason=("首期建仓豁免" if index == 0 else "按决策前权益计算半双边目标换手"),
+            ),)
         constraint_outcomes = to_research_constraint_outcomes(built)
         failed_hard = [
             outcome.constraint
@@ -838,7 +875,7 @@ class PortfolioPipelineAdapter:
         # (risk_config.overrides 已按 rule_type 合并),传入而非逐决策重放。
         exit_result = execute_risk_exit_policy(
             policy=risk_exit_policy,
-            target=built.target_after_constraints,
+            target=target_after_constraints,
             positions=exit_positions,
             as_of=item.business_date,
             portfolio_drawdown=portfolio_drawdown,
@@ -847,23 +884,33 @@ class PortfolioPipelineAdapter:
         state.cooldown_until = dict(exit_result.cooldown_until)
         state.portfolio_paused = exit_result.portfolio_paused
         target_after_risk = exit_result.target
+        forced_sales = frozenset(
+            outcome.symbol for outcome in exit_result.decisions
+            if outcome.triggered and outcome.after_weight < outcome.before_weight
+        )
+        execution_turnover_cap = (
+            Decimal(str(2 * turnover_limit)) * equity
+            if turnover_limit is not None and index > 0 else None
+        )
 
-        feasibility_checksum = stable_checksum(
-            {
+        feasibility_input: dict[str, object] = {
                 "target": target_after_risk,
                 "lot_info": item.lot_info,
                 "prices": item.prices,
                 "constraints": constraints,
                 "input_artifact_ids": item.input_artifact_ids,
                 "covariance_version": target_after_risk.covariance_version,
-            }
-        )
+        }
+        if order_minimums:
+            feasibility_input["minimum_order_quantities"] = order_minimums
+        feasibility_checksum = stable_checksum(feasibility_input)
         feasibility = evaluate_capital_tiers(
             CapitalFeasibilityInput(
                 target=target_after_risk,
                 lot_info=item.lot_info,
                 prices=item.prices,
                 constraints=constraints,
+                minimum_order_quantities=order_minimums,
             )
         )
         tier_outcomes = tuple(
@@ -895,6 +942,7 @@ class PortfolioPipelineAdapter:
                 commission_rate=execution_model.commission_rate,
                 commission_min=execution_model.minimum_commission,
                 stamp_tax_rate=execution_model.sell_tax_rate,
+                minimum_order_quantities=order_minimums,
             ),
             constraints=constraints,
         )
@@ -914,7 +962,19 @@ class PortfolioPipelineAdapter:
             instructions=instructions,
             state=state,
             execution_model=execution_model,
+            turnover_notional_cap=execution_turnover_cap,
+            forced_sales=forced_sales,
         )
+        if execution_turnover_cap is not None:
+            traded = sum((_notional(fill.quantity, fill.price, item.lot_info[fill.symbol])
+                          for fill in fills if not _forced_sale(fill.action, fill.symbol, forced_sales)),
+                         Decimal())
+            actual = float(traded / (2 * equity))
+            turnover_outcomes += (ConstraintOutcome(
+                constraint="turnover_execution", passed=traded <= execution_turnover_cap,
+                before_value=None, after_value=actual, limit=turnover_limit, hard=True,
+                reason="实际成交金额按决策前权益计算半双边换手,强制风控卖出单列豁免",
+            ),)
         positions, ledger = _mark_after_execution(
             state, item, mark_from_decision=manifest.requires_execution_session_bar
         )
@@ -941,9 +1001,9 @@ class PortfolioPipelineAdapter:
             targets_before_constraints=to_research_targets(
                 built.target_before_constraints
             ),
-            constraints=constraint_outcomes,
+            constraints=(*constraint_outcomes, *turnover_outcomes),
             targets_after_constraints=to_research_targets(
-                built.target_after_constraints
+                target_after_constraints
             ),
             risk_exits=exit_outcomes,
             targets_after_risk=to_research_targets(target_after_risk),
@@ -1382,6 +1442,57 @@ def _current_weights_view(
     }
 
 
+def _research_order_minimums(
+    manifest: ResearchRunManifest, item: PortfolioDecisionInput,
+) -> dict[str, int]:
+    if not manifest.uses_market_session_policy or item.execution_at.date() < date(2019, 7, 22):
+        return {}
+    return {symbol: 200 for symbol in item.lot_info
+            if len(symbol) == 9 and symbol.endswith(".SH") and symbol.startswith(("688", "689"))}
+
+
+def _turnover_limit(manifest: ResearchRunManifest) -> float | None:
+    if not manifest.uses_market_session_policy:
+        return None
+    return next((ref.limit for ref in manifest.strategy_spec.portfolio_policy.constraint_refs
+                 if ref.name is ConstraintName.TURNOVER), None)
+
+
+def _target_turnover(current: Mapping[str, float], target: Mapping[str, float]) -> float:
+    return 0.5 * math.fsum(abs(current.get(code, 0.0) - target.get(code, 0.0))
+                           for code in current.keys() | target.keys())
+
+
+def _turnover_bounded_weights(
+    current: dict[str, float], proposed: dict[str, float], limit: float, max_positions: int | None,
+) -> dict[str, float]:
+    remaining = 2 * limit
+    weights = dict(current)
+    purchases = {code: target - current.get(code, 0.0) for code, target in proposed.items()
+                 if target > current.get(code, 0.0)}
+    sale_budget = min(remaining, max(limit, remaining - sum(purchases.values())))
+    for code in sorted(current, key=lambda code: (proposed.get(code, 0.0) > 0, current[code], code)):
+        wanted = max(0.0, current[code] - proposed.get(code, 0.0))
+        sold = min(sale_budget, wanted)
+        weights[code] -= sold
+        if weights[code] <= MAX_WEIGHT_EPSILON:
+            weights.pop(code)
+        sale_budget -= sold
+        remaining -= sold
+    for code in sorted(purchases, key=lambda code: (-proposed[code], code)):
+        if code not in weights and max_positions is not None and len(weights) >= max_positions:
+            continue
+        added = min(remaining, purchases[code])
+        if added > MAX_WEIGHT_EPSILON:
+            weights[code] = weights.get(code, 0.0) + added
+            remaining -= added
+    return weights
+
+
+def _forced_sale(action: ResearchFillAction, symbol: str, forced_sales: frozenset[str | None]) -> bool:
+    return action is ResearchFillAction.CLOSE_LONG and (None in forced_sales or symbol in forced_sales)
+
+
 def _execute_research_plan(
     *,
     manifest: ResearchRunManifest,
@@ -1391,6 +1502,8 @@ def _execute_research_plan(
     instructions: tuple[object, ...],
     state: _PipelineState,
     execution_model: ExecutionModel,
+    turnover_notional_cap: Decimal | None = None,
+    forced_sales: frozenset[str | None] = frozenset(),
 ) -> tuple[tuple[ResearchOrder, ...], tuple[ResearchFill, ...]]:
     from finboard_backtest.portfolio.contracts import RebalancePlan
     from finboard_backtest.research_run.contracts import RebalanceInstruction
@@ -1400,6 +1513,7 @@ def _execute_research_plan(
     namespace = _pipeline_namespace(manifest)
     orders: list[ResearchOrder] = []
     fills: list[ResearchFill] = []
+    order_minimums = _research_order_minimums(manifest, item)
     for trade in plan.trades:
         if trade.unfilled_shares > 0:
             price = item.execution_prices.get(
@@ -1420,13 +1534,15 @@ def _execute_research_plan(
         info = item.lot_info[instruction.symbol]
         execution_price = item.execution_prices.get(instruction.symbol)
         order_quantity = abs(instruction.delta_quantity)
+        order_minimum = order_minimums.get(instruction.symbol)
+        if order_minimum is not None:
+            info = replace(info, lot_size=1)
         order_id = f"{namespace}:O:{index:08d}:{offset:04d}"
         reject_reason: str | None = None
         ratio = item.fill_ratio_by_symbol.get(instruction.symbol, 1.0)
         raw_fill_quantity = int(order_quantity * Decimal(str(ratio)))
-        fill_quantity = (
-            raw_fill_quantity // info.lot_size * info.lot_size
-        )
+        increment = 1 if order_minimum is not None else info.lot_size
+        fill_quantity = raw_fill_quantity // increment * increment
         # issue #396:执行日全天停牌 → 拒单(fail-visible),持仓保留至复牌,
         # 不再按停牌前最后一个可见 close 静默成交。优先级在显式拒单清单之后
         # (冻结输入指定拒单的语义不变);shortfall 与其他拒单分支同口径。
@@ -1439,6 +1555,13 @@ def _execute_research_plan(
         elif execution_price is None:
             reject_reason = "执行日缺少行情(execution_bar_missing)"
             fill_quantity = 0
+        elif order_minimum is not None and order_quantity < order_minimum and not (
+            instruction.action is ResearchFillAction.CLOSE_LONG
+            and instruction.target_quantity == 0
+            and instruction.current_quantity == order_quantity
+        ):
+            reject_reason = "申报数量低于板块最低限制(minimum_order_quantity)"
+            fill_quantity = 0
         elif (
             max_positions is not None
             and instruction.action is ResearchFillAction.OPEN_LONG
@@ -1449,6 +1572,18 @@ def _execute_research_plan(
             fill_quantity = 0
         elif fill_quantity <= 0:
             reject_reason = "成交比例不足一个合法交易单位"
+        count_turnover = (turnover_notional_cap is not None
+                          and not _forced_sale(instruction.action, instruction.symbol, forced_sales))
+        if turnover_notional_cap is not None and count_turnover and fill_quantity and execution_price is not None:
+            unit_value = _notional(Decimal(increment), execution_price, info)
+            affordable = int(turnover_notional_cap // unit_value) * increment
+            fill_quantity = min(fill_quantity, affordable)
+            if fill_quantity == 0 or (
+                order_minimum is not None and fill_quantity < order_minimum
+                and fill_quantity != order_quantity
+            ):
+                fill_quantity = 0
+                reject_reason = "成交金额超过剩余换手额度(turnover_execution_limit)"
         if fill_quantity <= 0:
             orders.append(
                 ResearchOrder(
@@ -1512,6 +1647,8 @@ def _execute_research_plan(
                     message="末端买入按可用现金裁剪,削减部分计入 fill_shortfall",
                 )
                 filled -= Decimal(clipped_quantity)
+                if order_minimum is not None and filled < order_minimum:
+                    filled = Decimal(0)
         if filled <= 0:
             # 裁剪后不足一手:整单拒单(现金不足),记全额 shortfall。
             orders.append(
@@ -1536,6 +1673,8 @@ def _execute_research_plan(
             if filled == order_quantity
             else ResearchOrderStatus.PARTIALLY_FILLED
         )
+        if turnover_notional_cap is not None and count_turnover:
+            turnover_notional_cap -= _notional(filled, fill_price, info)
         orders.append(
             ResearchOrder(
                 research_order_id=order_id,
@@ -1601,7 +1740,7 @@ def _pipeline_namespace(manifest: ResearchRunManifest) -> str:
 
 def _notional(
     quantity: Decimal,
-    price: float,
+    price: float | Decimal,
     info: AssetLotInfo,
 ) -> Decimal:
     return (

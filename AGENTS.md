@@ -49,7 +49,7 @@
 - **研究运行活性防线（#450/#471，三层不可缺一）**：①连接级 —— postgres 引擎统一经 `finboard_persistence.create_async_engine` 创建，工厂默认注入 TCP keepalive（调用方同名键可覆盖，勿再裸建引擎）；②操作级 —— 研究运行 store 每操作 `SET statement_timeout=120s` + 客户端 `asyncio.timeout`（×1.25）兜底，超时抛 `ResearchRunStoreOperationTimeoutError`（走 interrupted 重试语义），`iter_artifacts` 流只设服务端界；③执行段 —— worker 心跳线程侧 stall watchdog（`worker_stall_timeout_seconds` 默认 900s，无 progress 回调即取消执行任务 → `retry_waiting` 具名收敛）；BLAS 原生调用卡死面由 `finboard_shared.runtime.enforce_single_thread_blas` 同时覆盖环境变量与已加载原生库（`threadpoolctl`），`finboard-app` / `finboard-backtest` 包导入即强制执行，调用方不得恢复多线程 BLAS（并行度由 chunk/进程池提供）。
 - **迁移 revision id 全局唯一不复用**（撞号先例：c1d2e3f4a5b6 已被 #215 占用）。
 - **首发空库基线（#612）**：新库由 `d32a17e8b649` 直接建库。后续变更新建 Alembic revision，保留既有基线。旧预览库保留备份并单独管理，服务启动遇到旧 revision 会停止迁移。
-- **补数只产生新发布（#511）**：课题缺口经 `POST /api/data/backfills/preview` 预检、显式提交后由 `kind=data_backfill` 编排既有 `dataset_sync` / `bulk_download` / `quality_repair` / `dataset_publish`；`source` + `adjustment` 是请求身份维度（异源/不同复权不得合并复用，item 唯一键与发布身份均含 adjustment），缺口区间冻结进 item **只补差集**、发布仍冻结请求窗口；相同 fingerprint 的在途请求复用、等价重试回同一请求，提交前复算 plan 不一致即 409 `backfill_plan_drift`；bars 缓存补数只支持 `qfq`（非 qfq 预检 fail-closed），已发布 release 不可变、补数只追加新版本，质量失败保留批次与 item 状态可复核。
+- **补数只产生新发布（#511）**：课题缺口经 `POST /api/data/backfills/preview` 预检、显式提交后由 `kind=data_backfill` 编排。请求和发布身份含 `source` + `adjustment`。同步只补 item 冻结的差集，发布冻结请求窗口。等价请求复用，提交复算漂移返回 409 `backfill_plan_drift`。bars 既有批量下载使用 `qfq`，已登记的有界沪深北股票池可经 Tushare 独立补 `none` 日线。已发布 release 不可变，质量失败保留可复核的批次与 item 状态。
 
 ### 研究治理边界
 - **正式组合入口（#91）**：long-only `ResearchRun` 必须由 `PortfolioPipelineAdapter` 从冻结输入生成目标 / 硬约束 / 风险退出 / 三档资金可行性 / 研究订单与账本；风险贡献上限启用后缺少协方差、数学不可行或不收敛必须在生成研究订单前失败关闭。

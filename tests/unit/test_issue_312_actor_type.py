@@ -216,7 +216,7 @@ def _release_312() -> ResearchDatasetRelease:
         ReleasedInstrument(
             code=code,
             name=code,
-            name_history=(),
+            name_history=((code, date(2020, 1, 1), None),),
             market=Market.A_SHARE,
             instrument_type=InstrumentType.STOCK,
             asset_class=AssetClass.EQUITY,

@@ -9,7 +9,7 @@ from decimal import Decimal
 import numpy as np
 import pytest
 
-from finboard_backtest.portfolio import AssetLotInfo, CovarianceEstimate
+from finboard_backtest.portfolio import AssetLotInfo, CovarianceEstimate, RebalancePlan
 from finboard_backtest.research_run import (
     DecisionBundle,
     FeatureValue,
@@ -24,16 +24,23 @@ from finboard_backtest.research_run import (
     stable_checksum,
 )
 from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION
-from finboard_backtest.research_run.contracts import POSITION_LIMIT_POLICY_VERSION
+from finboard_backtest.research_run.contracts import (
+    DECISION_EXECUTION_POLICY_VERSION,
+    POSITION_LIMIT_POLICY_VERSION,
+    RebalanceInstruction,
+)
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
+    _execute_research_plan,
+    _PipelineState,
 )
 from finboard_backtest.strategy_spec import (
     RiskExitPolicy,
     RiskExitRule,
     RiskExitType,
 )
+from finboard_backtest.strategy_spec.contracts import ConstraintName, PortfolioConstraintRef
 
 SYMBOLS = ("A.SH", "B.SH", "C.SH")
 
@@ -163,6 +170,98 @@ async def test_ranked_target_cap_and_unclosed_position_block_replacement(manifes
     assert [fill.action for fill in switched.fills] == [
         ResearchFillAction.CLOSE_LONG, ResearchFillAction.OPEN_LONG,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0.0, 0.35])
+async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_factory, limit) -> None:
+    manifest = _manifest(manifest_factory)
+    policy = manifest.strategy_spec.portfolio_policy.model_copy(update={
+        "max_positions": 15,
+        "target_gross_exposure": 0.85,
+        "constraint_refs": (PortfolioConstraintRef(
+            name=ConstraintName.TURNOVER, limit=limit, rationale="两期换手上限回归",
+        ),),
+    })
+    spec = manifest.strategy_spec.model_copy(update={"portfolio_policy": policy})
+    manifest = replace(
+        manifest, initial_capital=Decimal("100000"), strategy_spec=spec,
+        strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        parameters={
+            **manifest.parameters,
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+            "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+        },
+        portfolio_config={"overrides": {"max_risk_contribution": 1.0}},
+    )
+    symbols = tuple(f"{value:06d}.SZ" for value in range(1, 31))
+
+    def decision(day: int, selected: tuple[str, ...]) -> PortfolioDecisionInput:
+        base = _input(day=day)
+        return replace(
+            base, candidates=tuple(replace(base.candidates[0], symbol=code) for code in symbols),
+            features=(), signals=tuple(replace(base.signals[0], symbol=code) for code in selected),
+            prices=dict.fromkeys(symbols, 10.0), execution_prices=dict.fromkeys(symbols, 10.0),
+            lot_info={code: AssetLotInfo(code=code, lot_size=100) for code in symbols},
+            sleeve_map=dict.fromkeys(symbols, "equity"),
+        )
+
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind="ma_cross",
+        decision_inputs=(decision(2, symbols[:15]), decision(4, symbols[15:])),
+    )
+    initial, switched = await _collect_decisions(adapter, manifest)
+    assert initial.fills
+    outcomes = {item.constraint: item for item in switched.constraints}
+    target = outcomes["turnover"]
+    executed = outcomes["turnover_execution"]
+    assert target.hard
+    assert target.passed
+    assert target.before_value is not None
+    assert target.before_value > 0.35
+    assert target.after_value is not None
+    assert target.after_value <= limit + 1e-9
+    assert executed.after_value is not None
+    assert executed.after_value <= limit + 1e-9
+    assert bool(switched.fills) == (limit > 0)
+
+
+@pytest.mark.parametrize(("quantity", "accepted"), [(100, False), (199, False), (200, True), (201, True)])
+def test_star_market_order_minimum_and_increment(manifest_factory, quantity, accepted) -> None:
+    manifest = _manifest(manifest_factory)
+    manifest = replace(manifest, parameters={
+        **manifest.parameters, "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+    })
+    base = _input()
+    code = "688303.SH"
+    item = replace(
+        base, prices={code: 10.0}, execution_prices={code: 10.0},
+        lot_info={code: AssetLotInfo(code=code, lot_size=100)}, features=(),
+        candidates=(replace(base.candidates[0], symbol=code),),
+        signals=(replace(base.signals[0], symbol=code),),
+    )
+    plan = RebalancePlan(
+        trades=[], total_capital=100_000, cash_before=100_000, cash_after=100_000,
+        est_commission=0, est_tax=0, total_turnover=0, as_of=item.business_date,
+        strategy_id=manifest.strategy_spec.strategy_id,
+    )
+    order = RebalanceInstruction(
+        instruction_id="RR-star-boundary", symbol=code, action=ResearchFillAction.OPEN_LONG,
+        target_quantity=Decimal(quantity), current_quantity=Decimal(),
+        delta_quantity=Decimal(quantity), lot_size=1,
+        estimated_value=Decimal(quantity * 10), reason="科创板数量边界",
+    )
+    orders, fills = _execute_research_plan(
+        manifest=manifest, item=item, index=0, plan=plan, instructions=(order,),
+        state=_PipelineState(cash=Decimal(100_000)),
+        execution_model=manifest.strategy_spec.execution_model,
+    )
+    assert len(orders) == 1
+    if accepted:
+        assert fills[0].quantity == Decimal(quantity)
+    else:
+        assert not fills
+        assert "minimum_order_quantity" in (orders[0].reject_reason or "")
 
 
 @pytest.mark.asyncio

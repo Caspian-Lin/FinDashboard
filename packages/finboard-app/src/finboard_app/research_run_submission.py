@@ -61,6 +61,7 @@ from finboard_backtest.data_scope.contracts import (
     ScopeDecisionWindow,
     ScopeFilters,
     ScopeUniverse,
+    scope_checksum,
 )
 from finboard_backtest.research_code import (
     active_user_factor_names,
@@ -218,6 +219,8 @@ class ResearchRunSubmitInput(BaseModel):
         resolve_decision_schedule(value)
         if value.get("fee_policy_version", FEE_POLICY_VERSION) != FEE_POLICY_VERSION:
             raise ValueError(f"fee_policy_version 仅支持 {FEE_POLICY_VERSION}")
+        if value.get("execution_price_mode", "estimate") not in ("estimate", "verified_raw"):
+            raise ValueError("execution_price_mode 仅支持 estimate 或 verified_raw")
         return value
 
     @classmethod
@@ -429,9 +432,25 @@ class ResearchRunSubmissionService:
         # 当 series_key 输入,凭空多一个窗口键会让合法 run 报「未构建 series」。
         if window is not None:
             payload = await self._resolve_preview_window(payload, spec, releases, window)
+        existing = await ResearchRunRepository(session).get_by_idempotency_key(payload.idempotency_key)
         scope_parameters: dict[str, Any] | None = None
         scope_manifest: dict[str, Any] | None = None
-        if payload.data_scope is not None:
+        frozen_scope = existing.manifest.get("data_scope") if existing is not None else None
+        if (
+            payload.data_scope is not None
+            and isinstance(frozen_scope, dict)
+            and frozen_scope.get("resolution_id") == payload.data_scope_resolution_id
+            and frozen_scope.get("scope_checksum") == scope_checksum(payload.data_scope)
+        ):
+            assert existing is not None
+            prior_parameters = existing.manifest.get("parameters")
+            assert isinstance(prior_parameters, dict)
+            prior_window = prior_parameters["research_window"]
+            if payload.parameters.get("research_window", prior_window) != prior_window:
+                raise ResearchConflictError("提交窗口与同幂等键冻结窗口不一致", code="run_conflict")
+            scope_parameters = {**payload.parameters, "research_window": prior_window}
+            scope_manifest = frozen_scope
+        elif payload.data_scope is not None:
             try:
                 scope_parameters, scope_manifest = await apply_scope_to_parameters(
                     session,
@@ -520,9 +539,6 @@ class ResearchRunSubmissionService:
             "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
             "execution_price_adjustment": primary.adjustment,
         }
-        existing = await ResearchRunRepository(session).get_by_idempotency_key(
-            payload.idempotency_key
-        )
         if existing is not None:
             frozen_parameters = existing.manifest.get("parameters", {})
             if not isinstance(frozen_parameters, dict):
@@ -532,6 +548,11 @@ class ResearchRunSubmissionService:
                 for key in versioned_parameters
                 if key in frozen_parameters
             }
+        if payload.parameters.get("execution_price_mode") == "verified_raw":
+            raise ResearchInvalidInputError(
+                "真实价格容量验收需要同时冻结独立未复权日线、涨跌停价和公司行动账本",
+                code="unadjusted_execution_inputs_unavailable",
+            )
         # 策略政策由服务端冻结,旧运行重试时也忽略请求中同名值。
         submitted_parameters = {
             key: value
@@ -707,10 +728,22 @@ class ResearchRunSubmissionService:
         # issue #187:联合发布中研究数据 release(daily_metrics/financial_indicators)
         # 只提供因子观测,候选池评估必须落在 bars 主发布上。
         # (issue #361:``primary`` 已在 decision_schedule / u_ 因子门控段前置取得。)
+        modern = versioned_parameters.get("decision_execution_policy_version") == DECISION_EXECUTION_POLICY_VERSION
+        preview_instruments = primary.instruments
+        if modern and scope_manifest is not None:
+            scope_symbols = frozenset(scope_manifest.get("execution_symbols", ()))
+            if scope_symbols:
+                preview_instruments = tuple(item for item in preview_instruments if item.code in scope_symbols)
+        preview_day = primary.end_date
+        if modern and scope_parameters is not None:
+            preview_day = date.fromisoformat(scope_parameters["research_window"]["decision_start"])
+        if modern and schedule is not None and schedule.kind == "custom" and schedule.dates:
+            preview_day = schedule.dates[0]
         preview = preview_universe_pool(
             spec.universe,
-            primary.instruments,
-            decision_date=primary.end_date,
+            preview_instruments,
+            decision_date=preview_day,
+            market_session_policy=modern,
             legacy_suspension_count="decision_execution_policy_version" not in versioned_parameters,
             available_features=resolvable_feature_names(
                 feature_graph_sources=[
@@ -730,8 +763,9 @@ class ResearchRunSubmissionService:
         if preview.is_empty:
             raise ResearchInvalidInputError(
                 "运行数据发布候选池为空,拒绝入队: "
-                f"{describe_empty_pool(preview, decision_date=primary.end_date)}",
-                code="universe_empty",
+                f"{describe_empty_pool(preview, decision_date=preview_day)}",
+                code=("universe_st_history_missing" if "st_history_unavailable" in preview.excluded_by_condition
+                      else "universe_empty"),
             )
 
         # issue #303:入队组合可行性预检(与 MCP 共用同一门控函数)—— 解析生效
