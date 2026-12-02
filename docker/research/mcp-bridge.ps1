@@ -14,7 +14,7 @@ function Get-McpEndpoint {
     if ($state.PSObject.Properties["phase"]) {
         if ($state.phase -cne "ready" -or $state.runtime.backend -cne "windows-native" -or
             $state.runtime.channel -cnotin @("preview", "release") -or
-            $state.runtime.version -cnotmatch '^\d+\.\d+\.\d+$' -or
+            $state.runtime.version -cnotmatch '^\d+\.\d+\.\d+(-alpha\.[1-9]\d*)?$' -or
             $state.runtime.source_revision -cnotmatch '^[0-9a-f]{40}$') {
             throw "desktop_native_runtime_unavailable"
         }

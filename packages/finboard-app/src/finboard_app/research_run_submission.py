@@ -103,6 +103,7 @@ from finboard_backtest.research_run.config_overrides import (
     research_portfolio_gate_error,
 )
 from finboard_backtest.research_run.contracts import (
+    DECISION_EXECUTION_POLICY_VERSION,
     POSITION_LIMIT_POLICY_VERSION,
     JsonValue,
     stable_checksum,
@@ -515,6 +516,7 @@ class ResearchRunSubmissionService:
         primary = _bars_release(releases)
         # 相同幂等键须按原 manifest 的政策比较,升级只为新键添加冻结字段。
         versioned_parameters: dict[str, object] = {
+            "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
             "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
             "execution_price_adjustment": primary.adjustment,
         }
@@ -530,6 +532,12 @@ class ResearchRunSubmissionService:
                 for key in versioned_parameters
                 if key in frozen_parameters
             }
+        # 策略政策由服务端冻结,旧运行重试时也忽略请求中同名值。
+        submitted_parameters = {
+            key: value
+            for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
+            if key != "decision_execution_policy_version"
+        }
         schedule = resolve_decision_schedule(payload.parameters)
         trading_days: list[date] | None = None
         if schedule is not None and schedule.kind == "custom":
@@ -703,6 +711,7 @@ class ResearchRunSubmissionService:
             spec.universe,
             primary.instruments,
             decision_date=primary.end_date,
+            legacy_suspension_count="decision_execution_policy_version" not in versioned_parameters,
             available_features=resolvable_feature_names(
                 feature_graph_sources=[
                     node.source
@@ -807,7 +816,7 @@ class ResearchRunSubmissionService:
                 parameters=cast(
                     dict[str, JsonValue],
                     {
-                        **(scope_parameters if scope_parameters is not None else payload.parameters),
+                        **submitted_parameters,
                         "fee_policy_version": FEE_POLICY_VERSION,
                         **versioned_parameters,
                     },

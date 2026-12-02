@@ -159,6 +159,7 @@ class PortfolioDecisionInput:
     )
     deferred_covariance: DeferredCovariance | None = None
     position_scores: dict[str, float] = field(default_factory=dict)
+    allow_execution_bar_gap: bool = False
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -188,13 +189,11 @@ class PortfolioDecisionInput:
             raise ValueError("组合流水线输入必须绑定冻结 artifact")
         if len(self.input_artifact_ids) != len(set(self.input_artifact_ids)):
             raise ValueError("input_artifact_ids 不允许重复")
-        required = {item.symbol for item in self.signals}
-        for label, values in (
-            ("决策价格", self.prices),
-            ("成交价格", self.execution_prices),
-            ("执行元数据", self.lot_info),
-        ):
-            missing = sorted(required - set(values))
+        required_inputs = [("决策价格", self.prices.keys()), ("执行元数据", self.lot_info.keys())]
+        if not self.allow_execution_bar_gap:
+            required_inputs.insert(1, ("成交价格", self.execution_prices.keys()))
+        for label, symbols in required_inputs:
+            missing = sorted(signal_symbols.difference(symbols))
             if missing:
                 raise ValueError(f"{label}缺少信号标的: {missing}")
         if any(value <= 0 or not math.isfinite(value) for value in self.prices.values()):
@@ -303,6 +302,7 @@ class PortfolioPipelineAdapter:
         | AsyncIterator[PortfolioDecisionInput],
         required_capabilities: Iterable[str] = (),
         resume_stub_inputs: AsyncIterator[_ResumeReplayStub] | None = None,
+        resume_mark_from_decision: bool = False,
     ) -> None:
         if strategy_kind not in SUPPORTED_RESEARCH_STRATEGIES:
             raise UnsupportedResearchCapabilityError(
@@ -316,6 +316,7 @@ class PortfolioPipelineAdapter:
         # 侧 skip_prefix)—— 前缀期不再构建完整输入(协方差 / 特征 / 价格
         # 序列),续跑峰值与重放耗时回到「全新 run + 续算增量」。
         self._resume_stub_stream = resume_stub_inputs
+        self._resume_mark_from_decision = resume_mark_from_decision
         # issue #463:decision_inputs 支持 Sequence(归一为 tuple,旧行为)或
         # AsyncIterator(流式逐期拉取,原样保存)。流式模式下 ``self._inputs``
         # 只作 resume 种子预取缓冲(:meth:`aprefetch_inputs` 填充,长度 =
@@ -450,7 +451,10 @@ class PortfolioPipelineAdapter:
             ):
                 return False
         try:
-            seeded = _pipeline_state_from_resume(decision_seeds, validation_inputs)
+            seeded = _pipeline_state_from_resume(
+                decision_seeds, validation_inputs,
+                mark_from_decision=self._resume_mark_from_decision,
+            )
         except Exception:
             logger.warning(
                 "research_run.resume_seed_rejected",
@@ -911,7 +915,9 @@ class PortfolioPipelineAdapter:
             state=state,
             execution_model=execution_model,
         )
-        positions, ledger = _mark_after_execution(state, item)
+        positions, ledger = _mark_after_execution(
+            state, item, mark_from_decision=manifest.requires_execution_session_bar
+        )
         risk_state = _risk_state(state, ledger)
         exit_outcomes = tuple(
             RiskExitOutcome(
@@ -1412,6 +1418,7 @@ def _execute_research_plan(
         ))
     for offset, instruction in enumerate(typed_instructions):
         info = item.lot_info[instruction.symbol]
+        execution_price = item.execution_prices.get(instruction.symbol)
         order_quantity = abs(instruction.delta_quantity)
         order_id = f"{namespace}:O:{index:08d}:{offset:04d}"
         reject_reason: str | None = None
@@ -1428,6 +1435,9 @@ def _execute_research_plan(
             fill_quantity = 0
         elif instruction.symbol in item.suspended_symbols:
             reject_reason = "停牌日拒绝成交(execution_suspended)"
+            fill_quantity = 0
+        elif execution_price is None:
+            reject_reason = "执行日缺少行情(execution_bar_missing)"
             fill_quantity = 0
         elif (
             max_positions is not None
@@ -1453,12 +1463,13 @@ def _execute_research_plan(
             )
             state.fill_shortfall += _notional(
                 order_quantity,
-                item.execution_prices[instruction.symbol],
+                execution_price if execution_price is not None else item.prices[instruction.symbol],
                 info,
             )
             continue
 
-        fill_price = Decimal(str(item.execution_prices[instruction.symbol]))
+        assert execution_price is not None
+        fill_price = Decimal(str(execution_price))
         # issue #482:费用回退值读生效执行模型(fee_config.overrides 已并入)。
         commission_rate = (
             info.commission_rate
@@ -1516,7 +1527,7 @@ def _execute_research_plan(
             )
             state.fill_shortfall += _notional(
                 order_quantity,
-                item.execution_prices[instruction.symbol],
+                execution_price,
                 info,
             )
             continue
@@ -1701,16 +1712,32 @@ def _apply_research_fill(
         )
 
 
+def _post_execution_mark(
+    symbol: str,
+    prices: Mapping[str, float],
+    execution_prices: Mapping[str, float],
+    *,
+    mark_from_decision: bool,
+) -> Decimal:
+    # 执行日缺行情时,持仓沿用最新已知估值,撮合入口仍会拒单。
+    fallback = prices.get(symbol, 0.0) if mark_from_decision else 0.0
+    return Decimal(str(execution_prices.get(symbol, fallback)))
+
+
 def _mark_after_execution(
     state: _PipelineState,
     item: PortfolioDecisionInput,
+    *,
+    mark_from_decision: bool = False,
 ) -> tuple[tuple[ResearchPosition, ...], LedgerSnapshot]:
     positions: list[ResearchPosition] = []
     market_value = Decimal()
     realized = Decimal()
     unrealized = Decimal()
     for symbol, book in sorted(state.positions.items()):
-        price = Decimal(str(item.execution_prices.get(symbol, 0.0)))
+        price = _post_execution_mark(
+            symbol, item.prices, item.execution_prices, mark_from_decision=mark_from_decision
+        )
         info = item.lot_info.get(symbol)
         if info is None and (book.quantity > 0 or book.realized_pnl != 0):
             raise ResearchConstraintViolationError(
@@ -1803,6 +1830,8 @@ def _resume_stub_of(item: Any) -> _ResumeReplayStub:
 def _pipeline_state_from_resume(
     completed: Sequence[DecisionBundle | ResumeLedgerSeed],
     inputs: Sequence[Any],
+    *,
+    mark_from_decision: bool = False,
 ) -> _PipelineState:
     """从已完成决策前缀精确重建组合管线账本状态(issue #314)。
 
@@ -1890,7 +1919,10 @@ def _pipeline_state_from_resume(
             if book.quantity > 0:
                 book.high_water_price = max(
                     book.high_water_price,
-                    Decimal(str(item.execution_prices.get(symbol, 0.0))),
+                    _post_execution_mark(
+                        symbol, item.prices, item.execution_prices,
+                        mark_from_decision=mark_from_decision,
+                    ),
                 )
     _verify_resume_state(state, last)
     return state

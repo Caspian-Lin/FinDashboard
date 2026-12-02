@@ -197,6 +197,10 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 - 返回:精简回执(#206)`{run_id, job_id, strategy_id, strategy_kind, status,
   checksum(manifest_checksum), execution_mode, created_at, view: "ack"}`;
   全量详情走 `finboard_run_get(run_id)`(含 manifest 与 execution_mode)
+- 新运行的 `parameters.decision_execution_policy_version=session_aligned_v1`
+  使用决策时可见的停牌记录，执行日只影响撮合。执行日无成交行情时订单记录
+  `execution_bar_missing`，已有持仓估值沿用最新可见决策价。验证新口径时以新
+  幂等键提交；replay 沿用源清单冻结的口径。
 - **入队预检(issue #186)**:入队时对主数据发布的 instruments 做 universe
   候选池非空校验(与 data_sync 后的元数据状态一致);空池秒级
   `invalid_argument`,错误信息附各过滤条件的排除统计(如

@@ -333,23 +333,26 @@ class SymbolCloseHistory:
             datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=micros)
         ).astimezone(tz)
 
-    def visible_index(self, as_of: datetime) -> int:
-        """``as_of`` 时点可见最后一根的索引;-1 表示无可见 bar。"""
+    def visible_index(self, as_of: datetime, *, same_session: bool = False) -> int:
+        """返回时点可见的最后一根索引,可限定同一交易日。"""
         if self.available_at_us.size and (
             (as_of.tzinfo is not None) != self.available_tz_aware
         ):
             raise TypeError("can't compare offset-naive and offset-aware datetimes")
+        day_number = as_of.date().toordinal() - _EPOCH_ORDINAL
         index = min(
             int(np.searchsorted(self.available_at_us, _datetime_epoch_micros(as_of), side="right")),
             int(
                 np.searchsorted(
                     self.date_days,
-                    as_of.date().toordinal() - _EPOCH_ORDINAL,
+                    day_number,
                     side="right",
                 )
             ),
-        )
-        return index - 1
+        ) - 1
+        if same_session and index >= 0 and self.date_days[index] != day_number:
+            return -1
+        return index
 
     def close_at(self, as_of: datetime) -> float | None:
         """``as_of`` 时点可见的最新 close;无可见 bar 时为 ``None``。"""
@@ -872,6 +875,7 @@ class FrozenInputLoader:
             included_candidates,
             execution_at=execution_at,
             want_open=_wants_execution_open(manifest),
+            require_session=manifest.requires_execution_session_bar,
         )
         # issue #360 双轨:声明 series 时 u_ 因子观测优先从 series.values 取
         # (按决策日索引),同因子的快照观测让位;未声明走纯快照路径。
@@ -988,7 +992,8 @@ class FrozenInputLoader:
         )
         prices = await self._load_close_prices(provider, candidates, decision_at)
         execution_prices = await self._load_execution_prices(
-            provider, candidates, execution_at=execution_at, want_open=want_open
+            provider, candidates, execution_at=execution_at, want_open=want_open,
+            require_session=manifest.requires_execution_session_bar,
         )
         return ResumeInputStub(
             business_date=decision_at.date(),
@@ -1154,6 +1159,7 @@ class FrozenInputLoader:
         *,
         execution_at: datetime,
         want_open: bool,
+        require_session: bool = False,
     ) -> dict[str, float]:
         """按执行假设读取各标的的执行价(issue #336)。
 
@@ -1170,8 +1176,8 @@ class FrozenInputLoader:
         「``read_as_of`` 无可见 bar」(未上市 / 数据缺口)的**权威回答**:
         对象路径在同一门控下必然同样为空(#439 切片等值),不再回退读盘——
         r11 实测全市场发布下未上市标的每期 ~600 只 x 75 期 ≈ 4.65 万次
-        全文件回退读 / 2.13GB,即此项纯浪费。执行日无 bar 但**存在**更早
-        可见 bar 的标的(停牌降级)仍取最后可见 bar 的价格(语义不变)。
+        全文件回退读 / 2.13GB,即此项纯浪费。``require_session`` 要求执行日
+        bar,旧清单在执行日无 bar 时仍取最后可见价格。
         """
         read_as_of = _end_of_day(execution_at)
         await self._ensure_close_histories(provider, candidates, include_open=want_open)
@@ -1182,17 +1188,14 @@ class FrozenInputLoader:
             if history is None:
                 fallback.append(candidate)
                 continue
-            if want_open and history.opens is None:
+            values = history.opens if want_open else history.closes
+            if values is None:
                 # close-only 矩阵遇到 open 请求 → 该标的回退对象路径读取。
                 fallback.append(candidate)
                 continue
-            value = (
-                history.open_at(read_as_of)
-                if want_open
-                else history.close_at(read_as_of)
-            )
-            if value is not None:
-                prices[candidate.symbol] = value
+            index = history.visible_index(read_as_of, same_session=require_session)
+            if index >= 0:
+                prices[candidate.symbol] = float(values[index])
             # else:矩阵对「无可见 bar」的权威 None,不回退(issue #454)。
         if fallback:
             logger.debug(
@@ -1203,7 +1206,8 @@ class FrozenInputLoader:
             )
             prices.update(
                 await _load_execution_prices_from_bars(
-                    provider, fallback, read_as_of, want_open=want_open
+                    provider, fallback, read_as_of, want_open=want_open,
+                    require_session=require_session,
                 )
             )
         return prices
@@ -2998,12 +3002,12 @@ async def _load_execution_prices_from_bars(
     read_as_of: datetime,
     *,
     want_open: bool,
+    require_session: bool = False,
 ) -> dict[str, float]:
     """逐期对象路径读取执行价(issue #336;矩阵未覆盖 / 未携带 opens 的回退)。
 
     与 :func:`_load_close_prices` 同一 PIT 门控与并发语义,取最后可见 bar 的
-    open(next_open)或 close(next_close);执行日无 bar 的标的沿用最后
-    可见 bar 的价格(与矩阵路径同一降级语义)。
+    open(next_open)或 close(next_close)。要求执行日 bar 时,拒绝用历史价替代。
     """
     from finboard_shared.models import Symbol
 
@@ -3017,7 +3021,7 @@ async def _load_execution_prices_from_bars(
                     market=_market_from_value(candidate.market),
                 ),
                 provider.release.period,
-                provider.release.start_date,
+                read_as_of.date() if require_session else provider.release.start_date,
                 read_as_of.date(),
                 decision_at=read_as_of,
                 adjust=provider.release.adjustment,
@@ -3025,6 +3029,8 @@ async def _load_execution_prices_from_bars(
         if not bars:
             return None
         last = bars[-1].bar
+        if require_session and last.timestamp.date() != read_as_of.date():
+            return None
         return float(last.open if want_open else last.close)
 
     results = await asyncio.gather(

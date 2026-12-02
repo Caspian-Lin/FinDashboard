@@ -1862,6 +1862,8 @@ def _spec_universe_candidates(
     instruments: Sequence[ReleasedInstrument],
     context: LoadedDecisionContext,
     features_by_source: Mapping[str, Mapping[str, float]],
+    *,
+    decision_session_only: bool = False,
 ) -> tuple[SpecUniverseCandidate, ...]:
     """把发布标的映射为 ``UniverseSpec`` 候选(近似字段见函数体)。
 
@@ -1870,9 +1872,8 @@ def _spec_universe_candidates(
     (issue #213,无覆盖区间回退当前名称近似);``market_cap`` 来自
     daily_metrics 的特征观测。
 
-    issue #396:``suspended`` 在发布快照静态近似(``suspended_sessions``)
-    之上叠加决策日全天停牌标注(research_suspensions,PIT=当日)—— 决策
-    日停牌的标的标注不可撮合;无停牌数据时维持静态近似(信息缺失不阻塞)。
+    新清单按决策日可见的全天停牌记录判定。历史清单保留 #396 的发布期
+    静态近似口径,以便重放。
 
     ``instruments`` 由调用方按 ``explicit_symbols`` 收窄(issue #254)。
     """
@@ -1903,7 +1904,7 @@ def _spec_universe_candidates(
                 price=price,
                 market_cap=(float(market_cap) if isinstance(market_cap, (int, float)) else None),
                 suspended=(
-                    instrument.suspended_sessions > 0
+                    (not decision_session_only and instrument.suspended_sessions > 0)
                     or instrument.code in context.decision_suspended
                 ),
                 delisted=delisted,
@@ -1922,6 +1923,7 @@ def _apply_universe_filter(
     features_by_source: Mapping[str, Mapping[str, float]],
     *,
     annotate_st_coverage: bool = False,
+    decision_session_only: bool = False,
 ) -> tuple[UniverseCandidate, ...]:
     """``UniverseSpec`` 过滤候选池(ranking / selection_limit / 排除规则)。
 
@@ -1939,7 +1941,9 @@ def _apply_universe_filter(
             message="explicit_symbols 声明的标的不在发布 instruments 中,已按缺失处理",
         )
     decisions = explain_universe(
-        spec.universe, _spec_universe_candidates(domain, context, features_by_source)
+        spec.universe, _spec_universe_candidates(
+            domain, context, features_by_source, decision_session_only=decision_session_only
+        )
     )
     by_symbol = {item.symbol: item for item in decisions}
     st_coverage: dict[str, str] = {}
@@ -2524,6 +2528,7 @@ async def iter_decision_load_contexts(
         candidates = _apply_universe_filter(
             manifest.strategy_spec, provider, context, features_by_source,
             annotate_st_coverage=manifest.max_positions is not None,
+            decision_session_only=manifest.requires_execution_session_bar,
         )
         included = frozenset(item.symbol for item in candidates if item.included)
         # issue #186:运行时降级 warning —— 元数据/特征缺失时声明该过滤未生效,
@@ -2546,16 +2551,11 @@ async def iter_decision_load_contexts(
                     decision_at,
                 )
             )
-        # 信号标的必须同时具备决策价、成交价、执行元数据与可估计收益的历史。
-        signalable = (
-            included
-            & frozenset(context.prices)
-            & frozenset(context.execution_prices)
-            & frozenset(context.lot_info)
-        )
-        # issue #396:执行日全天停牌的标的不可撮合,不产出新信号(卖出由
-        # 组合管线按停牌拒单 fail-visible 处理,持仓保留)。
-        signalable -= context.execution_suspended
+        signalable = included.intersection(context.prices, context.lot_info)
+        if not manifest.requires_execution_session_bar:
+            # 历史清单在信号前即滤掉不可执行标的,新清单由成交层拒单。
+            signalable = signalable.intersection(context.execution_prices)
+            signalable -= context.execution_suspended
         record_stage_timing("decision_universe_evaluation", phase_started)
         phase_started = perf_counter()
         price_series = await _load_price_series(
@@ -2810,8 +2810,8 @@ async def iter_decision_inputs(
       四频 + custom)按冻结发布
       交易日历推导,每期由管线重算 price features → 合并冻结快照 PIT 观测
       → 同样的 universe 过滤 / 信号求值;
-    * 信号只对「included 且决策 / 成交价格齐备」的标的产出(组合流水线要求
-      信号标的必须有价格与执行元数据)。
+    * 新清单用决策价、可见历史和执行元数据确定信号域。成交行情及执行日
+      停牌状态只供组合成交消费。旧清单保留其信号域约束。
 
     ``process_workers``(issue #288)> 0 且 multi_period 时,逐期价格特征
     经常驻 spawn 进程池计算;结果与进程内路径逐值相等。
@@ -2868,6 +2868,7 @@ async def iter_decision_inputs(
                 deferred_covariance=loaded.deferred_covariance,
                 position_scores=position_scores or {},
                 suspended_symbols=loaded.context.execution_suspended,
+                allow_execution_bar_gap=manifest.requires_execution_session_bar,
                 # 2026-09-13 事故修复:组合阶段协方差覆盖回退的 close 序列
                 # 来源(close 矩阵切片;None = 矩阵未启用,不启用回退)。
                 close_series_provider=loaded.close_series_provider,
@@ -3424,6 +3425,7 @@ class SignalEnginePipelineAdapter:
             strategy_kind=self.strategy_kind,
             decision_inputs=self._input_iterator,
             resume_stub_inputs=self._stub_input_iterator,
+            resume_mark_from_decision=self._manifest.requires_execution_session_bar,
         )
 
     async def _reset_input_stream(self) -> None:

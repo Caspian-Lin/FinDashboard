@@ -237,7 +237,7 @@ def test_empty_pool_stats_aggregate_multiple_conditions() -> None:
     assert stats["market_not_allowed"] == 1
     assert stats["asset_class_not_allowed"] == 1
     assert stats["missing_average_amount"] == 3
-    assert stats["suspended"] == 1
+    assert "suspended" not in stats
     assert set(preview.missing_fields) == {"list_date", "average_amount"}
 
 

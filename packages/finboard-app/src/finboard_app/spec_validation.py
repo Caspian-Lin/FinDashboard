@@ -147,6 +147,7 @@ def preflight_frozen_policies(source: ResearchRunManifest) -> None:
             release_id=release_id, expected_checksum=next(r.checksum for r in source.dataset_releases if r.artifact_id == release_id))
     bars = provider(_bars_release_ref(source, provider).artifact_id)
     preview = preview_universe_pool(source.strategy_spec.universe, bars.release.instruments,
+        legacy_suspension_count=not source.requires_execution_session_bar,
         decision_date=bars.release.end_date, available_features=resolvable_feature_names(
             feature_graph_sources=[n.source for n in source.strategy_spec.feature_graph.nodes if n.source],
             snapshot_feature_names=[cap.removeprefix("factor:") for ref in (*source.factor_series, *source.factor_snapshots) for cap in ref.capabilities],

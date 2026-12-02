@@ -22,8 +22,9 @@
 在运行时必然可用(价格来自发布 bars;特征来自冻结快照 / 多期重算),因此
 ``min_price`` / ``max_price`` 与特征类字段在**空池判定**上按可满足处理,
 缺失时只给出具名 warning 而非误报空池;``list_date`` / ``delist_date`` /
-``suspended_sessions`` / ``coverage_pct`` / ``present_event_types`` /
+``coverage_pct`` / ``present_event_types`` /
 市场 / 资产类别是发布元数据,按确定性事实参与空池判定。
+发布期停牌总数不用于新运行的预检,实际停牌在决策时按有效交易日查询。
 
 issue #213:``market_cap`` 与 ``average_amount`` 同为「特征依赖的内建字段」
 —— 运行时值来自冻结快照 / 研究发布(``daily_metrics.total_market_cap``,
@@ -194,12 +195,13 @@ def static_universe_candidates(
     instruments: Sequence[object],
     *,
     decision_date: date,
+    legacy_suspension_count: bool = False,
 ) -> tuple[UniverseCandidate, ...]:
     """把发布 instruments 映射为 ``UniverseSpec`` 候选的静态近似。
 
     与 ``signal_engine._spec_universe_candidates`` 对齐:``listing_days``
     来自 ``list_date``(缺失为 0)、``delisted`` 来自 ``delist_date``、
-    ``suspended`` 来自 ``suspended_sessions``、``is_st`` 按决策日名称
+    新清单将停牌延后到决策日判断,``is_st`` 按决策日名称
     PIT 判定(issue #213)。价格 / 特征未知,按 None 参与诊断(空池判定中
     按可满足处理,见模块 docstring)。
     """
@@ -216,7 +218,6 @@ def static_universe_candidates(
             continue
         list_date = _attr(instrument, "list_date", None)
         delist_date = _attr(instrument, "delist_date", None)
-        suspended_sessions = _attr(instrument, "suspended_sessions", 0)
         coverage = _attr(instrument, "coverage_pct", None)
         candidates.append(
             UniverseCandidate(
@@ -230,7 +231,9 @@ def static_universe_candidates(
                 ),
                 average_amount=None,
                 price=None,
-                suspended=bool(suspended_sessions > 0),
+                suspended=legacy_suspension_count and bool(
+                    _attr(instrument, "suspended_sessions", 0) > 0
+                ),
                 delisted=delist_date is not None and delist_date <= decision_date,
                 is_st=is_st_at_decision(instrument, decision_date),
                 active_events=tuple(_attr(instrument, "present_event_types", ()) or ()),
@@ -580,6 +583,7 @@ def preview_universe_pool(
     *,
     decision_date: date,
     available_features: frozenset[str] = frozenset(STANDARD_PRICE_FEATURE_NAMES),
+    legacy_suspension_count: bool = False,
 ) -> UniversePoolPreview:
     """评估发布 instruments 在给定决策日下的静态候选池。
 
@@ -592,7 +596,10 @@ def preview_universe_pool(
     ``not_in_explicit_symbols`` 噪音;声明但发布中缺失的标的发具名 warning。
     """
     domain, explicit_missing = explicit_symbol_domain(spec, instruments)
-    candidates = static_universe_candidates(domain, decision_date=decision_date)
+    candidates = static_universe_candidates(
+        domain, decision_date=decision_date,
+        legacy_suspension_count=legacy_suspension_count,
+    )
     warnings = _metadata_warnings(
         spec,
         instruments,

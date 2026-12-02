@@ -69,6 +69,13 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 从原 manifest 读取政策。新版仅在目标覆盖需要时计算首次协方差，输入摘要记录
 组合阶段采用的矩阵，各版本分别验证摘要，跨版本比较实际业务轨迹。
 
+新运行由服务端冻结 `parameters.decision_execution_policy_version=session_aligned_v1`。
+停牌过滤只读取决策日且在决策时点可见的停牌记录。执行日的停牌、开盘价和收盘价
+只用于成交，不参与前一日的信号或排名。若执行日无对应行情，模拟订单记录
+`execution_bar_missing`，已有持仓按决策时最新可见价格估值。同键重试、重放和断点
+续算遵循原运行保存的执行政策。复验新口径应按原冻结发布和同参数提交新 run。
+成交价的复权口径仍由 `execution_price_adjustment` 披露。
+
 **身份只来自服务端上下文**（`ResearchOperationContext`）：
 
 - REST：`for_web(request_id, actor_type=body.actor_type)`，默认 `human`；

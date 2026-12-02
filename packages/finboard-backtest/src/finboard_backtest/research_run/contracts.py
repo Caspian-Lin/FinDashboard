@@ -170,6 +170,7 @@ class FrozenArtifactRef:
 
 LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
 POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
+DECISION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -265,6 +266,10 @@ class ResearchRunManifest:
             None, POSITION_LIMIT_POLICY_VERSION
         ):
             raise ValueError("未知 position_limit_policy_version")
+        if self.parameters.get("decision_execution_policy_version") not in (
+            None, DECISION_EXECUTION_POLICY_VERSION
+        ):
+            raise ValueError("未知 decision_execution_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
         reject_executable_payload(self.validation_config, path="$.validation_config")
         reject_executable_payload(self.portfolio_config, path="$.portfolio_config")
@@ -276,6 +281,12 @@ class ResearchRunManifest:
     @property
     def uses_lazy_effective_covariance(self) -> bool:
         return self.parameters.get("covariance_policy_version") == LAZY_COVARIANCE_POLICY_VERSION
+
+    @property
+    def requires_execution_session_bar(self) -> bool:
+        return self.parameters.get("decision_execution_policy_version") == (
+            DECISION_EXECUTION_POLICY_VERSION
+        )
 
     @property
     def max_positions(self) -> int | None:

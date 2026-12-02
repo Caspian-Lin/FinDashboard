@@ -23,6 +23,7 @@ from finboard_backtest.research_run import (
     ResearchOrderStatus,
     UniverseCandidate,
 )
+from finboard_backtest.research_run.contracts import DECISION_EXECUTION_POLICY_VERSION
 from finboard_backtest.research_run.frozen_loader import SuspensionView
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
@@ -160,6 +161,10 @@ class TestUniverseAnnotation:
         by_symbol = {item.symbol: item for item in candidates}
         assert by_symbol["A.SH"].suspended is True
         assert by_symbol["B.SH"].suspended is False
+        dated_candidates = _spec_universe_candidates(
+            instruments, context, features_by_source={}, decision_session_only=True,
+        )
+        assert not any(candidate.suspended for candidate in dated_candidates)
 
 
 def _covariance() -> CovarianceEstimate:
@@ -248,6 +253,32 @@ class TestExecutionReject:
         # 非停牌标的照常成交(其余撮合语义零变化)。
         assert orders["A.SH"].status is ResearchOrderStatus.FILLED
         assert {"A.SH", "C.SH"} <= fills
+
+    @pytest.mark.asyncio
+    async def test_missing_bar_affects_fills_without_changing_targets(self, manifest_factory) -> None:
+        manifest = replace(manifest_factory(), parameters={
+            "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+        })
+        first = _input()
+        missing = replace(
+            first, execution_prices={"A.SH": 10.0, "B.SH": 10.0}, allow_execution_bar_gap=True,
+        )
+        comparison = PortfolioPipelineAdapter(
+            strategy_kind="ma_cross", decision_inputs=(first,),
+        )
+        reference = await anext(comparison.decisions(manifest))
+        tested = PortfolioPipelineAdapter(
+            strategy_kind="ma_cross", decision_inputs=(missing,),
+        )
+        result = await anext(tested.decisions(manifest))
+        assert result.signals == reference.signals
+        assert result.targets_before_constraints == reference.targets_before_constraints
+        assert result.targets_after_risk == reference.targets_after_risk
+        assert all(fill.symbol != "C.SH" for fill in result.fills)
+        rejected = next(order for order in result.orders if order.symbol == "C.SH")
+        assert rejected.status is ResearchOrderStatus.REJECTED
+        assert rejected.reject_reason is not None
+        assert "execution_bar_missing" in rejected.reject_reason
 
 
 class TestChecksumOmitEmpty:

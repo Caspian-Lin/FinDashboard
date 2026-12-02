@@ -327,6 +327,7 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
                     covariance=loaded.covariance,
                     deferred_covariance=loaded.deferred_covariance,
                     suspended_symbols=context.execution_suspended,
+                    allow_execution_bar_gap=manifest.requires_execution_session_bar,
                 )
                 # issue #463:逐期捕获 screen 投影与决策日(流式化前等价位置
                 # 为 _screen_inputs 逐期 append;不再驻留全量输入)。

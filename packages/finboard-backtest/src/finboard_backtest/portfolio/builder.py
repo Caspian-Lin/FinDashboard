@@ -43,6 +43,7 @@ from finboard_backtest.portfolio.risk_budget import (
     enforce_risk_contribution_cap,
     portfolio_volatility,
     risk_concentration_check,
+    risk_contribution_ratios,
     scale_to_target_volatility,
 )
 from finboard_backtest.research_run.contracts import (
@@ -278,14 +279,15 @@ def _risk_report(
         for symbol, weight in target.weights.items():
             if symbol in index:
                 vector[index[symbol]] = weight
-        marginal = covariance.matrix @ vector
-        contributions = vector * marginal
-        denominator = float(contributions.sum())
-        if abs(denominator) > MAX_WEIGHT_EPSILON:
+        try:
+            ratios = risk_contribution_ratios(vector, covariance)
+        except RiskBudgetError:
+            pass
+        else:
             for symbol, idx in index.items():
                 if symbol not in target.weights:
                     continue
-                contribution = float(contributions[idx] / denominator)
+                contribution = float(ratios[idx])
                 asset_rc[symbol] = contribution
                 sleeve = build_input.sleeve_map.get(symbol, "default")
                 sleeve_rc[sleeve] = sleeve_rc.get(sleeve, 0.0) + contribution

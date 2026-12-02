@@ -440,6 +440,22 @@ ALPHA2_GOLDEN_CHECKSUMS = {
     "replay": "630b863017179814766970643810faf753c9c6a5aa3ef9a604eb828890e7ad44",
 }
 
+ALPHA3_GOLDEN_CHECKSUMS = {
+    "minimal": "cce81d2ba16f9180449f6795b2b6b958a6973cbe5e6a1a14e0d7f402d3275e38",
+    "full": "17388d94e0ebed90bf83d52c62dec81d2ca0264820eb544c64da3f7eaec92736",
+    "data_scope": "2da0095af36bf90c812d2e7b915ac9fa3eebaef40c546f4637ce1d0b577135a4",
+    "user_code": "07be4a1e6030458596b2fabc0f7eba9c4c331cc09a18d0366ca9caefcf99bec0",
+    "factor_series": "c1eaba9485f4551d607eeb6190c94262cb72e1a6be71dddcf03858c1d352be4b",
+    "factor_snapshot": "ddcda6f56e8138fb49116d3e25df56f886a9581fe92f813443d3c4bb7770b833",
+    "replay": "3098d4403d82c605b3cd7f47fd306fe8425f687b79d1663e043c568c12e69b1c",
+}
+
+
+def _as_alpha2(manifest: ResearchRunManifest) -> ResearchRunManifest:
+    wire = cast(dict[str, Any], to_json_value(manifest))
+    wire["parameters"].pop("decision_execution_policy_version")
+    return manifest_from_json(wire)
+
 
 def _read_historical_manifest(
     manifest: ResearchRunManifest, *, fee_policy: str | None = None
@@ -448,6 +464,7 @@ def _read_historical_manifest(
     wire["parameters"].pop("fee_policy_version")
     wire["parameters"].pop("position_limit_policy_version", None)
     wire["parameters"].pop("execution_price_adjustment", None)
+    wire["parameters"].pop("decision_execution_policy_version", None)
     if fee_policy is not None:
         wire["parameters"]["fee_policy_version"] = fee_policy
     return manifest_from_json(wire)
@@ -457,12 +474,14 @@ def _assert_golden(manifest: ResearchRunManifest, sample: str) -> None:
     assert manifest.parameters["fee_policy_version"] == "explicit_overrides_v2"
     assert manifest.parameters["position_limit_policy_version"] == "ranked_targets_and_fills_v1"
     assert manifest.parameters["execution_price_adjustment"] == "qfq"
+    assert manifest.parameters["decision_execution_policy_version"] == "session_aligned_v1"
     alpha = _read_historical_manifest(manifest, fee_policy="explicit_overrides_v2")
     assert alpha.checksum == ALPHA_GOLDEN_CHECKSUMS[sample]
     historical = _read_historical_manifest(manifest)
     assert "fee_policy_version" not in historical.parameters
     assert historical.checksum == HISTORICAL_GOLDEN_CHECKSUMS[sample]
-    assert manifest.checksum == ALPHA2_GOLDEN_CHECKSUMS[sample]
+    assert _as_alpha2(manifest).checksum == ALPHA2_GOLDEN_CHECKSUMS[sample]
+    assert manifest.checksum == ALPHA3_GOLDEN_CHECKSUMS[sample]
 
 @pytest.mark.asyncio
 async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,11 +494,17 @@ async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_alpha_idempotency_keeps_frozen_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("alpha", [1, 2])
+async def test_alpha_idempotency_keeps_frozen_manifest(
+    monkeypatch: pytest.MonkeyPatch, alpha: int
+) -> None:
     service = _service(monkeypatch, _ma_cross_spec())
     body = ResearchRunSubmitInput.model_validate(_payload("golden-minimal-key"))
     new = await service.preflight(body, REST_AGENT)
-    original = _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
+    original = (
+        _as_alpha2(new.manifest) if alpha == 2
+        else _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
+    )
 
     class _ExistingRepo(_FakeRunRepo):
         async def get_by_idempotency_key(self, idempotency_key: str) -> object:
@@ -488,7 +513,8 @@ async def test_alpha_idempotency_keeps_frozen_manifest(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
     retry = await service.preflight(body, REST_AGENT)
-    assert retry.manifest_checksum == ALPHA_GOLDEN_CHECKSUMS["minimal"]
+    expected = ALPHA2_GOLDEN_CHECKSUMS if alpha == 2 else ALPHA_GOLDEN_CHECKSUMS
+    assert retry.manifest_checksum == expected["minimal"]
 
 
 @pytest.mark.asyncio

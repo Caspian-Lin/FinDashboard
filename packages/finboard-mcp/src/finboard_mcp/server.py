@@ -220,6 +220,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   新 run 自动继承原 manifest 全部冻结输入(含 factor_snapshots 全部 ID,
   零手工),血缘标注 replay_of_run_id + replay_source_status;cancelled
   是显式用户意图仍拒绝,completed 保持确定性重放对照。
+  新清单冻结 session_aligned_v1: 决策候选和信号只看决策时点,执行日
+  停牌或缺执行日行情不会改变当期排名,模拟订单可因 execution_suspended 或
+  execution_bar_missing 被拒。前复权撮合的价格口径由清单显式披露。
   入队预检(#186):queue 与 backtest_run
   (strategy_spec 形态)入队时对主数据发布做 universe 候选池非空校验,
   空池秒级 invalid_argument(不再等执行期跑完后报泛化错误),错误信息附

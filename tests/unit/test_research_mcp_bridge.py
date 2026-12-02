@@ -16,9 +16,12 @@ _BRIDGE = Path(__file__).resolve().parents[2] / "docker" / "research" / "mcp-bri
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="The desktop bridge uses Windows DPAPI")
-def test_native_mcp_checks_listener_and_existing_session_stops_after_detach(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runtime_version", ["250.0.18045", "0.2.0-alpha.3"])
+def test_native_mcp_checks_listener_and_existing_session_stops_after_detach(
+    tmp_path: Path, runtime_version: str
+) -> None:
     identity = {
-        "backend": "windows-native", "channel": "preview", "version": "250.0.18045",
+        "backend": "windows-native", "channel": "preview", "version": runtime_version,
         "source_revision": "e" * 40,
     }
     health: dict[str, object] = {
