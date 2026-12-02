@@ -167,10 +167,10 @@ class TushareBarProvider(AkShareProvider):
             message = str(exc).casefold()
             if any(marker in message for marker in ("频次", "频率", "每分钟", "每天", "rate limit", "too many requests")):
                 return {"status": "upstream_rate_limited"}
-            if any(marker in message for marker in ("token", "invalid credential", "authentication")):
-                return {"status": "upstream_auth_rejected"}
             if any(marker in message for marker in ("权限", "积分", "permission", "forbidden")):
                 return {"status": "upstream_permission_denied"}
+            if any(marker in message for marker in ("token", "invalid credential", "authentication")):
+                return {"status": "upstream_auth_rejected"}
             return {"status": "upstream_failed"}
         try:
             count = len(_records(payload, endpoint))

@@ -513,6 +513,23 @@ class ResearchRunSubmissionService:
         # kind / 形状 / 升序去重已由输入 schema 拦截(与 MCP 同一 schema、同一
         # 门控函数,两口径一致)。
         primary = _bars_release(releases)
+        # 相同幂等键须按原 manifest 的政策比较,升级只为新键添加冻结字段。
+        versioned_parameters: dict[str, object] = {
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+            "execution_price_adjustment": primary.adjustment,
+        }
+        existing = await ResearchRunRepository(session).get_by_idempotency_key(
+            payload.idempotency_key
+        )
+        if existing is not None:
+            frozen_parameters = existing.manifest.get("parameters", {})
+            if not isinstance(frozen_parameters, dict):
+                raise ResearchConflictError("既有运行的冻结参数无效", code="run_conflict")
+            versioned_parameters = {
+                key: frozen_parameters[key]
+                for key in versioned_parameters
+                if key in frozen_parameters
+            }
         schedule = resolve_decision_schedule(payload.parameters)
         trading_days: list[date] | None = None
         if schedule is not None and schedule.kind == "custom":
@@ -721,7 +738,11 @@ class ResearchRunSubmissionService:
             portfolio_overrides=payload.portfolio_config,
             risk_overrides=payload.risk_config,
             decision_date=primary.end_date,
-            max_positions=spec.portfolio_policy.max_positions,
+            max_positions=(
+                spec.portfolio_policy.max_positions
+                if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION
+                else None
+            ),
         )
         if portfolio_gate_error is not None:
             raise ResearchInvalidInputError(
@@ -788,8 +809,7 @@ class ResearchRunSubmissionService:
                     {
                         **(scope_parameters if scope_parameters is not None else payload.parameters),
                         "fee_policy_version": FEE_POLICY_VERSION,
-                        "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
-                        "execution_price_adjustment": primary.adjustment,
+                        **versioned_parameters,
                     },
                 ),
                 validation_config=cast(
