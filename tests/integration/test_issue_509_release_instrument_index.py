@@ -191,7 +191,7 @@ async def test_service_catalog_coverage_and_presence(
         release_root=tmp_path,
     )
     entries, total = await service.list_entries(CatalogQuery())
-    assert total == 10
+    assert total == len(CatalogDataset)
     by_key = {entry.key: entry for entry in entries}
     assert by_key[CatalogDataset.BARS].status == "not_ingested"
     assert by_key[CatalogDataset.DAILY_METRICS].release is not None

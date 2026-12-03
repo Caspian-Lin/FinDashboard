@@ -67,7 +67,7 @@ from finboard_shared.background_jobs import (
 _CACHE_DIR = "data_cache"
 _SYMBOLS_FILE = "symbols.yaml"
 _CONFIG_FILE = DEFAULT_CONFIG_FILE
-_SUPPORTED_BAR_PROVIDERS = {"akshare", "tushare", "yfinance"}
+_SUPPORTED_BAR_PROVIDERS = {"akshare", "baostock", "tushare", "yfinance"}
 
 
 def _payload_checksum(payload: dict[str, Any]) -> str:
@@ -164,6 +164,8 @@ def _resolve_provider_name(
 def _fallback_provider_name(primary: str, *, settings: Any) -> str | None:
     """选择备用行情源;可用 settings.data_fallback_provider 覆盖。"""
 
+    if primary == "baostock":
+        return None
     configured = (settings.data_fallback_provider or "").strip().lower()
     fallback = configured or ("yfinance" if primary == "akshare" else "akshare")
     if fallback not in _SUPPORTED_BAR_PROVIDERS or fallback == primary:
@@ -174,10 +176,17 @@ def _fallback_provider_name(primary: str, *, settings: Any) -> str | None:
 def _get_provider(source: str, *, settings: Any) -> Any:
     """构造行情 provider(复用 finboard_api.routes.data._get_provider 口径)。"""
 
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
     if source == "akshare":
         return AkShareProvider(use_cache=False)
+    if source == "baostock":
+        return BaoStockProvider(use_cache=False)
     if source == "tushare":
         return TushareBarProvider(
             token=settings.tushare_token,
@@ -201,6 +210,11 @@ async def _store_fetched_bars(
 
     if not bars:
         return
+    if source == "baostock":
+        from finboard_data.baostock_provider import BAOSTOCK_CACHE_DIR
+        from finboard_data.cache import ParquetCache
+
+        cache = ParquetCache(BAOSTOCK_CACHE_DIR)
     existing = await cache.read(symbol, period, adjust)
     known_sources = {bar.source for bar in existing if bar.source}
     if known_sources and known_sources != {source}:
@@ -982,9 +996,10 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_data_fetch",
         description=(
-            "[写] 拉取单个标的的日 K 线并写入缓存(主源失败自动用备用源重试)。"
+            "[写] 拉取单个标的的日 K 线并写入缓存。BaoStock 使用独立缓存并返回实际拉取结果。"
+            "其余来源按配置在主源失败后尝试备用源。"
             "参数:symbol(标的代码)/ start / end(ISO 日期 YYYY-MM-DD)/ "
-            "adjust(默认 qfq)/ source(可选 akshare|tushare|yfinance,默认 settings)。"
+            "adjust(默认 qfq)/ source(可选 akshare|baostock|tushare|yfinance,默认 settings)。"
             "返回 {symbol, bar_count, first_date, last_date, source, fallback_used, "
             "fallback_source, lifecycle_events, lifecycle_sync_failed, "
             "lifecycle_sync_error}。"
@@ -1048,7 +1063,8 @@ def register(mcp: MCPServer) -> None:
             "合约;合约级登记由 sync_universe 的 tushare fut_basic 写入)/ "
             "exchange / listing_boards(列表)/ start(默认 2015-01-01)/ "
             "source(可选;ETF 仅 akshare|yfinance,tushare 源报 "
-            "tushare_scope_mismatch;股票/转债/指数/期货 tushare 放行)/ "
+            "tushare_scope_mismatch;股票/转债/指数/期货 tushare 放行;"
+            "baostock 仅沪深 A 股股票,使用独立缓存)/ "
             "symbols(可选,#347 子集重跑:与"
             " market/instrument_type 过滤叠加,交集为空按 no_instruments 拒,"
             "部分失败任务的 error_summary 清单可直接回填)。"

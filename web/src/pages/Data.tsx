@@ -417,6 +417,7 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
                 <option value="">{tl({ zh: `默认 (${defaultProvider})`, en: `Default (${defaultProvider})` })}</option>
                 <option value="tushare">{tl({ zh: "tushare（A股股票/指数）", en: "tushare (A-share stocks & indices)" })}</option>
                 <option value="akshare">akshare</option>
+                <option value="baostock">BaoStock</option>
                 <option value="yfinance">yfinance</option>
               </select>
             </div>
@@ -531,7 +532,10 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
               onChange={(e) => {
                 const nextSource = e.target.value;
                 setDlSource(nextSource);
-                if ((nextSource || defaultProvider) === "tushare" && dlType === "etf") {
+                if (
+                  ((nextSource || defaultProvider) === "tushare" && dlType === "etf") ||
+                  (nextSource || defaultProvider) === "baostock"
+                ) {
                   setDlType("stock");
                 }
               }}
@@ -541,6 +545,7 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
               <option value="">{tl({ zh: `默认 (${defaultProvider})`, en: `Default (${defaultProvider})` })}</option>
               <option value="tushare">{tl({ zh: "tushare（A股股票/指数）", en: "tushare (A-share stocks & indices)" })}</option>
               <option value="akshare">akshare</option>
+              <option value="baostock">BaoStock</option>
               <option value="yfinance">yfinance</option>
             </select>
           </div>

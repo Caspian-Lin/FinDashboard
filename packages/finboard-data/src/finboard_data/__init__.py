@@ -32,6 +32,7 @@ from finboard_data.assets import (
     build_continuous_series,
     resolve_market_by_code,
 )
+from finboard_data.baostock_provider import BaoStockProvider
 from finboard_data.base import HistoricalDataProvider
 from finboard_data.datasets import (
     CATALOG_DATASETS,
@@ -208,6 +209,7 @@ __all__ = [
     "ArtifactIntegrityError",
     "AssetCapability",
     "BalanceSheet",
+    "BaoStockProvider",
     "CapabilityStatus",
     "CashflowStatement",
     "CatalogDataset",

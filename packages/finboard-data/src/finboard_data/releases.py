@@ -93,9 +93,41 @@ class ReleaseDatasetKind(StrEnum):
     BALANCE_SHEETS = "balance_sheets"
     CASHFLOW_STATEMENTS = "cashflow_statements"
     DIVIDENDS = "dividends"
+    EQUITY_EXECUTION_DAILY = "equity_execution_daily"
+    CORPORATE_ACTIONS = "corporate_actions"
 
 
 RELEASE_KINDS = frozenset(kind.value for kind in ReleaseDatasetKind)
+
+EQUITY_EXECUTION_DAILY_FIELDS = (
+    "trade_date",
+    "up_limit",
+    "down_limit",
+    "limit_status",
+    "suspension_events",
+    "adj_factor",
+)
+CORPORATE_ACTION_FIELDS = (
+    "action_type",
+    "announcement_date",
+    "record_date",
+    "ex_date",
+    "pay_date",
+    "listing_date",
+    "cash_per_share_pre_tax",
+    "bonus_per_share",
+    "capitalization_per_share",
+    "subscription_start",
+    "subscription_end",
+    "subscription_price",
+    "rights_per_share",
+    "evidence_status",
+    "evidence_url",
+)
+EXECUTION_INPUT_KINDS = frozenset({
+    ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
+    ReleaseDatasetKind.CORPORATE_ACTIONS,
+})
 
 # 各数据集类型的字段白名单(fields 只能是白名单子集)。列名与
 # ``research_daily_metrics`` / ``research_financial_indicators`` 表一致,
@@ -945,6 +977,10 @@ def _fields_whitelist(kind: ReleaseDatasetKind) -> frozenset[str]:
         return frozenset(CASHFLOW_STATEMENTS_FIELDS)
     if kind is ReleaseDatasetKind.DIVIDENDS:
         return frozenset(DIVIDENDS_FIELDS)
+    if kind is ReleaseDatasetKind.EQUITY_EXECUTION_DAILY:
+        return frozenset(EQUITY_EXECUTION_DAILY_FIELDS)
+    if kind is ReleaseDatasetKind.CORPORATE_ACTIONS:
+        return frozenset(CORPORATE_ACTION_FIELDS)
     return frozenset(RELEASE_FIELDS)
 
 
@@ -1642,6 +1678,8 @@ class FrozenDatasetReleaseBuilder:
         _validate_schema_compatibility(previous_release, spec)
         if not instruments:
             raise DatasetReleaseQualityError("发布标的不能为空")
+        if spec.dataset_kind in EXECUTION_INPUT_KINDS:
+            raise DatasetReleaseQualityError("执行数据集请使用经过校验的冻结发布包导入")
         codes = [item.code for item in instruments]
         if len(codes) != len(set(codes)):
             raise DatasetReleaseQualityError("发布标的代码重复")

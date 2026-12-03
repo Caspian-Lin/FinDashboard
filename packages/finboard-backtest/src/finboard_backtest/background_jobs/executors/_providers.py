@@ -16,15 +16,20 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from finboard_app.config import Settings
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
-    BarProvider = AkShareProvider | TushareBarProvider | YFinanceProvider
+    BarProvider = AkShareProvider | BaoStockProvider | TushareBarProvider | YFinanceProvider
     #: () -> Settings | None —— 延迟读取应用配置(worker 进程独立于 API 进程)。
     SettingsFactory = Callable[[], "Settings | None"]
 
 
 #: 支持的行情源白名单(与 ``data.py`` 保持一致)。
-SUPPORTED_BAR_PROVIDERS: frozenset[str] = frozenset({"akshare", "tushare", "yfinance"})
+SUPPORTED_BAR_PROVIDERS: frozenset[str] = frozenset({"akshare", "baostock", "tushare", "yfinance"})
 
 
 def resolve_provider_name(
@@ -58,7 +63,12 @@ def build_bar_provider(
     allow_foreign_cache: bool = True,
 ) -> BarProvider:
     """按 ``name`` + settings 构造行情 provider。"""
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
     settings = settings_factory()
     # issue #440:读缓存近似字节上限随 settings 透传(None = 不限)。
@@ -72,6 +82,8 @@ def build_bar_provider(
             request_interval=request_interval if request_interval is not None else 0.5,
             read_cache_max_bytes=read_cache_max_bytes,
         )
+    if name == "baostock":
+        return BaoStockProvider(use_cache=use_cache, read_cache_max_bytes=read_cache_max_bytes)
     if name == "tushare":
         return TushareBarProvider(
             token=settings.tushare_token if settings is not None else None,

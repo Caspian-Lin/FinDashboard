@@ -786,6 +786,12 @@ def _item_blockers(
     outcome: list[BackfillBlocker] = []
     if not has_gap:
         return outcome
+    if support.sync_mode == "bulk_download" and (source or "").strip().lower() == "baostock":
+        outcome.append(BackfillBlocker(
+            code="backfill_source_unsupported",
+            message="BaoStock 行情使用独立缓存,请从数据基座单独拉取后按来源冻结。",
+            dataset=dataset,
+        ))
     if not support.syncable:
         outcome.append(
             BackfillBlocker(

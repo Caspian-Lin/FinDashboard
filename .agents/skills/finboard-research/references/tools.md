@@ -412,7 +412,8 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 列出全局数据目录(数据集维度)。
 - 参数:`dataset?`(bars | daily_metrics | financial_indicators |
   convertible_metrics | income_statements | balance_sheets |
-  cashflow_statements | dividends | profiles | suspensions)/
+  cashflow_statements | dividends | profiles | suspensions |
+  equity_execution_daily | corporate_actions)/
   `status?`(usable | ingested_not_published | blocked | not_ingested |
   stale | unknown)/ `q?`(标题模糊,截断 128)/
   `limit?: int = 50`(1..500)/ `offset?: int = 0`
@@ -420,6 +421,7 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
   title_en/storage/publishable/status/coverage_pct/symbol_count/release/
   batch/warnings 等
 - 未知 dataset / status → `invalid_argument`
+- `equity_execution_daily` 和 `corporate_actions` 通过冻结发布包导入，分别保存日频执行约束和实施事件。回测的独立原价绑定与公司行动账本仍按 `verified_raw` 拒绝规则处理。
 
 ### finboard_data_catalog_get
 查询单个数据集的目录详情(按 dataset key,无分页)。
@@ -504,6 +506,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
 ### finboard_data_fetch **[写,同步]**
 拉取单个标的的日 K 线并写入缓存(主源失败自动用备用源重试)。不进队列。
 - 参数:`symbol` / `start` / `end`(ISO 日期)/ `adjust?`(默认 qfq)/ `source?`
+- `source=baostock` 供沪深股票行情使用，缓存按来源隔离。显式选用该源时返回其实际拉取结果。
 - 返回:`{symbol, bar_count, first_date, last_date, source, fallback_used,
   fallback_source, lifecycle_events, lifecycle_sync_failed, lifecycle_sync_error}`
 - 错误:`invalid_argument`(未知行情源)/ `unavailable`(主源及备用源均不可用)

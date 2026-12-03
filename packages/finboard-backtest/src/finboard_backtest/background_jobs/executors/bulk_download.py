@@ -191,6 +191,15 @@ class BulkDownloadExecutor:
             source, instruments, self._settings_factory, job_id=job.job_id
         )
         _validate_tushare_scope(provider_name, instruments)
+        if provider_name == "baostock" and any(
+            ins.instrument_type != "stock" or not ins.code.endswith((".SH", ".SZ"))
+            for ins in instruments
+        ):
+            raise ExecutorError(
+                code="baostock_scope_mismatch",
+                summary="BaoStock 批量任务请限定沪深 A 股股票",
+                retryable=False,
+            )
         if self._require_matching_cache_source and provider_name == "tushare":
             provider = build_bar_provider(
                 provider_name, self._settings_factory, allow_foreign_cache=False

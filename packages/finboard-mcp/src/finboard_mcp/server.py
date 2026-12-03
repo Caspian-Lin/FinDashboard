@@ -296,6 +296,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   finboard_dataset_release_references(引用该发布的课题/运行/策略反查)。
   目录只做 DB 列投影 + 有界扫描,**不触发 dataset_sync、不发布数据集**;
   分页 limit 1..500、offset>=0,missing_preview 只是预览不是全量缺口清单。
+  equity_execution_daily 与 corporate_actions 由冻结发布包导入,分别保留日频约束
+  和公司行动证据。独立原价仍使用 adjustment=none 的 bars 发布。
+  单标的日线可显式选 source=baostock 拉取沪深股票行情,缓存按来源隔离。
 - 统一数据范围(1,✅ #510,只读):finboard_data_scope_preview 把一份
   DataScopeSpec(universe / decision / warmup+tail / benchmarks / datasets /
   fields / bars_adjustment / release_selection)解析成候选发布 + 执行窗口

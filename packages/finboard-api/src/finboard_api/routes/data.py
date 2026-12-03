@@ -55,14 +55,19 @@ logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
     from finboard_app.config import Settings
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
 router = APIRouter(prefix="/api/data", tags=["data"])
 
 _CACHE_DIR = "data_cache"
 _SYMBOLS_FILE = "symbols.yaml"
 _CONFIG_FILE = DEFAULT_CONFIG_FILE
-_SUPPORTED_BAR_PROVIDERS = {"akshare", "tushare", "yfinance"}
+_SUPPORTED_BAR_PROVIDERS = {"akshare", "baostock", "tushare", "yfinance"}
 
 def _request_settings(request: Request) -> Settings | None:
     """完整应用有 settings;最小化路由测试允许缺省。"""
@@ -74,8 +79,13 @@ def _get_provider(
     *,
     use_cache: bool = True,
     settings: Settings | None = None,
-) -> AkShareProvider | TushareBarProvider | YFinanceProvider:
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+) -> AkShareProvider | BaoStockProvider | TushareBarProvider | YFinanceProvider:
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
     provider_name = _resolve_provider_name(source, settings=settings)
     read_cache_max_bytes = (
@@ -83,6 +93,8 @@ def _get_provider(
     )
     if provider_name == "akshare":
         return AkShareProvider(use_cache=use_cache, read_cache_max_bytes=read_cache_max_bytes)
+    if provider_name == "baostock":
+        return BaoStockProvider(use_cache=use_cache, read_cache_max_bytes=read_cache_max_bytes)
     if provider_name == "tushare":
         return TushareBarProvider(
             token=settings.tushare_token if settings is not None else None,
@@ -130,6 +142,8 @@ def _fallback_provider_name(
     """选择备用行情源;可用环境变量 FINBOARD_DATA_FALLBACK_PROVIDER 覆盖。"""
     import os
 
+    if primary == "baostock":
+        return None
     configured = (
         settings.data_fallback_provider
         if settings is not None
@@ -434,6 +448,7 @@ async def fetch_data(
     session: AsyncSession = Depends(get_db_session),
 ) -> FetchResultOut:
     """触发单个标的的数据拉取,主源失败时自动用备用源重试。"""
+    from finboard_data.baostock_provider import BAOSTOCK_CACHE_DIR
     from finboard_data.cache import ParquetCache, make_symbol
     from finboard_shared.types import BarPeriod
 
@@ -446,7 +461,6 @@ async def fetch_data(
     sym = make_symbol(req.symbol)
     start_date = parse_date.fromisoformat(req.start)
     end_date = parse_date.fromisoformat(req.end)
-    cache = ParquetCache(_CACHE_DIR)
     errors: list[str] = []
     actual_source: str | None = None
     actual_provider: Any | None = None
@@ -487,7 +501,7 @@ async def fetch_data(
         )
 
     await _store_fetched_bars(
-        cache,
+        ParquetCache(BAOSTOCK_CACHE_DIR if actual_source == "baostock" else _CACHE_DIR),
         sym,
         BarPeriod.D1,
         req.adjust,

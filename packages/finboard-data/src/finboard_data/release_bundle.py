@@ -17,10 +17,12 @@ from typing import TYPE_CHECKING, Any
 import pyarrow.parquet as pq
 
 from finboard_data.releases import (
+    EXECUTION_INPUT_KINDS,
     RELEASE_FIELDS,
     RELEASE_MANIFEST_FILENAME,
     ReleaseDatasetKind,
     ResearchDatasetRelease,
+    _fields_whitelist,
 )
 
 if TYPE_CHECKING:
@@ -45,6 +47,7 @@ _KINDS = {
     ReleaseDatasetKind.DAILY_METRICS,
     ReleaseDatasetKind.FINANCIAL_INDICATORS,
     ReleaseDatasetKind.CONVERTIBLE_METRICS,
+    *EXECUTION_INPUT_KINDS,
 }
 
 
@@ -154,6 +157,12 @@ def _release_from_wire(data: bytes, release_id: str, checksum: str) -> ResearchD
         raw.pop("dataset_kind", None)
     if hashlib.sha256(_json(raw)).hexdigest() != checksum:
         raise ReleaseBundleError("bundle_release_checksum_mismatch")
+    if release.dataset_kind in EXECUTION_INPUT_KINDS and (
+        release.adjustment != "none"
+        or release.period.value != "1d"
+        or set(release.fields) != _fields_whitelist(release.dataset_kind)
+    ):
+        raise ReleaseBundleError("bundle_execution_input_contract_mismatch")
     return release
 
 
@@ -364,6 +373,8 @@ def _verify_parquet(
         columns = set(release.fields)
         if release.dataset_kind is ReleaseDatasetKind.BARS:
             columns.update(RELEASE_FIELDS)
+        elif release.dataset_kind in EXECUTION_INPUT_KINDS:
+            columns.update(("available_at", "symbol", "source"))
         else:
             columns.add("available_at")
             columns.add(
