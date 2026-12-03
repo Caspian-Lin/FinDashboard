@@ -48,7 +48,7 @@ _NOW = datetime(2026, 9, 9, 12, 0, 0, tzinfo=UTC)
 
 
 def _provider(client: Any) -> TushareResearchDataProvider:
-    return TushareResearchDataProvider(client=client, now=lambda: _NOW)
+    return TushareResearchDataProvider(client=client, now=lambda: _NOW, budget=_FakeBudget())
 
 
 class _FakeBudget:

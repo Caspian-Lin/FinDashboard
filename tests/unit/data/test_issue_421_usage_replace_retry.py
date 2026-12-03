@@ -5,6 +5,7 @@ bulk_download 任务失败。写入侧短退避重试收敛。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 from finboard_data.tushare_budget import (
     _REPLACE_RETRY_DELAYS,
     TushareRequestBudget,
+    TushareRequestLimitError,
     _replace_with_retry,
 )
 
@@ -95,7 +97,20 @@ def test_write_usage_end_to_end_with_transient_reader_lock(
         "date": "2026-09-10",
         "requests": 42,
     }
-    assert not usage.with_suffix(".json.tmp").exists()
+    assert not list(tmp_path.glob(".usage.json.*.tmp"))
+
+
+@pytest.mark.asyncio
+async def test_budget_serializes_independent_writers(tmp_path: Path) -> None:
+    usage = tmp_path / "budget" / "usage.json"
+    budgets = [TushareRequestBudget(usage_file=usage, daily_request_limit=6) for _ in range(8)]
+
+    outcomes = await asyncio.gather(*(budget.acquire() for budget in budgets), return_exceptions=True)
+
+    assert outcomes.count(None) == 6
+    assert sum(isinstance(outcome, TushareRequestLimitError) for outcome in outcomes) == 2
+    assert (await budgets[0].snapshot()).used == 6
+    assert not list(usage.parent.glob(".usage.json.*.tmp"))
 
 
 def test_retry_delays_are_bounded() -> None:

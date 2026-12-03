@@ -54,6 +54,7 @@ _PREVIEW_BUDGET_BYTES = 2 * MAX_BUNDLE_BYTES
 _STAGING_NAME = re.compile(r"\.bundle-import-[a-z0-9_]{8}")
 _RELEASE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,159}")
 _ACTIVATION_JOURNAL = ".activated.json"
+_ACTIVATION_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.4)
 
 
 def release_root() -> Path:
@@ -310,7 +311,20 @@ def _activate_files(root: Path, staging: Path, bundle: ReleaseBundle) -> None:
         os.fsync(stream.fileno())
     temporary.replace(journal)
     for release_id in pending:
-        (staging / release_id).rename(root / release_id)
+        _activate_release_directory(staging / release_id, root / release_id)
+
+
+def _activate_release_directory(source: Path, destination: Path) -> None:
+    for delay in _ACTIVATION_RETRY_DELAYS:
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as exc:
+            # Windows 文件扫描可能短暂持有刚解包文件的句柄。
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or destination.exists():
+                raise
+            time.sleep(delay)
+    source.rename(destination)
 
 
 async def _lock_releases(session: AsyncSession, release_ids: Iterable[str]) -> None:

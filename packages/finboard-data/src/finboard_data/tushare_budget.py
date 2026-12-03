@@ -1,4 +1,4 @@
-"""Tushare 请求频率与每日额度的进程内共享预算。
+"""Tushare 请求进程内限速与每日共享额度。
 
 每次远端调用前先持久化预占一次额度。这样即使请求失败或进程随后退出,
 计数也只会偏保守,不会因重启而重新获得一份虚假的每日额度。
@@ -7,19 +7,29 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
+import sys
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import mkstemp
 from typing import Protocol
 from zoneinfo import ZoneInfo
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 _REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.4)
+_LOCK_RETRY_DELAYS = (*_REPLACE_RETRY_DELAYS, 0.4, 0.4)
 
 
 def _replace_with_retry(source: Path, destination: Path) -> None:
@@ -36,6 +46,21 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
         except PermissionError:
             time.sleep(delay)
     source.replace(destination)
+
+
+def _lock_usage_file(fd: int) -> None:
+    if sys.platform != "win32":
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    for delay in _LOCK_RETRY_DELAYS:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            time.sleep(delay)
+    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 
 class TushareRequestLimitError(RuntimeError):
@@ -103,13 +128,7 @@ class TushareRequestBudget:
             reserved_at = loop.time()
             self._last_request_at = reserved_at
 
-            today = self._now().astimezone(_SHANGHAI).date().isoformat()
-            used = await asyncio.to_thread(self._read_usage, today)
-            if used >= self._daily_request_limit:
-                raise TushareRequestLimitError(
-                    f"Tushare 每日请求预算已耗尽: {used}/{self._daily_request_limit}"
-                )
-            await asyncio.to_thread(self._write_usage, today, used + 1)
+            await asyncio.to_thread(self._reserve_request)
             now = loop.time()
             self._recent_requests.append(now)
             cutoff = now - 60.0
@@ -132,10 +151,25 @@ class TushareRequestBudget:
             used=used,
         )
 
+    def _reserve_request(self) -> None:
+        self._usage_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self._usage_file.with_suffix(self._usage_file.suffix + ".lock")
+        # 锁住独立文件直到计数器原子切换完成。关闭句柄时释放锁。
+        with lock_path.open("a+b") as lock:
+            lock.seek(0)
+            _lock_usage_file(lock.fileno())
+            today = self._now().astimezone(_SHANGHAI).date().isoformat()
+            used = self._read_usage(today)
+            if used >= self._daily_request_limit:
+                raise TushareRequestLimitError(
+                    f"Tushare 每日请求预算已耗尽: {used}/{self._daily_request_limit}"
+                )
+            self._write_usage(today, used + 1)
+
     def _read_usage(self, today: str) -> int:
         try:
             payload = json.loads(self._usage_file.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except (FileNotFoundError, json.JSONDecodeError):
             return 0
         if payload.get("date") != today:
             return 0
@@ -145,13 +179,16 @@ class TushareRequestBudget:
             return 0
 
     def _write_usage(self, today: str, requests: int) -> None:
-        self._usage_file.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._usage_file.with_suffix(self._usage_file.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps({"date": today, "requests": requests}, ensure_ascii=False),
-            encoding="utf-8",
+        fd, filename = mkstemp(
+            dir=self._usage_file.parent, prefix=f".{self._usage_file.name}.", suffix=".tmp",
         )
-        _replace_with_retry(temporary, self._usage_file)
+        temporary = Path(filename)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"date": today, "requests": requests}, stream, ensure_ascii=False)
+            _replace_with_retry(temporary, self._usage_file)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 _BUDGETS: dict[tuple[int, int, str], TushareRequestBudget] = {}
