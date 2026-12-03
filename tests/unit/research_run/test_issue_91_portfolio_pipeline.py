@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -209,8 +211,12 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
     assert report_from_json(to_json_value(report)) == report
 
 
-def test_raw_matching_gates_and_volume_use_prior_sessions() -> None:
+def test_raw_matching_gates_and_volume_use_prior_sessions(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
     from finboard_backtest.research_run.raw_execution import VerifiedExecutionMarket
+    from finboard_shared.types import InstrumentType
 
     symbol = SYMBOLS[0]
     previous, today = date(2025, 1, 2), date(2025, 1, 3)
@@ -222,9 +228,20 @@ def test_raw_matching_gates_and_volume_use_prior_sessions() -> None:
         },
     }
     market.constraints = lambda code: markets
-    market._bars = lambda code: (
-        [previous, today], {previous: {"volume": 10000}, today: {"volume": 10000000}},
-    )
+    path = tmp_path / "bars.parquet"
+    market._instruments = {
+        "raw_bars": {symbol: SimpleNamespace(instrument_type=InstrumentType.STOCK)},
+    }
+    market._providers = {"raw_bars": SimpleNamespace(verified_artifact_path=lambda _: path)}
+    market._bars = market._read_bars
+    pq.write_table(pa.table({
+        "timestamp": [datetime(2025, 1, 3, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC)],
+        "open": [10.0, 9.0],
+        "close": [10.5, 9.5],
+        "volume": [10_000_000, 10_000],
+    }), path)
+    assert market.bar_price(symbol, today, "open") == Decimal(10)
+    assert market.bar_price(symbol, previous, "close") == Decimal("9.5")
     assert market.size_cap(symbol, today, 0.1) == 1000
     assert market.reject_reason(symbol, today, Decimal(10), buy=True) is None
     assert "execution_price_limit" in market.reject_reason(symbol, today, Decimal(11), buy=True)
