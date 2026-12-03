@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from finboard_backtest.research_run import (
     ResearchConstraintViolationError,
     ResearchFillAction,
     ResearchOrderStatus,
+    ResearchPositionSide,
     ResearchRunConflictError,
     ResearchRunCoordinator,
     ResearchRunManifest,
@@ -149,7 +151,7 @@ def _input(
 
 @pytest.mark.asyncio
 async def test_raw_pipeline_matches_session_price_and_settles_distribution(manifest_factory) -> None:
-    from finboard_backtest.research_run.raw_execution import Distribution
+    from finboard_backtest.research_run.raw_execution import Distribution, VerifiedExecutionMarket
 
     first_day, fill_day, record, ex_day, pay_day, listing_day = (
         date(2025, 1, day) for day in range(2, 8)
@@ -160,29 +162,30 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
         Decimal("0.5"), Decimal("0.2"),
     )
 
-    class Market:
-        calendar = (first_day, fill_day, record, ex_day, pay_day, listing_day)
+    class Market(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [first_day, fill_day, record, ex_day, pay_day, listing_day]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
 
-        def bar_price(self, code, day, field):
-            return Decimal("20") if day < ex_day or code != symbol else Decimal("16.25")
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal("20") if day < ex_day or symbol != SYMBOLS[0] else Decimal("16.25")
 
-        def mark(self, code, day):
-            return self.bar_price(code, day, "close")
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return self.bar_price(symbol, day, "close")
 
-        def prior_volume(self, code, day):
+        def prior_volume(self, symbol: str, day: date) -> int:
             return 20000000
 
-        def size_cap(self, code, day, participation):
-            return int(self.prior_volume(code, day) * participation)
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            return "execution_price_limit" if symbol == SYMBOLS[1] else None
 
-        def reject_reason(self, code, day, price, *, buy):
-            return "execution_price_limit" if code == SYMBOLS[1] else None
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1) if day < ex_day or symbol != SYMBOLS[0] else Decimal("1.23")
 
-        def factor(self, code, day):
-            return Decimal(1) if day < ex_day or code != symbol else Decimal("1.23")
-
-        def actions(self, code):
-            return {record: (action,)} if code == symbol else {}
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            return {record: (action,)} if symbol == SYMBOLS[0] else {}
 
     manifest = replace(
         _manifest(manifest_factory),
@@ -218,7 +221,7 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
         + second.ledger.slippage_paid - decision.ledger.slippage_paid
     )
     assert second.ledger.corporate_action_share_credits == {symbol: shares}
-    quantities = defaultdict(Decimal)
+    quantities: dict[tuple[str, ResearchPositionSide], Decimal] = defaultdict(Decimal)
     seen_fill_ids: set[str] = set()
     for item in (decision, second):
         ResearchRunCoordinator._validate_decision(
@@ -228,7 +231,9 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
     assert report.final_cash == curve[5].cash
     from finboard_backtest.research_run.contracts import report_from_json, to_json_value
 
-    assert report_from_json(to_json_value(report)) == report
+    payload = to_json_value(report)
+    assert isinstance(payload, dict)
+    assert report_from_json(dict(payload)) == report
     partial = adapter.build_report(manifest, [decision])
     ResearchRunCoordinator._validate_report(manifest, [decision], partial, partial=True)
     with pytest.raises(ResearchRunConflictError, match="期末现金证据"):
@@ -239,7 +244,9 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
         )
 
 
-def test_raw_matching_gates_and_volume_use_prior_sessions(tmp_path: Path) -> None:
+def test_raw_matching_gates_and_volume_use_prior_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -255,13 +262,15 @@ def test_raw_matching_gates_and_volume_use_prior_sessions(tmp_path: Path) -> Non
             "adj_factor": 1, "suspension_events": [],
         },
     }
-    market.constraints = lambda code: markets
+    monkeypatch.setattr(market, "constraints", lambda _symbol: markets, raising=False)
     path = tmp_path / "bars.parquet"
-    market._instruments = {
+    monkeypatch.setattr(market, "_instruments", {
         "raw_bars": {symbol: SimpleNamespace(instrument_type=InstrumentType.STOCK)},
-    }
-    market._providers = {"raw_bars": SimpleNamespace(verified_artifact_path=lambda _: path)}
-    market._bars = market._read_bars
+    }, raising=False)
+    monkeypatch.setattr(market, "_providers", {
+        "raw_bars": SimpleNamespace(verified_artifact_path=lambda _: path),
+    }, raising=False)
+    market._bars = lru_cache(maxsize=1)(market._read_bars)
     pq.write_table(pa.table({
         "timestamp": [datetime(2025, 1, 3, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC)],
         "open": [10.0, 9.0],
@@ -272,15 +281,15 @@ def test_raw_matching_gates_and_volume_use_prior_sessions(tmp_path: Path) -> Non
     assert market.bar_price(symbol, previous, "close") == Decimal("9.5")
     assert market.size_cap(symbol, today, 0.1) == 1000
     assert market.reject_reason(symbol, today, Decimal(10), buy=True) is None
-    assert "execution_price_limit" in market.reject_reason(symbol, today, Decimal(11), buy=True)
-    assert "execution_price_limit" in market.reject_reason(symbol, today, Decimal(9), buy=False)
+    assert "execution_price_limit" in (market.reject_reason(symbol, today, Decimal(11), buy=True) or "")
+    assert "execution_price_limit" in (market.reject_reason(symbol, today, Decimal(9), buy=False) or "")
     assert market.reject_reason(symbol, today, Decimal(9), buy=True) is None
     markets[today]["limit_status"] = "possible_no_limit_sentinel"
-    assert "execution_limit_unverified" in market.reject_reason(symbol, today, Decimal(10), buy=True)
+    assert "execution_limit_unverified" in (market.reject_reason(symbol, today, Decimal(10), buy=True) or "")
     markets[today]["limit_status"] = "verified_no_limit"
     assert market.reject_reason(symbol, today, Decimal(12), buy=True) is None
     markets[today]["suspension_events"] = ["S:"]
-    assert "execution_suspended" in market.reject_reason(symbol, today, Decimal(12), buy=True)
+    assert "execution_suspended" in (market.reject_reason(symbol, today, Decimal(12), buy=True) or "")
 
 
 @pytest.mark.asyncio
@@ -378,7 +387,7 @@ async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_fa
     assert retained <= set(symbols[:15])
     assert all(order.symbol not in retained or order.action is ResearchFillAction.CLOSE_LONG
                for order in switched.orders)
-    quantities = defaultdict(Decimal)
+    quantities: dict[tuple[str, ResearchPositionSide], Decimal] = defaultdict(Decimal)
     seen_fill_ids: set[str] = set()
     for item in (initial, switched):
         ResearchRunCoordinator._validate_decision(
