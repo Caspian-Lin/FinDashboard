@@ -647,6 +647,7 @@ class LedgerSnapshot:
     tax_paid: Decimal
     slippage_paid: Decimal
     fill_shortfall: Decimal = Decimal("0")
+    corporate_action_receivable: Decimal = Decimal("0")
 
     def __post_init__(self) -> None:
         if (
@@ -656,15 +657,17 @@ class LedgerSnapshot:
                 self.tax_paid,
                 self.slippage_paid,
                 self.fill_shortfall,
+                self.corporate_action_receivable,
             )
             < 0
         ):
             raise ValueError("保证金、费用和未成交缺口不能为负")
-        expected = self.cash + self.market_value
+        expected = self.cash + self.market_value + self.corporate_action_receivable
         if abs(expected - self.equity) > MONEY_EPSILON:
             raise ValueError(
                 f"权益恒等式失败: cash({self.cash}) + market_value"
-                f"({self.market_value}) != equity({self.equity})"
+                f"({self.market_value}) + receivable({self.corporate_action_receivable})"
+                f" != equity({self.equity})"
             )
 
 
@@ -674,6 +677,9 @@ class EquityPoint:
 
     trade_date: date
     equity: Decimal
+    cash: Decimal | None = None
+    corporate_action_receivable: Decimal | None = None
+    corporate_action_events: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.equity < 0:
@@ -1398,6 +1404,14 @@ def report_from_json(payload: dict[str, object]) -> ResearchRunReport:
         EquityPoint(
             trade_date=date.fromisoformat(str(item["trade_date"])),
             equity=Decimal(str(item["equity"])),
+            cash=Decimal(str(item["cash"])) if item.get("cash") is not None else None,
+            corporate_action_receivable=(
+                Decimal(str(item["corporate_action_receivable"]))
+                if item.get("corporate_action_receivable") is not None else None
+            ),
+            corporate_action_events=tuple(str(event) for event in cast(
+                list[object], item.get("corporate_action_events", [])
+            )),
         )
         for item in cast(list[dict[str, object]], raw_curve)
     )
@@ -1491,6 +1505,11 @@ def _to_json_value(value: object) -> JsonValue:
         # 与历史一致(None 与空 dict 两种形态都剔除键)。
         if isinstance(value, DecisionBundle):
             payload.pop("canonical_fragments", None)
+        if isinstance(value, LedgerSnapshot) and not value.corporate_action_receivable:
+            payload.pop("corporate_action_receivable", None)
+        if isinstance(value, EquityPoint) and value.cash is None:
+            for key in ("cash", "corporate_action_receivable", "corporate_action_events"):
+                payload.pop(key, None)
         return payload
     if isinstance(value, tuple | list):
         return [_to_json_value(item) for item in value]

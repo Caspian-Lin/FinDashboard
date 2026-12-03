@@ -3205,7 +3205,10 @@ class SignalEnginePipelineAdapter:
         resume_from` 一致 —— 拒绝 / 异常时零突变,coordinator 回退全量重算。
         """
 
-        if self._input_iterator is not None or self._resume_bundles is not None:
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
+        if (uses_verified_raw(self._manifest.parameters)
+                or self._input_iterator is not None or self._resume_bundles is not None):
             return False
         if not completed:
             return False
@@ -3213,15 +3216,21 @@ class SignalEnginePipelineAdapter:
         return True
 
     def resume_from_checkpoint_spool(self, source: ResumeCheckpointSpool) -> bool:
-        if self._input_iterator is not None or self._resume_bundles is not None or not source:
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
+        if (uses_verified_raw(self._manifest.parameters)
+                or self._input_iterator is not None or self._resume_bundles is not None or not source):
             return False
         self._resume_bundles = source
         return True
 
     def can_defer_resume_features(self) -> bool:
         """只为可能进入普通 stub 回放的前缀拆分临时特征截面。"""
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
         return (
             not self._cross_section_series_capture
+            and not uses_verified_raw(self._manifest.parameters)
             and getattr(self.decisions, "__func__", None) is SignalEnginePipelineAdapter.decisions
         )
 
@@ -3461,9 +3470,32 @@ class SignalEnginePipelineAdapter:
         (消费审计见 ``_iter_resume_stub_inputs``)。
         """
 
+        from finboard_backtest.research_run.raw_execution import (
+            VerifiedExecutionMarket,
+            uses_verified_raw,
+        )
+        from finboard_backtest.research_run.window import research_window
+
+        manifest = self._manifest
+        verified = uses_verified_raw(manifest.parameters)
+        verified_market = None
+        if verified:
+            ref = _bars_release_ref(manifest, self._release_provider_factory)
+            provider = self._release_provider_factory(ref.artifact_id)
+            days = await _release_trading_days(provider, trading_days_loader=self._trading_days_loader)
+            window = research_window(manifest.parameters)
+            if window:
+                days = [day for day in days if window["decision_start"] <= day <= window["valuation_end"]]
+            verified_market = await asyncio.to_thread(
+                VerifiedExecutionMarket, self._release_provider_factory, manifest.parameters, days,
+            )
         if self._input_iterator is None:
             if not self._suspension_loaded:
-                self._suspension_view = await self._load_suspension_view()
+                if verified_market is not None:
+                    records = await asyncio.to_thread(verified_market.full_session_halts)
+                    self._suspension_view = SuspensionView(records)
+                else:
+                    self._suspension_view = await self._load_suspension_view()
                 self._suspension_loaded = True
             skip_prefix = 0
             if resume and not self._resume_prefix_needs_full_load(resume):
@@ -3479,6 +3511,7 @@ class SignalEnginePipelineAdapter:
             decision_inputs=self._input_iterator,
             resume_stub_inputs=self._stub_input_iterator,
             resume_mark_from_decision=self._manifest.requires_execution_session_bar,
+            verified_market=verified_market,
         )
 
     async def _reset_input_stream(self) -> None:
@@ -3592,12 +3625,16 @@ class SignalEnginePipelineAdapter:
                 is ResearchExecutionMode.MULTI_PERIOD
                 and collected
             ):
-                release_ref = _bars_release_ref(manifest, self._release_provider_factory)
-                provider = self._release_provider_factory(release_ref.artifact_id)
-                self._equity_curve = await build_daily_equity_curve(
-                    provider, manifest, collected,
-                    trading_days_loader=self._trading_days_loader,
-                )
+                verified_curve = pipeline.verified_equity_curve if pipeline is not None else ()
+                if verified_curve:
+                    self._equity_curve = verified_curve
+                else:
+                    release_ref = _bars_release_ref(manifest, self._release_provider_factory)
+                    provider = self._release_provider_factory(release_ref.artifact_id)
+                    self._equity_curve = await build_daily_equity_curve(
+                        provider, manifest, collected,
+                        trading_days_loader=self._trading_days_loader,
+                    )
             # 基准曲线(issue #184):两种执行模式都按 benchmark_config.symbol
             # 从冻结发布取行情;缺失落空曲线,由 build_report 记 warning。
             self._benchmark_curve = await _load_benchmark_curve(
@@ -3788,6 +3825,7 @@ def build_signal_engine_adapter_factory(
     """
 
     def _factory(manifest: ResearchRunManifest) -> ResearchStrategyAdapter:
+        from finboard_backtest.research_run.raw_execution import frozen_execution_refs
         from finboard_data.releases import FrozenReleaseProvider
         from finboard_persistence import FeatureSnapshotRepository
 
@@ -3800,6 +3838,9 @@ def build_signal_engine_adapter_factory(
         # manifest 冻结的 release checksum 即 DB release_checksum(issue #202):
         # 锚定校验替代代码版本敏感的整清单重算,worker 与发布端代码漂移不误伤。
         release_checksums = {ref.artifact_id: ref.checksum for ref in manifest.dataset_releases}
+        for release_id, checksum in frozen_execution_refs(manifest.parameters).values():
+            if release_checksums.setdefault(release_id, checksum) != checksum:
+                raise ValueError(f"raw_execution_release_checksum_conflict: {release_id}")
 
         # issue #287:provider 按 release_id 在本 run(工厂闭包)内 memoize。
         # 发布不可变且 checksum 已由 manifest 锚定,实例复用使逐文件 SHA256

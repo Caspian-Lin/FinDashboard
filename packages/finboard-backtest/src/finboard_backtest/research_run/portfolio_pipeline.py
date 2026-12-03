@@ -103,6 +103,13 @@ from finboard_backtest.research_run.contracts import (
     pipeline_output_checksum,
     stable_checksum,
 )
+from finboard_backtest.research_run.raw_execution import (
+    ActionAccount,
+    Entitlement,
+    VerifiedExecutionMarket,
+    frozen_execution_refs,
+    uses_verified_raw,
+)
 from finboard_backtest.strategy_spec.contracts import (
     AllocationMethod,
     ConstraintName,
@@ -288,6 +295,112 @@ class _PipelineState:
     cooldown_until: dict[str, date] = field(default_factory=dict)
     equity_high_water: Decimal = Decimal()
     portfolio_paused: bool = False
+    action_receivable: Decimal = Decimal()
+
+
+class _RawTimeline:
+    def __init__(self, market: VerifiedExecutionMarket) -> None:
+        self.market = market
+        self.account = ActionAccount()
+        self.points: list[EquityPoint] = []
+        self.cursor = 0
+
+    def advance(self, state: _PipelineState, through: date) -> None:
+        calendar = self.market.calendar
+        while self.cursor < len(calendar) and calendar[self.cursor] <= through:
+            day = calendar[self.cursor]
+            self.close_day(state, day, self.open_day(state, day))
+
+    def open_day(self, state: _PipelineState, day: date) -> list[str]:
+        if self.cursor >= len(self.market.calendar) or self.market.calendar[self.cursor] != day:
+            raise ValueError(f"raw_execution_session_outside_calendar: {day}")
+        events: list[str] = []
+        ex_symbols = {ent.symbol for ent in self.account.pending if ent.action.ex == day}
+        for symbol, book in sorted(state.positions.items()):
+            if book.quantity <= 0 or self.market.bar_price(symbol, day, "close") is None:
+                continue
+            factor = self.market.factor(symbol, day)
+            previous = self.account.factors.get(symbol, factor)
+            if not factor:
+                raise ValueError(f"raw_execution_adjustment_factor_missing: {symbol} {day}")
+            if abs(factor / previous - 1) > Decimal("0.0001") and symbol not in ex_symbols:
+                raise ValueError(f"raw_execution_corporate_action_unverified: {symbol} {day}")
+            self.account.factors[symbol] = factor
+        for ent in self.account.pending:
+            action = ent.action
+            book = state.positions[ent.symbol]
+            if not ent.ex_processed and action.ex is not None and action.ex <= day:
+                ent.ex_processed = True
+                before = book.quantity
+                if before and ent.shares:
+                    ent.basis = book.average_price * before * ent.shares / (before + ent.shares)
+                    book.average_price -= ent.basis / before
+                if before:
+                    per_share_cash = action.cash if action.kind == "cash_or_stock_distribution" else Decimal()
+                    book.high_water_price = max(
+                        Decimal(),
+                        (book.high_water_price - per_share_cash) * before / (before + ent.shares),
+                    )
+                events.append(f"{ent.symbol} {action.kind} ex={action.ex} cash={ent.cash} shares={ent.shares}")
+            if ent.ex_processed and ent.shares and action.listing is not None and action.listing <= day:
+                cost = book.average_price * book.quantity + ent.basis
+                book.quantity += ent.shares
+                book.average_price = cost / book.quantity
+                if book.opened_on is None:
+                    book.opened_on = day
+                events.append(f"{ent.symbol} shares_listed={ent.shares}")
+                ent.shares = Decimal()
+        return events
+
+    def close_day(self, state: _PipelineState, day: date, events: list[str]) -> dict[str, float]:
+        marks: dict[str, float] = {}
+        market_value = Decimal()
+        receivable = Decimal()
+        for ent in self.account.pending:
+            if not ent.ex_processed:
+                continue
+            if ent.cash and ent.action.pay is not None and ent.action.pay <= day:
+                state.cash += ent.cash
+                state.positions[ent.symbol].realized_pnl += ent.cash
+                events.append(f"{ent.symbol} gross_cash_paid={ent.cash}")
+                ent.cash = Decimal()
+            receivable += ent.cash
+            if ent.shares:
+                receivable += ent.shares * self.market.mark(ent.symbol, day)
+        self.account.pending = [
+            ent for ent in self.account.pending if not ent.ex_processed or ent.cash or ent.shares
+        ]
+        for symbol, book in sorted(state.positions.items()):
+            if book.quantity <= 0:
+                self.account.factors.pop(symbol, None)
+                continue
+            mark = self.market.mark(symbol, day)
+            marks[symbol] = float(mark)
+            market_value += book.quantity * mark
+            factor = self.market.factor(symbol, day)
+            if factor:
+                self.account.factors[symbol] = factor
+            for action in self.market.actions(symbol).get(day, ()):
+                if (action.announced is None or action.announced > day
+                        or action.ex is None or action.ex <= day):
+                    raise ValueError(f"raw_execution_action_dates_unverified: {symbol} {day}")
+                if action.kind == "rights_offering":
+                    self.account.pending.append(Entitlement(symbol, action, Decimal(), Decimal()))
+                    events.append(f"{symbol} rights_subscription_declined")
+                    continue
+                if (action.kind != "cash_or_stock_distribution"
+                        or (action.cash and (action.pay is None or action.pay < action.ex))
+                        or (action.shares and (action.listing is None or action.listing < action.ex))):
+                    raise ValueError(f"raw_execution_action_terms_unverified: {symbol} {day}")
+                shares = Decimal(int(book.quantity * action.shares))
+                self.account.pending.append(Entitlement(symbol, action, book.quantity * action.cash, shares))
+                events.append(f"{symbol} record_qty={book.quantity} shares_due={shares}")
+        state.action_receivable = receivable
+        equity = state.cash + market_value + receivable
+        state.equity_high_water = max(state.equity_high_water, equity)
+        self.points.append(EquityPoint(day, equity, state.cash, receivable, tuple(events)))
+        self.cursor += 1
+        return marks
 
 
 class PortfolioPipelineAdapter:
@@ -306,6 +419,7 @@ class PortfolioPipelineAdapter:
         required_capabilities: Iterable[str] = (),
         resume_stub_inputs: AsyncIterator[_ResumeReplayStub] | None = None,
         resume_mark_from_decision: bool = False,
+        verified_market: VerifiedExecutionMarket | None = None,
     ) -> None:
         if strategy_kind not in SUPPORTED_RESEARCH_STRATEGIES:
             raise UnsupportedResearchCapabilityError(
@@ -347,6 +461,11 @@ class PortfolioPipelineAdapter:
         self._resume_bundles: tuple[DecisionBundle, ...] | ResumeCheckpointSpool | None = None
         self._defer_resume_features = False
         self._resume_state: _PipelineState | None = None
+        self._raw = _RawTimeline(verified_market) if verified_market is not None else None
+
+    @property
+    def verified_equity_curve(self) -> tuple[EquityPoint, ...]:
+        return tuple(self._raw.points) if self._raw is not None else ()
 
     async def aprefetch_inputs(self, count: int) -> None:
         """从流式输入预取前 ``count`` 期到缓冲(resume 种子校验用,#463)。
@@ -548,6 +667,8 @@ class PortfolioPipelineAdapter:
         self,
         manifest: ResearchRunManifest,
     ) -> AsyncIterator[DecisionBundle]:
+        if uses_verified_raw(manifest.parameters) != (self._raw is not None):
+            raise UnsupportedResearchCapabilityError("unadjusted_execution_inputs_unavailable")
         if self._resume_state is not None:
             # issue #314:断点续算 —— 账本状态已由 resume_from 从最后一个
             # 已完成决策精确重建(现金/费用/持仓/风险状态与全新执行逐值一致)。
@@ -629,6 +750,8 @@ class PortfolioPipelineAdapter:
                 except (AllocationError, SizingError, ValueError) as exc:
                     raise ResearchConstraintViolationError(str(exc)) from exc
                 index += 1
+            if self._raw is not None and self._raw.market.calendar:
+                await asyncio.to_thread(self._raw.advance, state, self._raw.market.calendar[-1])
         finally:
             # issue #463:本生成器退出(耗尽 / 关闭 / 抛错)即关闭流式输入,
             # 级联收尾输入捕获包装 → 加载生成器 → 特征进程池(即时释放,
@@ -716,7 +839,8 @@ class PortfolioPipelineAdapter:
             sharpe_ratio=sharpe,
             max_drawdown=drawdown,
             final_equity=final_equity,
-            final_cash=final.cash,
+            final_cash=(equity_curve[-1].cash if equity_curve and equity_curve[-1].cash is not None
+                        else final.cash),
             commission_paid=final.fees_paid,
             tax_paid=final.tax_paid,
             slippage_paid=final.slippage_paid,
@@ -744,6 +868,36 @@ class PortfolioPipelineAdapter:
         conflict_policy: SignalConflictPolicy,
         target_gross: float,
     ) -> DecisionBundle:
+        if self._raw is not None:
+            self._raw.advance(state, item.business_date)
+            market = self._raw.market
+            symbols = {signal.symbol for signal in item.signals}
+            symbols.update(symbol for symbol, book in state.positions.items() if book.quantity > 0)
+            if any(symbol not in item.lot_info or item.lot_info[symbol].multiplier != 1 for symbol in symbols):
+                raise ValueError("raw_execution_stock_lot_metadata_required")
+            price_field = "open" if execution_model.timing.value == "next_open" else "close"
+            execution_prices = {
+                symbol: float(price)
+                for symbol in sorted(symbols)
+                if (price := market.bar_price(symbol, item.execution_at.date(), price_field)) is not None
+            }
+            bound_ids = (ref[0] for ref in frozen_execution_refs(manifest.parameters).values())
+            item = replace(
+                item,
+                prices={symbol: float(market.mark(symbol, item.business_date)) for symbol in sorted(symbols)},
+                execution_prices=execution_prices,
+                input_artifact_ids=tuple(dict.fromkeys((*item.input_artifact_ids, *bound_ids))),
+                suspended_symbols=frozenset(),
+                allow_execution_bar_gap=True,
+                # Sizing sees only completed volume through the decision session.
+                lot_info={
+                    code: replace(
+                        info, available_volume=market.prior_volume(code, item.execution_at.date()),
+                        max_participation=execution_model.max_volume_participation,
+                    ) if code in symbols else info
+                    for code, info in item.lot_info.items()
+                },
+            )
         order_minimums = _research_order_minimums(manifest, item)
         if order_minimums:
             item = replace(item, lot_info={
@@ -954,6 +1108,9 @@ class PortfolioPipelineAdapter:
                 symbol: info.lot_size for symbol, info in item.lot_info.items()
             },
         )
+        corporate_events: list[str] = []
+        if self._raw is not None:
+            corporate_events = self._raw.open_day(state, item.execution_at.date())
         orders, fills = _execute_research_plan(
             manifest=manifest,
             item=item,
@@ -964,6 +1121,7 @@ class PortfolioPipelineAdapter:
             execution_model=execution_model,
             turnover_notional_cap=execution_turnover_cap,
             forced_sales=forced_sales,
+            verified_market=self._raw.market if self._raw is not None else None,
         )
         if execution_turnover_cap is not None:
             traded = sum((_notional(fill.quantity, fill.price, item.lot_info[fill.symbol])
@@ -975,8 +1133,9 @@ class PortfolioPipelineAdapter:
                 before_value=None, after_value=actual, limit=turnover_limit, hard=True,
                 reason="实际成交金额按决策前权益计算半双边换手,强制风控卖出单列豁免",
             ),)
+        marks = self._raw.close_day(state, item.execution_at.date(), corporate_events) if self._raw else None
         positions, ledger = _mark_after_execution(
-            state, item, mark_from_decision=manifest.requires_execution_session_bar
+            state, item, mark_from_decision=manifest.requires_execution_session_bar, marks=marks,
         )
         risk_state = _risk_state(state, ledger)
         exit_outcomes = tuple(
@@ -1397,7 +1556,7 @@ def _mark_current_book(
             book.high_water_price,
             Decimal(str(item.prices[symbol])),
         )
-    equity = state.cash + market_value
+    equity = state.cash + market_value + state.action_receivable
     if equity <= 0:
         raise ResearchConstraintViolationError(
             f"研究账户权益非正,禁止继续组合决策: {equity}"
@@ -1504,6 +1663,7 @@ def _execute_research_plan(
     execution_model: ExecutionModel,
     turnover_notional_cap: Decimal | None = None,
     forced_sales: frozenset[str | None] = frozenset(),
+    verified_market: VerifiedExecutionMarket | None = None,
 ) -> tuple[tuple[ResearchOrder, ...], tuple[ResearchFill, ...]]:
     from finboard_backtest.portfolio.contracts import RebalancePlan
     from finboard_backtest.research_run.contracts import RebalanceInstruction
@@ -1526,7 +1686,7 @@ def _execute_research_plan(
 
     max_positions = manifest.max_positions
     held = {symbol for symbol, book in state.positions.items() if book.quantity > 0}
-    if max_positions is not None:
+    if max_positions is not None or verified_market is not None:
         typed_instructions = tuple(sorted(
             typed_instructions, key=lambda instruction: instruction.action != ResearchFillAction.CLOSE_LONG
         ))
@@ -1534,6 +1694,7 @@ def _execute_research_plan(
         info = item.lot_info[instruction.symbol]
         execution_price = item.execution_prices.get(instruction.symbol)
         order_quantity = abs(instruction.delta_quantity)
+        buy = instruction.action is ResearchFillAction.OPEN_LONG
         order_minimum = order_minimums.get(instruction.symbol)
         if order_minimum is not None:
             info = replace(info, lot_size=1)
@@ -1542,12 +1703,30 @@ def _execute_research_plan(
         ratio = item.fill_ratio_by_symbol.get(instruction.symbol, 1.0)
         raw_fill_quantity = int(order_quantity * Decimal(str(ratio)))
         increment = 1 if order_minimum is not None else info.lot_size
+        market_rejection = None
+        if verified_market is not None:
+            day = item.execution_at.date()
+            market_rejection = verified_market.reject_reason(
+                instruction.symbol, day,
+                Decimal(str(execution_price)) if execution_price is not None else None, buy=buy,
+            )
+            if market_rejection is None:
+                raw_fill_quantity = min(raw_fill_quantity, verified_market.size_cap(
+                    instruction.symbol, day, execution_model.max_volume_participation,
+                ))
         fill_quantity = raw_fill_quantity // increment * increment
+        if verified_market is not None and not buy and raw_fill_quantity == order_quantity:
+            book = state.positions[instruction.symbol]
+            if order_quantity == book.quantity:
+                fill_quantity = raw_fill_quantity
         # issue #396:执行日全天停牌 → 拒单(fail-visible),持仓保留至复牌,
         # 不再按停牌前最后一个可见 close 静默成交。优先级在显式拒单清单之后
         # (冻结输入指定拒单的语义不变);shortfall 与其他拒单分支同口径。
         if instruction.symbol in item.rejected_symbols:
             reject_reason = "冻结研究输入指定拒单"
+            fill_quantity = 0
+        elif market_rejection is not None:
+            reject_reason = market_rejection
             fill_quantity = 0
         elif instruction.symbol in item.suspended_symbols:
             reject_reason = "停牌日拒绝成交(execution_suspended)"
@@ -1868,13 +2047,14 @@ def _mark_after_execution(
     item: PortfolioDecisionInput,
     *,
     mark_from_decision: bool = False,
+    marks: Mapping[str, float] | None = None,
 ) -> tuple[tuple[ResearchPosition, ...], LedgerSnapshot]:
     positions: list[ResearchPosition] = []
     market_value = Decimal()
     realized = Decimal()
     unrealized = Decimal()
     for symbol, book in sorted(state.positions.items()):
-        price = _post_execution_mark(
+        price = Decimal(str(marks.get(symbol, 0))) if marks is not None else _post_execution_mark(
             symbol, item.prices, item.execution_prices, mark_from_decision=mark_from_decision
         )
         info = item.lot_info.get(symbol)
@@ -1907,7 +2087,7 @@ def _mark_after_execution(
                     unrealized_pnl=symbol_unrealized,
                 )
             )
-    equity = state.cash + market_value
+    equity = state.cash + market_value + state.action_receivable
     state.equity_high_water = max(state.equity_high_water, equity)
     ledger = LedgerSnapshot(
         cash=state.cash,
@@ -1920,6 +2100,7 @@ def _mark_after_execution(
         tax_paid=state.tax_paid,
         slippage_paid=state.slippage_paid,
         fill_shortfall=state.fill_shortfall,
+        corporate_action_receivable=state.action_receivable,
     )
     return tuple(positions), ledger
 

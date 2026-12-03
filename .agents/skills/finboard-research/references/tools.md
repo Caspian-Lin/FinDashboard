@@ -397,9 +397,11 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
 
 未复权 A 股日线可用 `finboard_data_backfill_preview` 按已登记的有界标的名单预检。
 补数项使用 `source="tushare", adjustment="none"`，同源缓存逐段补差，按独立身份发布。
-研究回放仍用唯一 bars 主发布供给信号和成交，`parameters.execution_price_adjustment` 披露价格口径。
-声明 `parameters.execution_price_mode="verified_raw"` 时，独立原价、限价及公司行动账本缺失会返回
-`unadjusted_execution_inputs_unavailable`。
+默认研究运行从唯一 bars 主发布取信号和成交价格。`parameters.execution_price_adjustment` 披露成交口径。
+A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，并在
+`parameters.execution_release_ids` 绑定 `raw_bars`、`daily_constraints` 和 `corporate_actions`。
+服务端冻结三份发布的校验和。信号继续读取 bars 主发布。成交使用原始开盘或收盘价，
+限价证据缺失、停牌和触及对手方向限价会具名拒单。每日权益工件记录公司行动、应收和到账现金。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 

@@ -138,6 +138,107 @@ def _input(
 
 
 @pytest.mark.asyncio
+async def test_raw_pipeline_matches_session_price_and_settles_distribution(manifest_factory) -> None:
+    from finboard_backtest.research_run.raw_execution import Distribution
+
+    first_day, fill_day, record, ex_day, pay_day, listing_day = (
+        date(2025, 1, day) for day in range(2, 8)
+    )
+    symbol = SYMBOLS[0]
+    action = Distribution(
+        "cash_or_stock_distribution", first_day, record, ex_day, pay_day, listing_day,
+        Decimal("0.5"), Decimal("0.2"),
+    )
+
+    class Market:
+        calendar = (first_day, fill_day, record, ex_day, pay_day, listing_day)
+
+        def bar_price(self, code, day, field):
+            return Decimal("20") if day < ex_day or code != symbol else Decimal("16.25")
+
+        def mark(self, code, day):
+            return self.bar_price(code, day, "close")
+
+        def prior_volume(self, code, day):
+            return 20000000
+
+        def size_cap(self, code, day, participation):
+            return int(self.prior_volume(code, day) * participation)
+
+        def reject_reason(self, code, day, price, *, buy):
+            return "execution_price_limit" if code == SYMBOLS[1] else None
+
+        def factor(self, code, day):
+            return Decimal(1) if day < ex_day or code != symbol else Decimal("1.23")
+
+        def actions(self, code):
+            return {record: (action,)} if code == symbol else {}
+
+    manifest = replace(
+        _manifest(manifest_factory),
+        parameters={
+            "decision_schedule": {"kind": "quarterly"},
+            "execution_price_mode": "verified_raw",
+            "raw_execution_inputs": {
+                role: {"release_id": role, "checksum": "a" * 64}
+                for role in ("raw_bars", "daily_constraints", "corporate_actions")
+            },
+        },
+    )
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind=manifest.strategy_kind,
+        decision_inputs=[_input(covariance=_covariance())],
+        verified_market=Market(),
+    )
+    decision, = await _collect_decisions(adapter, manifest)
+    curve = adapter.verified_equity_curve
+    fill = next(item for item in decision.fills if item.symbol == symbol)
+    assert fill.price == 20
+    assert all(item.symbol != SYMBOLS[1] for item in decision.fills)
+    assert any(item.reject_reason == "execution_price_limit" for item in decision.orders)
+    shares = fill.quantity / 5
+    assert curve[3].corporate_action_receivable == fill.quantity / 2 + shares * Decimal("16.25")
+    assert curve[4].cash == decision.ledger.cash + fill.quantity / 2
+    assert curve[4].corporate_action_receivable == shares * Decimal("16.25")
+    assert curve[5].corporate_action_receivable == 0
+    assert curve[3].equity == curve[4].equity == curve[5].equity
+    report = adapter.build_report(manifest, [decision], equity_curve=curve)
+    assert report.final_cash == curve[5].cash
+    from finboard_backtest.research_run.contracts import report_from_json, to_json_value
+
+    assert report_from_json(to_json_value(report)) == report
+
+
+def test_raw_matching_gates_and_volume_use_prior_sessions() -> None:
+    from finboard_backtest.research_run.raw_execution import VerifiedExecutionMarket
+
+    symbol = SYMBOLS[0]
+    previous, today = date(2025, 1, 2), date(2025, 1, 3)
+    market = VerifiedExecutionMarket.__new__(VerifiedExecutionMarket)
+    markets = {
+        today: {
+            "limit_status": "reported", "up_limit": 11, "down_limit": 9,
+            "adj_factor": 1, "suspension_events": [],
+        },
+    }
+    market.constraints = lambda code: markets
+    market._bars = lambda code: (
+        [previous, today], {previous: {"volume": 10000}, today: {"volume": 10000000}},
+    )
+    assert market.size_cap(symbol, today, 0.1) == 1000
+    assert market.reject_reason(symbol, today, Decimal(10), buy=True) is None
+    assert "execution_price_limit" in market.reject_reason(symbol, today, Decimal(11), buy=True)
+    assert "execution_price_limit" in market.reject_reason(symbol, today, Decimal(9), buy=False)
+    assert market.reject_reason(symbol, today, Decimal(9), buy=True) is None
+    markets[today]["limit_status"] = "possible_no_limit_sentinel"
+    assert "execution_limit_unverified" in market.reject_reason(symbol, today, Decimal(10), buy=True)
+    markets[today]["limit_status"] = "verified_no_limit"
+    assert market.reject_reason(symbol, today, Decimal(12), buy=True) is None
+    markets[today]["suspension_events"] = ["S:"]
+    assert "execution_suspended" in market.reject_reason(symbol, today, Decimal(12), buy=True)
+
+
+@pytest.mark.asyncio
 async def test_ranked_target_cap_and_unclosed_position_block_replacement(manifest_factory) -> None:
     manifest = _manifest(manifest_factory)
     policy = manifest.strategy_spec.portfolio_policy.model_copy(update={"max_positions": 1})

@@ -273,9 +273,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   / confirm / archive(跨会话长期上下文,操作 research_memories 独立表)
 - 新建研究运行冻结 position_limit_policy_version。组合分配前按有效信号排名执行
   max_positions,换仓时先卖后买,旧仓尚占满额度时拒绝新开仓。旧运行按冻结版本重放。
-  parameters.execution_price_adjustment 记录成交所用 bars 主发布的复权口径。
-  parameters.execution_price_mode=verified_raw 在缺少独立执行输入时返回
-  unadjusted_execution_inputs_unavailable。科创板从生效日起最低申报 200 股、递增 1 股。
+  parameters.execution_price_adjustment 记录成交价的复权口径。A 股多期运行可声明
+  parameters.execution_price_mode=verified_raw,并在 parameters.execution_release_ids
+  指定 raw_bars、daily_constraints、corporate_actions。信号仍读取 bars 主发布。
+  科创板从生效日起最低申报 200 股、递增 1 股。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
   (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 本地请求预算,只读)。

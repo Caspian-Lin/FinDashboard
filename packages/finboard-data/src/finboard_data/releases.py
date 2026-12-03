@@ -3361,9 +3361,15 @@ class FrozenReleaseProvider:
         return item
 
     async def _verified_artifact(self, item: ReleasedInstrument) -> Path:
+        if self._verify_files and item.code not in self._verified:
+            return await asyncio.to_thread(self.verified_artifact_path, item)
+        return _safe_release_artifact(self._release_dir, item.artifact_path)
+
+    def verified_artifact_path(self, item: ReleasedInstrument) -> Path:
+        """Resolve a frozen artifact for synchronous research workers."""
         artifact = _safe_release_artifact(self._release_dir, item.artifact_path)
         if self._verify_files and item.code not in self._verified:
-            actual = await asyncio.to_thread(_sha256_file, artifact)
+            actual = _sha256_file(artifact)
             if actual != item.artifact_checksum:
                 raise ReleaseIntegrityError(
                     f"{item.code} 文件校验和不一致: expected="

@@ -548,18 +548,25 @@ class ResearchRunSubmissionService:
                 for key in versioned_parameters
                 if key in frozen_parameters
             }
-        if payload.parameters.get("execution_price_mode") == "verified_raw":
-            raise ResearchInvalidInputError(
-                "真实价格容量验收需要同时冻结独立未复权日线、涨跌停价和公司行动账本",
-                code="unadjusted_execution_inputs_unavailable",
-            )
         # 策略政策由服务端冻结,旧运行重试时也忽略请求中同名值。
         submitted_parameters = {
             key: value
             for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
-            if key != "decision_execution_policy_version"
+            if key not in {"decision_execution_policy_version", "raw_execution_inputs"}
         }
         schedule = resolve_decision_schedule(payload.parameters)
+        if submitted_parameters.get("execution_price_mode") == "verified_raw":
+            from finboard_backtest.research_run.signal_engine import SIGNAL_ENGINE_STRATEGY_KINDS
+
+            versioned_parameters["raw_execution_inputs"] = await _bind_raw_execution_releases(
+                ResearchDatasetReleaseRepository(session), submitted_parameters, primary
+            )
+            if schedule is None or spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
+                raise ResearchInvalidInputError(
+                    "未复权撮合需要声明决策日历的 A 股多因子规格",
+                    code="raw_execution_strategy_unsupported",
+                )
+            versioned_parameters["execution_price_adjustment"] = "none"
         trading_days: list[date] | None = None
         if schedule is not None and schedule.kind == "custom":
             trading_days = await self._enqueue_trading_days(primary)
@@ -1233,6 +1240,50 @@ def _scope_gate_error(exc: ScopeGateError) -> ResearchOperationError:
             exc.message, code=exc.code, details=exc.detail
         )
     return ResearchInvalidInputError(exc.message, code=exc.code, details=exc.detail)
+
+
+async def _bind_raw_execution_releases(
+    repository: ResearchDatasetReleaseRepository,
+    parameters: dict[str, Any],
+    primary: ResearchDatasetRelease,
+) -> dict[str, dict[str, str]]:
+    from finboard_backtest.research_run.raw_execution import RAW_EXECUTION_KINDS
+    from finboard_backtest.research_run.window import research_window
+    from finboard_shared.types import BarPeriod
+
+    refs = parameters.get("execution_release_ids")
+    if not isinstance(refs, dict) or set(refs) != set(RAW_EXECUTION_KINDS):
+        raise ResearchInvalidInputError(
+            "execution_release_ids 需要提供 raw_bars、daily_constraints、corporate_actions",
+            code="unadjusted_execution_inputs_unavailable",
+        )
+    try:
+        window = research_window(parameters)
+    except ValueError as exc:
+        raise ResearchInvalidInputError(str(exc), code="raw_execution_window_invalid") from exc
+    start = window["decision_start"] if window else primary.start_date
+    end = window["valuation_end"] if window else primary.end_date
+    if primary.release_id == refs["raw_bars"] or primary.period != BarPeriod.D1:
+        raise ResearchInvalidInputError(
+            "未复权撮合需要独立于信号日线的原价发布", code="raw_execution_release_mismatch",
+        )
+    bound = {}
+    for role, kind in RAW_EXECUTION_KINDS.items():
+        release_id = refs[role]
+        if not isinstance(release_id, str) or not release_id:
+            raise ResearchInvalidInputError(f"{role} 发布 ID 无效", code="raw_execution_release_mismatch")
+        try:
+            release = await repository.require_usable(release_id)
+        except ReleaseCapabilityError as exc:
+            raise ResearchInvalidInputError(str(exc), code="raw_execution_release_unusable") from exc
+        if (release.dataset_kind != kind or not release.release_checksum
+                or (role == "raw_bars" and (release.adjustment != "none"
+                                           or release.period != BarPeriod.D1))):
+            raise ResearchInvalidInputError(f"{role} 发布种类或口径不匹配", code="raw_execution_release_mismatch")
+        if release.start_date > start or release.end_date < end:
+            raise ResearchInvalidInputError(f"{role} 未覆盖研究估值窗口", code="raw_execution_window_uncovered")
+        bound[role] = {"release_id": release.release_id, "checksum": release.release_checksum}
+    return bound
 
 
 def _bars_release(releases: list[ResearchDatasetRelease]) -> ResearchDatasetRelease:

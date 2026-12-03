@@ -1201,7 +1201,12 @@ class ResearchRunCoordinator:
                     raise ResearchRunConflictError("报告期末权益与权益曲线不一致")
             elif report.final_equity != last.equity:
                 raise ResearchRunConflictError("报告期末权益与账本不一致")
-            if report.final_cash != last.cash:
+            expected_cash = last.cash
+            if manifest.parameters.get("execution_price_mode") == "verified_raw":
+                if not report.equity_curve or report.equity_curve[-1].cash is None:
+                    raise ResearchRunConflictError("未复权账本缺少期末现金证据")
+                expected_cash = report.equity_curve[-1].cash
+            if report.final_cash != expected_cash:
                 raise ResearchRunConflictError("报告期末现金与账本不一致")
             if report.commission_paid != last.fees_paid:
                 raise ResearchRunConflictError("报告佣金与账本不一致")

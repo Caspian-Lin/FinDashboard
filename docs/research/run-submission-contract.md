@@ -83,9 +83,19 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 
 同键重试、重放和断点续算遵循源清单的执行政策。新口径复验使用新幂等键。
 `data_scope` 冻结完整执行域，回执分别报告预览条数与完整核验条数。
-成交复权口径由 `execution_price_adjustment` 披露。选择
-`parameters.execution_price_mode=verified_raw` 时，服务端要求独立原价、
-每日限价与公司行动账本，当前返回 `unadjusted_execution_inputs_unavailable`。
+成交复权口径由 `execution_price_adjustment` 披露。A 股多期规格可选
+`parameters.execution_price_mode=verified_raw`。请求在 `parameters.execution_release_ids`
+提供 `raw_bars`（独立未复权日线）、`daily_constraints`（每日交易约束）和
+`corporate_actions`（已实施公司行动）的发布 ID。三个发布均须可用并覆盖估值窗口。
+服务端将发布 ID 与校验和写入 `parameters.raw_execution_inputs`。策略的
+`dataset_release_ids` 保持验证计划的 bars 主发布及因子发布绑定。
+
+原价账本使用次日开盘或收盘成交。涨跌停证据无法核实、停牌、缺当日原价或买入触及涨停、
+卖出触及跌停会拒单。成交量上限采用成交前最多 20 个有成交交易日的日均股数乘以规格参与率。
+现金分红含税前应收和到账，送转在登记日收盘锁定权益，上市日起可卖。送转零股按整数股向下取整。
+配股默认放弃认购并记录事件。已持仓标的出现无法解释的复权变化时停止该运行。每日权益工件保留
+可用现金、应收与事件，含最后一次调仓后的估值尾段。中断后从冻结输入重算公司行动账本，并用
+原已持久化工件核对前缀。该模型的执行证据为日频价量和规则，逐笔排队和成交还原需要独立行情。
 
 **身份只来自服务端上下文**（`ResearchOperationContext`）：
 

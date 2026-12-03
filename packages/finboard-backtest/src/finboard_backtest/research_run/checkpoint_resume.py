@@ -1053,6 +1053,9 @@ def _rebuild_ledger(value: object, label: str) -> LedgerSnapshot:
         fill_shortfall=_as_decimal(
             _field(item, "fill_shortfall", label), f"{label}.fill_shortfall"
         ),
+        corporate_action_receivable=_as_decimal(
+            item.get("corporate_action_receivable", "0"), f"{label}.corporate_action_receivable"
+        ),
     )
 
 
