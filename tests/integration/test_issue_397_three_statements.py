@@ -400,7 +400,7 @@ class TestThreeStatementsChain:
             rows = (await session.execute(select(
                 ResearchSyncBatchModel.dataset, ResearchSyncBatchModel.status,
             ))).all()
-        assert dict(rows) == {
+        assert {row.dataset: row.status for row in rows} == {
             "income_statements": "failed",
             "balance_sheets": "published",
             "cashflow_statements": "published",
