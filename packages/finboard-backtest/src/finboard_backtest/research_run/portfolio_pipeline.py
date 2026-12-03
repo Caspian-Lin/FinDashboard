@@ -876,27 +876,30 @@ class PortfolioPipelineAdapter:
             if any(symbol not in item.lot_info or item.lot_info[symbol].multiplier != 1 for symbol in symbols):
                 raise ValueError("raw_execution_stock_lot_metadata_required")
             price_field = "open" if execution_model.timing.value == "next_open" else "close"
-            execution_prices = {
-                symbol: float(price)
-                for symbol in sorted(symbols)
-                if (price := market.bar_price(symbol, item.execution_at.date(), price_field)) is not None
-            }
+            execution_day = item.execution_at.date()
+            prices: dict[str, float] = {}
+            execution_prices: dict[str, float] = {}
+            lot_info = dict(item.lot_info)
+            # Reuse each symbol's verified bars for both dates and its volume estimate.
+            for symbol in sorted(symbols):
+                if (price := market.bar_price(symbol, execution_day, price_field)) is not None:
+                    execution_prices[symbol] = float(price)
+                prices[symbol] = float(market.mark(symbol, item.business_date))
+                lot_info[symbol] = replace(
+                    lot_info[symbol],
+                    available_volume=market.prior_volume(symbol, execution_day),
+                    max_participation=execution_model.max_volume_participation,
+                )
             bound_ids = (ref[0] for ref in frozen_execution_refs(manifest.parameters).values())
             item = replace(
                 item,
-                prices={symbol: float(market.mark(symbol, item.business_date)) for symbol in sorted(symbols)},
+                prices=prices,
                 execution_prices=execution_prices,
                 input_artifact_ids=tuple(dict.fromkeys((*item.input_artifact_ids, *bound_ids))),
                 suspended_symbols=frozenset(),
                 allow_execution_bar_gap=True,
                 # Sizing sees only completed volume through the decision session.
-                lot_info={
-                    code: replace(
-                        info, available_volume=market.prior_volume(code, item.execution_at.date()),
-                        max_participation=execution_model.max_volume_participation,
-                    ) if code in symbols else info
-                    for code, info in item.lot_info.items()
-                },
+                lot_info=lot_info,
             )
         order_minimums = _research_order_minimums(manifest, item)
         if order_minimums:
