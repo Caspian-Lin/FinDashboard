@@ -339,6 +339,10 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
     assert before == []
     after = await provider.fetch_financial_indicators(symbol, decision_at=anchor)
     assert [item.report_period for item in after] == [date(2024, 3, 31)]
+    assert await provider.fetch_latest_financial_indicator(
+        symbol, decision_at=anchor - timedelta(minutes=1),
+    ) is None
+    assert await provider.fetch_latest_financial_indicator(symbol, decision_at=anchor) == after[0]
 
 
 @pytest.mark.asyncio

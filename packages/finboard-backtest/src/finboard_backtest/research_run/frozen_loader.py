@@ -1938,11 +1938,22 @@ async def _load_financial_features(
     缺失并计入返回的 missing 元组,不回退外部数据源、不 fail-closed。
     """
     from finboard_data.factors import FactorInputBatch, FactorInputRecord
-    from finboard_data.releases import ReleaseCapabilityError
+    from finboard_data.releases import FrozenReleaseProvider, ReleaseCapabilityError
     from finboard_data.research import FinancialIndicator
     from finboard_shared.models import Symbol
 
     semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
+
+    async def _latest(symbol: Symbol) -> FinancialIndicator | None:
+        if isinstance(provider, FrozenReleaseProvider):
+            return await provider.fetch_latest_financial_indicator(symbol, decision_at=decision_at)
+        records = await provider.fetch_financial_indicators(symbol, decision_at=decision_at)
+        by_period: dict[date, FinancialIndicator] = {}
+        for item in records:
+            previous = by_period.get(item.report_period)
+            if previous is None or item.available_at > previous.available_at:
+                by_period[item.report_period] = item
+        return max(by_period.values(), key=lambda item: item.available_at, default=None)
 
     async def _one(
         candidate: UniverseCandidate,
@@ -1950,23 +1961,13 @@ async def _load_financial_features(
         async with semaphore:
             symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
             try:
-                records = await provider.fetch_financial_indicators(
-                    symbol,
-                    decision_at=decision_at,
-                )
+                latest = await _latest(symbol)
             except ReleaseCapabilityError:
                 # 标的不在该研究发布中:计入缺失,继续其余标的( bars 主发布缺
                 # 标的仍由候选构建 fail-closed,语义见 factor_lab #212 注释)。
                 return None, True
-        if not records:
+        if latest is None:
             return None, False
-        # 同一 report_period 保留公告修订(update_flag);跨期取最新公告的一期。
-        by_period: dict[date, FinancialIndicator] = {}
-        for item in records:
-            previous = by_period.get(item.report_period)
-            if previous is None or item.available_at > previous.available_at:
-                by_period[item.report_period] = item
-        latest = max(by_period.values(), key=lambda item: item.available_at)
         return (
             FactorInputRecord(
                 symbol=candidate.symbol,
