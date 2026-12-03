@@ -1170,7 +1170,8 @@ class ResearchRunCoordinator:
         }
         if reported != expected:
             raise ResearchRunConflictError(
-                f"持仓必须由成交及公司行动到账驱动: expected={expected}, reported={reported}"
+                "持仓必须由成交驱动，已验证到账的公司行动可以更新股份: "
+                f"expected={expected}, reported={reported}"
             )
         market_value = sum((item.market_value for item in decision.positions), Decimal())
         if abs(market_value - decision.ledger.market_value) > Decimal("0.01"):
