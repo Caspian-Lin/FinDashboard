@@ -49,18 +49,18 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
 
 
 def _lock_usage_file(fd: int) -> None:
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        for delay in _LOCK_RETRY_DELAYS:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                time.sleep(delay)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        return
-    for delay in _LOCK_RETRY_DELAYS:
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise
-            time.sleep(delay)
-    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 
 class TushareRequestLimitError(RuntimeError):
