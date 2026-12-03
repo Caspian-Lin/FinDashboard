@@ -687,6 +687,7 @@ def register(mcp: MCPServer) -> None:
             "REPORT/终态保持 `research_run:report` / `research_run:<status>`;"
             "done/total 数值恒为「stage x decision」工件计数(issue #188 口径)。"
             "成功后 result_ref 携带产物引用(如特征快照的 snapshot_id)。"
+            "三表摄取遇到质量拒绝时返回 dataset_sync_quality_rejected,可按切片回查。"
             "未找到返回 not_found。只读。"
         ),
     )

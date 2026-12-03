@@ -596,7 +596,9 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
 - `release_kind=income_statements|balance_sheets|cashflow_statements|dividends`
   (#397)从 research_* 表冻结利润表/资产负债表/现金流量表公告修订与分红送股
   进展(先跑 dataset_sync 同名数据集摄取);修订可见性列(announcement_date/
-  update_flag/report_type/comp_type)进默认白名单,PIT=ann_date+1 零点(上海);
+  update_flag/report_type/comp_type)进默认白名单。三表以较晚的实际公告日为准,
+  次日零点(上海)才可见。冲突切片被质量门拒收时,任务返回
+  `dataset_sync_quality_rejected`;可回查切片质量报告及同次成功的其他数据。
   只接受 A 股股票标的。FrozenReleaseProvider.fetch_income_statements /
   fetch_balance_sheets / fetch_cashflow_statements / fetch_dividends 提供
   decision_at 门控读取端(#402 C0 因子通道原料)。
