@@ -100,7 +100,10 @@ async def data_bundle_status(
 def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_data_bundle_export",
-        description="导出冻结发布包到专用目录。需 data.write。返回文件标识、校验和和大小。",
+        description=(
+            "导出冻结发布包到专用目录。支持利润表、资产负债表和现金流量表。"
+            "需 data.write。返回文件标识、校验和和大小。"
+        ),
     )
     async def _export(
         release_ids: list[str], ctx: Context = None,  # type: ignore[assignment]

@@ -2215,5 +2215,6 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 ## 冻结发布包（#559）
 
 - `finboard_data_bundle_export(release_ids)` 需 `data.write`。导出原 release ID 与 checksum 到托管目录，返回 `bundle_id`、`checksum`、`archive_bytes`、清单摘要。
+- `income_statements`、`balance_sheets` 和 `cashflow_statements` 可各自进入冻结发布包，保留公布版本及 `available_at`。
 - `finboard_data_bundle_status(bundle_id | job_id)` 需 `research.read`。读取脱敏文件索引或队列阶段。
 - 文件导入走本机 CLI 或 REST/Web 的预览与显式提交。MCP 不接收文件路径。

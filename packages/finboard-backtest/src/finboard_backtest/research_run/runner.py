@@ -1170,7 +1170,7 @@ class ResearchRunCoordinator:
         }
         if reported != expected:
             raise ResearchRunConflictError(
-                "持仓必须由成交驱动，已验证到账的公司行动可以更新股份: "
+                "持仓必须由成交驱动。已验证到账的公司行动可以更新股份: "
                 f"expected={expected}, reported={reported}"
             )
         market_value = sum((item.market_value for item in decision.positions), Decimal())

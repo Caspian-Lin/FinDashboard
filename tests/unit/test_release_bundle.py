@@ -108,6 +108,56 @@ async def test_group_roundtrip_keeps_release_checksums_and_known_bar_gaps(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "field"), [
+    (ReleaseDatasetKind.INCOME_STATEMENTS, "revenue"),
+    (ReleaseDatasetKind.BALANCE_SHEETS, "total_assets"),
+    (ReleaseDatasetKind.CASHFLOW_STATEMENTS, "n_cashflow_act"),
+])
+async def test_statement_bundle_keeps_pit_dates_and_validates_identity(tmp_path: Path, kind, field) -> None:
+    source, bars, calendar = await _fixture(tmp_path)
+    directory = source / kind.value
+    directory.mkdir()
+    artifact = directory / "statement.parquet"
+    announcement = calendar[1].cal_date
+    available = datetime.combine(announcement, datetime.min.time(), tzinfo=UTC) + timedelta(days=1)
+    columns = {
+        "announcement_date": [announcement], "report_period": [calendar[0].cal_date],
+        "available_at": [available], "observed_at": [available], "source": ["fixture"], field: [1.25],
+    }
+    statement = replace(
+        bars, release_id=kind.value, dataset_name=kind.value, storage_uri=kind.value,
+        dataset_kind=kind, fields=("report_period", "announcement_date", field), adjustment="none",
+    )
+
+    def write_bundle(name: str, table: pa.Table) -> Path:
+        pq.write_table(table, artifact)
+        item = replace(
+            bars.instruments[0], artifact_path=artifact.name, artifact_checksum=_sha256_file(artifact),
+            artifact_size=artifact.stat().st_size, row_count=1,
+        )
+        release = replace(statement, instruments=(item,), release_checksum="")
+        release = replace(release, release_checksum=_release_checksum(release))
+        _write_manifest(directory, release)
+        archive = tmp_path / name
+        export_release_bundle(archive, source, [release], [])
+        return archive
+
+    data = pa.table(columns)
+    archive = write_bundle("financial-statement.zip", data)
+    target = tmp_path / "statement-roundtrip"
+    target.mkdir()
+    bundle = unpack_release_bundle(archive, target)
+    assert bundle.releases == verify_release_bundle(archive).releases
+    assert pq.read_table(target / kind.value / artifact.name).equals(data)
+
+    corrupted = write_bundle("missing-available-at.zip", data.drop(["available_at"]))
+    invalid = tmp_path / "invalid-statement"
+    invalid.mkdir()
+    with pytest.raises(ReleaseBundleError, match="bundle_dataset_contract_mismatch"):
+        unpack_release_bundle(corrupted, invalid)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "fields"), [
     (ReleaseDatasetKind.EQUITY_EXECUTION_DAILY, EQUITY_EXECUTION_DAILY_FIELDS),
     (ReleaseDatasetKind.CORPORATE_ACTIONS, CORPORATE_ACTION_FIELDS),
