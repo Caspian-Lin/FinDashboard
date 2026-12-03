@@ -12,11 +12,14 @@ import numpy as np
 import pytest
 
 from finboard_backtest.portfolio import AssetLotInfo, CovarianceEstimate, RebalancePlan
+from finboard_backtest.portfolio.builder import PortfolioBuildInput, to_research_constraint_outcomes
+from finboard_backtest.portfolio.contracts import PortfolioConstraints, Signal
 from finboard_backtest.research_run import (
     DecisionBundle,
     FeatureValue,
     InMemoryResearchRunStore,
     NormalizedSignal,
+    ResearchConstraintViolationError,
     ResearchFillAction,
     ResearchOrderStatus,
     ResearchRunCoordinator,
@@ -34,8 +37,10 @@ from finboard_backtest.research_run.contracts import (
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
+    _build_turnover_target,
     _execute_research_plan,
     _PipelineState,
+    _target_turnover,
 )
 from finboard_backtest.strategy_spec import (
     RiskExitPolicy,
@@ -342,6 +347,36 @@ async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_fa
     assert executed.after_value is not None
     assert executed.after_value <= limit + 1e-9
     assert bool(switched.fills) == (limit > 0)
+
+
+def test_turnover_reserves_room_for_mandatory_weight_and_risk_projections() -> None:
+    new_symbols = ("D.SH", "E.SH", "F.SH")
+    proposed = dict.fromkeys(new_symbols, 0.2)
+    build_input = PortfolioBuildInput(
+        signals=tuple(Signal(code, 1.0, date(2025, 1, 1), "test") for code in new_symbols),
+        method="equal_weight",
+        constraints=PortfolioConstraints(
+            max_weight_per_asset=0.3, max_weight_per_sleeve=1.0,
+            min_cash_buffer=0.15, max_risk_contribution=0.35,
+        ),
+        covariance=CovarianceEstimate(
+            matrix=np.diag([0.25, 0.36, 1.0, 1.0, 1.0, 1.0]),
+            tickers=[*SYMBOLS, *new_symbols], shrinkage=0.0, n_observations=252,
+        ),
+        current_weights=dict(zip(SYMBOLS, (0.4, 0.25, 0.15), strict=True)),
+        max_positions=3,
+    )
+    with pytest.raises(ResearchConstraintViolationError, match="turnover_hard_constraints_conflict"):
+        _build_turnover_target(build_input, proposed, 0.2, reserve_budget=False)
+    result = _build_turnover_target(build_input, proposed, 0.2, reserve_budget=True)
+    weights = result.target_after_constraints.weights
+    assert weights == pytest.approx({"A.SH": 0.3, "B.SH": 0.25, "D.SH": 0.15})
+    assert _target_turnover(build_input.current_weights, weights) == pytest.approx(0.2)
+    outcomes = to_research_constraint_outcomes(result)
+    assert all(outcome.passed for outcome in outcomes if outcome.hard)
+    assert any(outcome.constraint == "max_risk_contribution" and outcome.hard for outcome in outcomes)
+    with pytest.raises(ResearchConstraintViolationError, match="turnover_hard_constraints_conflict"):
+        _build_turnover_target(build_input, proposed, 0.0, reserve_budget=True)
 
 
 @pytest.mark.parametrize(("quantity", "accepted"), [(100, False), (199, False), (200, True), (201, True)])

@@ -106,6 +106,7 @@ from finboard_backtest.research_run.config_overrides import (
 from finboard_backtest.research_run.contracts import (
     DECISION_EXECUTION_POLICY_VERSION,
     POSITION_LIMIT_POLICY_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     JsonValue,
     stable_checksum,
     validate_covariance_policy_version,
@@ -118,7 +119,7 @@ from finboard_backtest.research_run.signal_engine import (
     single_shot_snapshot_gate_error,
 )
 from finboard_backtest.strategy_spec import ResearchStrategySpec
-from finboard_backtest.strategy_spec.contracts import FeatureKind
+from finboard_backtest.strategy_spec.contracts import ConstraintName, FeatureKind
 from finboard_backtest.strategy_spec.universe_precheck import (
     describe_empty_pool,
     preview_universe_pool,
@@ -539,6 +540,10 @@ class ResearchRunSubmissionService:
             "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
             "execution_price_adjustment": primary.adjustment,
         }
+        if payload.parameters.get("execution_price_mode") == "verified_raw" and any(
+            ref.name is ConstraintName.TURNOVER for ref in spec.portfolio_policy.constraint_refs
+        ):
+            versioned_parameters["turnover_projection_policy_version"] = TURNOVER_PROJECTION_POLICY_VERSION
         if existing is not None:
             frozen_parameters = existing.manifest.get("parameters", {})
             if not isinstance(frozen_parameters, dict):
@@ -552,7 +557,9 @@ class ResearchRunSubmissionService:
         submitted_parameters = {
             key: value
             for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
-            if key not in {"decision_execution_policy_version", "raw_execution_inputs"}
+            if key not in {
+                "decision_execution_policy_version", "raw_execution_inputs", "turnover_projection_policy_version",
+            }
         }
         schedule = resolve_decision_schedule(payload.parameters)
         if submitted_parameters.get("execution_price_mode") == "verified_raw":

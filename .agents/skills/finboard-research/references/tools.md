@@ -402,6 +402,7 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 `parameters.execution_release_ids` 绑定 `raw_bars`、`daily_constraints` 和 `corporate_actions`。
 服务端冻结三份发布的校验和。信号继续读取 bars 主发布。成交使用原始开盘或收盘价，
 限价证据缺失、停牌和触及对手方向限价会具名拒单。每日权益工件记录公司行动、应收和到账现金。
+新建未复权运行声明组合换手上限时，服务端冻结调仓政策，并在调整后共同核对换手、风险贡献和其他组合硬约束。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 

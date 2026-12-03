@@ -28,6 +28,7 @@ from finboard_backtest.metrics import sharpe_from_equity_values, total_return
 from finboard_backtest.portfolio.allocators import AllocationError
 from finboard_backtest.portfolio.builder import (
     PortfolioBuildInput,
+    PortfolioBuildResult,
     SignalConflictPolicy,
     build_portfolio,
     to_research_constraint_outcomes,
@@ -76,6 +77,7 @@ from finboard_backtest.research_run.config_overrides import (
 )
 from finboard_backtest.research_run.contracts import (
     LAZY_COVARIANCE_POLICY_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     CapitalTierOutcome,
     ConstraintOutcome,
     DecisionBundle,
@@ -980,22 +982,14 @@ class PortfolioPipelineAdapter:
         if turnover_limit is not None:
             requested_turnover = _target_turnover(current_weights, target_after_constraints.weights)
             if index > 0 and requested_turnover > turnover_limit + MAX_WEIGHT_EPSILON:
-                bounded = _turnover_bounded_weights(
-                    current_weights, target_after_constraints.weights, turnover_limit, max_positions,
+                reserve_budget = manifest.parameters.get("turnover_projection_policy_version") == (
+                    TURNOVER_PROJECTION_POLICY_VERSION
                 )
-                bounded_signals = tuple(
-                    replace(signals[0], symbol=symbol, score=weight)
-                    for symbol, weight in bounded.items()
-                ) or (replace(signals[0], score=0.0),)
-                built_with_turnover = build_portfolio(replace(
-                    build_input, method="direct_weights", signals=bounded_signals, current_weights={},
-                ))
+                built_with_turnover = _build_turnover_target(
+                    build_input, target_after_constraints.weights, turnover_limit,
+                    reserve_budget=reserve_budget,
+                )
                 target_after_constraints = built_with_turnover.target_after_constraints
-                actual_turnover = _target_turnover(current_weights, target_after_constraints.weights)
-                if actual_turnover > turnover_limit + MAX_WEIGHT_EPSILON:
-                    raise ResearchConstraintViolationError(
-                        "换手上限与组合硬约束冲突(turnover_hard_constraints_conflict)"
-                    )
                 built = replace(built, adjustments=built_with_turnover.adjustments)
             turnover_outcomes = (ConstraintOutcome(
                 constraint="turnover", passed=True, before_value=requested_turnover,
@@ -1623,6 +1617,51 @@ def _turnover_limit(manifest: ResearchRunManifest) -> float | None:
 def _target_turnover(current: Mapping[str, float], target: Mapping[str, float]) -> float:
     return 0.5 * math.fsum(abs(current.get(code, 0.0) - target.get(code, 0.0))
                            for code in current.keys() | target.keys())
+
+
+def _build_turnover_target(
+    build_input: PortfolioBuildInput,
+    proposed: dict[str, float],
+    limit: float,
+    *,
+    reserve_budget: bool,
+) -> PortfolioBuildResult:
+    # 约束投影可能额外产生卖出。逐步给投影预留预算并验证最终权重。
+    # 持仓数量和风险贡献约束使投影后的换手不一定单调。
+    budgets = (limit, limit * 0.875, limit * 0.75, limit * 0.5, limit * 0.25, 0.0)
+    original_error: AllocationError | None = None
+    for budget in dict.fromkeys(budgets if reserve_budget else (limit,)):
+        bounded = _turnover_bounded_weights(
+            build_input.current_weights, proposed, budget, build_input.max_positions,
+        )
+        template = build_input.signals[0]
+        signals = tuple(replace(template, symbol=symbol, score=weight)
+                        for symbol, weight in bounded.items()) or (replace(template, score=0.0),)
+        try:
+            candidate = build_portfolio(replace(
+                build_input, method="direct_weights", signals=signals, current_weights={},
+            ))
+        except AllocationError as exc:
+            if not reserve_budget:
+                raise
+            if original_error is None:
+                original_error = exc
+            continue
+        actual = _target_turnover(build_input.current_weights, candidate.target_after_constraints.weights)
+        if actual > limit + MAX_WEIGHT_EPSILON:
+            continue
+        if reserve_budget and any(
+            outcome.hard and not outcome.passed for outcome in to_research_constraint_outcomes(candidate)
+        ):
+            continue
+        return candidate
+
+    detail = "换手上限与组合硬约束冲突(turnover_hard_constraints_conflict)"
+    if reserve_budget:
+        detail += "。预留约束调整预算后仍未找到满足两者的目标"
+    if original_error is not None:
+        detail += f"。首个约束投影错误: {original_error}"
+    raise ResearchConstraintViolationError(detail)
 
 
 def _turnover_bounded_weights(

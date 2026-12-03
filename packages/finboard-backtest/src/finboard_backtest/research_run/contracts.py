@@ -172,6 +172,7 @@ LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
 POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
 LEGACY_SESSION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
 DECISION_EXECUTION_POLICY_VERSION = "market_session_v2"
+TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v1"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -271,6 +272,10 @@ class ResearchRunManifest:
             None, LEGACY_SESSION_EXECUTION_POLICY_VERSION, DECISION_EXECUTION_POLICY_VERSION
         ):
             raise ValueError("未知 decision_execution_policy_version")
+        if self.parameters.get("turnover_projection_policy_version") not in (
+            None, TURNOVER_PROJECTION_POLICY_VERSION
+        ):
+            raise ValueError("未知 turnover_projection_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
         reject_executable_payload(self.validation_config, path="$.validation_config")
         reject_executable_payload(self.portfolio_config, path="$.portfolio_config")
