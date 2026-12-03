@@ -1,6 +1,6 @@
 """Frozen A-share session-price simulation and corporate-action evidence."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -9,7 +9,10 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any, cast
 
+import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 from pyarrow import compute as pc
 
 from finboard_backtest.research_run.contracts import JsonValue
@@ -21,6 +24,8 @@ RAW_EXECUTION_KINDS = {
     "daily_constraints": ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
     "corporate_actions": ReleaseDatasetKind.CORPORATE_ACTIONS,
 }
+_EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
+_BAR_COLUMNS = ("open", "close", "volume")
 
 
 def uses_verified_raw(parameters: Mapping[str, object]) -> bool:
@@ -109,7 +114,8 @@ class VerifiedExecutionMarket:
             role: {item.code: item for item in provider.release.instruments}
             for role, provider in self._providers.items()
         }
-        self._bars = lru_cache(maxsize=256)(self._read_bars)
+        # Keep up to one A-share universe as compact, verified Arrow columns.
+        self._bars = lru_cache(maxsize=6_000)(self._read_bars)
         self.constraints = lru_cache(maxsize=256)(self._read_constraints)
         self.actions = lru_cache(maxsize=256)(self._read_actions)
 
@@ -118,17 +124,29 @@ class VerifiedExecutionMarket:
         if item is None:
             return []
         path = self._providers[role].verified_artifact_path(item)
-        return cast(list[dict[str, Any]], pq.read_table(path, columns=columns).to_pylist())
+        return cast(list[dict[str, Any]], pq.ParquetFile(path).read(
+            columns=columns, use_threads=False,
+        ).to_pylist())
 
-    def _read_bars(self, symbol: str) -> tuple[list[date], dict[date, dict[str, Any]]]:
+    def _read_bars(self, symbol: str) -> tuple[NDArray[np.int32], pa.Table]:
         raw = self._instruments["raw_bars"].get(symbol)
-        if raw is not None and raw.instrument_type != InstrumentType.STOCK:
+        if raw is None:
+            return np.empty(0, dtype=np.int32), pa.table({name: [] for name in _BAR_COLUMNS})
+        if raw.instrument_type != InstrumentType.STOCK:
             raise ValueError(f"raw_execution_stock_required: {symbol}")
-        rows = self._rows("raw_bars", symbol, ["timestamp", "open", "close", "volume"])
-        by_day = {_day(row["timestamp"]): row for row in rows}
-        if len(by_day) != len(rows):
+        path = self._providers["raw_bars"].verified_artifact_path(raw)
+        bars = pq.ParquetFile(path).read(columns=["timestamp", *_BAR_COLUMNS], use_threads=False)
+        dates = pc.cast(pc.cast(bars["timestamp"], pa.date32()), pa.int32())
+        if dates.null_count:
+            raise ValueError(f"invalid_raw_execution_day: {symbol}")
+        day_numbers = cast(NDArray[np.int32], dates.to_numpy())
+        if (day_numbers[1:] < day_numbers[:-1]).any():
+            order = day_numbers.argsort(kind="stable")
+            day_numbers = day_numbers[order]
+            bars = bars.take(order)
+        if (day_numbers[1:] == day_numbers[:-1]).any():
             raise ValueError(f"duplicate_raw_execution_day: {symbol}")
-        return sorted(by_day), by_day
+        return day_numbers, bars.select(_BAR_COLUMNS)
 
     def _read_constraints(self, symbol: str) -> dict[date, dict[str, Any]]:
         rows = self._rows("daily_constraints", symbol, [
@@ -163,9 +181,12 @@ class VerifiedExecutionMarket:
         return {day: tuple(actions) for day, actions in by_day.items()}
 
     def bar_price(self, symbol: str, day: date, field: str) -> Decimal | None:
-        _, bars = self._bars(symbol)
-        row = bars.get(day)
-        return (_decimal(row[field]) or None) if row and _decimal(row["volume"]) > 0 else None
+        dates, bars = self._bars(symbol)
+        day_number = day.toordinal() - _EPOCH_ORDINAL
+        index = bisect_left(dates, day_number)
+        if index == len(dates) or dates[index] != day_number:
+            return None
+        return (_decimal(bars[field][index].as_py()) or None) if _decimal(bars["volume"][index].as_py()) else None
 
     def suspended(self, symbol: str, day: date) -> bool:
         row = self.constraints(symbol).get(day, {})
@@ -176,7 +197,9 @@ class VerifiedExecutionMarket:
         provider = self._providers["daily_constraints"]
         for symbol, item in self._instruments["daily_constraints"].items():
             path = provider.verified_artifact_path(item)
-            rows = pq.read_table(path, columns=["trade_date", "suspension_events"])
+            rows = pq.ParquetFile(path).read(
+                columns=["trade_date", "suspension_events"], use_threads=False,
+            )
             populated = rows.filter(pc.greater(pc.list_value_length(rows["suspension_events"]), 0))
             for row in populated.to_pylist():
                 events = row["suspension_events"] or ()
@@ -193,9 +216,11 @@ class VerifiedExecutionMarket:
         row = self.constraints(symbol).get(day, {})
         events = row.get("suspension_events") or ()
         if "S:" in events and not any(event.startswith("R:") for event in events):
-            for bar_day in reversed(dates[:bisect_right(dates, day)]):
-                if _decimal(bars[bar_day]["volume"]) > 0:
-                    return _decimal(bars[bar_day]["close"])
+            day_number = day.toordinal() - _EPOCH_ORDINAL
+            volumes, closes = bars["volume"], bars["close"]
+            for index in range(bisect_right(dates, day_number) - 1, -1, -1):
+                if _decimal(volumes[index].as_py()):
+                    return _decimal(closes[index].as_py())
         raise ValueError(f"unverified_raw_mark: {symbol} {day}")
 
     def reject_reason(
@@ -223,17 +248,17 @@ class VerifiedExecutionMarket:
     def prior_volume(self, symbol: str, day: date) -> int:
         """Use prior traded sessions only, in shares, for the liquidity estimate."""
         dates, bars = self._bars(symbol)
-        prior = dates[:bisect_right(dates, day)]
-        volumes = []
-        for session in reversed(prior):
-            volume = _decimal(bars[session]["volume"])
-            if session < day and volume:
-                volumes.append(volume)
-            if len(volumes) == 20:
+        prior = bisect_left(dates, day.toordinal() - _EPOCH_ORDINAL)
+        volumes = bars["volume"]
+        observed = []
+        for index in range(prior - 1, -1, -1):
+            if volume := _decimal(volumes[index].as_py()):
+                observed.append(volume)
+            if len(observed) == 20:
                 break
-        if not volumes:
+        if not observed:
             return 0
-        return int(sum(volumes, Decimal()) / len(volumes))
+        return int(sum(observed, Decimal()) / len(observed))
 
     def size_cap(self, symbol: str, day: date, participation: float) -> int:
         return int(self.prior_volume(symbol, day) * Decimal(str(participation)))
