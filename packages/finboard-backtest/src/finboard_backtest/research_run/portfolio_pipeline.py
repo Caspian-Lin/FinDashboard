@@ -305,6 +305,7 @@ class _RawTimeline:
         self.market = market
         self.account = ActionAccount()
         self.points: list[EquityPoint] = []
+        self.share_credits: dict[str, Decimal] = {}
         self.cursor = 0
 
     def advance(self, state: _PipelineState, through: date) -> None:
@@ -347,6 +348,7 @@ class _RawTimeline:
             if ent.ex_processed and ent.shares and action.listing is not None and action.listing <= day:
                 cost = book.average_price * book.quantity + ent.basis
                 book.quantity += ent.shares
+                self.share_credits[ent.symbol] = self.share_credits.get(ent.symbol, Decimal()) + ent.shares
                 book.average_price = cost / book.quantity
                 if book.opened_on is None:
                     book.opened_on = day
@@ -979,24 +981,45 @@ class PortfolioPipelineAdapter:
         target_after_constraints = built.target_after_constraints
         turnover_limit = _turnover_limit(manifest)
         turnover_outcomes: tuple[ConstraintOutcome, ...] = ()
+        retained_weights: dict[str, float] = {}
         if turnover_limit is not None:
             requested_turnover = _target_turnover(current_weights, target_after_constraints.weights)
             if index > 0 and requested_turnover > turnover_limit + MAX_WEIGHT_EPSILON:
-                reserve_budget = manifest.parameters.get("turnover_projection_policy_version") == (
+                projection_version = manifest.parameters.get("turnover_projection_policy_version")
+                records_retention = projection_version == (
                     TURNOVER_PROJECTION_POLICY_VERSION
                 )
+                signal_symbols = {signal.symbol for signal in signals}
                 built_with_turnover = _build_turnover_target(
                     build_input, target_after_constraints.weights, turnover_limit,
-                    reserve_budget=reserve_budget,
+                    reserve_budget=projection_version is not None,
+                    no_signal_weight_caps={
+                        symbol: current_weights[symbol]
+                        for symbol in current_weights.keys() - signal_symbols
+                    } if records_retention else None,
                 )
                 target_after_constraints = built_with_turnover.target_after_constraints
                 built = replace(built, adjustments=built_with_turnover.adjustments)
+                if records_retention:
+                    retained_weights = {
+                        symbol: weight for symbol, weight in target_after_constraints.weights.items()
+                        if symbol not in signal_symbols
+                    }
             turnover_outcomes = (ConstraintOutcome(
                 constraint="turnover", passed=True, before_value=requested_turnover,
                 after_value=_target_turnover(current_weights, target_after_constraints.weights),
                 limit=turnover_limit, hard=index > 0,
                 reason=("首期建仓豁免" if index == 0 else "按决策前权益计算半双边目标换手"),
             ),)
+            turnover_outcomes += tuple(
+                ConstraintOutcome(
+                    constraint="turnover_retained_position", symbol=symbol,
+                    before_value=current_weights[symbol], after_value=weight,
+                    limit=current_weights[symbol], passed=True, hard=True,
+                    reason="本期无信号的已有持仓受换手限制保留,仅可减仓",
+                )
+                for symbol, weight in sorted(retained_weights.items())
+            )
         constraint_outcomes = to_research_constraint_outcomes(built)
         failed_hard = [
             outcome.constraint
@@ -1105,6 +1128,11 @@ class PortfolioPipelineAdapter:
                 symbol: info.lot_size for symbol, info in item.lot_info.items()
             },
         )
+        if any(
+            instruction.symbol in retained_weights
+            and instruction.action is ResearchFillAction.OPEN_LONG for instruction in instructions
+        ):
+            raise ResearchConstraintViolationError("换手保留的无信号标的不能增持")
         corporate_events: list[str] = []
         if self._raw is not None:
             corporate_events = self._raw.open_day(state, item.execution_at.date())
@@ -1134,6 +1162,9 @@ class PortfolioPipelineAdapter:
         positions, ledger = _mark_after_execution(
             state, item, mark_from_decision=manifest.requires_execution_session_bar, marks=marks,
         )
+        if self._raw is not None and self._raw.share_credits:
+            ledger = replace(ledger, corporate_action_share_credits=self._raw.share_credits)
+            self._raw.share_credits = {}
         risk_state = _risk_state(state, ledger)
         exit_outcomes = tuple(
             RiskExitOutcome(
@@ -1625,6 +1656,7 @@ def _build_turnover_target(
     limit: float,
     *,
     reserve_budget: bool,
+    no_signal_weight_caps: Mapping[str, float] | None = None,
 ) -> PortfolioBuildResult:
     # 约束投影可能额外产生卖出。逐步给投影预留预算并验证最终权重。
     # 持仓数量和风险贡献约束使投影后的换手不一定单调。
@@ -1649,6 +1681,11 @@ def _build_turnover_target(
             continue
         actual = _target_turnover(build_input.current_weights, candidate.target_after_constraints.weights)
         if actual > limit + MAX_WEIGHT_EPSILON:
+            continue
+        if no_signal_weight_caps and any(
+            candidate.target_after_constraints.weights.get(symbol, 0.0) > weight + MAX_WEIGHT_EPSILON
+            for symbol, weight in no_signal_weight_caps.items()
+        ):
             continue
         if reserve_budget and any(
             outcome.hard and not outcome.passed for outcome in to_research_constraint_outcomes(candidate)

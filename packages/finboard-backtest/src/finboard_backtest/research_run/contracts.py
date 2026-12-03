@@ -172,7 +172,8 @@ LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
 POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
 LEGACY_SESSION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
 DECISION_EXECUTION_POLICY_VERSION = "market_session_v2"
-TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v1"
+LEGACY_TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v1"
+TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v2"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -273,7 +274,7 @@ class ResearchRunManifest:
         ):
             raise ValueError("未知 decision_execution_policy_version")
         if self.parameters.get("turnover_projection_policy_version") not in (
-            None, TURNOVER_PROJECTION_POLICY_VERSION
+            None, LEGACY_TURNOVER_PROJECTION_POLICY_VERSION, TURNOVER_PROJECTION_POLICY_VERSION
         ):
             raise ValueError("未知 turnover_projection_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
@@ -653,8 +654,15 @@ class LedgerSnapshot:
     slippage_paid: Decimal
     fill_shortfall: Decimal = Decimal("0")
     corporate_action_receivable: Decimal = Decimal("0")
+    corporate_action_share_credits: dict[str, Decimal] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if any(
+            not symbol or not quantity.is_finite() or quantity <= 0
+            or quantity != quantity.to_integral_value()
+            for symbol, quantity in self.corporate_action_share_credits.items()
+        ):
+            raise ValueError("公司行动到账股份必须为正整数")
         if (
             min(
                 self.margin_used,
@@ -1510,8 +1518,11 @@ def _to_json_value(value: object) -> JsonValue:
         # 与历史一致(None 与空 dict 两种形态都剔除键)。
         if isinstance(value, DecisionBundle):
             payload.pop("canonical_fragments", None)
-        if isinstance(value, LedgerSnapshot) and not value.corporate_action_receivable:
-            payload.pop("corporate_action_receivable", None)
+        if isinstance(value, LedgerSnapshot):
+            if not value.corporate_action_receivable:
+                payload.pop("corporate_action_receivable", None)
+            if not value.corporate_action_share_credits:
+                payload.pop("corporate_action_share_credits", None)
         if isinstance(value, EquityPoint) and value.cash is None:
             for key in ("cash", "corporate_action_receivable", "corporate_action_events"):
                 payload.pop(key, None)

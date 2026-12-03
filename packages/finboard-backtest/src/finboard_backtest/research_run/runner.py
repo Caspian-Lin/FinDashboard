@@ -23,6 +23,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
 from finboard_backtest.research_run.contracts import (
     REPLAYABLE_SOURCE_STATUSES,
     RESEARCH_PORTFOLIO_PIPELINE_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     ConstraintOutcome,
     DecisionBundle,
     DecisionLedgerRecord,
@@ -706,7 +707,7 @@ class ResearchRunCoordinator:
         if marker is not None:
             try:
                 report = await asyncio.to_thread(adapter.build_report, manifest, decisions)
-                self._validate_report(manifest, decisions, report)
+                self._validate_report(manifest, decisions, report, partial=True)
                 await self._persist_report(
                     manifest.run_id,
                     len(decisions),
@@ -1073,16 +1074,22 @@ class ResearchRunCoordinator:
         # band_retained 的并集;既无信号又无带保留记录的目标仍 fail-closed
         # 拒绝(防线收窄而非取消)。
         unexplained = target_symbols - signal_symbols
-        if unexplained - _band_retained_symbols(decision.constraints):
+        band_retained = unexplained & _band_retained_symbols(decision.constraints)
+        turnover_retained = (
+            _turnover_retained_symbols(decision, position_quantities)
+            if unexplained and manifest.parameters.get("turnover_projection_policy_version")
+            == TURNOVER_PROJECTION_POLICY_VERSION else frozenset()
+        )
+        if unexplained - band_retained - turnover_retained:
             raise ResearchConstraintViolationError(
                 "目标仓位包含没有标准化信号的标的"
             )
-        if unexplained:
+        if band_retained:
             logger.warning(
                 "research_run.band_retained_without_signal",
                 run_id=manifest.run_id,
                 business_date=decision.business_date.isoformat(),
-                symbols=sorted(unexplained),
+                symbols=sorted(band_retained),
                 message="目标仓位含再平衡带保留的无信号持仓,校验按 #452 豁免",
             )
 
@@ -1111,6 +1118,11 @@ class ResearchRunCoordinator:
             )
         if any(len(items) != 1 for items in orders_by_instruction.values()):
             raise ResearchRunConflictError("第一阶段每条调仓指令必须对应唯一研究订单")
+        for symbol, credited in decision.ledger.corporate_action_share_credits.items():
+            key = (symbol, ResearchPositionSide.LONG)
+            if manifest.parameters.get("execution_price_mode") != "verified_raw" or key not in position_quantities:
+                raise ResearchRunConflictError(f"{symbol} 公司行动到账缺少历史研究持仓")
+            position_quantities[key] += credited
         fill_quantities: dict[str, Decimal] = defaultdict(Decimal)
         for fill in decision.fills:
             if fill.research_fill_id in seen_fill_ids:
@@ -1158,7 +1170,7 @@ class ResearchRunCoordinator:
         }
         if reported != expected:
             raise ResearchRunConflictError(
-                f"持仓必须由成交驱动: expected={expected}, reported={reported}"
+                f"持仓必须由成交及公司行动到账驱动: expected={expected}, reported={reported}"
             )
         market_value = sum((item.market_value for item in decision.positions), Decimal())
         if abs(market_value - decision.ledger.market_value) > Decimal("0.01"):
@@ -1177,6 +1189,8 @@ class ResearchRunCoordinator:
         manifest: ResearchRunManifest,
         decisions: Sequence[DecisionLedgerView],
         report: object,
+        *,
+        partial: bool = False,
     ) -> None:
         from finboard_backtest.research_run.contracts import ResearchRunReport
 
@@ -1203,9 +1217,10 @@ class ResearchRunCoordinator:
                 raise ResearchRunConflictError("报告期末权益与账本不一致")
             expected_cash = last.cash
             if manifest.parameters.get("execution_price_mode") == "verified_raw":
-                if not report.equity_curve or report.equity_curve[-1].cash is None:
+                if report.equity_curve and report.equity_curve[-1].cash is not None:
+                    expected_cash = report.equity_curve[-1].cash
+                elif not partial or report.equity_curve:
                     raise ResearchRunConflictError("未复权账本缺少期末现金证据")
-                expected_cash = report.equity_curve[-1].cash
             if report.final_cash != expected_cash:
                 raise ResearchRunConflictError("报告期末现金与账本不一致")
             if report.commission_paid != last.fees_paid:
@@ -1402,6 +1417,35 @@ def _band_retained_symbols(
         and outcome.symbol is not None
         and (outcome.after_value or 0.0) > MAX_WEIGHT_EPSILON
     )
+
+
+def _turnover_retained_symbols(
+    decision: DecisionBundle,
+    positions: dict[tuple[str, ResearchPositionSide], Decimal],
+) -> frozenset[str]:
+    caps = {
+        outcome.symbol: outcome.before_value
+        for outcome in decision.constraints
+        if outcome.constraint == "turnover_retained_position" and outcome.passed
+        and outcome.symbol is not None and outcome.before_value is not None
+        and 0 < (outcome.after_value or 0) <= outcome.before_value + MAX_WEIGHT_EPSILON
+        and positions.get((outcome.symbol, ResearchPositionSide.LONG), Decimal()) > 0
+    }
+    unverified = {target.symbol for target in decision.targets_before_constraints}
+    unverified.update(
+        target.symbol
+        for target in (*decision.targets_after_constraints, *decision.targets_after_risk)
+        if target.weight > caps.get(target.symbol, 0.0) + MAX_WEIGHT_EPSILON
+    )
+    unverified.update(
+        item.symbol for item in decision.rebalance_plan
+        if item.action is ResearchFillAction.OPEN_LONG
+    )
+    unverified.update(
+        item.symbol for item in decision.orders
+        if item.action is ResearchFillAction.OPEN_LONG
+    )
+    return frozenset(caps.keys() - unverified)
 
 
 def _decision_phase(stage_value: str, decision_index: int, business_date: object) -> str:

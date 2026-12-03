@@ -277,6 +277,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   parameters.execution_price_mode=verified_raw,并在 parameters.execution_release_ids
   指定 raw_bars、daily_constraints、corporate_actions。信号仍读取 bars 主发布。
   声明换手上限的新未复权运行冻结 turnover_projection_policy_version,核验最终组合和换手。
+  换手保留的无信号持仓仅可减仓,约束工件记录 turnover_retained_position。
   科创板从生效日起最低申报 200 股、递增 1 股。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota

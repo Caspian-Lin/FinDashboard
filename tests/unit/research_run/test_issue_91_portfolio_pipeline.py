@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -22,6 +23,7 @@ from finboard_backtest.research_run import (
     ResearchConstraintViolationError,
     ResearchFillAction,
     ResearchOrderStatus,
+    ResearchRunConflictError,
     ResearchRunCoordinator,
     ResearchRunManifest,
     ResearchRunStatus,
@@ -32,6 +34,7 @@ from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION
 from finboard_backtest.research_run.contracts import (
     DECISION_EXECUTION_POLICY_VERSION,
     POSITION_LIMIT_POLICY_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     RebalanceInstruction,
 )
 from finboard_backtest.research_run.portfolio_pipeline import (
@@ -194,10 +197,10 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
     )
     adapter = PortfolioPipelineAdapter(
         strategy_kind=manifest.strategy_kind,
-        decision_inputs=[_input(covariance=_covariance())],
+        decision_inputs=[_input(covariance=_covariance()), _input(day=6, covariance=_covariance())],
         verified_market=Market(),
     )
-    decision, = await _collect_decisions(adapter, manifest)
+    decision, second = await _collect_decisions(adapter, manifest)
     curve = adapter.verified_equity_curve
     fill = next(item for item in decision.fills if item.symbol == symbol)
     assert fill.price == 20
@@ -208,12 +211,32 @@ async def test_raw_pipeline_matches_session_price_and_settles_distribution(manif
     assert curve[4].cash == decision.ledger.cash + fill.quantity / 2
     assert curve[4].corporate_action_receivable == shares * Decimal("16.25")
     assert curve[5].corporate_action_receivable == 0
-    assert curve[3].equity == curve[4].equity == curve[5].equity
-    report = adapter.build_report(manifest, [decision], equity_curve=curve)
+    assert curve[3].equity == curve[4].equity
+    assert curve[4].equity - curve[5].equity == (
+        second.ledger.fees_paid - decision.ledger.fees_paid
+        + second.ledger.tax_paid - decision.ledger.tax_paid
+        + second.ledger.slippage_paid - decision.ledger.slippage_paid
+    )
+    assert second.ledger.corporate_action_share_credits == {symbol: shares}
+    quantities = defaultdict(Decimal)
+    seen_fill_ids: set[str] = set()
+    for item in (decision, second):
+        ResearchRunCoordinator._validate_decision(
+            item, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen_fill_ids,
+        )
+    report = adapter.build_report(manifest, [decision, second], equity_curve=curve)
     assert report.final_cash == curve[5].cash
     from finboard_backtest.research_run.contracts import report_from_json, to_json_value
 
     assert report_from_json(to_json_value(report)) == report
+    partial = adapter.build_report(manifest, [decision])
+    ResearchRunCoordinator._validate_report(manifest, [decision], partial, partial=True)
+    with pytest.raises(ResearchRunConflictError, match="期末现金证据"):
+        ResearchRunCoordinator._validate_report(manifest, [decision], partial)
+    with pytest.raises(ResearchRunConflictError, match="期末现金与账本不一致"):
+        ResearchRunCoordinator._validate_report(
+            manifest, [decision], replace(partial, final_cash=partial.final_cash + 1), partial=True,
+        )
 
 
 def test_raw_matching_gates_and_volume_use_prior_sessions(tmp_path: Path) -> None:
@@ -296,7 +319,7 @@ async def test_ranked_target_cap_and_unclosed_position_block_replacement(manifes
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit", [0.0, 0.35])
+@pytest.mark.parametrize("limit", [0.0, 0.2, 0.35])
 async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_factory, limit) -> None:
     manifest = _manifest(manifest_factory)
     policy = manifest.strategy_spec.portfolio_policy.model_copy(update={
@@ -314,6 +337,7 @@ async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_fa
             **manifest.parameters,
             "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
             "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+            "turnover_projection_policy_version": TURNOVER_PROJECTION_POLICY_VERSION,
         },
         portfolio_config={"overrides": {"max_risk_contribution": 1.0}},
     )
@@ -347,6 +371,19 @@ async def test_target_and_fill_turnover_ceiling_on_disjoint_rankings(manifest_fa
     assert executed.after_value is not None
     assert executed.after_value <= limit + 1e-9
     assert bool(switched.fills) == (limit > 0)
+    retained = {item.symbol for item in switched.constraints
+                if item.constraint == "turnover_retained_position"}
+    if limit <= 0.2:
+        assert retained
+    assert retained <= set(symbols[:15])
+    assert all(order.symbol not in retained or order.action is ResearchFillAction.CLOSE_LONG
+               for order in switched.orders)
+    quantities = defaultdict(Decimal)
+    seen_fill_ids: set[str] = set()
+    for item in (initial, switched):
+        ResearchRunCoordinator._validate_decision(
+            item, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen_fill_ids,
+        )
 
 
 def test_turnover_reserves_room_for_mandatory_weight_and_risk_projections() -> None:

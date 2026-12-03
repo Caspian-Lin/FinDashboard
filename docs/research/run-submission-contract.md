@@ -79,9 +79,12 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 
 `turnover.limit` 计为权重差绝对值之和除以 2。成交阶段按自主买卖名义金额
 之和除以决策前权益的两倍核验。首期建仓豁免，强制风控卖出豁免成交换手限制。
-新建未复权运行在清单冻结 `turnover_projection_policy_version=reserve_for_constraints_v1`。
+新建未复权运行在清单冻结 `turnover_projection_policy_version=reserve_for_constraints_v2`。
 当常规权重调整耗尽预算时，组合管线尝试为约束投影预留部分换手，再逐项核验最终权重。
-合法目标须同时通过硬约束与换手限制。所有候选都未通过时拒绝该期。运行工件记录目标与成交换手。
+合法目标须同时通过硬约束与换手限制。因换手保留的无信号标的须有已成交持仓，仅可减仓，
+并用 `turnover_retained_position` 记录。所有候选都未通过时拒绝该期。运行工件记录目标与成交换手。
+未复权执行在账本以 `corporate_action_share_credits` 记录本期上市到账的股份，持仓校验同时核对成交和股份到账。
+中途拒绝时，部分报告用最后决策已落库的现金。完整报告仍须通过逐日权益最后一日的现金核验。
 
 同键重试、重放和断点续算遵循源清单的执行政策。新口径复验使用新幂等键。
 `data_scope` 冻结完整执行域，回执分别报告预览条数与完整核验条数。
