@@ -2563,12 +2563,12 @@ async def iter_decision_load_contexts(
             market_session_policy=manifest.uses_market_session_policy,
         )
         phase_started = perf_counter()
-        context = await loader.load_context(
-            manifest, decision_at=decision_at, execution_at=execution_at, financial_batch=financial_batch
-        )
+        load_context = partial(loader.load_context, financial_batch=financial_batch) if financial_batch else loader.load_context
+        context = await load_context(manifest, decision_at=decision_at, execution_at=execution_at)
         record_stage_timing("decision_frozen_input_context", phase_started)
-        if precompute_phase_reporter is not None:
-            await precompute_phase_reporter(f"research_run:decision_load frozen_inputs {decision_at.date()}")
+        if precompute_phase_reporter is not None and job_load_progress.get() is not None:
+            with contextlib.suppress(Exception):
+                await precompute_phase_reporter(f"research_run:decision_load frozen_inputs {decision_at.date()}")
         phase_started = perf_counter()
         if schedule is not None:
             period_features = await _compute_period_features(

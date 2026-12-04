@@ -2000,8 +2000,9 @@ async def _prepare_financial_observations(
                 for period, observation in zip(periods, result, strict=True):
                     period[candidate.symbol] = observation
         if progress is not None:
-            await progress(f"research_run:decision_load financial "
-                           f"{decision_ats[0].date()} {offset + len(chunk)}/{len(candidates)}")
+            with contextlib.suppress(Exception):
+                await progress(f"research_run:decision_load financial "
+                               f"{decision_ats[0].date()} {offset + len(chunk)}/{len(candidates)}")
     return periods
 
 
