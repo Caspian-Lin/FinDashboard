@@ -35,7 +35,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | 工具 | 参数 | 返回/限制 |
 |---|---|---|
 | finboard_run_diagnostics | run_id,start,end,yearly=true | period/years/markdown同源；净收益、252交易日年化与calendar次口径、rf0/ddof1、费用、实际成交边界、shortfall/requested_notional；最多100年/10000权益点，SQL先检查字节 |
-| finboard_run_compare | run_ids（2–6个）,allowed_differences | 可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`。 |
+| finboard_run_compare | run_ids（2–6个）,allowed_differences | 返回 `controlled_difference`、`confounded` 或 `incomparable`。维度可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`，长值返回摘要。 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL先白名单投影分页，最多200条/256KiB，total/next_offset/原trace与checksum；单决策不豁免，未知阶段/字段具名拒绝 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
@@ -413,7 +413,7 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 新建未复权运行声明组合换手上限时，服务端冻结调仓政策，并在调整后共同核对换手、风险贡献和其他组合硬约束。
 因换手上限保留的无信号持仓仅可减仓，用约束工件的 `turnover_retained_position` 检查原权重和保留权重。
 
-原价多期运行可将 `portfolio_config.rank_buffer` 设为 `{"version":"actual_holdings_v1","entry_rank":15,"exit_rank":25}`。需要一条买入排名规则、默认中立和规格的 `max_positions`。按同一 PIT 排名先保留前 25 的已成交旧仓，再从前 15 补入新仓。换手、停牌、限价、部分成交和风险退出由正式组合和撮合路径处理。
+原价多期运行可将 `portfolio_config.rank_buffer` 设为 `{"version":"actual_holdings_v1","entry_rank":15,"exit_rank":25}`。需要一条买入排名规则、默认中立和规格的 `max_positions`。按同一 PIT 排名先保留前 25 的已成交旧仓，再从前 15 补入新仓。买入资格与卖出条件按规格中的信号冲突策略裁决。换手、停牌、限价、部分成交和风险退出由正式组合和撮合路径处理。
 
 带决策日历的内置信号策略可设置 `fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1"`，按成交日期、市场和标的类型选择税率。固定 `sell_tax_rate` 走独立对照。版本、规则及校验和可从预检的 `manifest.fee_config`、运行详情的 `fee_policy` 和区间报告读回。
 
