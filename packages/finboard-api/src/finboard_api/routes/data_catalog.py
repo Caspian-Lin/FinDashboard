@@ -154,6 +154,7 @@ class CoverageOut(BaseSchema):
     symbols_with_gaps: int
     missing_preview: list[InstrumentCoverageOut]
     warnings: list[str]
+    report_period_coverage: catalog_contracts.ReportPeriodCoverage | None = None
 
 
 class InstrumentPageOut(BaseSchema):
@@ -446,9 +447,10 @@ async def get_coverage(
     limit: int = Query(default=200, ge=1, le=500),
     session: AsyncSession = Depends(get_db_session),
 ) -> CoverageOut:
-    report = await _service(session).get_coverage(
-        dataset, release_id=release_id, limit=limit
-    )
+    try:
+        report = await _service(session).get_coverage(dataset, release_id=release_id, limit=limit)
+    except CatalogError as exc:
+        raise HTTPException(422, detail=f"{exc.code}: {exc.message}") from exc
     return CoverageOut(
         dataset=report.dataset.value,
         denominator=report.denominator,
@@ -464,6 +466,7 @@ async def get_coverage(
             _instrument_out(item) for item in report.missing_preview
         ],
         warnings=list(report.warnings),
+        report_period_coverage=report.report_period_coverage,
     )
 
 

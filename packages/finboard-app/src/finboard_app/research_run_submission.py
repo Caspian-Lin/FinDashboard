@@ -25,6 +25,7 @@ REST(``finboard_api.routes.research_runs``)与 MCP(``finboard_mcp.tools.runs``)
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from collections.abc import Mapping
@@ -55,6 +56,7 @@ from finboard_backtest.data_scope import (
     apply_scope_to_parameters,
     resolve_data_scope,
 )
+from finboard_backtest.data_scope.calendar import ScopeCalendarError, load_union_calendar
 from finboard_backtest.data_scope.contracts import (
     DataScopeSpec,
     ScopeDatasets,
@@ -115,9 +117,11 @@ from finboard_backtest.research_run.signal_engine import (
     decision_schedule_dates_gate_error,
     enqueue_decision_dates,
     enqueue_trading_days,
+    load_benchmark_closes,
     multi_period_feature_gate_error,
     single_shot_snapshot_gate_error,
 )
+from finboard_backtest.research_run.window import research_window
 from finboard_backtest.strategy_spec import ResearchStrategySpec
 from finboard_backtest.strategy_spec.contracts import ConstraintName, FeatureKind
 from finboard_backtest.strategy_spec.universe_precheck import (
@@ -128,6 +132,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
 from finboard_data.releases import (
+    FrozenReleaseProvider,
     ReleaseCapabilityError,
     ReleaseDatasetKind,
     ResearchDatasetRelease,
@@ -327,6 +332,7 @@ class ResearchRunSubmissionService:
         spec: ResearchStrategySpec,
         releases: list[ResearchDatasetRelease],
         window: ResearchRunWindowPreview,
+        benchmark_symbol: str,
     ) -> ResearchRunSubmitInput:
         if payload.data_scope is not None:
             raise ResearchInvalidInputError(
@@ -356,7 +362,7 @@ class ResearchRunSubmissionService:
                 ),
                 warmup_sessions=window.warmup_sessions,
                 tail_sessions=window.tail_sessions,
-                benchmarks=(str(payload.benchmark_config.get("symbol") or spec.validation_plan.benchmark_symbol),),
+                benchmarks=(benchmark_symbol,),
                 datasets=ScopeDatasets(required=kinds),
                 bars_adjustment=cast(Literal["qfq", "hqfq", "none"], bars.adjustment),
                 release_selection="locked",
@@ -431,9 +437,38 @@ class ResearchRunSubmissionService:
         # 得到合并了 ``research_window`` 的参数副本:只在构造 manifest 时使用,
         # **不**改写 ``payload.parameters``——#361 的因子序列反查把 run parameters
         # 当 series_key 输入,凭空多一个窗口键会让合法 run 报「未构建 series」。
-        if window is not None:
-            payload = await self._resolve_preview_window(payload, spec, releases, window)
         existing = await ResearchRunRepository(session).get_by_idempotency_key(payload.idempotency_key)
+        stored_benchmark = existing.manifest.get("benchmark_config") if existing is not None else None
+        stored_symbol = (
+            stored_benchmark.get("symbol")
+            if isinstance(stored_benchmark, dict)
+            and stored_benchmark.get("overrides") == payload.benchmark_config
+            else None
+        )
+        requested_symbol = payload.benchmark_config.get("symbol", spec.validation_plan.benchmark_symbol)
+        if not isinstance(requested_symbol, str) or not 1 <= len(requested_symbol.strip()) <= 32:
+            if not isinstance(stored_symbol, str):
+                raise ResearchInvalidInputError(
+                    "benchmark_config.symbol 须为非空标的代码", code="benchmark_symbol_invalid",
+                )
+            requested_symbol = stored_symbol
+        benchmark_symbol = (
+            requested_symbol.strip().upper()
+            if "symbol" in payload.benchmark_config or payload.data_scope is not None or window is not None
+            else requested_symbol
+        )
+        if window is not None:
+            payload = await self._resolve_preview_window(payload, spec, releases, window, benchmark_symbol)
+        scoped_benchmarks = payload.data_scope.benchmarks if payload.data_scope is not None else ()
+        if isinstance(stored_symbol, str):
+            # 同键重试继续使用原冻结值。旧运行的覆盖取值与重放结果保持可复核。
+            benchmark_symbol = stored_symbol
+        elif scoped_benchmarks and benchmark_symbol not in scoped_benchmarks:
+            raise ResearchInvalidInputError(
+                f"生效基准 {benchmark_symbol} 未纳入 data_scope.benchmarks",
+                code="scope_benchmark_mismatch",
+                details={"benchmark_symbol": benchmark_symbol, "scope_benchmarks": list(scoped_benchmarks)},
+            )
         scope_parameters: dict[str, Any] | None = None
         scope_manifest: dict[str, Any] | None = None
         frozen_scope = existing.manifest.get("data_scope") if existing is not None else None
@@ -561,6 +596,10 @@ class ResearchRunSubmissionService:
                 "decision_execution_policy_version", "raw_execution_inputs", "turnover_projection_policy_version",
             }
         }
+        if not isinstance(stored_symbol, str) and (scoped_benchmarks or "symbol" in payload.benchmark_config):
+            await self._require_benchmark_bars(
+                primary, benchmark_symbol, submitted_parameters, scoped=payload.data_scope is not None,
+            )
         schedule = resolve_decision_schedule(payload.parameters)
         if submitted_parameters.get("execution_price_mode") == "verified_raw":
             from finboard_backtest.research_run.signal_engine import SIGNAL_ENGINE_STRATEGY_KINDS
@@ -910,7 +949,7 @@ class ResearchRunSubmissionService:
                 benchmark_config=cast(
                     dict[str, JsonValue],
                     {
-                        "symbol": spec.validation_plan.benchmark_symbol,
+                        "symbol": benchmark_symbol,
                         "overrides": payload.benchmark_config,
                     },
                 ),
@@ -1232,6 +1271,51 @@ class ResearchRunSubmissionService:
                 f" series 覆盖(release {primary.release_id}): {exc}",
                 code="release_calendar_unreadable",
             ) from exc
+
+    async def _require_benchmark_bars(
+        self,
+        primary: ResearchDatasetRelease,
+        code: str,
+        parameters: dict[str, Any],
+        *,
+        scoped: bool,
+    ) -> None:
+        try:
+            instrument = primary.instrument(code)
+        except ReleaseCapabilityError as exc:
+            raise ResearchInvalidInputError(str(exc), code="benchmark_not_in_bars") from exc
+        try:
+            window = research_window(parameters)
+            start = window["decision_start"] if window else primary.start_date
+            end = window["valuation_end"] if window else primary.end_date
+            provider = await asyncio.to_thread(
+                FrozenReleaseProvider, release_root=self._release_root,
+                release_id=primary.release_id, expected_checksum=primary.release_checksum,
+            )
+            closes = await load_benchmark_closes(provider, code, start, end)
+        except Exception as exc:
+            raise ResearchInvalidInputError(
+                f"无法读取基准 {code} 的冻结行情 ({primary.release_id}, {type(exc).__name__})",
+                code="benchmark_bars_unavailable",
+            ) from exc
+        valid_days = {day for day, close in closes if close.is_finite() and close > 0}
+        missing: list[date] = []
+        if scoped:
+            try:
+                days, _ = await load_union_calendar(self._session, (instrument.market,))
+            except ScopeCalendarError as exc:
+                raise ResearchInvalidInputError(exc.message, code=exc.code) from exc
+            missing = [day for day in days if start <= day <= end and day not in valid_days]
+        if len(valid_days) < 2 or missing or len(valid_days) != len(closes):
+            raise ResearchInvalidInputError(
+                f"基准 {code} 在 {primary.release_id} 的估值窗口行情不完整",
+                code="benchmark_missing_bars",
+                details={
+                    "start": start.isoformat(), "end": end.isoformat(),
+                    "available_days": len(valid_days), "missing_days": len(missing),
+                    "missing_dates_preview": [day.isoformat() for day in missing[:10]],
+                },
+            )
 
 
 def _scope_gate_error(exc: ScopeGateError) -> ResearchOperationError:

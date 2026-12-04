@@ -610,8 +610,10 @@ def register(mcp: MCPServer) -> None:
             "\"slippage_bps\": 10}}(合法域 佣金/印花 0<=值<=0.1、最低佣金 >=0、"
             "滑点 0<=值<=10000;未声明键继承规格值;未知键/非法值入队即拒;"
             "timing 不支持队列覆盖);run 详情 fee_policy 字段回显生效值与来源\n"
-            '- "benchmark_config": {} —— 基准标的覆盖(如 {"symbol": '
-            '"000300.SH"})\n'
+            '- "benchmark_config": {} —— 基准标的覆盖(如 {"symbol": "000905.SH"})。'
+            "新运行将生效代码冻结为 benchmark_config.symbol,用于实际基准曲线。"
+            "声明 data_scope.benchmarks 时须包含该代码。范围冲突或基准行情缺失在"
+            "预检具名拒绝(scope_benchmark_mismatch / benchmark_missing_bars)。\n"
             '- "portfolio_config"/"risk_config": {} —— 组合约束 / 风险退出'
             "分区覆盖(#303,键位不可混):\n"
             "  · portfolio_config 管组合约束(overrides 直接就是键值),如 "

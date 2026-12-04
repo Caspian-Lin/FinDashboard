@@ -20,6 +20,7 @@ MCP 层只做三件事:
 from __future__ import annotations
 
 import os
+from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -239,7 +240,7 @@ def _entry_to_dict(entry: CatalogEntry) -> dict[str, Any]:
     )
 
 
-def _instrument_to_dict(row: ReleaseInstrumentRow) -> dict[str, Any]:
+def _instrument_to_dict(row: ReleaseInstrumentRow, *, report_periods: bool = False) -> dict[str, Any]:
     return cast(
         dict[str, Any],
         to_jsonable(
@@ -265,6 +266,10 @@ def _instrument_to_dict(row: ReleaseInstrumentRow) -> dict[str, Any]:
                 "list_date": row.list_date,
                 "delist_date": row.delist_date,
                 "status": row.status,
+                **({
+                    "expected_report_periods": row.expected_sessions,
+                    "missing_report_periods": row.missing_sessions,
+                } if report_periods else {}),
             }
         ),
     )
@@ -439,10 +444,12 @@ async def data_coverage_get(
                     "missing_sessions": report.missing_sessions,
                     "symbols_with_gaps": report.symbols_with_gaps,
                     "missing_preview": [
-                        _instrument_to_dict(item)
+                        _instrument_to_dict(item, report_periods=report.report_period_coverage is not None)
                         for item in report.missing_preview
                     ],
                     "warnings": list(report.warnings),
+                    **({"report_period_coverage": asdict(report.report_period_coverage)}
+                       if report.report_period_coverage is not None else {}),
                 }
             ),
         )
@@ -579,6 +586,7 @@ def register(mcp: MCPServer) -> None:
             "只读:列出全局数据目录(数据集维度)。返回 {items, total, limit, "
             "offset, generated_at};每条含 key/title/status/publishable/"
             "coverage_pct/symbol_count/release/batch/warnings。"
+            "利润表、资产负债表、现金流量表的 coverage_pct 是逐代码报告期覆盖率的平均值。"
             "可选 dataset(bars|daily_metrics|financial_indicators|"
             "convertible_metrics|income_statements|balance_sheets|"
             "cashflow_statements|dividends|profiles|suspensions)/ "
@@ -627,6 +635,8 @@ def register(mcp: MCPServer) -> None:
             "expected_sessions/missing_sessions/symbols_with_gaps/"
             "missing_preview/warnings;missing_preview 只含有缺口标的的前 "
             "limit 条预览(limit 1..500,默认 200),不是全量清单。"
+            "利润表、资产负债表、现金流量表另返 report_period_coverage,含逐代码平均、"
+            "按报告期汇总及各自分母。observation_rows 单列含修订的观测行数。"
             "只读:不触发 dataset_sync、不发布数据集。"
         ),
     )

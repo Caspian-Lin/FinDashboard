@@ -42,6 +42,7 @@ from finboard_data.releases import (
     ReleaseDatasetKind,
     ResearchDatasetRelease,
 )
+from finboard_mcp.tools.data_scope import data_scope_preview
 from finboard_persistence import (
     ResearchRunRepository,
     ResearchStrategySpecRepository,
@@ -57,6 +58,7 @@ from finboard_shared.types import (
     Market,
 )
 from tests.integration.test_issue_355_snapshot_anchor_hint import _instrument
+from tests.integration.test_report_export_mcp_e2e import _make_app
 from tests.integration.test_research_run_signal_engine_worker import SYMBOLS
 
 pytestmark = pytest.mark.asyncio
@@ -409,6 +411,36 @@ class TestResolvePreview:
             item.code == "scope_asset_class_unmapped" for item in resolution.blockers
         )
 
+    @pytest.mark.parametrize("include_known", [False, True])
+    async def test_mcp_scope_reports_partial_catalog_coverage(
+        self, seeded: AsyncEngine, include_known: bool,
+    ) -> None:
+        unknown = ["510300.SH", "511010.SH", "513100.SH", "518880.SH"]
+        requested = [*unknown, *([SYMBOLS[0]] if include_known else [])]
+        result = await data_scope_preview(
+            _make_app(seeded),
+            scope=_scope(
+                universe={"explicit_symbols": requested},
+                release_selection="locked", locked_release_ids=[BARS_V1],
+            ),
+        )
+        assert result.data is not None, result.error
+        data = result.data
+        assert data["universe"]["requested_count"] == len(requested)
+        assert data["universe"]["resolved_count"] == int(include_known)
+        assert data["universe"]["preview_count"] == int(include_known)
+        assert data["gaps"]["missing_from_catalog_count"] == len(unknown)
+        assert sorted(data["gaps"]["missing_from_catalog"]) == unknown
+        assert data["gaps"]["missing_in_bars"] == []
+        coverage = "resolved_only" if include_known else "not_checked"
+        release = data["releases"][0]
+        assert data["gaps"]["bars_symbol_coverage"] == release["symbol_coverage"] == coverage
+        assert "标的齐全" not in release["reason"]
+        assert ("未检查标的覆盖" in release["reason"]) is not include_known
+        blockers = {item["code"] for item in data["blockers"]}
+        assert "scope_symbol_not_found" in blockers
+        assert ("scope_universe_empty" in blockers) is not include_known
+
     async def test_bars_missing_symbol_is_blocking(
         self, seeded: AsyncEngine
     ) -> None:
@@ -433,7 +465,7 @@ class TestResolvePreview:
                 resolution = await resolve_data_scope(
                     session,
                     DataScopeSpec.model_validate(
-                        _scope(universe={"explicit_symbols": [*SYMBOLS, "G.SH"]})
+                        _scope(universe={"explicit_symbols": [*SYMBOLS, "G.SH", "510300.SH"]})
                     ),
                 )
         finally:
@@ -443,8 +475,11 @@ class TestResolvePreview:
                 )
                 await session.commit()
         codes = {item.code for item in resolution.blockers}
-        assert "scope_release_no_match" in codes
+        assert {"scope_release_no_match", "scope_symbol_not_found"} <= codes
         assert resolution.releases == ()
+        assert resolution.gaps.bars_symbol_coverage == "resolved_only"
+        assert resolution.gaps.missing_in_bars == ("G.SH",)
+        assert resolution.gaps.missing_from_catalog == ("510300.SH",)
 
     async def test_release_selection_checks_symbols_beyond_the_preview(
         self, seeded: AsyncEngine,

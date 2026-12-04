@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from finboard_backtest.data_catalog import (
     CatalogError,
@@ -113,6 +113,50 @@ async def published(
     await db_session.commit()
     yield release
     await db_session.rollback()
+
+
+@pytest.mark.parametrize("kind", [
+    ReleaseDatasetKind.INCOME_STATEMENTS,
+    ReleaseDatasetKind.BALANCE_SHEETS,
+    ReleaseDatasetKind.CASHFLOW_STATEMENTS,
+])
+async def test_mcp_reports_both_financial_coverage_denominators(
+    db_session: AsyncSession, _engine: AsyncEngine, kind: ReleaseDatasetKind,  # noqa: PT019
+) -> None:
+    from finboard_mcp.tools.data_catalog import data_catalog_list, data_coverage_get
+    from tests.integration.test_report_export_mcp_e2e import _make_app
+
+    release = replace(
+        _release(), release_id=f"TEST-ALPHA9-{kind.value}", dataset_kind=kind,
+        instruments=(
+            replace(_instrument("000022.SZ", 0), expected_sessions=19, missing_sessions=1,
+                    coverage_pct=Decimal(18) / 19, row_count=24),
+            replace(_instrument("000001.SZ", 1), expected_sessions=40, missing_sessions=0,
+                    coverage_pct=Decimal("1"), row_count=46),
+        ),
+    )
+    await ResearchDatasetReleaseRepository(db_session).publish(release)
+    await db_session.commit()
+    app = _make_app(_engine)
+    listing = await data_catalog_list(app, dataset=kind.value)
+    assert listing.status == "ok", listing.error
+    assert "报告期" in listing.data["items"][0]["denominator"]
+    assert "交易日" not in listing.data["items"][0]["denominator"]
+    coverage = await data_coverage_get(app, dataset=kind.value, release_id=release.release_id)
+    assert coverage.status == "ok", coverage.error
+    assert coverage.data["denominator"] == listing.data["items"][0]["denominator"]
+    assert coverage.data["symbols_with_gaps"] == 1
+    assert coverage.data["missing_preview"][0]["expected_report_periods"] == 19
+    assert coverage.data["missing_preview"][0]["missing_report_periods"] == 1
+    assert coverage.data["report_period_coverage"] == {
+        "symbol_count": 2,
+        "symbol_average_coverage_pct": pytest.approx((18 / 19 + 1) / 2),
+        "expected_report_periods": 59,
+        "missing_report_periods": 1,
+        "covered_report_periods": 58,
+        "period_weighted_coverage_pct": pytest.approx(58 / 59),
+        "observation_rows": 70,
+    }
 
 
 async def test_publish_writes_instrument_index(

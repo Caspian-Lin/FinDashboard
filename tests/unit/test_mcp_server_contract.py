@@ -54,6 +54,7 @@ _EXPECTED_TOOLS = {
     "finboard_run_list",
     "finboard_run_get",
     "finboard_run_artifacts",
+    "finboard_run_daily_ledger",
     "finboard_run_queue",
     "finboard_run_cancel",
     "finboard_run_replay",

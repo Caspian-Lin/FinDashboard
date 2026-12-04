@@ -196,7 +196,7 @@ class TestProbeJobRowSemantics:
             await probe(0, 6)
 
     async def test_job_row_progress_report_phase_encoding(self) -> None:
-        """有 job 行的 run 存活时照常上报 k/N phase(#308 口径不变)。"""
+        """有 job 行时上报加载 phase 及从决策总期数计算的任务总量。"""
 
         _FakeRunRepo.rows = {_NEW: _run_row("running", "BJ-1")}
         _FakeJobRepo.rows = {"BJ-1": SimpleNamespace(status="running")}
@@ -208,7 +208,7 @@ class TestProbeJobRowSemantics:
             {
                 "job_id": "BJ-1",
                 "done": 0,
-                "total": None,
+                "total": 80,
                 "phase": "research_run:decision_load 4/6",
             }
         ]

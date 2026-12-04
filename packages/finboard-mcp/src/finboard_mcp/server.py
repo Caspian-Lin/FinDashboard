@@ -157,7 +157,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 - #501-#504复核入口:finboard_run_diagnostics 显式窗口/逐年指标(研究252交易日年化、rf0/ddof1;
   另列日历年化),SQL聚合成交费用/缺口分母;finboard_run_compare 按冻结输入核查可比性;
   finboard_decision_projection SQL白名单字段分页(200行/256KiB,单决策也有护栏)。
-  detail超限缩字段/分页,禁止全量绕行;报告detail/导出单决策也在加载前SQL估计。
+  finboard_run_daily_ledger 按交易日查询冻结权益、现金、公司行动应收及事件,覆盖无调仓日。
+  账本每页最多200行/256KiB,附结果校验和及下一页偏移。
+  finboard_report_run 的 detail 和 finboard_report_export 使用同一 SQL 过滤条件估算和加载工件。
+  超限可用 finboard_decision_projection 缩字段和分页。
   final_test_unsealed=true表示已揭盲/最终窗已使用/禁止重做,不是未揭盲;读final_test_state同源解释。
   finboard_research_stress 的plan/get只读、queue才运行,最多24档;成本同时缩放佣金率、
   最低佣金和卖出税,滑点独立,资金10-50万元;2Bar延迟unsupported,不能移动决策日代替。
@@ -298,6 +301,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   symbols_with_gaps + 有界 missing_preview)、
   finboard_dataset_release_instruments(发布逐标的覆盖分页)、
   finboard_dataset_release_references(引用该发布的课题/运行/策略反查)。
+  原始财务三表用报告期统计。report_period_coverage 分列逐代码平均、按报告期汇总及其分母,
+  observation_rows 单列含修订的观测行数。
   目录只做 DB 列投影 + 有界扫描,**不触发 dataset_sync、不发布数据集**;
   分页 limit 1..500、offset>=0,missing_preview 只是预览不是全量缺口清单。
   equity_execution_daily 与 corporate_actions 由冻结发布包导入,分别保留日频约束
@@ -308,19 +313,26 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   fields / bars_adjustment / release_selection)解析成候选发布 + 执行窗口
   (warmup_start / decision_start / decision_end / valuation_end)+ 缺口 +
   阻塞 + 候选替代;返回 resolution_id,提交 run 时连同 data_scope 一起回填
-  finboard_research_run_queue,服务端重算比对(数据变了 409 要求重新预览),
+  finboard_run_queue,服务端重算比对(数据变了 409 要求重新预览),
   并冻结 research_window 与完整执行域。preview_count 单列回执预览条数,
   resolved_count 统计完整标的域。view=summary 只回计数,detail 才回
   alternatives / affected_strategies;locked 模式必须恰好锁定一份可发布 bars
   主发布且含全部 required 数据集;空标的池/未映射资产大类直接阻塞。
+  symbol_coverage 区分 checked/resolved_only/not_checked。gaps.missing_from_catalog
+  单列未登记代码,gaps.missing_in_bars 单列发布缺口。新运行的 benchmark_config.symbol
+  覆盖规格基准并冻结。范围声明了 benchmarks 时必须包含生效基准,缺行情在运行预检具名拒绝。
   除 #509 逐标的读模型自愈外只读,不落库、不触发同步、不发布。
 - 补数请求(4,✅ #511,2 只读 + 2 写):finboard_data_backfill_preview(预检:
   缺口范围/支持来源/配额/步骤/发布影响)、finboard_data_backfill_submit
   (显式提交,幂等;expected_plan_checksum 不一致即 conflict
   backfill_plan_drift,必须重新预览)、finboard_data_backfill_list(列表/详情)、
   finboard_data_backfill_cancel(协作式取消,已发布不回滚)。补数只产生新发布,
-  只补冻结的缺口区间;异源/不同复权不混接(身份含 adjustment)。批量下载路径
-  支持 qfq,另支持用 Tushare 对有界的已登记 A 股股票池补 none 日线。
+  只补冻结的缺口区间;异源/不同复权不混接(身份含 source 和 adjustment)。
+  单市场 qfq 支持 Tushare/AkShare 股票、转债、指数和期货,ETF 使用 AkShare/yfinance。
+  沪深股票也支持 yfinance。
+  Tushare 支持有界的已登记沪深北 A 股股票池补 none 日线。
+  覆盖命中见 action=noop 和 covered_by,缺口见 missing_ranges 和 missing_symbols。
+  预检需 research.read,提交需 data.write;受限原因见 blockers。
   受阻 blocked 请求可 retry;POST /api/jobs 与 job_enqueue 不开放
   data_backfill kind。
 - 因子实验室(12,✅ #125):factor_catalog、feature_snapshot list/get/create/
@@ -370,8 +382,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   single_shot|multi_period;入队同样做 universe 候选池非空预检,#186)。基准收益真实计算(#184):strategy 形态支持
   benchmark_symbol 参数(如 000300.SH,指数日线自动走 akshare 指数接口,
   引擎单独拉取基准 bars 计算 benchmark_return/excess_return);research_run
-  管线按 benchmark_config.symbol 从冻结发布取行情计算基准收益;基准缺失时
-  benchmark_return/excess_return 为 null + 具名 warning,不再静默 0.0。
+  管线按冻结的 benchmark_config.symbol 从 bars 主发布计算基准收益。
+  新提交的显式基准须通过行情预检。历史运行缺基准行情时可见具名 warning 和空指标。
   无显式基准的回退链跟随选股池(#254):每期选股池动态等权 > 静态候选池
   等权 > 首个标的,实际来源在 metrics.benchmark_source 与 summary() 可见。
   多期回放(#183/#361):queue_payload.parameters 声明
@@ -442,9 +454,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   「run interrupted 但 job 仍 running」的两表不一致一眼可见;REST
   GET /api/jobs/{id} 同口径,列表不 join 为 null)。research_run 的 phase
   即实时进度(#308):加载期 `research_run:decision_load k/N`(k=已完成期数),
-  决策执行期 `research_run:<stage>#<序号>@<YYYY-MM-DD>`(序号 1-based),
-  done/total 恒为「stage x decision」计数(#188 口径);轮询 phase 变化即可
-  区分「正常计算 / 加载中 / 卡死」,不再只能靠 (done-1)//13 反推决策序号。
+  决策执行期 `research_run:<stage>#<序号>@<YYYY-MM-DD>`(序号 1-based)。
+  research_progress 提供已完成/计划期数和当期序号、日期、阶段。已知 N 时总量固定为
+  13N+2,未知时 progress_total 为 null。最后两单元分别表示报告工件落库和作业成功收口。
   归档(#221):不重要终态任务 job_archive(单个 job_id 或按 kinds/statuses/
   finished_before 批量,只回 archived_count)隐藏出默认列表但不删除,
   job_list 的 archived=exclude(默认)/only/all 控制可见性,finboard_job_get

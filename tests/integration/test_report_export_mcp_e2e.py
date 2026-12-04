@@ -16,9 +16,12 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import Session
 
 from finboard_backtest.feature_snapshot_jobs import FeatureSnapshotJobManager
+from finboard_mcp import reporting
 from finboard_mcp.audit import AuditRecorder
 from finboard_mcp.context import McpAppContext
 from finboard_mcp.tools import reports as rp_tools
@@ -26,6 +29,7 @@ from finboard_persistence import (
     BacktestRunModel,
     ResearchRunArtifactModel,
     ResearchRunModel,
+    ResearchRunRepository,
     session_factory,
 )
 
@@ -112,6 +116,82 @@ async def _seed(db_session: AsyncSession) -> int:
     await db_session.commit()
     await db_session.refresh(backtest)
     return backtest.id
+
+
+async def test_mcp_single_decision_detail_and_export_load_only_selected_artifacts(
+    _engine: AsyncEngine,  # noqa: PT019
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    await _seed(db_session)
+    db_session.add_all([
+        ResearchRunArtifactModel(
+            run_id=_RUN_ID, artifact_id=f"{_RUN_ID}:A:{index}", decision_id=decision_id,
+            sequence=index, stage="features", trace_id=f"RRT-e2e-selected-{index}",
+            parent_trace_ids=[], payload={"value": value}, checksum=f"fixture-{index}",
+            created_at=datetime(2026, 1, 15, 8, 31, tzinfo=UTC),
+        )
+        for index, (decision_id, value) in enumerate((("D1", "small"), ("D2", "x" * 2048)))
+    ])
+    await db_session.commit()
+    monkeypatch.setenv("FINBOARD_EXPORT_DIR", str(tmp_path))
+    monkeypatch.setattr(reporting, "RUN_DETAIL_MAX_ESTIMATED_BYTES", 128)
+    loaded: list[str | None] = []
+
+    def record_artifact(session: Session, instance: object) -> None:
+        if isinstance(instance, ResearchRunArtifactModel):
+            loaded.append(instance.decision_id)
+
+    app = _make_app(_engine)
+    event.listen(Session, "loaded_as_persistent", record_artifact)
+    try:
+        detail = await rp_tools.report_run(app, _RUN_ID, view="detail", decision_id="D1")
+        assert detail.status == "ok", detail.error
+        assert detail.data["artifact_count"] == 3
+        assert detail.data["filtered_artifact_count"] == 1
+        assert loaded == ["D1"]
+        exported = await rp_tools.report_export(app, "run", _RUN_ID, "csv", decision_id="D1")
+        assert exported.status == "ok", exported.error
+        assert loaded == ["D1", "D1"]
+        loaded.clear()
+        for rejected in (
+            await rp_tools.report_run(app, _RUN_ID, view="detail", decision_id="D2"),
+            await rp_tools.report_export(app, "run", _RUN_ID, "csv", decision_id="D2"),
+        ):
+            assert rejected.error is not None
+            assert rejected.error.kind == "payload_too_large"
+        assert loaded == []
+
+        estimate = ResearchRunRepository.estimate_artifact_payload_bytes
+
+        async def append_after_estimate(
+            repo: ResearchRunRepository, run_id: str, decision_id: str | None = None,
+        ) -> int:
+            size = await estimate(repo, run_id, decision_id)
+            async with session_factory(_engine)() as writer:
+                writer.add(ResearchRunArtifactModel(
+                    run_id=run_id, artifact_id=f"{run_id}:A:late-d1", decision_id="D1",
+                    sequence=3, stage="ledger", trace_id="RRT-e2e-late-d1",
+                    parent_trace_ids=[], payload={"value": "x" * 2048}, checksum="late-d1",
+                    created_at=datetime(2026, 1, 15, 8, 32, tzinfo=UTC),
+                ))
+                await writer.commit()
+            return size
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ResearchRunRepository, "estimate_artifact_payload_bytes", append_after_estimate)
+            old_snapshot = await rp_tools.report_run(app, _RUN_ID, view="detail", decision_id="D1")
+        assert old_snapshot.status == "ok", old_snapshot.error
+        assert old_snapshot.data["filtered_artifact_count"] == 1
+        assert loaded == ["D1"]
+        loaded.clear()
+        new_snapshot = await rp_tools.report_run(app, _RUN_ID, view="detail", decision_id="D1")
+        assert new_snapshot.error is not None
+        assert new_snapshot.error.kind == "payload_too_large"
+        assert loaded == []
+    finally:
+        event.remove(Session, "loaded_as_persistent", record_artifact)
 
 
 async def test_report_mcp_aggregate_and_export(

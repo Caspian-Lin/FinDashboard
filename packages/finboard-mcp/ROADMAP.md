@@ -681,6 +681,13 @@ L3 沙箱路线第四环:agent 编写的**策略**代码进入回测。用户决
 压力plan/get/queue分离，成本/滑点/资金真实子运行；explicit_overrides_v1启用研究费率覆盖优先，保留免税资产和旧manifest回放。registry支持真实覆盖，新自动压力显式stress_schema=executed_v1；UI区分执行/失败/不支持/历史未知。2Bar延迟、订单簿冲击、参数邻域和正式规格非空参数网格仍unsupported，不为兼容放松门。
 操作规程与外置模型fixture评测见docs/research/verification-playbook.md；同规格窗口契约见docs/research/formal-validation-contract.md。#505只产出有限研究证据与负/不足结论，不开启模拟/影子/实盘。
 
+### #624 桌面 Alpha.9 研究工具热修复
+
+- 新运行预检核对生效基准与声明的范围，并用同一冻结行情构建报告基准曲线。
+- 范围预览标记发布覆盖是否已检查，分别返回名册缺失和发布缺口。补数预检公开已有的 Tushare 有界未复权支持。原始财务三表按报告期披露覆盖，单列含修订的观测行数。
+- 报告详情与导出用同一快照、相同过滤条件估算和加载。多期任务返回独立的期数和阶段字段，累计进度在成功收口时到达总量。
+- 新增只读 `finboard_run_daily_ledger`。按交易日闭区间分页读取冻结权益、现金、公司行动应收及事件，附结果校验和。权限为 `research.read`，每页最多 200 行和 256 KiB。
+
 ### ✅ #509 全局数据目录
 
 5 个只读工具,把数据目录服务(REST `/api/data/catalog` 同源)暴露给外置

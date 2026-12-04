@@ -37,9 +37,15 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | finboard_run_diagnostics | run_id,start,end,yearly=true | period/years/markdown同源；净收益、252交易日年化与calendar次口径、rf0/ddof1、费用、实际成交边界、shortfall/requested_notional；最多100年/10000权益点，SQL先检查字节 |
 | finboard_run_compare | run_ids（2–6个）,allowed_differences | controlled_difference/confounded/incomparable；冻结发布、因子、日历、资金、规则、生效覆盖、基准与代码；换数据始终confounded；长值用checksum/摘要不返全量 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL先白名单投影分页，最多200条/256KiB，total/next_offset/原trace与checksum；单决策不豁免，未知阶段/字段具名拒绝 |
+| finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
 
 投影阶段：universe/features/signals/targets_before_constraints/constraints/targets_after_constraints/risk_exits/targets_after_risk/rebalance_plan/orders/fills/ledger。没有decisions/ranking通用阶段。字段取当前schema描述与服务端白名单，超限缩字段/limit或分页，不下载全量绕行。
+
+日账本使用 `research.read`。每条记录含 `trade_date`、`equity`、`cash`、
+`corporate_action_receivable` 和 `corporate_action_events`。旧运行未记录的金额返回
+`null`，事件未记录时返回空数组。分页使用 `next_offset`，并用 `result_checksum`
+核对冻结结果。`ledger_available=false` 表示运行无已保存日权益。超限时缩小日期窗口或页长。
 首发研究统一冻结 explicit_overrides_v2，逐标的费率贯穿可行性、手数和成交，免税资产保留零税。成本倍率独立于滑点。既有不同版本的基线须先核对 cost_x1 控制。
 validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。当前multi_factor仅支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
 异步任务返回job_id后统一优先finboard_job_wait；超时继续同job，终态看error_summary/result_ref，缓存命中复用。job_get仅用于按需状态检查，旧轮询表述不授权重复入队或全量载荷。
@@ -172,7 +178,9 @@ futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因�
     (合法域 佣金/印花 0<=值<=0.1、最低佣金 >=0、滑点 0<=值<=10000;未声明键
     继承规格值;未知键/非法值入队即拒;timing 不支持队列覆盖);run 详情
     `fee_policy` 字段回显生效值与来源(规格 vs 覆盖)
-  - `benchmark_config`: `{}` —— 基准标的覆盖,如 `{"symbol": "000300.SH"}`
+  - `benchmark_config` 可用 `{"symbol": "000905.SH"}` 覆盖规格基准。新运行冻结
+    生效标的供报告读取。范围声明了 `benchmarks` 时须包含该标的。范围冲突、发布缺标的
+    或窗口行情缺失在运行预检具名拒绝。
   - `portfolio_config` / `risk_config`: `{}` —— 组合约束 / 风险退出分区覆盖
     (#303,键位不可混):
     `portfolio_config` 管组合约束(overrides 直接就是键值),如
@@ -440,6 +448,11 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 - 返回:`{dataset, denominator, release, batch, coverage_pct,
   expected_sessions, missing_sessions, symbols_with_gaps, missing_preview,
   warnings}`
+- 原始利润表、资产负债表、现金流量表的 `report_period_coverage` 使用报告期。
+  `symbol_average_coverage_pct` 是逐代码覆盖率的算术平均，分母为 `symbol_count`。
+  `period_weighted_coverage_pct` 用 `covered_report_periods` 除以 `expected_report_periods`。
+  `missing_report_periods` 与含修订的 `observation_rows` 分别计数。覆盖率字段取 0 到 1，
+  分母为空时按报告期汇总覆盖率为 `null`。旧 `*_sessions` 键在这三表中仍计报告期。
 - `missing_preview` 只给有缺口标的的前 `limit` 条预览(**不是全量缺口清单**)
 - 发布不存在 → `not_found`;其余目录错误 → `conflict`
 
@@ -482,13 +495,16 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
   resolver_version, as_of, window:{warmup_start, decision_start,
   decision_end, valuation_end, warmup_sessions, decision_sessions,
   tail_sessions, calendar_markets, calendar_source}, releases:[{artifact_id,
-  dataset, role, version, checksum, reason}], universe, gaps, warnings,
+  dataset, role, version, checksum, reason, symbol_coverage}], universe, gaps, warnings,
   blockers}`;`view=summary` 只附 `alternative_count` /
   `affected_strategy_count`,`detail` 才回 `alternatives` /
   `affected_strategies`
 - `blockers` 非空即范围不可用(如 bars 主发布缺标的 / benchmark 不在发布 /
   locked 发布不满足窗口),不要自行绕过;`warnings` 是容错项(非交易日顺延、
   预热不足、研究发布缺标的)
+- `symbol_coverage` 取 `checked`、`resolved_only` 或 `not_checked`。有效标的为空时标记
+  未检查。部分解析时发布理由只描述已解析范围。`gaps.missing_from_catalog` 是名册缺失
+  预览，`missing_from_catalog_count` 是完整计数，`gaps.missing_in_bars` 是发布缺口预览。
 - 提交 run 时把预览返回的 `resolution_id` 作为 `data_scope_resolution_id` 与同一份
   `scope` 一起回填;服务端重算比对,数据变了 → `conflict`(重新预览,不静默换最新发布)
 - `resolved_count` 统计完整核验域，`preview_count` 统计回执中的样本。运行清单
@@ -1093,11 +1109,10 @@ research_run 管线轻路由(#174)。
     `finboard_job_wait` 有界等待或按需 `finboard_run_get` 查进度;`execution_mode` 为
     single_shot(默认)或 multi_period(#183,报告含 annualized_return 与
     全区间每日 equity_curve)
-  - 基准收益(#184):research_run 管线按 `benchmark_config.symbol` 从冻结
-    发布取行情计算真实 `benchmark_return`/`excess_return`;基准缺失(发布中
-    无该标的)时二者为 null + 具名 warning,不再静默 0.0;`queue_payload.
-    benchmark_config` 可传 `{"overrides": {"return": <手动值>}}` 作为发布
-    无基准行情时的兜底。基准标的必须**在同一个 bars 主发布内**(#256:
+  - 研究运行按冻结的 `benchmark_config.symbol` 计算 `benchmark_return` 和
+    `excess_return`。新提交的显式基准须在预检通过行情校验。查询历史运行时，
+    缺行情且没有冻结手动收益的结果会给出空指标与具名 warning。
+    基准标的必须**在同一个 bars 主发布内**(#256:
     manifest 只允许一个 bars 发布;先用 data_sync 登记指数 →
     bulk_download_start(instrument_type=index)拉指数日线 → 发布
     multi_asset_mixed 时把指数代码一并放进 symbols)。指数自动不进候选池
@@ -1462,7 +1477,7 @@ SDK fail-fast。
   `data_hash?: str`
 - 返回(默认 summary,#206):JobOut 全字段但**剥离 payload**,附 `data_hash`
   (状态指纹,含 run_status);`view=none` 只回轮询最小集(status/phase/
-  progress_*/result_ref/error_*/attempt/run_status);`view=detail` 完整含
+  progress_*/research_progress/result_ref/error_*/attempt/run_status);`view=detail` 完整含
   payload(诊断用)。轮询时把上次 `data_hash` 传回:状态未变 →
   `{unchanged: true, data_hash, status, run_status}` 不重发全量(成功后
   `result_ref` 携带产物引用,如特征快照的 snapshot_id)
@@ -1473,10 +1488,11 @@ SDK fail-fast。
   `research_run:decision_load k/N`(k=已完成期数、N=推导出的决策期总数,
   multi_period/single_shot 同机制,首帧在 close 矩阵预建前透出),
   决策执行期 `research_run:<stage>#<序号>@<YYYY-MM-DD>`(序号 1-based),
-  REPORT/终态保持 `research_run:report` / `research_run:<status>`;
-  `progress_done/total` 恒为「stage x decision」工件计数(#188 口径,
-  total 随已发现决策递增)。轮询 phase 变化即可区分「正常计算 / 加载中 /
-  卡死」,不再只能靠 `(done-1)//13` 反推决策序号
+  报告和终态保持 `research_run:report` / `research_run:<status>`。
+  `research_progress` 提供 `decisions_done`、`decisions_total`、`decision_index`、
+  `decision_date`、`decision_stage` 及 `stages_per_decision`。已知 N 期时
+  `progress_total=13N+2`，总量未知时返回 `null`。报告开始时累计 13N，报告工件落库时
+  累计 13N+1，作业成功收口时达到总量。
 - 错误:`not_found`、`invalid_argument`(view 非法)
 
 ### finboard_job_wait(只读,#443)
@@ -1634,7 +1650,8 @@ REST PUT 是全量语义,这里更安全)。
   artifact(report 等)decision_id 为 null 不参与匹配
 - 载荷护栏(#480/#501):detail/单决策/导出均在加载前SQL
   `SUM(octet_length(payload::text))` 估计所选范围,超64MB → `payload_too_large`。
-  替代路径 = summary / decision_projection 缩字段与分页,不加载全量后再估计,不绕行下载。
+  估算和工件读取使用同一数据库快照及同一 `run_id` / `decision_id` 条件。
+  超限可读 summary 或通过 `finboard_decision_projection` 缩字段和分页。
 - 错误:`not_found`(研究运行不存在;detail 下钻 decision_id 无匹配)、
   `invalid_argument`(view 非法;summary 传 decision_id)
 
@@ -1676,8 +1693,8 @@ REST PUT 是全量语义,这里更安全)。
 - CSV:UTF-8 BOM(Excel 打开中文不乱码),每节 `# 标题` 注释行 + 表头 + 行,
   节间空行;Markdown:`#` 标题 + `##` 分节表格
 - 载荷护栏(#458):kind=run 的全量导出与 `finboard_report_run(view=detail)`
-  同护栏,估计超 64MB → `payload_too_large`(不静默截断;替代路径 =
-  `decision_id` 过滤导出单决策)
+  共用 SQL 估算、快照和查询范围。可用 `decision_id` 只加载单决策，估计
+  超过 64MB 时仍会在加载前返回 `payload_too_large`。
 - 错误:`invalid_argument`(未知 kind / format / 非整数回测 id / backtest
   传 decision_id)、`not_found`(run/backtest 不存在)、`payload_too_large`
 
@@ -2151,7 +2168,7 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 显式 `start/end` 必须落在 scope 窗口内(否则 `invalid_argument`)。
 
 ### finboard_data_backfill_preview
-只读预检:缺口范围、支持来源、配额、补齐步骤与发布影响。
+预检缺口范围、支持来源、配额、补齐步骤与发布影响。需要 `research.read`。
 - 参数:`spec: object` / `as_of?: str`(ISO 时间)
 - 返回:`request_fingerprint` / `scope_checksum` / `plan_checksum` /
   `items[{dataset, source, action, start, end, missing_ranges,
@@ -2161,6 +2178,12 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 - 纯读:不建请求、不触发同步或发布;日历缺失 / 窗口越界 → `invalid_argument`;
   `item.symbols` 是冻结的补数标的(逐标的数据集),`universe_filters` 是
   大宇宙过滤器;`missing_ranges` 是冻结的缺口区间(执行器只补这些区间)
+- 行情批量路径支持单市场 `qfq`。股票、可转债、指数和期货可用 Tushare 或
+  AkShare，ETF 用 AkShare 或 yfinance，沪深股票也可用 yfinance。有界且可枚举的
+  已登记沪深北 A 股股票日线支持 `source=tushare`、`adjustment=none`。
+- 既有发布覆盖命中时回 `action=noop` 和 `covered_by`。待补数据见
+  `missing_ranges` 和 `missing_symbols`。不支持的复权配置、来源配置和配额受限原因
+  在 `blockers` 中具名返回，例如 `backfill_adjustment_unsupported`。
 
 ### finboard_data_backfill_submit(写)
 显式提交补数请求，需要 `data.write`。
@@ -2171,9 +2194,7 @@ adjustment?, start?, end?, symbols?, publish?}], quality_profile?}`;
 - 命中幂等键或同 fingerprint 在途请求 → `created=false` 复用;
   提交前复算 plan 与 `expected_plan_checksum` 不一致 → `conflict`
   `backfill_plan_drift`(**必须重新预览**,禁止按旧计划执行);受阻需求落
-  `blocked` 请求(不建 job),来源/额度开通后可直接 retry;
-  bars 缓存只支持 `adjustment=qfq`,非 qfq 预检即 blocker
-  `backfill_adjustment_unsupported`
+  `blocked` 请求(不建 job),来源/额度开通后可直接 retry。
 
 ### finboard_data_backfill_list
 只读:补数请求列表 / 详情。

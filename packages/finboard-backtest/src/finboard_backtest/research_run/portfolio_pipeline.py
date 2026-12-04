@@ -468,6 +468,10 @@ class PortfolioPipelineAdapter:
         self._raw = _RawTimeline(verified_market) if verified_market is not None else None
 
     @property
+    def planned_decision_count(self) -> int | None:
+        return len(self._inputs) if self._input_stream is None else None
+
+    @property
     def verified_equity_curve(self) -> tuple[EquityPoint, ...]:
         return tuple(self._raw.points) if self._raw is not None else ()
 

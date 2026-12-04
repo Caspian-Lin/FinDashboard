@@ -9,7 +9,8 @@ from itertools import batched
 from typing import Any, TypedDict, cast
 
 from psycopg.types.json import Json
-from sqlalchemy import Table, insert, select, text, tuple_
+from sqlalchemy import ColumnElement, Table, Text, and_, func, insert, select, text, tuple_
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -125,16 +126,12 @@ _UNIVERSE_SUMMARY_SQL = text(
     """
 )
 
-#: run 全部 artifact payload 的 JSON 文本体量(#480):``json`` 列的
-#: ``::text`` 只是 detoast + 计长,不做 JSON 解析,可在加载前给出有界估计。
-_ARTIFACT_PAYLOAD_BYTES_SQL = text(
-    """
-    SELECT COALESCE(SUM(octet_length(artifact.payload::text)), 0)
-    FROM research_run_artifacts AS artifact
-    WHERE artifact.run_id = :run_id
-      AND (CAST(:decision_id AS text) IS NULL OR artifact.decision_id = :decision_id)
-    """
-)
+def _artifact_scope(run_id: str, decision_id: str | None) -> ColumnElement[bool]:
+    model = ResearchRunArtifactModel
+    by_run = model.run_id == run_id
+    if decision_id is None:
+        return by_run
+    return and_(by_run, model.decision_id == decision_id)
 
 #: fills 按决策计数:``decision_id`` NULL 记空串;0 长度也保键,与 Python
 #: 聚合的无条件赋值一致;非数组 / 缺失 fills 记 0(jsonb 函数只在 CASE
@@ -488,13 +485,19 @@ class ResearchRunRepository:
         result = await self._session.execute(stmt)
         return {(run_id, artifact_id): checksum for run_id, artifact_id, checksum in result}
 
-    async def list_artifacts(self, run_id: str) -> list[ResearchRunArtifactModel]:
+    async def list_artifacts(
+        self, run_id: str, *, decision_id: str | None = None
+    ) -> list[ResearchRunArtifactModel]:
         stmt = (
             select(ResearchRunArtifactModel)
-            .where(ResearchRunArtifactModel.run_id == run_id)
+            .where(_artifact_scope(run_id, decision_id))
             .order_by(ResearchRunArtifactModel.sequence)
         )
         return list((await self._session.execute(stmt)).scalars().all())
+
+    async def count_artifacts(self, run_id: str) -> int:
+        result = await self._session.execute(_ARTIFACT_COUNT_SQL, {"run_id": run_id})
+        return int(result.scalar_one())
 
     async def summarize_artifacts(self, run_id: str) -> ResearchRunArtifactSummary:
         """数据库侧聚合 run 摘要计数(#478),任何量级 run 都不取回 payload。
@@ -508,13 +511,7 @@ class ResearchRunRepository:
         payload 行被 stage 谓词先行过滤,不进入 detoast(全历史 run 实测
         7203 artifacts / ≈5.9GB JSON,旧全量加载曾把客户端顶到 13GB)。
         """
-        artifact_count = int(
-            (
-                await self._session.execute(
-                    _ARTIFACT_COUNT_SQL, {"run_id": run_id}
-                )
-            ).scalar_one()
-        )
+        artifact_count = await self.count_artifacts(run_id)
         universe_row = (
             await self._session.execute(_UNIVERSE_SUMMARY_SQL, {"run_id": run_id})
         ).one()
@@ -536,7 +533,7 @@ class ResearchRunRepository:
         )
 
     async def estimate_artifact_payload_bytes(self, run_id: str, decision_id: str | None = None) -> int:
-        """数据库侧估计 run 全部 payload 的 JSON 文本体量(#480),不取回 payload。
+        """数据库侧估计选定运行或决策的 JSON 文本体量,只取回字节数。
 
         ``report_run(view=detail)`` / ``report_export(kind=run)`` 加载前的
         载荷护栏口径(#458 阈值 ``RUN_DETAIL_MAX_ESTIMATED_BYTES`` 沿用);
@@ -544,13 +541,12 @@ class ResearchRunRepository:
         ``::text`` 只做 detoast + 计长,真实 run(7203 artifacts / ≈5.9GB
         JSON)实测 7.8s,远低于把同量数据拉进客户端的分钟级与 13GB 峰值。
         """
-        return int(
-            (
-                await self._session.execute(
-                    _ARTIFACT_PAYLOAD_BYTES_SQL, {"run_id": run_id, "decision_id": decision_id}
-                )
-            ).scalar_one()
-        )
+        stmt = select(
+            func.coalesce(
+                func.sum(func.octet_length(sql_cast(ResearchRunArtifactModel.payload, Text))), 0
+            )
+        ).where(_artifact_scope(run_id, decision_id))
+        return int((await self._session.execute(stmt)).scalar_one())
 
     def iter_artifacts(self, run_id: str) -> AsyncIterator[ResearchRunArtifactModel]:
         """按 sequence 流式遍历 artifact 行(#470 前半场)。

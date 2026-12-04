@@ -384,7 +384,7 @@ class CatalogRepository:
         return await self.count_instruments(release_id) == expected
 
     async def gap_summary(self, release_id: str) -> tuple[int, int, int]:
-        """(有缺口标的数, 缺口交易日总数, 期望交易日总数)。"""
+        """有缺口标的数、缺失窗口单位总数、预期窗口单位总数。单位取决于发布种类。"""
 
         row = (
             await self._session.execute(

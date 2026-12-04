@@ -747,9 +747,6 @@ class BackgroundJobRepository:
             if completed is not None:
                 target = BackgroundJobStatus.SUCCEEDED.value
                 result_ref = completed
-                row.progress_done = row.progress_total
-                row.phase = "research_run:completed"
-                await self._session.flush()
             else:
                 target = BackgroundJobStatus.CANCELLED.value
             error_code = error_summary = None
@@ -765,6 +762,9 @@ class BackgroundJobRepository:
         )
         if result_ref is not None:
             row.result_ref = result_ref
+        if row.kind == "research_run" and target == BackgroundJobStatus.SUCCEEDED.value:
+            row.progress_done = row.progress_total
+            row.phase = "research_run:completed"
         if target == BackgroundJobStatus.CANCELLED.value:
             row.lease_until = None
         if timing is not None:

@@ -619,9 +619,20 @@ async def test_run_preview_does_not_queue_and_drift_is_rejected(
 
 
 async def test_preview_window_uses_frozen_calendar_and_reuses_scope_on_submit(
-    engine: AsyncEngine, client: httpx.AsyncClient,
+    engine: AsyncEngine, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _seed(engine)
+    # 目录与交易日历使用固定样本,基准采用同一日历的收盘价。
+    async def closes(
+        provider: object, code: str, start: date, end: date,
+    ) -> list[tuple[date, Decimal]]:
+        assert code == SYMBOLS[0]
+        return [(day, Decimal("10")) for day in _trading_days() if start <= day <= end]
+
+    monkeypatch.setattr(
+        "finboard_app.research_run_submission.FrozenReleaseProvider", lambda **kwargs: object(),
+    )
+    monkeypatch.setattr("finboard_app.research_run_submission.load_benchmark_closes", closes)
     spec = _spec("integration_equiv_window")
     spec = spec.model_copy(update={
         "validation_plan": spec.validation_plan.model_copy(update={"benchmark_symbol": SYMBOLS[0]}),

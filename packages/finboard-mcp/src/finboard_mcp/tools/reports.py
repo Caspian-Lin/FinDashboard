@@ -67,9 +67,18 @@ async def _require_detail_payload_within_limit(
     payload),超限直接具名 ``payload_too_large``,根本不加载。
     #501 单决策过滤也估计所选范围,不能假定阶段数少就载荷小。
     """
-    estimated = await repo.estimate_artifact_payload_bytes(run_id, decision_id) if decision_id else await repo.estimate_artifact_payload_bytes(run_id)
+    estimated = await repo.estimate_artifact_payload_bytes(run_id, decision_id)
     if estimated > reporting.RUN_DETAIL_MAX_ESTIMATED_BYTES:
         raise _payload_too_large_error(run_id, estimated)
+
+
+async def _load_detail_artifacts(
+    repo: ResearchRunRepository, run_id: str, decision_id: str | None
+) -> tuple[list[ResearchRunArtifactModel], int | None]:
+    await _require_detail_payload_within_limit(repo, run_id, decision_id)
+    artifacts = await repo.list_artifacts(run_id, decision_id=decision_id)
+    total = await repo.count_artifacts(run_id) if decision_id is not None and artifacts else None
+    return artifacts, total
 
 
 def _build_run_report(
@@ -79,6 +88,7 @@ def _build_run_report(
     view: str,
     decision_id: str | None,
     artifact_summary: ResearchRunArtifactSummary | None = None,
+    total_artifact_count: int | None = None,
 ) -> dict[str, Any]:
     """聚合 run 报告(线程池内执行,O(payload) 的同步 CPU 段,#458)。
 
@@ -88,8 +98,8 @@ def _build_run_report(
     artifact 如 report 的 decision_id 为 null,不参与下钻匹配)。
 
     issue #478:``view=summary`` 可传 ``artifact_summary``(数据库侧聚合)
-    替代全量 artifacts,与 ``finboard_run_get`` 同源同口径;detail 仍需
-    全量 artifacts(序列化消费 payload)。
+    替代全量 artifacts,与 ``finboard_run_get`` 同源同口径。detail 只加载
+    所请求范围内的 artifacts。
 
     issue #480:载荷护栏前移到加载之前(``report_run`` / ``report_export``
     先经 ``estimate_artifact_payload_bytes`` 数据库侧估计再决定是否加载,
@@ -101,6 +111,7 @@ def _build_run_report(
         view=view,
         decision_id=decision_id,
         artifact_summary=artifact_summary,
+        total_artifact_count=total_artifact_count,
     )
     if decision_id is not None and not report["filtered_artifact_count"]:
         raise McpToolError(
@@ -119,6 +130,7 @@ def _run_report_jsonable(
     view: str,
     decision_id: str | None,
     artifact_summary: ResearchRunArtifactSummary | None = None,
+    total_artifact_count: int | None = None,
 ) -> dict[str, Any]:
     """:func:`_build_run_report` + JSON 兼容化(线程池内一次完成,#458)。"""
     report = _build_run_report(
@@ -127,6 +139,7 @@ def _run_report_jsonable(
         view=view,
         decision_id=decision_id,
         artifact_summary=artifact_summary,
+        total_artifact_count=total_artifact_count,
     )
     return cast(dict[str, Any], to_jsonable(report))
 
@@ -157,6 +170,9 @@ async def report_run(
                 "没有逐 artifact 概念)",
             )
         async with app.session_maker() as session:
+            if view == "detail":
+                # 运行中可能追加工件。估算和物化须读取同一快照。
+                await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             repo = ResearchRunRepository(session)
             row = await repo.get(run_id)
             if row is None:
@@ -174,8 +190,7 @@ async def report_run(
                     artifact_summary=summary,
                 )
             # issue #480:护栏前移 —— 超限在加载前拒绝,不把 payload 拉进进程。
-            await _require_detail_payload_within_limit(repo, run_id, decision_id)
-            artifacts = await repo.list_artifacts(run_id)
+            artifacts, total = await _load_detail_artifacts(repo, run_id, decision_id)
             # 聚合 + JSON 化挪线程池:GB 级 payload 的同步 CPU 段不再阻塞
             # 事件循环,重调用期间其它工具请求照常响应(#458)。
             return await asyncio.to_thread(
@@ -184,6 +199,7 @@ async def report_run(
                 artifacts,
                 view=view,
                 decision_id=decision_id,
+                total_artifact_count=total,
             )
 
     return await run_tool(
@@ -256,8 +272,7 @@ async def report_export(
 
     issue #458:kind=run 的 detail 聚合与 ``report_run(view="detail")``
     同护栏 —— 载荷估计超限抛 ``payload_too_large``;``decision_id``(仅
-    kind=run)过滤导出单个决策的 artifacts,作为大 run 的导出下钻通道
-    (传入时豁免护栏)。
+    kind=run)在数据库侧过滤导出单个决策的 artifacts,仍应用载荷护栏。
     """
 
     async def _do() -> dict[str, Any]:
@@ -273,13 +288,12 @@ async def report_export(
             )
         async with app.session_maker() as session:
             if kind == "run":
+                await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 run_repo = ResearchRunRepository(session)
                 run_row = await run_repo.get(id)
                 if run_row is None:
                     raise McpToolError("not_found", f"研究运行不存在: {id}")
-                # issue #480:与 report_run 同款加载前护栏(下钻豁免)。
-                await _require_detail_payload_within_limit(run_repo, id, decision_id)
-                artifacts = await run_repo.list_artifacts(id)
+                artifacts, total = await _load_detail_artifacts(run_repo, id, decision_id)
                 # 聚合(含 #458 载荷护栏)挪线程池,与 report_run 同出口。
                 report = await asyncio.to_thread(
                     _build_run_report,
@@ -287,6 +301,7 @@ async def report_export(
                     artifacts,
                     view="detail",
                     decision_id=decision_id,
+                    total_artifact_count=total,
                 )
             else:
                 try:
@@ -331,8 +346,8 @@ def register(mcp: MCPServer) -> None:
             "+ fills 按决策计数,不序列化逐标的全量 payload;view=detail:全部 "
             "artifacts 含 report/equity/decisions 各阶段 payload(诊断用,体积大;"
             "估计超过 64MB 时返回 payload_too_large,不静默截断)。decision_id"
-            "(仅 view=detail):只返回该决策的 artifacts(单决策有界),大 run "
-            "诊断下钻通道,summary 传 decision_id 返回 invalid_argument;detail "
+            "(仅 view=detail):在同一数据库快照内仅对该决策估算并加载 artifacts。"
+            "summary 传 decision_id 返回 invalid_argument;detail "
             "不匹配的 decision_id 返回 not_found。只读。"
         ),
     )
@@ -384,8 +399,8 @@ def register(mcp: MCPServer) -> None:
             "记录 id,format=csv|markdown。写入导出目录(FINBOARD_EXPORT_DIR 或"
             "系统临时目录),返回文件绝对路径。kind=run 的全量导出与 "
             "finboard_report_run(view=detail)同护栏:载荷估计超 64MB 返回 "
-            "payload_too_large,此时用 decision_id(仅 kind=run)过滤导出单个"
-            "决策的 artifacts。只读(不写 DB)。"
+            "payload_too_large。decision_id(仅 kind=run)在同一数据库快照内"
+            "仅对该决策估算并加载 artifacts。只读查询后写本地导出文件。"
         ),
     )
     async def _export(

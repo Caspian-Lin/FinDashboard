@@ -15,7 +15,7 @@ Coordinator 内部已内建:
 Coordinator,后者在 ``stage x decision`` 粒度逐阶段回调
 ``progress(done, total, "research_run:<stage>")``,运行中
 ``finboard_job_get`` / ``GET /api/jobs/{id}`` 即可区分「正常计算」与「卡死」;
-终态仍由本执行器回调 ``research_run:<status>`` 保持兼容。
+失败阶段由执行器上报,成功阶段与任务终态在同一事务更新。
 ``NormalizedSignal`` 等策略信号由注入的 ``adapter_factory`` 提供;本期 CLI 用固定
 样本 :class:`~finboard_backtest.research_run.adapters.DecisionSequenceAdapter`,
 真实「冻结产物 → PortfolioPipelineAdapter」信号引擎留后续 issue。
@@ -412,7 +412,8 @@ class ResearchRunExecutor:
                 error_summary=str(exc),
             )
             raise
-        await progress(1, 1, f"research_run:{record.status.value}")
+        if record.status is not ResearchRunStatus.COMPLETED:
+            await progress(0, None, f"research_run:{record.status.value}")
         result = _record_to_result(record)
         await self._record_terminal(
             run_id=run_id,

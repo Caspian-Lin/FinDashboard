@@ -110,6 +110,7 @@ from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioPipelineAdapter,
     _ResumeReplayStub,
 )
+from finboard_backtest.research_run.runner import research_run_work_total
 from finboard_backtest.research_run.stage_timing import record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     ExecutionTiming,
@@ -694,6 +695,23 @@ async def _load_price_series(
     return series
 
 
+async def load_benchmark_closes(
+    provider: FrozenReleaseProvider, code: str, start: date, end: date,
+) -> list[tuple[date, Decimal]]:
+    """读取预检和研究报告共用的冻结基准收盘价。"""
+    bars = await provider.fetch_point_in_time_bars(
+        _symbol_from_release(provider, code),
+        provider.release.period,
+        start,
+        end,
+        decision_at=datetime.combine(
+            provider.release.end_date, time(hour=17, tzinfo=ZoneInfo("Asia/Shanghai"))
+        ),
+        adjust=provider.release.adjustment,
+    )
+    return [(item.bar.timestamp.date(), item.bar.close) for item in bars]
+
+
 async def _load_benchmark_curve(
     manifest: ResearchRunManifest,
     release_provider_factory: ReleaseProviderFactory,
@@ -720,17 +738,11 @@ async def _load_benchmark_curve(
     for release_ref in refs:
         try:
             provider = release_provider_factory(release_ref.artifact_id)
-            symbol = _symbol_from_release(provider, configured)
-            bars = await provider.fetch_point_in_time_bars(
-                symbol,
-                provider.release.period,
+            closes = await load_benchmark_closes(
+                provider,
+                configured,
                 window["decision_start"] if window else provider.release.start_date,
                 window["valuation_end"] if window else provider.release.end_date,
-                decision_at=datetime.combine(
-                    provider.release.end_date,
-                    time(hour=17, tzinfo=ZoneInfo("Asia/Shanghai")),
-                ),
-                adjust=provider.release.adjustment,
             )
         except Exception:
             logger.warning(
@@ -739,13 +751,8 @@ async def _load_benchmark_curve(
                 release=release_ref.artifact_id,
             )
             continue
-        if bars:
-            return tuple(
-                buy_and_hold_return(
-                    [(item.bar.timestamp.date(), item.bar.close) for item in bars],
-                    manifest.initial_capital,
-                )
-            )
+        if closes:
+            return tuple(buy_and_hold_return(closes, manifest.initial_capital))
     return ()
 
 
@@ -2134,9 +2141,8 @@ _DECISION_LOAD_CHUNK = 4
 #: 会话)承担两件事:(1) 轮询 run status 与 job cancel_requested,发现外部
 #: 打断即抛 :class:`ResearchRunInterruptedError`(coordinator 走既有
 #: INTERRUPTED → job retry_waiting 自动重试路径);(2) 尽力而为把加载进度
-#: ``research_run:decision_load k/N`` 写入 background_jobs 的 **phase 字段**
-#: (不写 done/total 数值 —— #188 的数值口径是「stage x decision」计数,
-#: 混写两种口径会被 ``update_progress`` 的单调/夹紧规则互相污染),让
+#: ``research_run:decision_load k/N`` 写入 background_jobs 的 phase 字段。
+#: 这里同时公布根据总期数算出的整次任务总量,保持已落库工件计数不动,让
 #: worker 维护路径的「无进展检测」在加载期也有进展可判,正常长加载不被
 #: 误杀,job 视图实时可见 k/N 推进。
 LoadChunkProbe = Callable[[int, int], Awaitable[None]]
@@ -2194,8 +2200,8 @@ def build_run_interrupt_probe(
     心跳照常续租,job 永不回收。本探针在每个分块边界做毫秒级一次的只读
     轮询:run 非 RUNNING(被打断/取消)或 job 被 request_cancel 即抛
     :class:`ResearchRunInterruptedError`。存活时尽力把加载进度以
-    ``research_run:decision_load k/N``(**k/N 只进 phase 字段**,done/total
-    数值列保持 #188 决策执行口径不被污染,#308)写入 background_jobs
+    ``research_run:decision_load k/N`` 写入 background_jobs,同时公布由 N
+    确定的整次任务工件总量(join 后可以区分加载进度与执行进度)。
     (单条 UPDATE,失败静默 —— 可观测性不阻断执行)。DB 会话按次开关,
     不跨块持有。
     """
@@ -2227,8 +2233,8 @@ def build_run_interrupt_probe(
             )
         if job_id is None:
             return
-        # 加载进度上报(尽力而为,issue #306/#308):k/N 编码进 phase,
-        # done/total 数值列不动(避免 #188 口径被加载期数值占位)。僵尸无
+        # 加载期用 k/N 编码 phase,并公布由完整决策日历推导的整次任务总量。
+        # 已落库进度仍由 Coordinator 上报。僵尸无
         # 进展检测(#306)由此在加载期获得判定依据;update_progress 顺带
         # 刷新 heartbeat_at,长加载期间心跳与进度同源推进。
         with contextlib.suppress(Exception):
@@ -2237,7 +2243,7 @@ def build_run_interrupt_probe(
                 await repo.update_progress(
                     job_id,
                     done=0,
-                    total=None,
+                    total=research_run_work_total(total) if total else None,
                     phase=f"research_run:decision_load {done}/{total}",
                 )
                 await repo.checkpoint()

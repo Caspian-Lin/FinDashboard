@@ -40,6 +40,7 @@ from finboard_backtest.data_scope.contracts import (
     ScopeResolution,
     ScopeUniverseResult,
     ScopeWindow,
+    SymbolCoverage,
     scope_checksum,
 )
 from finboard_data.datasets import (
@@ -127,10 +128,15 @@ async def resolve_data_scope(
             "没有可撮合的下一交易日,执行期会 fail-closed"
         )
 
-    universe, universe_blockers, resolved_symbols = await _resolve_universe(
+    universe, universe_blockers, resolved_symbols, missing_from_catalog = await _resolve_universe(
         session, spec, window.decision_start, warnings, decision_end=window.decision_end
     )
     blockers.extend(universe_blockers)
+    symbol_coverage: SymbolCoverage = "checked"
+    if not resolved_symbols:
+        symbol_coverage = "not_checked"
+    elif universe.resolved_count < universe.requested_count:
+        symbol_coverage = "resolved_only"
 
     chosen, missing_by_dataset, release_blockers, release_alts = (
         await _select_releases(
@@ -139,6 +145,7 @@ async def resolve_data_scope(
             window,
             resolved_symbols,
             warnings,
+            symbol_coverage=symbol_coverage,
         )
     )
     blockers.extend(release_blockers)
@@ -162,6 +169,11 @@ async def resolve_data_scope(
             for key, value in missing_by_dataset.items()
             if key is not CatalogDataset.BARS and value
         },
+        missing_from_catalog=tuple(missing_from_catalog[:_MISSING_PREVIEW]),
+        missing_from_catalog_count=len(missing_from_catalog),
+        bars_symbol_coverage=(
+            symbol_coverage if CatalogDataset.BARS in missing_by_dataset else "not_checked"
+        ),
     )
 
     if spec.benchmarks:
@@ -175,7 +187,7 @@ async def resolve_data_scope(
             )
         else:
             benchmark_missing = await _repo(session).missing_symbols(
-                bars.artifact_id, spec.benchmarks
+                bars.artifact_id, spec.benchmarks, ready_only=True
             )
             if benchmark_missing:
                 blockers.append(
@@ -235,8 +247,8 @@ async def _resolve_universe(
     warnings: list[str],
     *,
     decision_end: date | None = None,
-) -> tuple[ScopeUniverseResult, list[ScopeBlocker], list[str]]:
-    """解析候选池:返回 ``(预览结果, blockers, 标的列表)``。
+) -> tuple[ScopeUniverseResult, list[ScopeBlocker], list[str], list[str]]:
+    """解析候选池,同时返回已解析标的和未登记标的。
 
     一次查询同时产出「预览统计」与「用于发布缺口检查的标的清单」——
     两段各自查一遍(旧实现)会在排除统计与真实集合之间留下漂移口子。
@@ -271,6 +283,7 @@ async def _resolve_universe(
                     symbols_preview=(),
                 ),
                 blockers,
+                [],
                 [],
             )
     if (
@@ -341,6 +354,7 @@ async def _resolve_universe(
             ),
             blockers,
             resolved,
+            missing,
         )
 
     conditions: list[Any] = [
@@ -395,6 +409,7 @@ async def _resolve_universe(
         ),
         blockers,
         resolved,
+        [],
     )
 
 
@@ -460,6 +475,8 @@ async def _select_releases(
     window: ScopeWindow,
     symbols: list[str],
     warnings: list[str],
+    *,
+    symbol_coverage: SymbolCoverage,
 ) -> tuple[
     dict[CatalogDataset, ResolvedRelease],
     dict[CatalogDataset, tuple[str, ...]],
@@ -535,11 +552,8 @@ async def _select_releases(
                         end_date=header.end_date,
                         coverage_pct=header.coverage_pct,
                         symbol_count=header.symbol_count,
-                        reason=(
-                            "窗口覆盖 + 标的齐全"
-                            if not missing
-                            else f"窗口覆盖,缺 {len(missing)} 只标的"
-                        ),
+                        reason=_release_reason(symbol_coverage, len(symbols), len(missing)),
+                        symbol_coverage=symbol_coverage,
                     ),
                     missing,
                 )
@@ -574,11 +588,7 @@ async def _select_releases(
                     dataset=dataset,
                     release_id=resolved.artifact_id,
                     version=resolved.version,
-                    reason=(
-                        "可选数据集可用(不进入冻结集合,需要时加入 required)"
-                        if not missing
-                        else f"可选数据集可用但缺 {len(missing)} 只标的(容忍)"
-                    ),
+                    reason=f"可选数据集 · {resolved.reason}",
                 )
             )
             if missing:
@@ -608,6 +618,16 @@ async def _select_releases(
             )
 
     return chosen, missing_by_dataset, blockers, alternatives
+
+
+def _release_reason(coverage: SymbolCoverage, resolved_count: int, missing_count: int) -> str:
+    if coverage == "not_checked":
+        return "窗口覆盖。有效标的为零,未检查标的覆盖"
+    if coverage == "resolved_only":
+        return f"窗口覆盖。核查已解析的 {resolved_count} 只标的,其中缺 {missing_count} 只"
+    if missing_count:
+        return f"窗口覆盖,缺 {missing_count} 只标的"
+    return "窗口覆盖 + 标的齐全"
 
 
 async def _candidate_headers(

@@ -34,7 +34,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from finboard_api.routes.data_backfill import (
     BackfillPreviewRequest,
@@ -78,6 +78,7 @@ from finboard_backtest.data_scope.contracts import (
 )
 from finboard_backtest.research_run.contracts import ResearchActorType
 from finboard_data.datasets import CatalogDataset
+from finboard_mcp.tools.data_backfill import data_backfill_preview
 from finboard_persistence import session_factory
 from finboard_persistence.background_job_repo import BackgroundJobRepository
 from finboard_persistence.models import (
@@ -91,6 +92,7 @@ from finboard_persistence.models import (
     TradeCalModel,
 )
 from finboard_persistence.trade_calendar_repo import TradeCalRepository
+from tests.integration.test_report_export_mcp_e2e import _make_app
 
 pytestmark = pytest.mark.asyncio
 
@@ -686,6 +688,26 @@ class TestDedupe:
 
 
 class TestSourceIsolation:
+    async def test_mcp_preview_reuses_covered_tushare_raw_bars(
+        self, db_session: AsyncSession, calendar: None,
+    ) -> None:
+        await _seed_release(
+            db_session, release_id="DR-tushare-none", dataset="bars", kind="bars",
+            source="tushare", adjustment="none", start=_SEED_START, end=_SEED_END,
+            symbols=_SYMBOLS,
+        )
+        await db_session.commit()
+        spec = _spec(dataset=CatalogDataset.BARS, source="tushare", adjustment="none")
+        engine = db_session.bind
+        assert isinstance(engine, AsyncEngine)
+        preview = await data_backfill_preview(_make_app(engine), spec=spec.model_dump(mode="json"))
+        assert preview.data is not None, preview.error
+        assert preview.data["blockers"] == []
+        item = preview.data["items"][0]
+        assert item["action"] == "noop"
+        assert item["missing_ranges"] == []
+        assert [release["id"] for release in item["covered_by"]] == ["DR-tushare-none"]
+
     async def test_tushare_raw_bars_publish_uses_the_frozen_gap_and_distinct_identity(
         self, db_session: AsyncSession, calendar: None,
         maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch,

@@ -88,6 +88,7 @@ class CatalogDatasetSpec:
     unit_notes: tuple[str, ...]
     #: 覆盖缺口的分母口径(响应原样返回,前端不自算)。
     gap_denominator: str
+    report_period_coverage: bool = False
 
     def __post_init__(self) -> None:
         if not self.title or not self.title_en:
@@ -109,6 +110,9 @@ _ALL: tuple[AssetClass, ...] = (
     AssetClass.CONVERTIBLE,
     AssetClass.COMMODITY,
     AssetClass.DERIVATIVE,
+)
+_STATEMENT_DENOMINATOR = (
+    "逐代码平均以发布标的数为分母。按报告期汇总以各标的应有报告期之和为分母"
 )
 
 _DATASETS: tuple[CatalogDatasetSpec, ...] = (
@@ -205,7 +209,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=INCOME_STATEMENTS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.BALANCE_SHEETS,
@@ -223,7 +228,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=BALANCE_SHEETS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.CASHFLOW_STATEMENTS,
@@ -241,7 +247,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=CASHFLOW_STATEMENTS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.DIVIDENDS,

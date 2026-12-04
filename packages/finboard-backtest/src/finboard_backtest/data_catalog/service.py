@@ -43,6 +43,7 @@ from finboard_backtest.data_catalog.contracts import (
     InstrumentPage,
     PresencePage,
     ReferencePage,
+    ReportPeriodCoverage,
     TopicCoverageReport,
     TopicCoverageSummary,
     TopicGap,
@@ -246,6 +247,10 @@ class DataCatalogService:
                 denominator=spec.gap_denominator,
                 warnings=("尚无可用发布",),
             )
+        if release.dataset_kind is not spec.release_kind:
+            raise CatalogError(
+                "release_dataset_mismatch", f"发布 {release.release_id} 不属于 {spec.key.value}"
+            )
         if not await self._repo.ensure_instruments(release.release_id):
             return CoverageReport(
                 dataset=spec.key,
@@ -259,6 +264,18 @@ class DataCatalogService:
         preview, _ = await self._repo.list_instruments(
             release.release_id, missing_only=True, limit=limit
         )
+        period_coverage = None
+        if spec.report_period_coverage:
+            covered = expected_sessions - missing_sessions
+            period_coverage = ReportPeriodCoverage(
+                symbol_count=release.symbol_count,
+                symbol_average_coverage_pct=float(release.coverage_pct),
+                expected_report_periods=expected_sessions,
+                missing_report_periods=missing_sessions,
+                covered_report_periods=covered,
+                period_weighted_coverage_pct=covered / expected_sessions if expected_sessions else None,
+                observation_rows=release.row_count,
+            )
         return CoverageReport(
             dataset=spec.key,
             denominator=spec.gap_denominator,
@@ -268,6 +285,7 @@ class DataCatalogService:
             missing_sessions=missing_sessions,
             symbols_with_gaps=symbols_with_gaps,
             missing_preview=tuple(preview),
+            report_period_coverage=period_coverage,
         )
 
     # ------------------------------------------------------------------ 发布
@@ -433,13 +451,14 @@ class DataCatalogService:
                     )
                 )
             elif report.missing_sessions > 0 or report.symbols_with_gaps > 0:
+                unit = "期望报告期" if spec.report_period_coverage else "期望交易日"
                 gaps.append(
                     TopicGap(
                         release_id,
                         spec.key.value,
                         TOPIC_GAP_COVERAGE_GAP,
                         f"{report.symbols_with_gaps} 个标的缺 "
-                        f"{report.missing_sessions} 个期望交易日",
+                        f"{report.missing_sessions} 个{unit}",
                         coverage_pct=report.coverage_pct,
                         missing_sessions=report.missing_sessions,
                         symbols_with_gaps=report.symbols_with_gaps,

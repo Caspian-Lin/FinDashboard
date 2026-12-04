@@ -27,6 +27,7 @@ SCOPE_VERSION: Literal["v1"] = "v1"
 RESOLVER_VERSION = "v3"
 
 ReleaseRole = Literal["bars_primary", "research"]
+SymbolCoverage = Literal["not_checked", "resolved_only", "checked"]
 
 
 class _Frozen(BaseModel):
@@ -223,6 +224,7 @@ class ResolvedRelease(_Frozen):
     coverage_pct: Decimal
     symbol_count: int
     reason: str
+    symbol_coverage: SymbolCoverage = "checked"
 
 
 class ScopeUniverseResult(_Frozen):
@@ -242,6 +244,9 @@ class ScopeGaps(_Frozen):
     missing_in_bars: tuple[str, ...] = ()
     missing_in_research: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     window_shortfall: dict[str, str] = Field(default_factory=dict)
+    missing_from_catalog: tuple[str, ...] = ()
+    missing_from_catalog_count: int = 0
+    bars_symbol_coverage: SymbolCoverage = "not_checked"
 
 
 class ScopeBlocker(_Frozen):

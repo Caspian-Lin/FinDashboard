@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 import pytest_asyncio
 import structlog.testing
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from finboard_backtest.background_jobs import JobExecutorRegistry
@@ -46,10 +46,14 @@ from finboard_backtest.research_run import (
     stable_checksum,
     to_json_value,
 )
+from finboard_backtest.research_run.contracts import manifest_from_json
 from finboard_backtest.research_run.signal_engine import (
     SignalEnginePipelineAdapter,
 )
-from finboard_backtest.strategy_spec import build_strategy_template
+from finboard_backtest.strategy_spec import (
+    build_strategy_template,
+    compile_registered_strategy_spec,
+)
 from finboard_backtest.strategy_spec.contracts import (
     FeatureGraph,
     FeatureKind,
@@ -63,10 +67,14 @@ from finboard_backtest.strategy_spec.contracts import (
 )
 from finboard_data.cache import ParquetCache
 from finboard_data.releases import ReleaseDatasetKind
+from finboard_mcp.tools.data_scope import data_scope_preview
+from finboard_mcp.tools.runs import queue_run
 from finboard_persistence import (
     BackgroundJobRepository,
     Base,
     ResearchRunRepository,
+    ResearchStrategySpecRepository,
+    TradeCalRepository,
     create_async_engine,
     session_factory,
 )
@@ -76,6 +84,8 @@ from finboard_persistence.models import (
     ResearchDatasetReleaseModel,
     ResearchRunArtifactModel,
     ResearchRunModel,
+    ResearchStrategySpecModel,
+    TradeCalModel,
 )
 from finboard_shared.background_jobs import (
     BackgroundJobStatus,
@@ -83,6 +93,7 @@ from finboard_shared.background_jobs import (
 )
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import BarPeriod, Market
+from tests.integration.test_report_export_mcp_e2e import _make_app
 
 if TYPE_CHECKING:
     from finboard_data.tushare_provider import TushareResearchDataProvider
@@ -92,6 +103,9 @@ pytestmark = pytest.mark.asyncio
 _RELEASE_ID = "mixed-index-r256"
 _STOCKS = ("600001.SH", "600002.SH", "600003.SH")
 _BENCHMARK = "000300.SH"
+_ALTERNATE_BENCHMARK = "000905.SH"
+_GAPPED_BENCHMARK = "000852.SH"
+_BENCHMARK_GAP = date(2024, 3, 12)
 _FUTURE_BENCHMARK = "IM0.CFFEX"
 _START = date(2024, 1, 1)
 _END = date(2024, 4, 30)
@@ -122,7 +136,7 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture(autouse=True)
-async def _clean(engine: AsyncEngine) -> None:
+async def _clean(engine: AsyncEngine) -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.execute(delete(ResearchRunArtifactModel))
         await conn.execute(delete(ResearchRunModel))
@@ -134,9 +148,14 @@ async def _clean(engine: AsyncEngine) -> None:
         )
         await conn.execute(
             delete(InstrumentModel).where(
-                InstrumentModel.code.in_([*_STOCKS, _BENCHMARK, _FUTURE_BENCHMARK])
+                InstrumentModel.code.in_([
+                    *_STOCKS, _BENCHMARK, _FUTURE_BENCHMARK, _ALTERNATE_BENCHMARK, _GAPPED_BENCHMARK,
+                ])
             )
         )
+    yield
+    async with engine.begin() as conn:
+        await conn.execute(delete(TradeCalModel).where(TradeCalModel.source == "index-bench-alpha9"))
 
 
 # ---- 步骤①:登记(tushare index_basic → instruments 表,#394)------------------
@@ -361,7 +380,7 @@ def _manifest() -> ResearchRunManifest:
     )
 
 
-async def _register_instruments(engine: AsyncEngine) -> None:
+async def _register_instruments(engine: AsyncEngine, *, include_alternates: bool = False) -> None:
     """股票(手工清单)+ 指数(discover_indices)经 sync_with_diff 登记。"""
     from finboard_data.discovery import UniverseDiscovery
     from finboard_persistence import InstrumentRepository
@@ -377,8 +396,11 @@ async def _register_instruments(engine: AsyncEngine) -> None:
         }
         for index, code in enumerate(_STOCKS)
     ]
+    benchmarks = {_BENCHMARK}
+    if include_alternates:
+        benchmarks.update((_ALTERNATE_BENCHMARK, _GAPPED_BENCHMARK))
     for ins in await UniverseDiscovery().discover_indices(_offline_index_provider()):
-        if ins.code != _BENCHMARK:
+        if ins.code not in benchmarks:
             continue
         dicts.append(
             {
@@ -392,11 +414,16 @@ async def _register_instruments(engine: AsyncEngine) -> None:
         )
     async with session_factory(engine)() as session:
         await InstrumentRepository(session).sync_with_diff(dicts, as_of=date.today())
+        if include_alternates:
+            await session.execute(update(InstrumentModel).where(
+                InstrumentModel.code.in_(_STOCKS),
+            ).values(list_date=date(2020, 1, 1)))
         await session.commit()
 
 
 async def _publish_mixed_release(
     engine: AsyncEngine, tmp_path: Path, *, include_future: bool = False,
+    include_alternates: bool = False,
 ) -> None:
     """股票 + 指数 bars 进缓存,发布 multi_asset_mixed(单一 bars 主发布)。"""
     from finboard_data import DatasetReleaseSpec
@@ -425,6 +452,21 @@ async def _publish_mixed_release(
             )
         )
     await cache.write(index_symbol, BarPeriod.D1, "qfq", index_bars)
+    codes = [*_STOCKS, _BENCHMARK]
+    if include_alternates:
+        alternate = Symbol(_ALTERNATE_BENCHMARK, Market.A_SHARE)
+        falling_bars = []
+        for bar in index_bars:
+            close = Decimal("25") - bar.close
+            falling_bars.append(replace(
+                bar, symbol=alternate, open=close, high=close, low=close, close=close,
+            ))
+        gapped = Symbol(_GAPPED_BENCHMARK, Market.A_SHARE)
+        await cache.write(alternate, BarPeriod.D1, "qfq", falling_bars)
+        await cache.write(gapped, BarPeriod.D1, "qfq", [
+            replace(bar, symbol=gapped) for bar in index_bars if bar.timestamp.date() != _BENCHMARK_GAP
+        ])
+        codes.extend((_ALTERNATE_BENCHMARK, _GAPPED_BENCHMARK))
     if include_future:
         from finboard_persistence import InstrumentRepository
 
@@ -437,6 +479,7 @@ async def _publish_mixed_release(
         future_symbol = Symbol(_FUTURE_BENCHMARK, Market.FUTURE)
         future_bars = [replace(bar, symbol=future_symbol) for bar in index_bars]
         await cache.write(future_symbol, BarPeriod.D1, "qfq", future_bars)
+        codes.append(_FUTURE_BENCHMARK)
 
     # 股票:固定 seed 独立随机游走(协方差满秩,组合优化可用)。
     import numpy as np
@@ -482,7 +525,7 @@ async def _publish_mixed_release(
                 code_version="integration-test",
                 required_capabilities=("stock", "index"),
             ),
-            [*_STOCKS, _BENCHMARK, *([_FUTURE_BENCHMARK] if include_future else [])],
+            codes,
         )
         await session.commit()
 
@@ -591,6 +634,107 @@ async def _queue_and_run(
 
 
 class TestIndexBenchmarkChain:
+    async def test_mcp_override_freezes_and_runs_the_preflighted_benchmark(
+        self, engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("FINBOARD_DATA_RELEASE_ROOT", str(tmp_path / "releases"))
+        await _register_instruments(engine, include_alternates=True)
+        await _publish_mixed_release(engine, tmp_path, include_alternates=True)
+        spec = _price_only_spec()
+        spec = spec.model_copy(update={
+            "universe": spec.universe.model_copy(update={
+                "ranking": None, "required_data_fields": ("price",),
+                "exclude_st": False, "min_average_amount": None,
+            }),
+            "validation_plan": spec.validation_plan.model_copy(update={"benchmark_symbol": _BENCHMARK}),
+        })
+        compiled = compile_registered_strategy_spec(spec, user_factor_sources=frozenset())
+        async with session_factory(engine)() as session:
+            await TradeCalRepository(session).upsert_trading_days(set(_trading_days()), source="index-bench-alpha9")
+            repo = ResearchStrategySpecRepository(session)
+            await repo.create_draft(
+                strategy_id=spec.strategy_id, schema_version=spec.schema_version, name=spec.name,
+                strategy_kind=spec.strategy_kind, checksum=compiled.checksum, payload=spec.canonical_payload(),
+            )
+            await repo.publish(spec.strategy_id, 1, expected_version=1)
+            await session.commit()
+
+        try:
+            app = _make_app(engine)
+            run_ids: dict[str, str] = {}
+            for benchmark in (_BENCHMARK, _ALTERNATE_BENCHMARK, _GAPPED_BENCHMARK):
+                scope = {
+                    "universe": {"explicit_symbols": list(_STOCKS)},
+                    "decision": {"start": "2024-02-01", "end": "2024-03-29"},
+                    "warmup_sessions": 20, "tail_sessions": 1,
+                    "benchmarks": [benchmark], "datasets": {"required": ["bars"]},
+                    "release_selection": "locked", "locked_release_ids": [_RELEASE_ID],
+                }
+                resolution = await data_scope_preview(app, scope=scope)
+                assert resolution.data is not None, resolution.error
+                assert resolution.data["blockers"] == []
+                payload = {
+                    "idempotency_key": f"alpha9-benchmark-{benchmark}",
+                    "strategy_id": spec.strategy_id, "strategy_version": 1,
+                    "dataset_release_ids": [_RELEASE_ID], "data_scope": scope,
+                    "data_scope_resolution_id": resolution.data["resolution_id"],
+                    "parameters": {"decision_schedule": {"kind": "monthly"}},
+                    "portfolio_config": {"max_risk_contribution": 1.0},
+                    "benchmark_config": {} if benchmark == _BENCHMARK else {"symbol": benchmark},
+                    "code_version": "abcdef0123456789", "initial_capital": "200000",
+                    "requested_by": "index-chain-test",
+                }
+                if benchmark == _BENCHMARK:
+                    mismatch = await queue_run(app, payload={
+                        **payload, "benchmark_config": {"symbol": "H00300.SH"},
+                    }, preview_only=True)
+                    assert mismatch.error is not None
+                    assert "scope_benchmark_mismatch" in mismatch.error.message
+                preview = await queue_run(app, payload=payload, preview_only=True)
+                if benchmark == _GAPPED_BENCHMARK:
+                    assert preview.error is not None
+                    assert "benchmark_missing_bars" in preview.error.message
+                    continue
+                assert preview.data is not None, preview.error
+                manifest = manifest_from_json(preview.data["manifest"])
+                assert manifest.benchmark_config == {
+                    "symbol": benchmark, "overrides": payload["benchmark_config"],
+                }
+                assert manifest.data_scope is not None
+                frozen_scope = manifest.data_scope["scope"]
+                assert isinstance(frozen_scope, dict)
+                assert frozen_scope["benchmarks"] == [benchmark]
+                submitted = await queue_run(app, payload={
+                    **payload, "expected_manifest_checksum": preview.data["manifest_checksum"],
+                })
+                assert submitted.data is not None, submitted.error
+                assert submitted.data["run_id"] == manifest.run_id
+                run_ids[benchmark] = manifest.run_id
+
+            worker = _build_worker(engine, tmp_path)
+            await worker._fill_concurrency()
+            for _ in range(400):
+                if not worker._inflight:
+                    break
+                await asyncio.sleep(0.02)
+            assert not worker._inflight
+            async with session_factory(engine)() as session:
+                for benchmark, run_id in run_ids.items():
+                    row = await ResearchRunRepository(session).get(run_id)
+                    assert row is not None
+                    assert row.status == "completed", row.error_summary
+                    assert row.result is not None
+                    assert row.result["benchmark_symbol"] == benchmark
+                    benchmark_return = Decimal(str(row.result["benchmark_return"]))
+                    direction = 1 if benchmark == _BENCHMARK else -1
+                    assert benchmark_return * direction > 0
+        finally:
+            async with session_factory(engine)() as session:
+                await session.execute(delete(ResearchStrategySpecModel).where(
+                    ResearchStrategySpecModel.strategy_id == spec.strategy_id,
+                ))
+                await session.commit()
+
     async def test_future_benchmark_mixed_release_replay(
         self, engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

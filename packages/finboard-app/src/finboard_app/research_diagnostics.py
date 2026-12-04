@@ -485,3 +485,75 @@ async def decision_projection(
             "trace_id": "original execution trace",
         },
     }
+
+
+_DAILY_LEDGER_PAGE = text("""
+    WITH source AS MATERIALIZED (
+        SELECT status, result_checksum,
+            CASE WHEN jsonb_typeof(result::jsonb->'equity_curve') = 'array'
+                THEN result::jsonb->'equity_curve' ELSE '[]'::jsonb END AS points
+        FROM research_runs WHERE run_id = :run_id
+    ), matching AS MATERIALIZED (
+        SELECT point->>'trade_date' AS day, point
+        FROM source CROSS JOIN LATERAL jsonb_array_elements(source.points) AS point
+        WHERE point->>'trade_date' BETWEEN :start AND :end
+    ), page AS MATERIALIZED (
+        SELECT day, jsonb_build_object(
+            'trade_date', day,
+            'equity', point->'equity',
+            'cash', point->'cash',
+            'corporate_action_receivable', point->'corporate_action_receivable',
+            'corporate_action_events', COALESCE(point->'corporate_action_events', '[]'::jsonb)
+        ) AS item
+        FROM matching ORDER BY day LIMIT :limit OFFSET :offset
+    ), size AS (
+        SELECT COALESCE(sum(octet_length(item::text) + 2), 0) AS bytes FROM page
+    )
+    SELECT source.status, source.result_checksum, jsonb_array_length(source.points) > 0 AS ledger_available,
+        (SELECT count(*) FROM matching) AS total, size.bytes,
+        CASE WHEN size.bytes <= :max_bytes
+            THEN COALESCE((SELECT jsonb_agg(item ORDER BY day) FROM page), '[]'::jsonb)
+        END AS items
+    FROM source CROSS JOIN size
+""")
+
+
+async def daily_ledger(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    start: str,
+    end: str,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """在数据库内按交易日投影冻结日权益,分页并检查载荷。"""
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    if first > last:
+        raise ValueError("invalid_window: start > end")
+    if not 1 <= limit <= 200 or not 0 <= offset <= 100000:
+        raise ValueError("invalid_daily_ledger_bounds")
+    args = {
+        "run_id": run_id, "start": first.isoformat(), "end": last.isoformat(),
+        "limit": limit, "offset": offset, "max_bytes": MAX_BYTES,
+    }
+    async with bounded_read(session):
+        row = (await session.execute(_DAILY_LEDGER_PAGE, args)).mappings().one_or_none()
+    if row is None:
+        raise LookupError("research_run_not_found")
+    if row["bytes"] > MAX_BYTES:
+        raise ValueError("payload_too_large: daily ledger > 256KiB; reduce limit")
+    return {
+        "schema_version": "daily_ledger_v1",
+        "run_id": run_id,
+        "status": row["status"],
+        "result_checksum": row["result_checksum"],
+        "ledger_available": row["ledger_available"],
+        "start": first.isoformat(),
+        "end": last.isoformat(),
+        "items": row["items"],
+        "total": row["total"],
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if offset + limit < row["total"] else None,
+    }

@@ -68,7 +68,7 @@ import {
   type ResearchRunQueueIn,
   type ResearchRunSummary,
 } from "@/lib/research";
-import { api, isJobRecovering, isJobRunning, isJobTerminal } from "@/lib/api";
+import { api, isJobRecovering, isJobRunning, isJobTerminal, jobProgressPercent } from "@/lib/api";
 import { cn, formatCurrency, formatDateTime, timeAgo } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
 
@@ -829,7 +829,7 @@ export default function ResearchRuns() {
                                         {tl({ zh: "作业整体进度:", en: "Overall job progress:" })}
                                         <span className="ml-1 tabular-nums text-foreground">
                                           {jobQuery.data.progress_done}/
-                                          {jobQuery.data.progress_total}
+                                          {jobQuery.data.progress_total ?? "—"}
                                         </span>
                                       </span>
                                       <span>
@@ -854,19 +854,12 @@ export default function ResearchRuns() {
                                         </span>
                                       )}
                                     </div>
-                                    {jobQuery.data.progress_total > 0 && (
+                                    {!!jobQuery.data.progress_total && (
                                       <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                                         <div
                                           className="h-full rounded-full bg-primary transition-all"
                                           style={{
-                                            width: `${Math.min(
-                                              100,
-                                              Math.round(
-                                                (jobQuery.data.progress_done /
-                                                  jobQuery.data.progress_total) *
-                                                  100,
-                                              ),
-                                            )}%`,
+                                            width: `${jobProgressPercent(jobQuery.data)}%`,
                                           }}
                                         />
                                       </div>

@@ -116,6 +116,7 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     "finboard_run_diagnostics": _READ,
     "finboard_run_compare": _READ,
     "finboard_decision_projection": _READ,
+    "finboard_run_daily_ledger": _READ,
     # ---- 研究操作审计(#518) ----
     # 只读查询;只有显式授予 audit.read 的审计/运维客户端可用。
     "finboard_audit_query": _AUDIT_READ,
@@ -266,6 +267,7 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
     "finboard.diagnostics.interval": "finboard_run_diagnostics",
     "finboard.diagnostics.compare": "finboard_run_compare",
     "finboard.diagnostics.projection": "finboard_decision_projection",
+    "finboard.diagnostics.daily_ledger": "finboard_run_daily_ledger",
     "finboard.workspace.source": "finboard_source_check",
     "finboard.workspace.read": "finboard_topic_read",
     "finboard.workspace.write": "finboard_topic_write",

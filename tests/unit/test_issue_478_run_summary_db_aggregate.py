@@ -203,15 +203,21 @@ def _patch_repos(
         calls["summarize"] += 1
         return _db_summary_of(artifacts)
 
-    async def _estimate(self: ResearchRunRepository, rid: str) -> int:
+    async def _estimate(
+        self: ResearchRunRepository, rid: str, decision_id: str | None = None
+    ) -> int:
         calls["estimate"] += 1
-        return sum(len(str(a.payload)) for a in artifacts if a.payload)
+        return sum(
+            len(str(a.payload))
+            for a in artifacts
+            if a.payload and (decision_id is None or a.decision_id == decision_id)
+        )
 
     async def _list(
-        self: ResearchRunRepository, rid: str
+        self: ResearchRunRepository, rid: str, *, decision_id: str | None = None
     ) -> list[ResearchRunArtifactModel]:
         calls["list"] += 1
-        return artifacts
+        return [a for a in artifacts if decision_id is None or a.decision_id == decision_id]
 
     monkeypatch.setattr(ResearchRunRepository, "get", _get)
     monkeypatch.setattr(ResearchRunRepository, "summarize_artifacts", _summarize)

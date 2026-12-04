@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -539,7 +540,27 @@ async def test_alpha_idempotency_keeps_frozen_manifest(
 
 @pytest.mark.asyncio
 async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
-    service = _service(monkeypatch, _ma_cross_spec())
+    spec = _ma_cross_spec()
+    service = _service(monkeypatch, spec)
+    benchmark = "000300.SH"
+    release = _release()
+    index = replace(
+        _instrument(benchmark),
+        instrument_type=InstrumentType.INDEX,
+        category="index",
+        execution=default_execution_metadata(
+            market=Market.A_SHARE, instrument_type=InstrumentType.INDEX,
+        ),
+    )
+    monkeypatch.setattr(
+        _FakeReleaseRepo, "require_usable",
+        AsyncMock(return_value=replace(release, instruments=(*release.instruments, index))),
+    )
+    monkeypatch.setattr(submission, "FrozenReleaseProvider", Mock())
+    monkeypatch.setattr(
+        submission, "load_benchmark_closes",
+        AsyncMock(return_value=[(date(2024, 1, day), Decimal("10")) for day in (2, 3)]),
+    )
     body = ResearchRunSubmitInput.model_validate(
         _payload(
             "golden-full-key",
@@ -561,13 +582,26 @@ async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
                 "sell_tax_rate": 0.001,
                 "slippage_bps": 10,
             },
-            benchmark_config={"symbol": "000300.SH"},
+            benchmark_config={"symbol": benchmark},
         )
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["full"]
     assert report.manifest_checksum == report.manifest.checksum
-    _assert_golden(report.manifest, "full")
+    assert report.manifest.benchmark_config == {"symbol": benchmark, "overrides": {"symbol": benchmark}}
+    legacy = replace(report.manifest, benchmark_config={
+        **report.manifest.benchmark_config, "symbol": spec.validation_plan.benchmark_symbol,
+    })
+    _assert_golden(legacy, "full")
+
+    class _ExistingRepo(_FakeRunRepo):
+        async def get_by_idempotency_key(self, idempotency_key: str) -> object:
+            assert idempotency_key == body.idempotency_key
+            return SimpleNamespace(manifest=to_json_value(legacy))
+
+    monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
+    retry = await service.preflight(body, REST_AGENT)
+    assert retry.manifest_checksum == legacy.checksum
     # 覆盖只进 manifest 的对应分区,不串区。
     assert report.manifest.fee_config["overrides"]["commission_rate"] == 0.0006
     assert report.manifest.portfolio_config["overrides"] == {

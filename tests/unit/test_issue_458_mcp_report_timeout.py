@@ -243,9 +243,14 @@ def _patch_run_repos(
         calls["get"] += 1
         return row
 
-    async def _list(self: Any, rid: Any) -> list[ResearchRunArtifactModel]:
+    async def _list(
+        self: Any, rid: Any, *, decision_id: str | None = None
+    ) -> list[ResearchRunArtifactModel]:
         calls["list"] += 1
-        return artifacts or []
+        return [a for a in artifacts or [] if decision_id is None or a.decision_id == decision_id]
+
+    async def _count(self: Any, rid: Any) -> int:
+        return len(artifacts or [])
 
     async def _estimate(self: Any, rid: Any, decision_id: str | None = None) -> int:
         calls["estimate"] += 1
@@ -254,6 +259,7 @@ def _patch_run_repos(
 
     monkeypatch.setattr(ResearchRunRepository, "get", _get)
     monkeypatch.setattr(ResearchRunRepository, "list_artifacts", _list)
+    monkeypatch.setattr(ResearchRunRepository, "count_artifacts", _count)
     monkeypatch.setattr(
         ResearchRunRepository, "estimate_artifact_payload_bytes", _estimate
     )
@@ -442,6 +448,7 @@ class TestEventLoopNotPoisoned:
             view: str = "summary",
             decision_id: Any = None,
             artifact_summary: Any = None,
+            total_artifact_count: int | None = None,
         ) -> Any:
             if view == "detail":
                 entered.set()
@@ -452,6 +459,7 @@ class TestEventLoopNotPoisoned:
                 view=view,
                 decision_id=decision_id,
                 artifact_summary=artifact_summary,
+                total_artifact_count=total_artifact_count,
             )
 
         monkeypatch.setattr(reporting, "aggregate_run_report", _slow_aggregate)
