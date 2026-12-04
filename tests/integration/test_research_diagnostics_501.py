@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from finboard_app.research_diagnostics import decision_projection, interval_report
+from finboard_app.research_diagnostics import compare_runs, decision_projection, interval_report
 from finboard_persistence.models import ResearchRunArtifactModel, ResearchRunModel
 from tests.integration.test_research_workspace_500 import add_evidence
 
@@ -38,6 +38,27 @@ async def test_single_decision_guard_before_materializing_rows(db_session):
         finally:
             event.remove(engine, "before_cursor_execute", capture)
         assert not any(s.lstrip().startswith("SELECT a.decision_id") for s in statements)
+
+
+async def test_comparison_reports_unknown_values_and_normalizes_capital_alias(db_session):
+    run_ids = ["RR-compare-base", "RR-compare-other"]
+    with pytest.raises(ValueError, match=r"unknown comparison dimension: 'cash'.*datasets.*capital"):
+        await compare_runs(db_session, run_ids=run_ids, allowed_differences=["cash"])
+    for run_id, capital in zip(run_ids, ("300000", "500000"), strict=True):
+        db_session.add(ResearchRunModel(
+            run_id=run_id, idempotency_key=run_id, strategy_id="compare",
+            strategy_kind="multi_factor", status="completed", schema_version="v2",
+            manifest_checksum="a" * 64, requested_by="test",
+            manifest={"strategy_spec": {}, "initial_capital": capital},
+        ))
+    await db_session.commit()
+    with patch("finboard_app.research_diagnostics.explain", return_value={
+        "gaps": [], "effective_policies": {"portfolio_constraints": {}},
+    }):
+        result = await compare_runs(db_session, run_ids=run_ids, allowed_differences=["initial_capital", "capital"])
+    assert result["allowed_differences"] == ["capital"]
+    assert result["comparisons"][0]["changed_dimensions"] == ["capital"]
+    assert result["comparisons"][0]["status"] == "controlled_difference"
 
 
 async def test_year_and_fill_boundary_report(db_session):

@@ -91,6 +91,10 @@ Windows MSI 管理台会检测本机安装。Codex、DeepSeek Harness、OpenCode
 
 ## 3. Codex(已验)
 
+桌面 Codex 通过 `finboard-research` Skill 读取共享流程。工具目录来自当前 MCP 服务。升级后，可在同一课题的 `RT-` 锚点继续。支持 App Server 的客户端可调用 `config/mcpServer/reload` 请求刷新队列，再从目标会话查询 `mcpServerStatus/list`。若旧连接仍显示旧目录，关闭客户端进程后重新打开原会话或在新会话读取同一 `RT-`。 [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
+在 Windows 运行当前实例状态目录中的桥脚本并传入 `-InstallRoot <状态目录> -Client codex -Status`，可分别核对 `connection`、`authorization` 与 `scopes`、`runtime` 和 `catalog.version`。目录指纹覆盖工具描述、输入与输出 schema 和所需作用域。`description_bytes` 统计 `tools/list` 描述字段；宿主导入和模型请求大小需分别观测。桥在处理请求时检测目录变化并发送 `notifications/tools/list_changed`。旧进程加载的桥代码通过客户端刷新或重新启动加载。
+
 ### 安装 / 版本
 
 ```bash

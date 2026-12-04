@@ -610,6 +610,12 @@ def register(mcp: MCPServer) -> None:
             "\"slippage_bps\": 10}}(合法域 佣金/印花 0<=值<=0.1、最低佣金 >=0、"
             "滑点 0<=值<=10000;未声明键继承规格值;未知键/非法值入队即拒;"
             "timing 不支持队列覆盖);run 详情 fee_policy 字段回显生效值与来源\n"
+            '- "fee_config.stamp_duty_schedule": "cn_stock_stamp_duty_v1" 可冻结'
+            "按成交日/市场/品类选择印花税。适用于带日历的内置信号策略,"
+            "不可和固定 sell_tax_rate 同传\n"
+            '- "portfolio_config.rank_buffer": {"version":"actual_holdings_v1",'
+            '"entry_rank":15,"exit_rank":25}。带排名买入规则的 verified_raw 多期'
+            "运行可选。按实际已成交持仓保留旧仓,limits 继续受规格和组合约束校验\n"
             '- "benchmark_config": {} —— 基准标的覆盖(如 {"symbol": "000905.SH"})。'
             "新运行将生效代码冻结为 benchmark_config.symbol,用于实际基准曲线。"
             "声明 data_scope.benchmarks 时须包含该代码。范围冲突或基准行情缺失在"

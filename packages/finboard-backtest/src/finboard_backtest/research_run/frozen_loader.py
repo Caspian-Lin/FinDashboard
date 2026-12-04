@@ -59,10 +59,11 @@ if TYPE_CHECKING:
     from finboard_data.releases import (
         FrozenReleaseProvider,
         PointInTimeBar,
+        ReleaseCapabilityError,
         ReleasedInstrument,
     )
-    from finboard_data.research import DailySecurityMetrics
-    from finboard_shared.types import Market
+    from finboard_data.research import DailySecurityMetrics, FinancialIndicator
+    from finboard_shared.types import InstrumentType, Market
 
 logger = structlog.get_logger(__name__)
 
@@ -592,6 +593,11 @@ class LoadedDecisionContext:
     # 信息(research_suspensions 未同步或未接线),消费端行为与历史一致。
     decision_suspended: frozenset[str] = field(default_factory=frozenset)
     execution_suspended: frozenset[str] = field(default_factory=frozenset)
+    fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
+
+
+type FinancialObservation = FinancialIndicator | ReleaseCapabilityError | None
+type FinancialBatch = dict[tuple[str, datetime], dict[str, FinancialObservation]]
 
 
 class SuspensionView:
@@ -832,12 +838,36 @@ class FrozenInputLoader:
             self._market_metadata = cached
         return cached[1], cached[2]
 
+    async def prepare_financial_batch(
+        self,
+        manifest: ResearchRunManifest,
+        decision_ats: Sequence[datetime],
+        progress: PrecomputeProgressReporter | None,
+    ) -> FinancialBatch:
+        from finboard_data.releases import FrozenReleaseProvider, ReleaseDatasetKind
+
+        result: FinancialBatch = {}
+        if len(decision_ats) < 2:
+            return result
+        bar_ref = self._bars_release_ref(manifest)
+        candidates, _ = self._market_inputs(manifest, bar_ref, self.release_provider_factory(bar_ref.artifact_id))
+        for ref in manifest.dataset_releases:
+            provider = self.release_provider_factory(ref.artifact_id)
+            if isinstance(provider, FrozenReleaseProvider) and (
+                provider.release.dataset_kind is ReleaseDatasetKind.FINANCIAL_INDICATORS
+            ):
+                periods = await _prepare_financial_observations(provider, candidates, decision_ats, progress)
+                result.update(((ref.artifact_id, at), period)
+                              for at, period in zip(decision_ats, periods, strict=True))
+        return result
+
     async def load_context(
         self,
         manifest: ResearchRunManifest,
         *,
         decision_at: datetime,
         execution_at: datetime,
+        financial_batch: Mapping[tuple[str, datetime], Mapping[str, FinancialObservation]] | None = None,
     ) -> LoadedDecisionContext:
         """加载单个决策时点的机械字段。
 
@@ -894,7 +924,7 @@ class FrozenInputLoader:
         )
         features = (*series_features, *features)
         research_features, research_missing = await self._load_research_features(
-            manifest, included_candidates, decision_at
+            manifest, included_candidates, decision_at, financial_batch=financial_batch,
         )
         features = (*features, *research_features)
         if research_missing:
@@ -925,6 +955,13 @@ class FrozenInputLoader:
             if self.suspension_view is not None
             else frozenset()
         )
+        from finboard_backtest.research_run.fee_schedule import STAMP_DUTY_SCHEDULE_KEY
+
+        fee_instruments = (
+            {item.code: (item.market, item.instrument_type) for item in provider.release.instruments
+             if item.code in lot_info_by_symbol}
+            if STAMP_DUTY_SCHEDULE_KEY in manifest.fee_config else {}
+        )
         return LoadedDecisionContext(
             business_date=decision_at.date(),
             decision_at=decision_at,
@@ -939,6 +976,7 @@ class FrozenInputLoader:
             research_release_missing_symbols=research_missing,
             decision_suspended=decision_suspended,
             execution_suspended=execution_suspended,
+            fee_instruments=fee_instruments,
         )
 
     async def load_resume_stub(
@@ -1305,6 +1343,8 @@ class FrozenInputLoader:
         manifest: ResearchRunManifest,
         candidates: Sequence[UniverseCandidate],
         decision_at: datetime,
+        *,
+        financial_batch: Mapping[tuple[str, datetime], Mapping[str, FinancialObservation]] | None = None,
     ) -> tuple[tuple[FeatureValue, ...], dict[str, tuple[str, ...]]]:
         """从研究数据发布(daily_metrics / financial_indicators)加载 PIT 观测。
 
@@ -1334,7 +1374,8 @@ class FrozenInputLoader:
                 values.extend(metrics)
             elif kind is ReleaseDatasetKind.FINANCIAL_INDICATORS:
                 financials, missing = await _load_financial_features(
-                    provider, candidates, decision_at, release_ref.artifact_id
+                    provider, candidates, decision_at, release_ref.artifact_id,
+                    precomputed=(financial_batch or {}).get((release_ref.artifact_id, decision_at)),
                 )
                 values.extend(financials)
             else:
@@ -1926,11 +1967,51 @@ async def _build_daily_metrics_precompute(
     )
 
 
+async def _prepare_financial_observations(
+    provider: FrozenReleaseProvider,
+    candidates: Sequence[UniverseCandidate],
+    decision_ats: Sequence[datetime],
+    progress: PrecomputeProgressReporter | None,
+) -> tuple[dict[str, FinancialObservation], ...]:
+    from finboard_data.releases import ReleaseCapabilityError
+    from finboard_shared.models import Symbol
+
+    semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
+    periods: tuple[dict[str, FinancialObservation], ...] = tuple({} for _ in decision_ats)
+
+    async def load(candidate: UniverseCandidate) -> tuple[FinancialIndicator | None, ...]:
+        symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+        async with semaphore:
+            return await provider.fetch_latest_financial_indicators(symbol, decision_ats=decision_ats)
+
+    for offset in range(0, len(candidates), 256):
+        chunk = candidates[offset:offset + 256]
+        results = await asyncio.gather(*(load(candidate) for candidate in chunk), return_exceptions=True)
+        for candidate, result in zip(chunk, results, strict=True):
+            if isinstance(result, ReleaseCapabilityError):
+                for period in periods:
+                    period[candidate.symbol] = result
+            elif isinstance(result, Exception):
+                # 在原逐期路径等待到标的入选再校验,保留首个失败决策与 PIT 边界。
+                continue
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                for period, observation in zip(periods, result, strict=True):
+                    period[candidate.symbol] = observation
+        if progress is not None:
+            await progress(f"research_run:decision_load financial "
+                           f"{decision_ats[0].date()} {offset + len(chunk)}/{len(candidates)}")
+    return periods
+
+
 async def _load_financial_features(
     provider: FrozenReleaseProvider,
     candidates: Sequence[UniverseCandidate],
     decision_at: datetime,
     release_id: str,
+    *,
+    precomputed: Mapping[str, FinancialObservation] | None = None,
 ) -> tuple[list[FeatureValue], tuple[str, ...]]:
     """把 financial_indicators 发布观测映射为因子值(PIT 门控)。
 
@@ -1939,7 +2020,6 @@ async def _load_financial_features(
     """
     from finboard_data.factors import FactorInputBatch, FactorInputRecord
     from finboard_data.releases import FrozenReleaseProvider, ReleaseCapabilityError
-    from finboard_data.research import FinancialIndicator
     from finboard_shared.models import Symbol
 
     semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
@@ -1958,14 +2038,18 @@ async def _load_financial_features(
     async def _one(
         candidate: UniverseCandidate,
     ) -> tuple[FactorInputRecord | None, bool]:
-        async with semaphore:
-            symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
-            try:
-                latest = await _latest(symbol)
-            except ReleaseCapabilityError:
-                # 标的不在该研究发布中:计入缺失,继续其余标的( bars 主发布缺
-                # 标的仍由候选构建 fail-closed,语义见 factor_lab #212 注释)。
+        if precomputed is not None and candidate.symbol in precomputed:
+            observation = precomputed[candidate.symbol]
+            if isinstance(observation, ReleaseCapabilityError):
                 return None, True
+            latest = observation
+        else:
+            async with semaphore:
+                symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+                try:
+                    latest = await _latest(symbol)
+                except ReleaseCapabilityError:
+                    return None, True
         if latest is None:
             return None, False
         return (

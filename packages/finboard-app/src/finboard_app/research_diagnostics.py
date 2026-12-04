@@ -7,8 +7,9 @@ import json
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import WithJsonSchema
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,9 +21,24 @@ from finboard_backtest.metrics import (
     total_return,
 )
 from finboard_backtest.research_run.contracts import stable_checksum
+from finboard_backtest.research_run.fee_schedule import STAMP_DUTY_SCHEDULE_KEY
 
 MAX_POINTS = 10000
 MAX_BYTES = 262144
+
+COMPARISON_DIMENSIONS = (
+    "datasets", "factors", "schedule", "capital", "strategy", "portfolio",
+    "risk", "fee", "benchmark", "code",
+)
+_COMPARISON_ALIASES = {"initial_capital": "capital"}
+ComparisonDimension = Annotated[
+    str,
+    WithJsonSchema({
+        "type": "string",
+        "enum": [*COMPARISON_DIMENSIONS, *_COMPARISON_ALIASES],
+        "description": "initial_capital 是 capital 的别名,回执统一使用 capital。",
+    }),
+]
 
 
 @asynccontextmanager
@@ -246,6 +262,8 @@ async def interval_report(
         "years": reports[1:],
         "decision_boundaries": dict(boundaries),
         "performance_window": manifest.get("parameters", {}).get("research_window"),
+        **({STAMP_DUTY_SCHEDULE_KEY: stamp_duty_schedule}
+           if (stamp_duty_schedule := manifest.get("fee_config", {}).get(STAMP_DUTY_SCHEDULE_KEY)) else {}),
         "factor_quality": {
             "status": "existing_evidence" if screen else "unsupported",
             "evidence": screen,
@@ -322,21 +340,14 @@ async def compare_runs(
 ) -> dict[str, Any]:
     if not 2 <= len(run_ids) <= 6 or len(set(run_ids)) != len(run_ids):
         raise ValueError("compare requires 2-6 distinct runs")
-    allowed = allowed_differences or []
-    valid = {
-        "datasets",
-        "factors",
-        "schedule",
-        "capital",
-        "strategy",
-        "portfolio",
-        "risk",
-        "fee",
-        "benchmark",
-        "code",
-    }
-    if set(allowed) - valid:
-        raise ValueError("unknown comparison dimension")
+    requested = allowed_differences or []
+    unknown = [key for key in dict.fromkeys(requested)
+               if key not in COMPARISON_DIMENSIONS and key not in _COMPARISON_ALIASES]
+    if unknown:
+        available = ", ".join(COMPARISON_DIMENSIONS)
+        raise ValueError(f"unknown comparison dimension: {', '.join(map(repr, unknown))}; "
+                         f"allowed: {available}; initial_capital -> capital")
+    allowed = list(dict.fromkeys(_COMPARISON_ALIASES.get(key, key) for key in requested))
     inputs = []
     async with bounded_read(session):
         for run_id in run_ids:
@@ -376,7 +387,8 @@ async def compare_runs(
                         "strategy": {"spec": semantic_policy(spec), "parameters": parameters},
                         "portfolio": semantic_policy(policies.get("portfolio_constraints")),
                         "risk": semantic_policy(policies.get("risk_exit_policy")),
-                        "fee": {"model": policies.get("execution_model"), "policy_version": fee_version},
+                        "fee": {"model": policies.get("execution_model"), "policy_version": fee_version,
+                                STAMP_DUTY_SCHEDULE_KEY: m.get("fee_config", {}).get(STAMP_DUTY_SCHEDULE_KEY)},
                         "benchmark": m.get("benchmark_config"),
                         "code": m.get("code_version"),
                     },

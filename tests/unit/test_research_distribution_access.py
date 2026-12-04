@@ -46,3 +46,15 @@ def test_research_distribution_checks_audit_read_scope(
     assert response.status_code == 200
     assert response.json()["total"] == 7
     assert len(requested) == 1
+
+    with TestClient(research_distribution.create_app(), base_url="http://127.0.0.1") as running:
+        status_path = "/api/research-edition/mcp-status"
+        denied = running.get(status_path)
+        assert denied.status_code == 401
+        assert denied.json()["authorization"] == "unauthorized"
+        status = running.get(status_path, headers={"Authorization": "Bearer reader-test"})
+        assert status.status_code == 200
+        assert status.headers["Cache-Control"] == "no-store"
+        assert status.json()["scopes"] == ["research.read"]
+        assert len(status.json()["catalog"]["version"]) == 64
+        assert status.json()["catalog"] == denied.json()["catalog"]

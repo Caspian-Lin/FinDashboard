@@ -689,6 +689,7 @@ def register(mcp: MCPServer) -> None:
             "research_progress 返回已完成和计划期数、决策序号/日期/阶段。"
             "总量为 13N+2,未知时 progress_total=null。"
             "报告工件落库占一单元,作业成功收口才记最后一单元。"
+            "研究任务重试耗尽时 run_status=interrupted;detail.timing 含 attempt_history 与 checkpoint。"
             "成功后 result_ref 携带产物引用(如特征快照的 snapshot_id)。"
             "三表摄取遇到质量拒绝时返回 dataset_sync_quality_rejected,可按切片回查。"
             "未找到返回 not_found。只读。"

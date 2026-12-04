@@ -35,17 +35,60 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from datetime import date
+from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from finboard_backtest.portfolio.contracts import MAX_WEIGHT_EPSILON
+from finboard_backtest.research_run.fee_schedule import (
+    STAMP_DUTY_SCHEDULE_KEY,
+    freeze_stamp_duty_schedule,
+)
 from finboard_backtest.strategy_spec.contracts import (
     ExecutionModel,
+    ResearchStrategySpec,
     RiskExitPolicy,
+    SignalAction,
+    SignalComparator,
+    SignalRule,
 )
 from finboard_backtest.strategy_spec.universe_precheck import UniversePoolPreview
 
 FEE_POLICY_VERSION = "explicit_overrides_v2"
+
+
+class RankBuffer(BaseModel):
+    """固定买入和持有名次的真实持仓规则。"""
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    version: Literal["actual_holdings_v1"]
+    entry_rank: int = Field(ge=1)
+    exit_rank: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _validate_window(self) -> RankBuffer:
+        if self.exit_rank < self.entry_rank:
+            raise ValueError("exit_rank 必须大于等于 entry_rank")
+        return self
+
+
+def rank_buffer_rule(spec: ResearchStrategySpec) -> SignalRule:
+    buys = [rule for rule in spec.signal_rules.rules if rule.action is SignalAction.BUY]
+    if (len(buys) != 1 or buys[0].comparator not in (SignalComparator.RANK_TOP, SignalComparator.RANK_BOTTOM)
+            or spec.signal_rules.default_action is not SignalAction.NEUTRAL):
+        raise ValueError("rank_buffer_requires_one_rank_buy_rule_and_neutral_default")
+    return buys[0]
+
+
+def rank_buffer_from_overrides(
+    overrides: Mapping[str, object], spec: ResearchStrategySpec, *,
+    verified_raw: bool, max_positions: int | None,
+) -> RankBuffer | None:
+    if "rank_buffer" not in overrides:
+        return None
+    if not verified_raw or max_positions is None:
+        raise ValueError("rank_buffer_requires_verified_raw_and_max_positions")
+    rank_buffer_rule(spec)
+    return RankBuffer.model_validate(overrides["rank_buffer"])
 
 
 def research_fee_multiplier(value: object) -> float:
@@ -238,14 +281,15 @@ def merge_fee_overrides(
     """
     if not fee_overrides:
         return base
-    unknown = sorted(set(fee_overrides) - _FEE_OVERRIDE_KEYS)
+    freeze_stamp_duty_schedule(fee_overrides)
+    unknown = sorted(set(fee_overrides) - _FEE_OVERRIDE_KEYS - {STAMP_DUTY_SCHEDULE_KEY})
     if unknown:
         raise ValueError(
             f"fee_config.overrides 含未知键 {unknown};{_FEE_OVERRIDE_SHAPE}"
         )
     merged = base.model_dump()
-    for key, value in fee_overrides.items():
-        merged[key] = value
+    for key in fee_overrides.keys() & _FEE_OVERRIDE_KEYS:
+        merged[key] = fee_overrides[key]
     try:
         return ExecutionModel.model_validate(merged)
     except ValidationError as exc:
@@ -390,6 +434,9 @@ def fee_policy_summary(manifest: Mapping[str, object]) -> dict[str, object]:
                 fee_section.get("cost_multiplier", 1) if isinstance(fee_section, Mapping) else 1
             ),
         )
+    if isinstance(fee_section, Mapping) and fee_section.get(STAMP_DUTY_SCHEDULE_KEY) is not None:
+        summary[STAMP_DUTY_SCHEDULE_KEY] = fee_section[STAMP_DUTY_SCHEDULE_KEY]
+        summary["effective_basis"] = "execution_date_market_instrument_type"
     return summary
 
 

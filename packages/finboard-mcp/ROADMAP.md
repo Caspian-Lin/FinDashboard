@@ -771,3 +771,8 @@ Linux 与 macOS 的原生驱动由 #561 验收。驱动不可用时报告 `sandb
 ### 首发接入（#611/#614）
 
 HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `research.read`，各工具经 `run_tool` 按 `TOOL_SCOPES` 授权。Windows 桌面管理台配置客户端。Web 课题详情可复制交接指令，服务端可通过 CLI 管理凭据。
+
+
+## 研究桌面热修评审 0.2.1alpha
+
+官方 Codex 桥由随附 Skill 提供公共流程。连接诊断分开报告可达性、授权、运行时和目录指纹。研究作业 detail 保留尝试历史和最近账本锚。持仓排名缓冲与历史印花税按清单显式启用。差异维度由工具 schema 公布。 [热修档案](../../docs/research/research-desktop-hotfix-0.2.1alpha.md)

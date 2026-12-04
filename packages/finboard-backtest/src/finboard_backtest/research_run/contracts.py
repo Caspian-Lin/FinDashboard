@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -981,6 +981,7 @@ class ResearchRunReport:
     # 0.0,口径 rf=0 / 样本标准差 ddof=1 / √252 年化)。与引擎报告同屏比较
     # 时,引擎侧用 sharpe_rf0(同口径),不用引擎主口径 sharpe_ratio(rf=3%)。
     risk_free_annual: float = 0.0
+    stamp_duty_schedule: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         metrics = (
@@ -1241,14 +1242,14 @@ def canonical_json_list_text(
     return "[" + ",".join(parts) + "]"
 
 
-def canonical_json_parts(
+def iter_canonical_json_parts(
     payload: Mapping[str, object],
     *,
-    fragments: Mapping[str, str] | None = None,
+    fragments: Mapping[str, str | Iterable[str]] | None = None,
     capture: dict[str, str] | None = None,
     chunk_size: int = CANONICAL_CHUNK_SIZE,
-) -> list[str]:
-    """canonical JSON 文本的分片列表(``"".join(...)`` 即全文,见下函数)。
+) -> Iterator[str]:
+    """canonical JSON 文本的分片流(``"".join(...)`` 即全文,见下函数)。
 
     输出与 ``canonical_json_normalized(to_json_value(payload))`` **逐字节一致**
     —— 键排序 / 紧凑分隔符 / ``ensure_ascii=False`` / ``allow_nan=False``
@@ -1267,26 +1268,40 @@ def canonical_json_parts(
     """
 
     reuse = fragments or {}
-    parts: list[str] = ["{"]
+    yield "{"
     for index, key in enumerate(sorted(payload)):
         if index:
-            parts.append(",")
-        parts.append(json.dumps(key, ensure_ascii=False))
-        parts.append(":")
+            yield ","
+        yield json.dumps(key, ensure_ascii=False)
+        yield ":"
         fragment = reuse.get(key)
         if fragment is not None:
-            parts.append(fragment)
+            if isinstance(fragment, str):
+                yield fragment
+            else:
+                yield from fragment
             continue
         value = payload[key]
         if key in CANONICAL_SECTION_KEYS and isinstance(value, tuple | list):
             text = canonical_json_list_text(value, chunk_size=chunk_size)
             if capture is not None:
                 capture[key] = text
-            parts.append(text)
+            yield text
             continue
-        parts.append(canonical_json_normalized(to_json_value(value)))
-    parts.append("}")
-    return parts
+        yield canonical_json_normalized(to_json_value(value))
+    yield "}"
+
+
+def canonical_json_parts(
+    payload: Mapping[str, object],
+    *,
+    fragments: Mapping[str, str] | None = None,
+    capture: dict[str, str] | None = None,
+    chunk_size: int = CANONICAL_CHUNK_SIZE,
+) -> list[str]:
+    return list(iter_canonical_json_parts(
+        payload, fragments=fragments, capture=capture, chunk_size=chunk_size,
+    ))
 
 
 def canonical_json_text(
@@ -1308,7 +1323,7 @@ def canonical_json_text(
 def canonical_json_digest(
     payload: Mapping[str, object],
     *,
-    fragments: Mapping[str, str] | None = None,
+    fragments: Mapping[str, str | Iterable[str]] | None = None,
     capture: dict[str, str] | None = None,
     chunk_size: int = CANONICAL_CHUNK_SIZE,
 ) -> str:
@@ -1319,7 +1334,7 @@ def canonical_json_digest(
     """
 
     digest = hashlib.sha256()
-    for part in canonical_json_parts(
+    for part in iter_canonical_json_parts(
         payload, fragments=fragments, capture=capture, chunk_size=chunk_size
     ):
         digest.update(part.encode("utf-8"))
@@ -1466,6 +1481,7 @@ def report_from_json(payload: dict[str, object]) -> ResearchRunReport:
         sandbox_provenance=_optional_json_dict(payload.get("sandbox_provenance")),
         # issue #262:历史 report 无该字段 → 默认 0.0(历史口径即 rf=0)。
         risk_free_annual=float(str(payload.get("risk_free_annual", 0.0))),
+        stamp_duty_schedule=_optional_json_dict(payload.get("stamp_duty_schedule")),
     )
 
 
@@ -1518,6 +1534,8 @@ def _to_json_value(value: object) -> JsonValue:
         # 与历史一致(None 与空 dict 两种形态都剔除键)。
         if isinstance(value, DecisionBundle):
             payload.pop("canonical_fragments", None)
+        if isinstance(value, ResearchRunReport) and value.stamp_duty_schedule is None:
+            payload.pop("stamp_duty_schedule", None)
         if isinstance(value, LedgerSnapshot):
             if not value.corporate_action_receivable:
                 payload.pop("corporate_action_receivable", None)

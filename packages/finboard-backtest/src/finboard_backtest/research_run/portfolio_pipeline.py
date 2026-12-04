@@ -13,12 +13,14 @@ from collections.abc import (
     AsyncIterator,
     Callable,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
+from time import perf_counter
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -69,9 +71,12 @@ from finboard_backtest.research_run.checkpoint_resume import (
 )
 from finboard_backtest.research_run.config_overrides import (
     FEE_POLICY_VERSION,
+    RankBuffer,
     effective_max_risk_contribution,
     merge_fee_overrides,
     merge_risk_exit_policy,
+    rank_buffer_from_overrides,
+    rank_buffer_rule,
     research_fee_multiplier,
     section_overrides,
 )
@@ -101,9 +106,15 @@ from finboard_backtest.research_run.contracts import (
     UniverseCandidate,
     UnsupportedResearchCapabilityError,
     canonical_json_digest,
+    canonical_json_normalized,
     execution_mode_for,
+    iter_canonical_json_parts,
     pipeline_output_checksum,
     stable_checksum,
+)
+from finboard_backtest.research_run.fee_schedule import (
+    historical_stamp_duty_rate,
+    verified_stamp_duty_schedule,
 )
 from finboard_backtest.research_run.raw_execution import (
     ActionAccount,
@@ -112,6 +123,7 @@ from finboard_backtest.research_run.raw_execution import (
     frozen_execution_refs,
     uses_verified_raw,
 )
+from finboard_backtest.research_run.stage_timing import record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     AllocationMethod,
     ConstraintName,
@@ -122,6 +134,7 @@ from finboard_backtest.strategy_spec.contracts import (
     SignalConflictPolicy as SpecSignalConflictPolicy,
 )
 from finboard_backtest.strategy_spec.registry import get_strategy_capability
+from finboard_shared.types import InstrumentType, Market
 
 logger = structlog.get_logger(__name__)
 
@@ -171,6 +184,7 @@ class PortfolioDecisionInput:
     )
     deferred_covariance: DeferredCovariance | None = None
     position_scores: dict[str, float] = field(default_factory=dict)
+    fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
     allow_execution_bar_gap: bool = False
 
     def __post_init__(self) -> None:
@@ -699,6 +713,15 @@ class PortfolioPipelineAdapter:
         # ResearchConstraintViolationError,与风险退出覆盖同走 REJECTED 语义。
         try:
             execution_model = _execution_model_from_manifest(manifest)
+            stamp_duty_schedule = verified_stamp_duty_schedule(
+                manifest.fee_config, section_overrides(manifest.fee_config),
+            )
+            if stamp_duty_schedule is not None and manifest.parameters.get("fee_policy_version") != FEE_POLICY_VERSION:
+                raise ValueError("stamp_duty_schedule_requires_explicit_fee_policy")
+            rank_buffer = rank_buffer_from_overrides(
+                section_overrides(manifest.portfolio_config), manifest.strategy_spec,
+                verified_raw=self._raw is not None, max_positions=manifest.max_positions,
+            )
         except ValueError as exc:
             raise ResearchConstraintViolationError(str(exc)) from exc
         allocation_method = _allocation_method(manifest)
@@ -754,6 +777,8 @@ class PortfolioPipelineAdapter:
                         allocation_method=allocation_method,
                         conflict_policy=conflict_policy,
                         target_gross=target_gross,
+                        rank_buffer=rank_buffer,
+                        historical_stamp_duty=stamp_duty_schedule is not None,
                     )
                 except (AllocationError, SizingError, ValueError) as exc:
                     raise ResearchConstraintViolationError(str(exc)) from exc
@@ -860,6 +885,9 @@ class PortfolioPipelineAdapter:
             execution_mode=execution_mode,
             annualized_return=annualized,
             equity_curve=equity_curve,
+            stamp_duty_schedule=verified_stamp_duty_schedule(
+                manifest.fee_config, section_overrides(manifest.fee_config),
+            ),
         )
 
     def _build_decision(
@@ -875,9 +903,21 @@ class PortfolioPipelineAdapter:
         allocation_method: str,
         conflict_policy: SignalConflictPolicy,
         target_gross: float,
+        rank_buffer: RankBuffer | None = None,
+        historical_stamp_duty: bool = False,
     ) -> DecisionBundle:
         if self._raw is not None:
             self._raw.advance(state, item.business_date)
+            if rank_buffer is not None:
+                rule = rank_buffer_rule(manifest.strategy_spec)
+                assert manifest.max_positions is not None
+                item = replace(item, signals=_rank_buffer_signals(
+                    item,
+                    frozenset(symbol for symbol, book in state.positions.items() if book.quantity > 0),
+                    rank_buffer,
+                    manifest.max_positions,
+                    rule.rule_id,
+                ))
             market = self._raw.market
             symbols = {signal.symbol for signal in item.signals}
             symbols.update(symbol for symbol, book in state.positions.items() if book.quantity > 0)
@@ -917,10 +957,18 @@ class PortfolioPipelineAdapter:
             })
         fee_policy = manifest.parameters.get("fee_policy_version")
         if fee_policy == FEE_POLICY_VERSION:
+            if historical_stamp_duty and (item.lot_info.keys() - item.fee_instruments.keys()):
+                raise ValueError("stamp_duty_asset_metadata_missing")
             overrides = section_overrides(manifest.fee_config)
             multiplier = research_fee_multiplier(manifest.fee_config.get("cost_multiplier", 1))
             item = replace(item, lot_info={
-                code: _effective_research_lot_fees(info, execution_model, overrides, multiplier)
+                code: _effective_research_lot_fees(
+                    info, execution_model, overrides, multiplier,
+                    historical_tax=(
+                        historical_stamp_duty_rate(item.execution_at.date(), *item.fee_instruments[code])
+                        if historical_stamp_duty else None
+                    ),
+                )
                 for code, info in item.lot_info.items()
             })
         elif fee_policy == "explicit_overrides_v1":
@@ -981,7 +1029,9 @@ class PortfolioPipelineAdapter:
                 max_positions=max_positions,
                 position_scores=item.position_scores,
         )
+        build_started = perf_counter()
         built = build_portfolio(build_input)
+        record_stage_timing("decision_portfolio_build", build_started)
         target_after_constraints = built.target_after_constraints
         turnover_limit = _turnover_limit(manifest)
         turnover_outcomes: tuple[ConstraintOutcome, ...] = ()
@@ -1210,13 +1260,20 @@ class PortfolioPipelineAdapter:
         # features/candidates 截面的 canonical 文本片段 —— 随 bundle 交给
         # persist 阶段直接拼接,artifact 落库不再对同一截面二次编码
         # (checksum 值不变:同一份文本的 sha256,回归测试逐字节钉死)。
+        encode_started = perf_counter()
         input_fragments: dict[str, str] = {}
+        checksum_payload = item._checksum_payload(None)
+        checksum_covariance = item.covariance
         if manifest.uses_lazy_effective_covariance:
-            checksum_payload = item._checksum_payload(covariance)
+            checksum_covariance = covariance
             checksum_payload["covariance_policy_version"] = LAZY_COVARIANCE_POLICY_VERSION
-        else:
-            checksum_payload = item.checksum_payload
-        input_checksum = canonical_json_digest(checksum_payload, capture=input_fragments)
+        input_checksum = canonical_json_digest(
+            checksum_payload,
+            fragments={"covariance": _covariance_json_parts(checksum_covariance)}
+            if checksum_covariance is not None else None,
+            capture=input_fragments,
+        )
+        record_stage_timing("decision_input_checksum", encode_started)
         evidence = ResearchPipelineEvidence(
             manifest_input_checksum=manifest.input_checksum,
             input_checksum=input_checksum,
@@ -1228,6 +1285,52 @@ class PortfolioPipelineAdapter:
             pipeline_evidence=evidence,
             canonical_fragments=input_fragments or None,
         )
+
+
+def _covariance_json_parts(covariance: CovarianceEstimate) -> Iterator[str]:
+    def matrix_rows() -> Iterator[str]:
+        yield "["
+        for index, row in enumerate(covariance.matrix):
+            if index:
+                yield ","
+            yield canonical_json_normalized(row.tolist())
+        yield "]"
+
+    return iter_canonical_json_parts({
+        "tickers": covariance.tickers,
+        "matrix": None,
+        "shrinkage": covariance.shrinkage,
+        "n_observations": covariance.n_observations,
+        "method": covariance.method,
+    }, fragments={"matrix": matrix_rows()})
+
+
+def _rank_buffer_signals(
+    item: PortfolioDecisionInput,
+    held: frozenset[str],
+    buffer: RankBuffer,
+    max_positions: int,
+    buy_rule_id: str,
+) -> tuple[NormalizedSignal, ...]:
+    rank = sorted(item.position_scores, key=lambda symbol: (-item.position_scores[symbol], symbol))
+    sells = tuple(signal for signal in item.signals if signal.action == "sell")
+    excluded = {signal.symbol for signal in sells} | item.disabled_symbols
+    retained = [symbol for symbol in rank[:buffer.exit_rank] if symbol in held and symbol not in excluded]
+    entries = [symbol for symbol in rank[:buffer.entry_rank] if symbol not in held and symbol not in excluded]
+    buys = tuple(
+        NormalizedSignal(
+            symbol=symbol,
+            score=max(abs(item.position_scores[symbol]), 1e-12),
+            action="buy",
+            rule_id=buy_rule_id,
+            factor_snapshot_id=None,
+            rationale="排名缓冲-实际持仓保留" if symbol in held else "排名缓冲-新仓入选",
+        )
+        for symbol in (*retained, *entries)[:max_positions]
+    )
+    if buys or sells:
+        return (*buys, *sells)
+    return (replace(item.signals[0], score=0.0, action="neutral", rationale="排名缓冲-本期空仓目标"),)
 
 
 def _constraints_from_manifest(
@@ -1295,6 +1398,8 @@ def _effective_research_lot_fees(
     execution: ExecutionModel,
     overrides: Mapping[str, object],
     multiplier: float,
+    *,
+    historical_tax: float | None = None,
 ) -> AssetLotInfo:
     """给可行性、手数求解和成交统一提供逐标的费率。"""
     rate = (
@@ -1308,7 +1413,9 @@ def _effective_research_lot_fees(
         else info.commission_min
     )
     tax = info.stamp_tax_rate
-    if tax is None or ("sell_tax_rate" in overrides and tax != 0):
+    if historical_tax is not None:
+        tax = historical_tax
+    elif tax is None or ("sell_tax_rate" in overrides and tax != 0):
         tax = execution.sell_tax_rate
     slippage = (
         execution.slippage_bps

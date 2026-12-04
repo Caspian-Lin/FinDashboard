@@ -6,6 +6,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
 from finboard_app.research_diagnostics import (
+    ComparisonDimension,
     compare_runs,
     daily_ledger,
     decision_projection,
@@ -75,10 +76,10 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_run_compare",
-        description="2-6个冻结run可比性检查;允许差异须显式声明;混数据源永不称单变量消融。",
+        description="2-6个冻结run可比性检查(research.read);允许差异见schema,initial_capital映射capital;未知值返回invalid_argument。",
     )
     async def comparison(
-        run_ids: list[str], allowed_differences: list[str] | None = None,
+        run_ids: list[str], allowed_differences: list[ComparisonDimension] | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await call(

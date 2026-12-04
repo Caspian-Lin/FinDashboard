@@ -2745,32 +2745,44 @@ def _read_research_records(
     return rows
 
 
-def _read_latest_financial_indicator(
-    path: Path, symbol: str, decision_at: datetime,
-) -> FinancialIndicator | None:
-    """选择 PIT 修订后只解码实际用于截面的财务行。"""
+def _read_latest_financial_indicators(
+    path: Path, symbol: str, decision_ats: Sequence[datetime],
+) -> tuple[FinancialIndicator | None, ...]:
+    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
     import pyarrow.parquet as pq
 
     table = pq.read_table(path, use_threads=False, pre_buffer=False)
     keys = [key for key in ("report_period", "announcement_date", "available_at", "observed_at")
             if key in table.column_names]
-    by_period: dict[date, tuple[datetime, int]] = {}
+    last_decision_at = max(decision_ats)
+    keys_rows: list[tuple[int, datetime, date]] = []
     for index, row in enumerate(table.select(keys).to_pylist()):
         available_at = _research_record_available_at(row)
-        if available_at > decision_at:
+        if available_at > last_decision_at:
             continue
         period = _coerce_date(row.get("report_period"))
         if period is None or _coerce_date(row.get("announcement_date")) is None:
             raise DatasetReleaseQualityError("研究数据记录缺少公告日或报告期")
-        previous = by_period.get(period)
-        if previous is None or available_at > previous[0]:
-            by_period[period] = (available_at, index)
-    if not by_period:
-        return None
-    _, index = max(by_period.values(), key=lambda item: item[0])
-    row = table.slice(index, 1).to_pylist()[0]
-    return _financial_indicator_from_release_row(row, symbol=symbol)
-
+        keys_rows.append((index, available_at, period))
+    decoded: dict[int, FinancialIndicator] = {}
+    selected: list[FinancialIndicator | None] = []
+    for decision_at in decision_ats:
+        by_period: dict[date, tuple[datetime, int]] = {}
+        for index, available_at, period in keys_rows:
+            if available_at > decision_at:
+                continue
+            previous = by_period.get(period)
+            if previous is None or available_at > previous[0]:
+                by_period[period] = (available_at, index)
+        if not by_period:
+            selected.append(None)
+            continue
+        _, index = max(by_period.values(), key=lambda item: item[0])
+        if index not in decoded:
+            row = table.slice(index, 1).to_pylist()[0]
+            decoded[index] = _financial_indicator_from_release_row(row, symbol=symbol)
+        selected.append(decoded[index])
+    return tuple(selected)
 
 #: daily_metrics 发布行中 :func:`_daily_metrics_from_release_row` 消费的
 #: float payload 列(逐字段对应;#438 预计算矩阵按此抽取 float64)。
@@ -3688,10 +3700,19 @@ class FrozenReleaseProvider:
         self, symbol: Symbol, *, decision_at: datetime,
     ) -> FinancialIndicator | None:
         """加载决策时点的最新财务截面观测,保留旧版同日修订选取顺序。"""
+        return (await self.fetch_latest_financial_indicators(symbol, decision_ats=(decision_at,)))[0]
+
+    async def fetch_latest_financial_indicators(
+        self, symbol: Symbol, *, decision_ats: Sequence[datetime],
+    ) -> tuple[FinancialIndicator | None, ...]:
+        if not decision_ats:
+            return ()
+        if any(at.utcoffset() is None for at in decision_ats):
+            raise ValueError("decision_at 必须带时区")
         artifact = await self._research_artifact(
-            ReleaseDatasetKind.FINANCIAL_INDICATORS, symbol, decision_at,
+            ReleaseDatasetKind.FINANCIAL_INDICATORS, symbol, decision_ats[0],
         )
-        return await asyncio.to_thread(_read_latest_financial_indicator, artifact, symbol.code, decision_at)
+        return await asyncio.to_thread(_read_latest_financial_indicators, artifact, symbol.code, decision_ats)
 
     async def fetch_income_statements(
         self,

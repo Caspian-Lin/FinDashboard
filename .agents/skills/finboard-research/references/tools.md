@@ -35,7 +35,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | 工具 | 参数 | 返回/限制 |
 |---|---|---|
 | finboard_run_diagnostics | run_id,start,end,yearly=true | period/years/markdown同源；净收益、252交易日年化与calendar次口径、rf0/ddof1、费用、实际成交边界、shortfall/requested_notional；最多100年/10000权益点，SQL先检查字节 |
-| finboard_run_compare | run_ids（2–6个）,allowed_differences | controlled_difference/confounded/incomparable；冻结发布、因子、日历、资金、规则、生效覆盖、基准与代码；换数据始终confounded；长值用checksum/摘要不返全量 |
+| finboard_run_compare | run_ids（2–6个）,allowed_differences | 可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`。 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL先白名单投影分页，最多200条/256KiB，total/next_offset/原trace与checksum；单决策不豁免，未知阶段/字段具名拒绝 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
@@ -411,7 +411,11 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 服务端冻结三份发布的校验和。信号继续读取 bars 主发布。成交使用原始开盘或收盘价，
 限价证据缺失、停牌和触及对手方向限价会具名拒单。每日权益工件记录公司行动、应收和到账现金。
 新建未复权运行声明组合换手上限时，服务端冻结调仓政策，并在调整后共同核对换手、风险贡献和其他组合硬约束。
-因换手上限保留的无信号持仓仅可减仓；用约束工件的 `turnover_retained_position` 检查原权重和保留权重。
+因换手上限保留的无信号持仓仅可减仓，用约束工件的 `turnover_retained_position` 检查原权重和保留权重。
+
+原价多期运行可将 `portfolio_config.rank_buffer` 设为 `{"version":"actual_holdings_v1","entry_rank":15,"exit_rank":25}`。需要一条买入排名规则、默认中立和规格的 `max_positions`。按同一 PIT 排名先保留前 25 的已成交旧仓，再从前 15 补入新仓。换手、停牌、限价、部分成交和风险退出由正式组合和撮合路径处理。
+
+带决策日历的内置信号策略可设置 `fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1"`，按成交日期、市场和标的类型选择税率。固定 `sell_tax_rate` 走独立对照。版本、规则及校验和可从预检的 `manifest.fee_config`、运行详情的 `fee_policy` 和区间报告读回。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 
@@ -1493,6 +1497,7 @@ SDK fail-fast。
   `decision_date`、`decision_stage` 及 `stages_per_decision`。已知 N 期时
   `progress_total=13N+2`，总量未知时返回 `null`。报告开始时累计 13N，报告工件落库时
   累计 13N+1，作业成功收口时达到总量。
+- 研究任务重试耗尽后，job 返回 `failed/max_retries_exceeded`，关联运行收口为可重放的 `interrupted`。`timing.attempt_history` 记录末次阶段和根因，`timing.checkpoint` 指向最近落库账本。重试先核验原 `RR-` 的冻结清单与断点。
 - 错误:`not_found`、`invalid_argument`(view 非法)
 
 ### finboard_job_wait(只读,#443)

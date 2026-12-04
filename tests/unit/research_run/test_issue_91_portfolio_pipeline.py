@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -39,6 +39,7 @@ from finboard_backtest.research_run.contracts import (
     TURNOVER_PROJECTION_POLICY_VERSION,
     RebalanceInstruction,
 )
+from finboard_backtest.research_run.fee_schedule import freeze_stamp_duty_schedule
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
@@ -52,7 +53,15 @@ from finboard_backtest.strategy_spec import (
     RiskExitRule,
     RiskExitType,
 )
-from finboard_backtest.strategy_spec.contracts import ConstraintName, PortfolioConstraintRef
+from finboard_backtest.strategy_spec.contracts import (
+    ConstraintName,
+    PortfolioConstraintRef,
+    SignalAction,
+    SignalComparator,
+    SignalRule,
+    SignalRules,
+)
+from finboard_shared.types import InstrumentType, Market
 
 SYMBOLS = ("A.SH", "B.SH", "C.SH")
 
@@ -842,3 +851,160 @@ async def test_benchmark_symbol_prefers_config_over_plan(manifest_factory) -> No
     decisions = await _collect_decisions(adapter, manifest)
     report = adapter.build_report(manifest, decisions)
     assert report.benchmark_symbol == "000300.SH"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capital", ["300000", "500000"])
+async def test_raw_rank_buffer_uses_partial_fills_and_preserves_hard_execution_guards(
+    manifest_factory, capital: str,
+) -> None:
+    from finboard_backtest.research_run.raw_execution import Distribution, VerifiedExecutionMarket
+
+    class MarketFixture(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [date(2025, 1, day) for day in range(2, 10)]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
+
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            return {}
+
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal(10)
+
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1)
+
+        def prior_volume(self, symbol: str, day: date) -> int:
+            return 2_000_000
+
+        def size_cap(self, symbol: str, day: date, participation: float) -> int:
+            return 2_000_000
+
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            if day == self.calendar[1] and symbol == SYMBOLS[1]:
+                return "execution_suspended"
+            if day == self.calendar[5] and symbol == SYMBOLS[0] and not buy:
+                return "execution_price_limit"
+            return None
+
+    base = _manifest(manifest_factory)
+    policy = base.strategy_spec.portfolio_policy.model_copy(update={
+        "max_positions": 2, "rebalance_threshold": 0.0,
+        "constraint_refs": (PortfolioConstraintRef(name=ConstraintName.TURNOVER, limit=0.35, rationale="test"),),
+    })
+    rule = SignalRule(rule_id="buy", feature_id="close", comparator=SignalComparator.RANK_TOP,
+                      action=SignalAction.BUY, threshold=0.01, rationale="test")
+    spec = base.strategy_spec.model_copy(update={"portfolio_policy": policy, "signal_rules": SignalRules(rules=(rule,))})
+    manifest = replace(
+        base, initial_capital=Decimal(capital), strategy_spec=spec, strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        parameters={
+            "decision_schedule": {"kind": "quarterly"},
+            "execution_price_mode": "verified_raw",
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+            "turnover_projection_policy_version": TURNOVER_PROJECTION_POLICY_VERSION,
+            "raw_execution_inputs": {
+                role: {"release_id": role, "checksum": "a" * 64}
+                for role in ("raw_bars", "daily_constraints", "corporate_actions")
+            },
+        },
+        portfolio_config={"overrides": {
+            **base.portfolio_config["overrides"],
+            "max_risk_contribution": 1.0,
+            "rank_buffer": {"version": "actual_holdings_v1", "entry_rank": 2, "exit_rank": 3},
+        }},
+    )
+    a, b, c = SYMBOLS
+    inputs = [
+        replace(_input(covariance=_covariance(), fill_ratios={a: 0.5}), position_scores={a: 3, b: 2, c: 1}),
+        replace(_input(day=4, covariance=_covariance()), position_scores={c: 3, b: 2, a: 1}),
+        replace(_input(day=6, covariance=_covariance()), position_scores={b: 3, c: 2}),
+    ]
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind=manifest.strategy_kind, decision_inputs=inputs, verified_market=MarketFixture(),
+    )
+    first, second, third = await _collect_decisions(adapter, manifest)
+    assert any(order.symbol == b and order.reject_reason == "execution_suspended" for order in first.orders)
+    first_order = next(order for order in first.orders if order.symbol == a)
+    first_fill = next(fill for fill in first.fills if fill.symbol == a)
+    assert 0 < first_fill.quantity < first_order.quantity
+    assert {row.symbol for row in first.positions if row.quantity > 0} == {a}
+    assert {row.symbol for row in second.signals if row.action == "buy"} == {a, c}
+    assert any(row.symbol == a and "实际持仓保留" in row.rationale for row in second.signals)
+    assert {row.symbol for row in third.signals if row.action == "buy"} == {b, c}
+    assert all(fill.symbol != a for fill in third.fills)
+    assert any(row.symbol == a and row.quantity > 0 for row in third.positions)
+    seen: set[str] = set()
+    quantities: dict[tuple[str, ResearchPositionSide], Decimal] = defaultdict(Decimal)
+    for decision in (first, second, third):
+        ResearchRunCoordinator._validate_decision(
+            decision, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen,
+        )
+    assert len(seen) == sum(len(decision.fills) for decision in (first, second, third))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fill_day", "expect_rate"), [
+    (date(2023, 8, 25), Decimal("0.001")),
+    (date(2023, 8, 28), Decimal("0.0005")),
+])
+async def test_frozen_stamp_duty_uses_fill_date_and_asset_type(
+    manifest_factory, fill_day: date, expect_rate: Decimal,
+) -> None:
+    from finboard_backtest.research_run.contracts import report_from_json, to_json_value
+
+    base = _manifest(manifest_factory)
+    fee = {
+        "stamp_duty_schedule": "cn_stock_stamp_duty_v1",
+        "commission_rate": 0, "minimum_commission": 0, "slippage_bps": 0,
+    }
+    spec = base.strategy_spec.model_copy(update={"portfolio_policy": base.strategy_spec.portfolio_policy.model_copy(
+        update={"target_gross_exposure": 0.603, "target_net_exposure": 0.603},
+    )})
+    manifest = replace(
+        base, strategy_spec=spec, strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        initial_capital=Decimal(100000), parameters={"fee_policy_version": FEE_POLICY_VERSION},
+        fee_config={"overrides": fee, "stamp_duty_schedule": freeze_stamp_duty_schedule(fee)},
+        portfolio_config={"overrides": {
+            **base.portfolio_config["overrides"], "max_risk_contribution": 1.0,
+            "allocation_method": "equal_weight",
+        }},
+    )
+    a, b, c = SYMBOLS
+    fee_instruments = {
+        a: (Market.A_SHARE, InstrumentType.STOCK), b: (Market.A_SHARE, InstrumentType.ETF),
+        c: (Market.A_SHARE, InstrumentType.STOCK),
+    }
+
+    def dated(day: date, source: PortfolioDecisionInput) -> PortfolioDecisionInput:
+        decision_at = datetime.combine(day - timedelta(days=1), datetime.min.time(), UTC)
+        return replace(
+            source, business_date=decision_at.date(), decision_at=decision_at,
+            execution_at=datetime.combine(day, datetime.min.time(), UTC), fee_instruments=fee_instruments,
+            features=tuple(replace(row, available_at=decision_at) for row in source.features),
+        )
+
+    original = _input(prices=dict.fromkeys(SYMBOLS, 10.0), covariance=_covariance())
+    reversed_signals = tuple(replace(signal, score=-1.0, action="sell") for signal in original.signals)
+    adapter = PortfolioPipelineAdapter(strategy_kind=manifest.strategy_kind, decision_inputs=[
+        dated(fill_day - timedelta(days=2), original),
+        dated(fill_day, replace(original, signals=reversed_signals)),
+    ])
+    first, second = await _collect_decisions(adapter, manifest)
+    assert all(fill.tax == 0 for fill in first.fills)
+    assert {fill.symbol for fill in second.fills} == set(SYMBOLS)
+    for fill in second.fills:
+        notional = fill.price * fill.quantity
+        assert notional == Decimal(20000)
+        assert fill.tax == (Decimal(0) if fill.symbol == b else notional * expect_rate)
+    assert second.ledger.tax_paid == sum(fill.tax for fill in second.fills)
+    report = adapter.build_report(manifest, [first, second])
+    assert report.tax_paid == second.ledger.tax_paid
+    assert report.stamp_duty_schedule == manifest.fee_config["stamp_duty_schedule"]
+    payload = to_json_value(report)
+    assert isinstance(payload, dict)
+    assert report_from_json(dict(payload)) == report

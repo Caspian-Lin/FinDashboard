@@ -102,6 +102,7 @@ from finboard_backtest.research_run import (
 )
 from finboard_backtest.research_run.config_overrides import (
     FEE_POLICY_VERSION,
+    rank_buffer_from_overrides,
     research_policy_gate_error,
     research_portfolio_gate_error,
 )
@@ -113,7 +114,12 @@ from finboard_backtest.research_run.contracts import (
     stable_checksum,
     validate_covariance_policy_version,
 )
+from finboard_backtest.research_run.fee_schedule import (
+    STAMP_DUTY_SCHEDULE_KEY,
+    freeze_stamp_duty_schedule,
+)
 from finboard_backtest.research_run.signal_engine import (
+    SIGNAL_ENGINE_STRATEGY_KINDS,
     decision_schedule_dates_gate_error,
     enqueue_decision_dates,
     enqueue_trading_days,
@@ -602,8 +608,6 @@ class ResearchRunSubmissionService:
             )
         schedule = resolve_decision_schedule(payload.parameters)
         if submitted_parameters.get("execution_price_mode") == "verified_raw":
-            from finboard_backtest.research_run.signal_engine import SIGNAL_ENGINE_STRATEGY_KINDS
-
             versioned_parameters["raw_execution_inputs"] = await _bind_raw_execution_releases(
                 ResearchDatasetReleaseRepository(session), submitted_parameters, primary
             )
@@ -613,6 +617,15 @@ class ResearchRunSubmissionService:
                     code="raw_execution_strategy_unsupported",
                 )
             versioned_parameters["execution_price_adjustment"] = "none"
+        try:
+            rank_buffer_from_overrides(
+                payload.portfolio_config, spec,
+                verified_raw=submitted_parameters.get("execution_price_mode") == "verified_raw",
+                max_positions=spec.portfolio_policy.max_positions
+                if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION else None,
+            )
+        except ValueError as exc:
+            raise ResearchInvalidInputError(str(exc), code="rank_buffer_invalid") from exc
         trading_days: list[date] | None = None
         if schedule is not None and schedule.kind == "custom":
             trading_days = await self._enqueue_trading_days(primary)
@@ -860,6 +873,14 @@ class ResearchRunSubmissionService:
                 policy_gate_error, code="policy_override_invalid"
             )
 
+        stamp_duty_schedule = freeze_stamp_duty_schedule(payload.fee_config)
+        if stamp_duty_schedule is not None and (
+            spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS or schedule is None
+        ):
+            raise ResearchInvalidInputError(
+                "历史印花税规则需要带决策日历的内置信号策略", code="stamp_duty_schedule_unsupported",
+            )
+
         run_id = research_run_id_for(payload.idempotency_key)
         try:
             manifest = ResearchRunManifest(
@@ -944,6 +965,8 @@ class ResearchRunSubmissionService:
                         "sell_tax_rate": spec.execution_model.sell_tax_rate,
                         "slippage_bps": spec.execution_model.slippage_bps,
                         "overrides": payload.fee_config,
+                        **({STAMP_DUTY_SCHEDULE_KEY: stamp_duty_schedule}
+                           if stamp_duty_schedule is not None else {}),
                     },
                 ),
                 benchmark_config=cast(

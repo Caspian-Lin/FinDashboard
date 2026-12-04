@@ -71,6 +71,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
     ResumeLedgerSeed,
     replay_resume_bundles,
 )
+from finboard_backtest.research_run.config_overrides import section_overrides
 from finboard_backtest.research_run.contracts import (
     DecisionBundle,
     DecisionLedgerRecord,
@@ -96,6 +97,7 @@ from finboard_backtest.research_run.failure_context import (
 from finboard_backtest.research_run.frozen_loader import (
     FactorSeriesProvider,
     FeatureSnapshotProvider,
+    FinancialBatch,
     FrozenInputLoader,
     LoadedDecisionContext,
     PriceFeaturePrecompute,
@@ -111,7 +113,7 @@ from finboard_backtest.research_run.portfolio_pipeline import (
     _ResumeReplayStub,
 )
 from finboard_backtest.research_run.runner import research_run_work_total
-from finboard_backtest.research_run.stage_timing import record_stage_timing
+from finboard_backtest.research_run.stage_timing import job_load_progress, record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     ExecutionTiming,
     FeatureNode,
@@ -598,6 +600,7 @@ def build_normalized_signals(
     factor_snapshot_id: str | None,
     price_series: Mapping[str, Sequence[float]] | None = None,
     position_scores: dict[str, float] | None = None,
+    rank_buffer: bool = False,
 ) -> tuple[NormalizedSignal, ...]:
     """单个决策时点的完整信号求值(特征重组 → 特征图 → 规则)。"""
     node_series, node_finals = evaluate_feature_graph(
@@ -618,13 +621,21 @@ def build_normalized_signals(
                 for symbol, value in node_finals.get(rule.feature_id, {}).items()
                 if symbol in included_symbols and math.isfinite(value)
             )
-    return evaluate_signal_rules(
+    signals = evaluate_signal_rules(
         spec,
         node_finals=node_finals,
         node_series=node_series,
         included_symbols=included_symbols,
         factor_snapshot_id=factor_snapshot_id,
     )
+    if rank_buffer and not signals and included_symbols:
+        return (NormalizedSignal(
+            symbol=min(position_scores or included_symbols),
+            score=0.0, action="neutral", rule_id="rank_buffer_input",
+            factor_snapshot_id=factor_snapshot_id,
+            rationale="排名缓冲-等候实际持仓选择",
+        ),)
+    return signals
 
 
 # ---------------------------------------------------------------------------
@@ -2271,6 +2282,10 @@ def build_run_phase_reporter(
     """
 
     async def _report(phase: str) -> None:
+        if (progress := job_load_progress.get()) is not None:
+            await progress(0, None, phase)
+            return
+
         from finboard_persistence import (
             BackgroundJobRepository,
             ResearchRunRepository,
@@ -2532,7 +2547,9 @@ async def iter_decision_load_contexts(
             release_id=release_ref.artifact_id,
         )
 
-    async def _load_one(decision_at: datetime, snapshot_id: str | None) -> DecisionLoadContext:
+    async def _load_one(
+        decision_at: datetime, snapshot_id: str | None, *, financial_batch: FinancialBatch,
+    ) -> DecisionLoadContext:
         if precompute_phase_reporter is not None and manifest.strategy_kind == "user_code":
             await precompute_phase_reporter(
                 f"research_run:user_code candidate_data {decision_at.date().isoformat()}"
@@ -2547,9 +2564,11 @@ async def iter_decision_load_contexts(
         )
         phase_started = perf_counter()
         context = await loader.load_context(
-            manifest, decision_at=decision_at, execution_at=execution_at
+            manifest, decision_at=decision_at, execution_at=execution_at, financial_batch=financial_batch
         )
         record_stage_timing("decision_frozen_input_context", phase_started)
+        if precompute_phase_reporter is not None:
+            await precompute_phase_reporter(f"research_run:decision_load frozen_inputs {decision_at.date()}")
         phase_started = perf_counter()
         if schedule is not None:
             period_features = await _compute_period_features(
@@ -2672,8 +2691,18 @@ async def iter_decision_load_contexts(
         try:
             # gather 也必须位于 finally 内:预取 task 在任一子任务尚未完成时
             # 被取消,仍需释放本批已占用的 price/daily 预计算槽位。
+            financial_started = perf_counter()
+            try:
+                financial_batch = await loader.prepare_financial_batch(
+                    manifest, tuple(at for at, _ in build), precompute_phase_reporter,
+                )
+            except Exception as exc:
+                attach_decision_load_context(exc, decision_at=build[0][0], release_id=release_ref.artifact_id)
+                raise
+            if financial_batch:
+                record_stage_timing("decision_financial_batch", financial_started)
             results = await asyncio.gather(
-                *(_load_one(decision_at, snapshot_id) for decision_at, snapshot_id in build),
+                *(_load_one(at, snapshot_id, financial_batch=financial_batch) for at, snapshot_id in build),
                 return_exceptions=True,
             )
             # issue #263:按原始期序收集 —— 第一个失败期(与串行首个失败一致)
@@ -2879,6 +2908,7 @@ async def iter_decision_inputs(
     :func:`_resolve_decision_days` 的同一期次序列。
     """
     schedule = resolve_decision_schedule(manifest.parameters)
+    rank_buffer = "rank_buffer" in section_overrides(manifest.portfolio_config)
     # 信号求值(特征图 + 规则)是逐决策的纯 CPU 密集段,经 asyncio.to_thread
     # 卸载(issue #286):长计算不再阻塞事件循环线程,worker 心跳可续约。
     # build_normalized_signals 为模块级纯函数,普通数据入参,线程间无共享可变态。
@@ -2909,6 +2939,7 @@ async def iter_decision_inputs(
                 factor_snapshot_id=None if schedule is not None else loaded.snapshot_id,
                 price_series=loaded.price_series,
                 position_scores=position_scores,
+                rank_buffer=rank_buffer,
             )
             yield PortfolioDecisionInput(
                 business_date=loaded.context.business_date,
@@ -2924,6 +2955,7 @@ async def iter_decision_inputs(
                 covariance=loaded.covariance,
                 deferred_covariance=loaded.deferred_covariance,
                 position_scores=position_scores or {},
+                fee_instruments=loaded.context.fee_instruments,
                 suspended_symbols=loaded.context.execution_suspended,
                 allow_execution_bar_gap=manifest.requires_execution_session_bar,
                 # 2026-09-13 事故修复:组合阶段协方差覆盖回退的 close 序列

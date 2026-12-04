@@ -61,6 +61,7 @@ from finboard_backtest.research_run.contracts import (
     JsonValue,
     ResearchRunInterruptedError,
 )
+from finboard_backtest.research_run.stage_timing import job_load_progress
 from finboard_backtest.research_run.store import CheckpointChecksumStore
 
 if TYPE_CHECKING:
@@ -386,6 +387,7 @@ class ResearchRunExecutor:
                 retryable=False,
             ) from exc
         coordinator = ResearchRunCoordinator(store)
+        progress_token = job_load_progress.set(progress)
         try:
             record = await coordinator.execute(
                 manifest,
@@ -412,7 +414,9 @@ class ResearchRunExecutor:
                 error_summary=str(exc),
             )
             raise
-        if record.status is not ResearchRunStatus.COMPLETED:
+        finally:
+            job_load_progress.reset(progress_token)
+        if record.status not in (ResearchRunStatus.COMPLETED, ResearchRunStatus.INTERRUPTED):
             await progress(0, None, f"research_run:{record.status.value}")
         result = _record_to_result(record)
         await self._record_terminal(

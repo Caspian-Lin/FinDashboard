@@ -261,6 +261,20 @@ class TestToolExposure:
             assert scopes <= VALID_SCOPES, f"{tool_name} 含未知作用域 {scopes - VALID_SCOPES}"
             assert "*" not in scopes, f"{tool_name} 不得使用通配作用域"
 
+    async def test_compare_schema_advertises_canonical_dimensions_and_alias(self) -> None:
+        from finboard_app.research_diagnostics import COMPARISON_DIMENSIONS
+        from finboard_mcp.server import tool_catalog_summary
+
+        mcp = build_mcp_server()
+        catalog = await tool_catalog_summary(mcp)
+        assert catalog == await tool_catalog_summary(build_mcp_server())
+        assert catalog["tool_count"] == len(TOOL_SCOPES)
+        async with Client(mcp) as client:
+            compare = next(tool for tool in (await client.list_tools()).tools if tool.name == "finboard_run_compare")
+        field = compare.input_schema["properties"]["allowed_differences"]
+        choices = next(item["items"]["enum"] for item in field["anyOf"] if item["type"] == "array")
+        assert choices == [*COMPARISON_DIMENSIONS, "initial_capital"]
+
     async def test_scope_presets_are_valid_subsets(self) -> None:
         """#517:预设只由合法作用域组成,readonly 只读、topic-writer 不含 data.write。"""
         assert set(SCOPE_PRESETS) == {"readonly", "topic-writer", "data-operator"}

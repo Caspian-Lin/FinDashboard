@@ -78,9 +78,13 @@ Broker 心跳 / Kill Switch)由专用 Scheduler 执行,不进入统一队列。
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from mcp.server import MCPServer
 
 from finboard_mcp.context import app_lifespan
+from finboard_mcp.scopes import TOOL_SCOPES
 from finboard_mcp.tools import (
     register_backtest_tools,
     register_data_backfill_tools,
@@ -155,7 +159,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 
 == 当前可用工具(唯一事实源 = finboard_mcp.scopes.TOOL_SCOPES;能力与参数以当前注册 schema 为准)==
 - #501-#504复核入口:finboard_run_diagnostics 显式窗口/逐年指标(研究252交易日年化、rf0/ddof1;
-  另列日历年化),SQL聚合成交费用/缺口分母;finboard_run_compare 按冻结输入核查可比性;
+  另列日历年化),SQL聚合成交费用/缺口分母;finboard_run_compare 按冻结输入核查可比性,差异维度见 schema(initial_capital 映射 capital);
   finboard_decision_projection SQL白名单字段分页(200行/256KiB,单决策也有护栏)。
   finboard_run_daily_ledger 按交易日查询冻结权益、现金、公司行动应收及事件,覆盖无调仓日。
   账本每页最多200行/256KiB,附结果校验和及下一页偏移。
@@ -283,6 +287,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   声明换手上限的新未复权运行冻结 turnover_projection_policy_version,核验最终组合和换手。
   换手保留的无信号持仓仅可减仓,约束工件记录 turnover_retained_position。
   科创板从生效日起最低申报 200 股、递增 1 股。
+  portfolio_config.rank_buffer={version:"actual_holdings_v1",entry_rank:15,exit_rank:25}
+  使用一条排名买入规则,按已成交持仓保留旧仓、按入选名次补新仓。
+  fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1" 可冻结成交日、市场和品类
+  对应印花税规则;费率查 run_get 的 fee_policy 或区间报告。固定 sell_tax_rate 需独立对照。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
   (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 本地请求预算,只读)。
@@ -450,7 +458,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   data_hash,轮询回传未变即 {unchanged: true} 不重发全量,#206);
   等待任务终态优先用 finboard_job_wait(#443,有界阻塞最长 timeout_seconds,
   超时回当前快照 + completed=false 可续期,替代循环轮询省对话轮次)。
-  kind=research_run 的 job_get 附 run_status(#306:关联 research_runs.status,
+  kind=research_run 的 job_get detail 附尝试记录与最近账本检查点(耗尽时)。
+  job_get 附 run_status(#306:关联 research_runs.status,
   「run interrupted 但 job 仍 running」的两表不一致一眼可见;REST
   GET /api/jobs/{id} 同口径,列表不 join 为 null)。research_run 的 phase
   即实时进度(#308):加载期 `research_run:decision_load k/N`(k=已完成期数),
@@ -702,4 +711,20 @@ def build_mcp_server(*, version: str = "") -> MCPServer:
     return mcp
 
 
-__all__ = ["build_mcp_server"]
+async def tool_catalog_summary(mcp: MCPServer) -> dict[str, str | int]:
+    """Fingerprint the advertised tool schemas, descriptions and required scopes."""
+    tools = sorted(await mcp.list_tools(), key=lambda tool: tool.name)
+    catalog = [
+        {"tool": tool.model_dump(mode="json", by_alias=True, exclude_none=True),
+         "scopes": sorted(TOOL_SCOPES[tool.name])}
+        for tool in tools
+    ]
+    encoded = json.dumps(catalog, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    return {
+        "version": hashlib.sha256(encoded).hexdigest(),
+        "tool_count": len(tools),
+        "description_bytes": sum(len((tool.description or "").encode()) for tool in tools),
+    }
+
+
+__all__ = ["build_mcp_server", "tool_catalog_summary"]

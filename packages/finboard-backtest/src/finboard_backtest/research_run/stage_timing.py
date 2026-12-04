@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
@@ -31,6 +31,9 @@ class _StageTimings:
 
 
 _timings: ContextVar[_StageTimings | None] = ContextVar("research_stage_timings", default=None)
+job_load_progress: ContextVar[Callable[[int, int | None, str | None], Awaitable[None]] | None] = (
+    ContextVar("research_job_load_progress", default=None)
+)
 
 
 @contextmanager

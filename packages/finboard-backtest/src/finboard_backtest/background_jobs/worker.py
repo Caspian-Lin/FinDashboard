@@ -385,8 +385,9 @@ class BackgroundWorker:
         await self._recover_stale()
         async with self._session_maker() as session:
             repo = BackgroundJobRepository(session)
+            now = datetime.now(UTC)
             requeued, exhausted = await repo.requeue_due(
-                datetime.now(UTC),
+                now,
                 backoff_seconds=self._config.retry_backoff_seconds,
             )
             if requeued or exhausted:
@@ -396,6 +397,7 @@ class BackgroundWorker:
                     len(requeued),
                     len(exhausted),
                 )
+            await repo.reconcile_exhausted_research_runs(now)
             await repo.reconcile_cancelled_research_runs()
             await DataBackfillRepository(session).reconcile_stopped_jobs()
             await repo.checkpoint()
@@ -700,9 +702,7 @@ class BackgroundWorker:
                     result = JobResult(status=BackgroundJobStatus.CANCELLED.value)
                 elif watchdog.fired:
                     # #471 停滞击杀:挂死原因具名落 error_summary,job 收敛
-                    # retry_waiting(与 #306 僵尸击杀同语义,requeue_due 自动
-                    # 重排;research_run 的 run 行残留 RUNNING 由下次 attempt
-                    # 的 _converge_stale_running 按 #305 恢复通道收敛)。
+                    # retry_waiting。维护周期会重排可重试任务,或同时收口耗尽任务与研究运行。
                     silence = watchdog.silence_seconds
                     result = JobResult(
                         status=BackgroundJobStatus.RETRY_WAITING.value,
