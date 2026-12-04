@@ -76,7 +76,6 @@ from finboard_backtest.research_run.config_overrides import (
     merge_fee_overrides,
     merge_risk_exit_policy,
     rank_buffer_from_overrides,
-    rank_buffer_rule,
     research_fee_multiplier,
     section_overrides,
 )
@@ -138,6 +137,8 @@ from finboard_shared.types import InstrumentType, Market
 
 logger = structlog.get_logger(__name__)
 
+type RankSignalResolver = Callable[[Mapping[str, str]], tuple[NormalizedSignal, ...]]
+
 
 @dataclass(frozen=True, slots=True)
 class DeferredCovariance:
@@ -184,8 +185,9 @@ class PortfolioDecisionInput:
     )
     deferred_covariance: DeferredCovariance | None = None
     position_scores: dict[str, float] = field(default_factory=dict)
-    fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
     allow_execution_bar_gap: bool = False
+    rank_signal_resolver: RankSignalResolver | None = None
+    fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -909,14 +911,12 @@ class PortfolioPipelineAdapter:
         if self._raw is not None:
             self._raw.advance(state, item.business_date)
             if rank_buffer is not None:
-                rule = rank_buffer_rule(manifest.strategy_spec)
                 assert manifest.max_positions is not None
                 item = replace(item, signals=_rank_buffer_signals(
                     item,
                     frozenset(symbol for symbol, book in state.positions.items() if book.quantity > 0),
                     rank_buffer,
                     manifest.max_positions,
-                    rule.rule_id,
                 ))
             market = self._raw.market
             symbols = {signal.symbol for signal in item.signals}
@@ -1310,24 +1310,22 @@ def _rank_buffer_signals(
     held: frozenset[str],
     buffer: RankBuffer,
     max_positions: int,
-    buy_rule_id: str,
 ) -> tuple[NormalizedSignal, ...]:
+    if item.rank_signal_resolver is None:
+        raise ValueError("rank_buffer_signal_resolver_missing")
     rank = sorted(item.position_scores, key=lambda symbol: (-item.position_scores[symbol], symbol))
-    sells = tuple(signal for signal in item.signals if signal.action == "sell")
-    excluded = {signal.symbol for signal in sells} | item.disabled_symbols
-    retained = [symbol for symbol in rank[:buffer.exit_rank] if symbol in held and symbol not in excluded]
-    entries = [symbol for symbol in rank[:buffer.entry_rank] if symbol not in held and symbol not in excluded]
-    buys = tuple(
-        NormalizedSignal(
-            symbol=symbol,
-            score=max(abs(item.position_scores[symbol]), 1e-12),
-            action="buy",
-            rule_id=buy_rule_id,
-            factor_snapshot_id=None,
-            rationale="排名缓冲-实际持仓保留" if symbol in held else "排名缓冲-新仓入选",
-        )
-        for symbol in (*retained, *entries)[:max_positions]
-    )
+    eligible = {
+        symbol: "排名缓冲-实际持仓保留"
+        for symbol in rank[:buffer.exit_rank] if symbol in held and symbol not in item.disabled_symbols
+    }
+    eligible.update({
+        symbol: "排名缓冲-新仓入选"
+        for symbol in rank[:buffer.entry_rank] if symbol not in held and symbol not in item.disabled_symbols
+    })
+    resolved = item.rank_signal_resolver(eligible)
+    sells = tuple(signal for signal in resolved if signal.action == "sell")
+    buys_by_symbol = {signal.symbol: signal for signal in resolved if signal.action == "buy"}
+    buys = tuple(buys_by_symbol[symbol] for symbol in eligible if symbol in buys_by_symbol)[:max_positions]
     if buys or sells:
         return (*buys, *sells)
     return (replace(item.signals[0], score=0.0, action="neutral", rationale="排名缓冲-本期空仓目标"),)

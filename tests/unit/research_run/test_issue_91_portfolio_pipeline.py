@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -32,7 +33,7 @@ from finboard_backtest.research_run import (
     UniverseCandidate,
     stable_checksum,
 )
-from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION
+from finboard_backtest.research_run.config_overrides import FEE_POLICY_VERSION, RankBuffer
 from finboard_backtest.research_run.contracts import (
     DECISION_EXECUTION_POLICY_VERSION,
     POSITION_LIMIT_POLICY_VERSION,
@@ -46,8 +47,10 @@ from finboard_backtest.research_run.portfolio_pipeline import (
     _build_turnover_target,
     _execute_research_plan,
     _PipelineState,
+    _rank_buffer_signals,
     _target_turnover,
 )
+from finboard_backtest.research_run.signal_engine import evaluate_signal_rules
 from finboard_backtest.strategy_spec import (
     RiskExitPolicy,
     RiskExitRule,
@@ -56,8 +59,10 @@ from finboard_backtest.strategy_spec import (
 from finboard_backtest.strategy_spec.contracts import (
     ConstraintName,
     PortfolioConstraintRef,
+    ResearchStrategySpec,
     SignalAction,
     SignalComparator,
+    SignalConflictPolicy,
     SignalRule,
     SignalRules,
 )
@@ -920,9 +925,9 @@ async def test_raw_rank_buffer_uses_partial_fills_and_preserves_hard_execution_g
     )
     a, b, c = SYMBOLS
     inputs = [
-        replace(_input(covariance=_covariance(), fill_ratios={a: 0.5}), position_scores={a: 3, b: 2, c: 1}),
-        replace(_input(day=4, covariance=_covariance()), position_scores={c: 3, b: 2, a: 1}),
-        replace(_input(day=6, covariance=_covariance()), position_scores={b: 3, c: 2}),
+        _ranked(_input(covariance=_covariance(), fill_ratios={a: 0.5}), spec, rule, {a: 3, b: 2, c: 1}),
+        _ranked(_input(day=4, covariance=_covariance()), spec, rule, {c: 3, b: 2, a: 1}),
+        _ranked(_input(day=6, covariance=_covariance()), spec, rule, {b: 3, c: 2}),
     ]
     adapter = PortfolioPipelineAdapter(
         strategy_kind=manifest.strategy_kind, decision_inputs=inputs, verified_market=MarketFixture(),
@@ -945,6 +950,46 @@ async def test_raw_rank_buffer_uses_partial_fills_and_preserves_hard_execution_g
             decision, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen,
         )
     assert len(seen) == sum(len(decision.fills) for decision in (first, second, third))
+
+
+def _ranked(
+    item: PortfolioDecisionInput, spec: ResearchStrategySpec, rule: SignalRule, scores: dict[str, float],
+) -> PortfolioDecisionInput:
+    def resolve(eligible: Mapping[str, str]) -> tuple[NormalizedSignal, ...]:
+        return evaluate_signal_rules(
+            spec, node_finals={"close": scores}, node_series={}, included_symbols=frozenset(scores),
+            factor_snapshot_id=None, rank_buy=(rule, eligible),
+        )
+
+    return replace(item, position_scores=scores, rank_signal_resolver=resolve)
+
+
+@pytest.mark.parametrize(("policy", "top_buy"), [
+    (SignalConflictPolicy.HIGHEST_PRIORITY, True),
+    (SignalConflictPolicy.NEUTRALIZE, False),
+])
+def test_rank_buffer_applies_signal_conflict_policy_to_actual_eligibility(
+    manifest_factory, policy: SignalConflictPolicy, top_buy: bool,
+) -> None:
+    a, b, c = SYMBOLS
+    buy = SignalRule(
+        rule_id="buy", feature_id="close", comparator=SignalComparator.RANK_TOP,
+        action=SignalAction.BUY, threshold=0.8, priority=100, rationale="test",
+    )
+    sell = SignalRule(
+        rule_id="sell", feature_id="close", comparator=SignalComparator.GREATER_THAN,
+        action=SignalAction.SELL, threshold=2.5, priority=50, rationale="test",
+    )
+    spec = _manifest(manifest_factory).strategy_spec.model_copy(
+        update={"signal_rules": SignalRules(rules=(buy, sell), conflict_policy=policy)},
+    )
+    item = _ranked(_input(covariance=_covariance()), spec, buy, {a: 4, b: 2, c: 3})
+    buffer = RankBuffer(version="actual_holdings_v1", entry_rank=1, exit_rank=3)
+
+    signals = _rank_buffer_signals(item, frozenset({b}), buffer, max_positions=2)
+    assert {(signal.symbol, signal.action) for signal in signals} == (
+        {(b, "buy"), (c, "sell")} | ({(a, "buy")} if top_buy else set())
+    )
 
 
 @pytest.mark.asyncio

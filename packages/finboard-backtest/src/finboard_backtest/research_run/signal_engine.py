@@ -71,7 +71,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
     ResumeLedgerSeed,
     replay_resume_bundles,
 )
-from finboard_backtest.research_run.config_overrides import section_overrides
+from finboard_backtest.research_run.config_overrides import rank_buffer_rule, section_overrides
 from finboard_backtest.research_run.contracts import (
     DecisionBundle,
     DecisionLedgerRecord,
@@ -110,6 +110,7 @@ from finboard_backtest.research_run.portfolio_pipeline import (
     DeferredCovariance,
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
+    RankSignalResolver,
     _ResumeReplayStub,
 )
 from finboard_backtest.research_run.runner import research_run_work_total
@@ -492,6 +493,7 @@ def evaluate_signal_rules(
     node_series: Mapping[str, NodeSeries],
     included_symbols: frozenset[str],
     factor_snapshot_id: str | None,
+    rank_buy: tuple[SignalRule, Mapping[str, str]] | None = None,
 ) -> tuple[NormalizedSignal, ...]:
     """求值信号规则并消解冲突,产出 ``NormalizedSignal`` 元组。
 
@@ -525,6 +527,10 @@ def evaluate_signal_rules(
         for rule in rules:
             value = node_finals.get(rule.feature_id, {}).get(symbol)
             if value is None or not math.isfinite(value):
+                continue
+            if rank_buy is not None and rule is rank_buy[0]:
+                if symbol in rank_buy[1]:
+                    hits.setdefault(symbol, []).append((rule, value))
                 continue
             if _rule_matches(
                 rule,
@@ -565,6 +571,10 @@ def evaluate_signal_rules(
                 continue
             # BUY 恒为正分、SELL 恒为负分(方向语义由动作决定,与特征值符号无关)。
             score = abs(value) if rule.action is SignalAction.BUY else -abs(value)
+            rationale = rule.rationale
+            if rank_buy is not None and rule is rank_buy[0]:
+                score = max(score, 1e-12)
+                rationale = rank_buy[1][symbol]
             signals.append(
                 NormalizedSignal(
                     symbol=symbol,
@@ -572,7 +582,7 @@ def evaluate_signal_rules(
                     action=rule.action.value,
                     rule_id=rule.rule_id,
                     factor_snapshot_id=factor_snapshot_id,
-                    rationale=rule.rationale,
+                    rationale=rationale,
                 )
             )
     if default_action is not SignalAction.NEUTRAL:
@@ -600,9 +610,27 @@ def build_normalized_signals(
     factor_snapshot_id: str | None,
     price_series: Mapping[str, Sequence[float]] | None = None,
     position_scores: dict[str, float] | None = None,
-    rank_buffer: bool = False,
 ) -> tuple[NormalizedSignal, ...]:
     """单个决策时点的完整信号求值(特征重组 → 特征图 → 规则)。"""
+    signals, _ = _prepare_normalized_signals(
+        spec, features=features, prices=prices, included_symbols=included_symbols,
+        factor_snapshot_id=factor_snapshot_id, price_series=price_series,
+        position_scores=position_scores, rank_buffer=False,
+    )
+    return signals
+
+
+def _prepare_normalized_signals(
+    spec: ResearchStrategySpec,
+    *,
+    features: Sequence[FeatureValue],
+    prices: Mapping[str, float],
+    included_symbols: frozenset[str],
+    factor_snapshot_id: str | None,
+    price_series: Mapping[str, Sequence[float]] | None,
+    position_scores: dict[str, float] | None,
+    rank_buffer: bool,
+) -> tuple[tuple[NormalizedSignal, ...], RankSignalResolver | None]:
     node_series, node_finals = evaluate_feature_graph(
         spec,
         features_by_source=_features_by_source(features),
@@ -621,21 +649,30 @@ def build_normalized_signals(
                 for symbol, value in node_finals.get(rule.feature_id, {}).items()
                 if symbol in included_symbols and math.isfinite(value)
             )
-    signals = evaluate_signal_rules(
+    if rank_buffer and included_symbols:
+        rule = rank_buffer_rule(spec)
+
+        def resolve(eligible: Mapping[str, str]) -> tuple[NormalizedSignal, ...]:
+            return evaluate_signal_rules(
+                spec, node_finals=node_finals, node_series=node_series,
+                included_symbols=included_symbols, factor_snapshot_id=factor_snapshot_id,
+                rank_buy=(rule, eligible),
+            )
+
+        placeholder = NormalizedSignal(
+            symbol=min(position_scores or included_symbols),
+            score=0.0, action="neutral", rule_id="rank_buffer_input",
+            factor_snapshot_id=factor_snapshot_id,
+            rationale="排名缓冲-等候实际持仓选择",
+        )
+        return (placeholder,), resolve
+    return evaluate_signal_rules(
         spec,
         node_finals=node_finals,
         node_series=node_series,
         included_symbols=included_symbols,
         factor_snapshot_id=factor_snapshot_id,
-    )
-    if rank_buffer and not signals and included_symbols:
-        return (NormalizedSignal(
-            symbol=min(position_scores or included_symbols),
-            score=0.0, action="neutral", rule_id="rank_buffer_input",
-            factor_snapshot_id=factor_snapshot_id,
-            rationale="排名缓冲-等候实际持仓选择",
-        ),)
-    return signals
+    ), None
 
 
 # ---------------------------------------------------------------------------
@@ -2911,7 +2948,7 @@ async def iter_decision_inputs(
     rank_buffer = "rank_buffer" in section_overrides(manifest.portfolio_config)
     # 信号求值(特征图 + 规则)是逐决策的纯 CPU 密集段,经 asyncio.to_thread
     # 卸载(issue #286):长计算不再阻塞事件循环线程,worker 心跳可续约。
-    # build_normalized_signals 为模块级纯函数,普通数据入参,线程间无共享可变态。
+    # 特征图在该线程内完成,排名缓冲随后使用本期特征和账户实际仓位裁决。
     source = iter_decision_load_contexts(
         manifest,
         release_provider_factory=release_provider_factory,
@@ -2930,8 +2967,8 @@ async def iter_decision_inputs(
     try:
         async for loaded in source:
             position_scores: dict[str, float] | None = {} if manifest.max_positions is not None else None
-            signals = await asyncio.to_thread(
-                build_normalized_signals,
+            signals, rank_signal_resolver = await asyncio.to_thread(
+                _prepare_normalized_signals,
                 manifest.strategy_spec,
                 features=loaded.features,
                 prices=loaded.context.prices,
@@ -2955,6 +2992,7 @@ async def iter_decision_inputs(
                 covariance=loaded.covariance,
                 deferred_covariance=loaded.deferred_covariance,
                 position_scores=position_scores or {},
+                rank_signal_resolver=rank_signal_resolver,
                 fee_instruments=loaded.context.fee_instruments,
                 suspended_symbols=loaded.context.execution_suspended,
                 allow_execution_bar_gap=manifest.requires_execution_session_bar,
