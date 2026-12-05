@@ -37,6 +37,8 @@ uv sync --locked --all-packages --no-install-workspace
 
 `restart_action_ready_seconds` 记录停服务的进程回收检查结束后，管理台恢复可用启动按钮的等待时间。`restart_gateway_seconds` 从触发启动到网关返回就绪，分别记录这两段能区分管理台刷新和服务启动的开销。
 
+卸载分段单独记录包注册、实例目录、数据库和保留状态。管理台卸载超时且数据库处于已保留状态时，隔离测试机可用系统卸载继续验证重装回读。它单独记录系统卸载和回读结果，管理台卸载超时仍会判定验收失败。
+
 ```powershell
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreserveAndReinstall -Samples 5 `
     -Msix C:/test/current.msix -EvidenceDirectory .tmp/lifecycle-candidate `

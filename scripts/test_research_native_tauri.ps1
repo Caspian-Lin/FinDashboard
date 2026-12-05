@@ -155,22 +155,71 @@ function Invoke-OfflinePhase([scriptblock]$Check) {
     }
 }
 
-function Wait-MsixRemoval($Witness, [bool]$KeepData) {
+function Save-RemovalEvidence([string]$Path, $Registered, [bool]$KeepData, [bool]$RemovedByRunner, [switch]$TimedOut) {
+    $phase = $null
+    $stateFile = Join-Path $instance 'state/state.json'
+    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        $candidate = (Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json).phase
+        if ($candidate -in @('ready', 'retained', 'purging')) { $phase = $candidate }
+    }
+    $record = @{
+        keep_data = $KeepData
+        package_registered = [bool]$Registered
+        package_full_name = $Registered.PackageFullName
+        package_status = if ($Registered) { "$($Registered.Status)" }
+        instance_present = Test-Path -LiteralPath $instance
+        database_present = Test-Path -LiteralPath (Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf
+        state_phase = $phase
+        removed_by_runner = $RemovedByRunner
+    }
+    if ($TimedOut) {
+        $record.appx_events = @(Get-WinEvent -FilterHashtable @{
+            LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
+            StartTime = (Get-Date).AddMinutes(-4)
+        } -MaxEvents 100 -ErrorAction SilentlyContinue | Where-Object {
+            $_.Message -and $_.Message.Contains($current.Name, [StringComparison]::OrdinalIgnoreCase)
+        } | Select-Object -First 8 | ForEach-Object {
+            @{
+                id = $_.Id
+                activity = $_.ActivityId
+                error_codes = @([regex]::Matches($_.Message, '(?i)\b0x[89a-f][0-9a-f]{7}\b') |
+                    ForEach-Object Value | Select-Object -Unique)
+            }
+        })
+    }
+    $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Path -Encoding utf8
+    $record
+}
+
+function Wait-MsixRemoval($Witness, [bool]$KeepData, [string]$EvidencePath) {
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $registered = $null
+    $statePresent = $false
     do {
         $registered = Get-AppxPackage -Name $current.Name
         $statePresent = Test-Path -LiteralPath $instance
         if (!$registered -and $statePresent -eq $KeepData) {
-            if ($KeepData -and !(Test-Path -LiteralPath (
-                Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf)) {
-                throw 'The preserve operation removed the research database.'
+            $removalTicks = [Diagnostics.Stopwatch]::GetTimestamp() - [long]$Witness.removal_started_ticks
+            $verification = Save-RemovalEvidence $EvidencePath $registered $KeepData $false
+            if ($KeepData -and (!$verification.database_present -or $verification.state_phase -ne 'retained')) {
+                throw 'The preserve operation did not leave the research database in retained state.'
             }
-            return ([Diagnostics.Stopwatch]::GetTimestamp() - [long]$Witness.removal_started_ticks) /
-                [double][Diagnostics.Stopwatch]::Frequency
+            return $removalTicks / [double][Diagnostics.Stopwatch]::Frequency
         }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'The manager did not unregister the MSIX and leave the expected research data state.'
+    $verification = Save-RemovalEvidence $EvidencePath $registered $KeepData $false -TimedOut
+    if ($KeepData -and $registered -and "$($registered.Version)" -ceq $current.Version -and
+        $verification.database_present -and $verification.state_phase -eq 'retained') {
+        # The runner can continue the independent reinstall and readback checks. Record the manager failure separately.
+        $registered | Remove-AppxPackage
+        $remaining = Get-AppxPackage -Name $current.Name
+        $cleanupEvidence = [IO.Path]::ChangeExtension($EvidencePath, 'runner-cleanup.json')
+        $cleanup = Save-RemovalEvidence $cleanupEvidence $remaining $KeepData (!$remaining)
+        if (!$remaining -and $cleanup.database_present -and $cleanup.state_phase -eq 'retained') { return }
+    }
+    throw ('The manager did not complete MSIX removal. Package registered: {0}. Instance present: {1}. Database present: {2}.' -f
+        $verification.package_registered, $verification.instance_present, $verification.database_present)
 }
 
 function Test-CleanInstall([string]$SampleEvidence) {
@@ -186,7 +235,8 @@ function Test-CleanInstall([string]$SampleEvidence) {
             $installed = Install-Candidate
             $mode = if ($PreserveAndReinstall) { 'preserve' } else { 'purge' }
             $cold = Test-Tauri $installed.package (Join-Path $SampleEvidence 'current-clean-uia') $mode
-            $uninstallSeconds = Wait-MsixRemoval $cold ([bool]$PreserveAndReinstall)
+            $uninstallSeconds = Wait-MsixRemoval $cold ([bool]$PreserveAndReinstall) `
+                (Join-Path $SampleEvidence 'first-removal.json')
             $timings = [ordered]@{
                 install_registered_seconds = $installed.registration_seconds
                 management_seconds = $cold.management_seconds
@@ -214,14 +264,16 @@ function Test-CleanInstall([string]$SampleEvidence) {
                 $warm = Test-Tauri $reinstalled.package (Join-Path $SampleEvidence 'retained-data-uia') 'purge' $before
                 $timings.reinstall_gateway_seconds = $warm.start_seconds
                 $timings.reinstall_workbench_seconds = $warm.first_workbench_seconds
-                $timings.purge_uninstall_seconds = Wait-MsixRemoval $warm $false
+                $timings.purge_uninstall_seconds = Wait-MsixRemoval $warm $false `
+                    (Join-Path $SampleEvidence 'purge-removal.json')
             } else {
                 $timings.purge_uninstall_seconds = $uninstallSeconds
             }
             @{
                 timings = $timings
                 cold = $cold
-                preserved_reinstall_verified = [bool]$PreserveAndReinstall
+                preserved_reinstall_verified = [bool]($PreserveAndReinstall -and $null -ne $uninstallSeconds)
+                retained_data_readback_verified = [bool]$PreserveAndReinstall
             }
         }
     } finally {
@@ -287,6 +339,7 @@ $budgetFailures = @(foreach ($metric in $limits.Keys) {
     }
 })
 $cold = $sampleResults[0].cold
+$preserveFailures = @($sampleResults | Where-Object { $PreserveAndReinstall -and !$_.preserved_reinstall_verified })
 @{
     msix_version = $current.Version
     cold_start_seconds = $cold.start_seconds
@@ -296,7 +349,8 @@ $cold = $sampleResults[0].cold
     research = $cold.research
     stopped = $cold.stopped
     uninstalled = $true
-    preserved_reinstall_verified = [bool]$PreserveAndReinstall
+    preserved_reinstall_verified = [bool]($PreserveAndReinstall -and !$preserveFailures.Count)
+    retained_data_readback_verified = [bool]$PreserveAndReinstall
     package_bytes = (Get-Item -LiteralPath $Msix).Length
     package_sha256 = (Get-FileHash -LiteralPath $Msix -Algorithm SHA256).Hash.ToLowerInvariant()
     signed = $current.Signed
@@ -314,4 +368,5 @@ $cold = $sampleResults[0].cold
     p95_budget_seconds = $limits
     budget_failures = $budgetFailures
 } | ConvertTo-Json -Depth 11 | Set-Content -LiteralPath (Join-Path $evidence 'tauri-verification.json') -Encoding utf8
+if ($preserveFailures.Count) { throw 'Manager-initiated MSIX unregistration timed out. See first-removal.json for the app outcome.' }
 if ($budgetFailures) { throw ($budgetFailures -join [Environment]::NewLine) }
