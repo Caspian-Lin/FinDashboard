@@ -260,12 +260,14 @@ function Test-CleanInstall([string]$SampleEvidence) {
                 @{ research = $cold.research } | ConvertTo-Json -Depth 6 |
                     Set-Content -LiteralPath $before -Encoding utf8
                 $reinstalled = Install-Candidate
-                $timings.reinstall_registered_seconds = $reinstalled.registration_seconds
                 $warm = Test-Tauri $reinstalled.package (Join-Path $SampleEvidence 'retained-data-uia') 'purge' $before
-                $timings.reinstall_gateway_seconds = $warm.start_seconds
-                $timings.reinstall_workbench_seconds = $warm.first_workbench_seconds
-                $timings.purge_uninstall_seconds = Wait-MsixRemoval $warm $false `
-                    (Join-Path $SampleEvidence 'purge-removal.json')
+                $purgeSeconds = Wait-MsixRemoval $warm $false (Join-Path $SampleEvidence 'purge-removal.json')
+                if ($null -ne $uninstallSeconds) {
+                    $timings.reinstall_registered_seconds = $reinstalled.registration_seconds
+                    $timings.reinstall_gateway_seconds = $warm.start_seconds
+                    $timings.reinstall_workbench_seconds = $warm.first_workbench_seconds
+                    $timings.purge_uninstall_seconds = $purgeSeconds
+                }
             } else {
                 $timings.purge_uninstall_seconds = $uninstallSeconds
             }
@@ -317,7 +319,7 @@ $sampleResults = @(for ($number = 1; $number -le $Samples; $number++) {
     Test-CleanInstall $samplePath
 })
 $summary = [ordered]@{}
-foreach ($metric in $sampleResults[0].timings.Keys) {
+foreach ($metric in ($sampleResults | ForEach-Object { $_.timings.Keys } | Select-Object -Unique)) {
     $values = [double[]]@($sampleResults | ForEach-Object {
         $value = $_.timings[$metric]
         if ($null -ne $value) { $value }
