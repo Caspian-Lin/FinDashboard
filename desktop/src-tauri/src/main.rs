@@ -175,9 +175,8 @@ async fn desktop_operation(
         })?;
         #[cfg(windows)]
         let removes_package = if result.exit_code == 0 && preserves_data {
-            native_runtime::msix::remove_current().map_err(|error| {
-                format!("Windows 无法移除应用包，可从 Windows 设置重试。{error}")
-            })?
+            native_runtime::schedule_preserved_package_removal(desktop_native_root(&host).as_deref())
+                .map_err(|error| format!("Windows 无法移除应用包，可从 Windows 设置重试。{error}"))?
         } else {
             false
         };

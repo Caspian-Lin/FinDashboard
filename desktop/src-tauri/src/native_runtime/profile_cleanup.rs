@@ -1,6 +1,6 @@
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io,
     os::windows::{
@@ -18,7 +18,7 @@ use std::{
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
-    Foundation::WAIT_OBJECT_0,
+    Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE,
     System::{
         Com::CoTaskMemFree,
@@ -27,9 +27,10 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
-use super::{check_directory, regular_file, Channel};
+use super::{check_directory, load_saved_state, msix, regular_file, Channel, Phase};
 
-const ACTION: &str = "--finboard-complete-native-purge";
+const PURGE_ACTION: &str = "--finboard-complete-native-purge";
+const PRESERVE_ACTION: &str = "--finboard-remove-preserved-msix";
 const MARKER: &str = "profile-cleanup.pending";
 
 pub(super) fn schedule(root: &Path, channel: Channel) -> io::Result<()> {
@@ -43,8 +44,30 @@ pub(super) fn schedule(root: &Path, channel: Channel) -> io::Result<()> {
             OpenOptions::new().write(true).open(root.join(MARKER))
         })?
         .sync_all()?;
+    launch_helper(PURGE_ACTION, channel.directory())
+}
+
+pub(crate) fn schedule_preserved_package_removal(root: Option<&Path>) -> io::Result<bool> {
+    let Some(package) = msix::package_full_name() else {
+        return Ok(false);
+    };
+    let package = package.to_string_lossy();
+    let instance = root.and_then(Path::file_name);
+    if !msix::package_channel(&package)
+        .is_some_and(|channel| instance == Some(OsStr::new(channel.directory())))
+    {
+        return Err(io::Error::other(
+            "Research package and instance channels differ",
+        ));
+    }
+    // The helper waits for the manager to release its package before requesting unregistration.
+    launch_helper(PRESERVE_ACTION, &package)?;
+    Ok(true)
+}
+
+fn launch_helper(action: &str, target: &str) -> io::Result<()> {
     Command::new(env::current_exe()?)
-        .args([ACTION, channel.directory(), &std::process::id().to_string()])
+        .args([action, target, &std::process::id().to_string()])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -55,24 +78,29 @@ pub(super) fn schedule(root: &Path, channel: Channel) -> io::Result<()> {
 
 pub(crate) fn run_if_requested() -> Option<i32> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(ACTION)) {
-        return None;
-    }
+    let action = args.next()?;
+    let purge = match action.to_str()? {
+        PURGE_ACTION => true,
+        PRESERVE_ACTION => false,
+        _ => return None,
+    };
     let mut complete = || -> io::Result<()> {
-        let channel = match args
+        let target = args
             .next()
             .and_then(|value| value.into_string().ok())
-            .as_deref()
-        {
-            Some("ResearchDesktop") => Channel::Release,
-            Some("ResearchDesktopPreview") => Channel::Preview,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Invalid cleanup channel",
-                ))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing cleanup target"))?;
+        let channel = if purge {
+            match target.as_str() {
+                "ResearchDesktop" => Some(Channel::Release),
+                "ResearchDesktopPreview" => Some(Channel::Preview),
+                _ => None,
             }
-        };
+        } else {
+            msix::package_full_name()
+                .filter(|package| package.to_string_lossy() == target)
+                .and_then(|_| msix::package_channel(&target))
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid cleanup target"))?;
         let parent = args
             .next()
             .and_then(|value| value.into_string().ok())
@@ -85,28 +113,52 @@ pub(crate) fn run_if_requested() -> Option<i32> {
                 "Invalid cleanup arguments",
             ));
         }
-        let root = known_folder(&FOLDERID_LocalAppData)?
-            .join("FinDashboard")
-            .join(channel.directory());
-        if !marker_present(&root)? {
-            return Ok(());
+        let instance_parent = known_folder(&FOLDERID_LocalAppData)?.join("FinDashboard");
+        let root = instance_parent.join(channel.directory());
+        if purge {
+            if !marker_present(&root)? {
+                return Ok(());
+            }
+        } else {
+            check_directory(&instance_parent)?;
+            check_directory(&root)?;
         }
         let _guard = cleanup_lock(&root)?;
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent) };
-        if !handle.is_null() {
-            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-            if unsafe { WaitForSingleObject(handle.as_raw_handle(), 30_000) } != WAIT_OBJECT_0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Desktop manager did not exit",
-                ));
+        wait_for_manager(parent)?;
+        if purge {
+            finish(&root)?;
+        } else {
+            check_directory(&root)?;
+            let state = load_saved_state(&root.join("state")).map_err(io::Error::other)?;
+            if state.is_some_and(|state| state.phase != Phase::Retained) {
+                return Err(io::Error::other("Research instance is no longer retained"));
             }
         }
-        finish(&root)?;
-        super::msix::remove_current()?;
+        msix::remove_current()?;
         Ok(())
     };
     Some(if complete().is_ok() { 0 } else { 1 })
+}
+
+fn wait_for_manager(parent: u32) -> io::Result<()> {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent) };
+    if handle.is_null() {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    match unsafe { WaitForSingleObject(handle.as_raw_handle(), 30_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Desktop manager did not exit",
+        )),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 pub(super) fn recover_pending(root: &Path) -> io::Result<()> {
@@ -131,7 +183,7 @@ fn marker_present(root: &Path) -> io::Result<bool> {
     }
 }
 
-fn cleanup_lock(root: &Path) -> io::Result<File> {
+pub(super) fn cleanup_lock(root: &Path) -> io::Result<File> {
     let lock = root.with_extension("cleanup.lock");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
