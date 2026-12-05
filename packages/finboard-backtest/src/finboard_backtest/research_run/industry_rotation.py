@@ -130,13 +130,15 @@ def rotation_release_inputs(
 
 async def require_rotation_benchmark_history(
     policy: IndustryRotationSpec, provider: FrozenReleaseProvider,
-    calendar: Sequence[date], decisions: Sequence[date],
+    calendar: Sequence[date], decisions: Sequence[date], *, valuation_start: date | None,
 ) -> None:
     offsets = [bisect_left(calendar, day) for day in decisions]
     if not offsets or offsets[0] < WIDE_LOOKBACK - 1:
         raise ValueError("industry_rotation_preheat_missing")
     closing_cutoff = datetime.combine(calendar[-1], ROTATION_DECISION_TIME)
-    broad_days = set(calendar[offsets[0] - WIDE_LOOKBACK + 1:])
+    valuation_offset = bisect_left(calendar, valuation_start) if valuation_start is not None else 0
+    start = min(valuation_offset, offsets[0] - WIDE_LOOKBACK + 1)
+    broad_days = set(calendar[start:])
     sector_days = {day for offset in offsets for day in calendar[offset - SECTOR_LOOKBACK + 1:offset + 1]}
     for required, codes in (
         (broad_days, (WIDE_BENCHMARK, SMALL_CAP_BENCHMARK)),

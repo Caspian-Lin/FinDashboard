@@ -66,18 +66,24 @@ def test_quarterly_eps_across_years_and_before_and_after_revision() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("missing_code", "offset"), [
-    (None, 0), (WIDE_BENCHMARK, 1), (WIDE_BENCHMARK, 213),
-    (SMALL_CAP_BENCHMARK, 205), ("801780.SI", 140),
+@pytest.mark.parametrize(("missing_code", "offset", "valuation_offset", "expect_gap"), [
+    (None, 0, None, False),
+    (WIDE_BENCHMARK, 1, None, True),
+    (WIDE_BENCHMARK, 5, 10, False),
+    (WIDE_BENCHMARK, 15, 10, True),
+    (WIDE_BENCHMARK, 280, None, True),
+    (SMALL_CAP_BENCHMARK, 260, None, True),
+    ("801780.SI", 210, None, True),
 ])
 async def test_rotation_preflight_checks_frozen_benchmark_warmup_and_valuation(
-    missing_code: str | None, offset: int,
+    missing_code: str | None, offset: int, valuation_offset: int | None, expect_gap: bool,
 ) -> None:
     industry_code = "801780.SI"
     start = date(2024, 1, 1)
-    calendar = [day for i in range(300) if (day := start + timedelta(days=i)).weekday() < 5]
-    decisions = [calendar[199], calendar[210]]
+    calendar = [day for i in range(395) if (day := start + timedelta(days=i)).weekday() < 5]
+    decisions = [calendar[245], calendar[265]]
     gap = calendar[offset]
+    valuation_start = calendar[valuation_offset] if valuation_offset is not None else None
 
     async def closes(symbol: Symbol, period: BarPeriod, start: date, end: date, *,
                      decision_at: datetime, adjust: str) -> list[PointInTimePrice]:
@@ -88,11 +94,11 @@ async def test_rotation_preflight_checks_frozen_benchmark_warmup_and_valuation(
                     fetch_point_in_time_prices=AsyncMock(side_effect=closes))
     spec = IndustryRotationSpec(version="industry_trend_v1", variant="B", taxonomy="SW2021",
                                 industry_benchmarks={"801780": industry_code})
-    if missing_code is None:
-        await require_rotation_benchmark_history(spec, provider, calendar, decisions)
-    else:
+    if expect_gap:
         with pytest.raises(ValueError, match=rf"industry_rotation_benchmark_gap: {missing_code} {gap}"):
-            await require_rotation_benchmark_history(spec, provider, calendar, decisions)
+            await require_rotation_benchmark_history(spec, provider, calendar, decisions, valuation_start=valuation_start)
+    else:
+        await require_rotation_benchmark_history(spec, provider, calendar, decisions, valuation_start=valuation_start)
 
 
 def test_rotation_variants_share_qualification_and_c_keeps_b_positions() -> None:

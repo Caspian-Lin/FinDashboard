@@ -649,6 +649,7 @@ class ResearchRunSubmissionService:
             raise ResearchInvalidInputError(str(exc), code="rank_buffer_invalid") from exc
         open_policy = raw_open_policy(submitted_parameters)
         trading_days = frozen_raw_open_calendar(frozen_parameters) if open_policy is not None else None
+        valuation_start: date | None = None
         open_calendar: list[date] = []
         decision_dates: list[date] = []
         if schedule is not None and schedule.kind == "custom":
@@ -674,6 +675,7 @@ class ResearchRunSubmissionService:
                 )
                 open_calendar = trading_days
                 if open_window is not None:
+                    valuation_start = open_window["decision_start"]
                     decision_dates = [day for day in decision_dates
                                       if open_window["decision_start"] <= day <= open_window["decision_end"]]
                     open_calendar = [day for day in trading_days if day <= open_window["valuation_end"]]
@@ -707,7 +709,9 @@ class ResearchRunSubmissionService:
                     FrozenReleaseProvider, release_root=self._release_root,
                     release_id=primary.release_id, expected_checksum=primary.release_checksum,
                 )
-                await require_rotation_benchmark_history(rotation, provider, open_calendar, decision_dates)
+                await require_rotation_benchmark_history(
+                    rotation, provider, open_calendar, decision_dates, valuation_start=valuation_start,
+                )
             except (ValueError, DatasetReleaseError) as exc:
                 raise ResearchInvalidInputError(str(exc), code="industry_rotation_invalid") from exc
         if "exposure_symbol" in payload.benchmark_config:

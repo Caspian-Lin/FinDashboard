@@ -296,12 +296,13 @@ function Get-StartupDiagnostic {
         workbench_controls = @(foreach ($id in @('open-workbench', 'open-workbench-alternate')) {
             $button = Find-Control $id @()
             $pattern = $null
+            $name = if ($button -and $button.Current.Name -in ($inAppNames + $browserNames)) {
+                $button.Current.Name
+            }
             @{
                 id = $id
                 found = [bool]$button
-                name = if ($button -and $button.Current.Name -in ($inAppNames + $browserNames)) {
-                    $button.Current.Name
-                }
+                name = $name
                 enabled = [bool]($button -and $button.Current.IsEnabled)
                 offscreen = [bool]($button -and $button.Current.IsOffscreen)
                 invoke = [bool]($button -and $button.TryGetCurrentPattern($invokePattern, [ref]$pattern))
