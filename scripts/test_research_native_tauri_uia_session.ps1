@@ -9,6 +9,8 @@ param(
     [string]$StateDirectory,
     [string]$PythonExe,
     [string]$MsixPackageFullName,
+    [ValidateSet('purge', 'preserve')][string]$UninstallMode = 'purge',
+    [string]$BeforeReinstall,
     [Parameter(DontShow = $true)][switch]$RunTask,
     [Parameter(DontShow = $true)][string]$ExpectedSid
 )
@@ -31,6 +33,9 @@ $package = if ($MsixPackageFullName) {
 }
 if ($MsixPackageFullName -and (!$package -or $package.InstallLocation -ine $candidateDirectory)) {
     throw 'The UI Automation package must match the registered MSIX executable.'
+}
+if (($UninstallMode -eq 'preserve' -or $BeforeReinstall) -and (!$package -or $Mode -eq 'probe')) {
+    throw 'Preserved reinstall requires an installed MSIX and the full probe.'
 }
 if ($Mode -ne 'probe') {
     $staged = (Split-Path -Parent $candidateDirectory) -ieq $env:ProgramFiles -and
@@ -104,6 +109,8 @@ if ($RunTask) {
                 PythonExe = $PythonExe
                 ResearchEvidence = Join-Path $evidence 'research-before-shutdown.json'
                 VerifyMsixSandbox = [bool]$package
+                UninstallMode = $UninstallMode
+                BeforeReinstall = $BeforeReinstall
             }
             $result.interaction = & $fullProbe @options | ConvertFrom-Json
             if (!$manager.WaitForExit(30000) -or $manager.ExitCode -ne 0) {
@@ -157,7 +164,12 @@ $arguments = @(
 $timeoutSeconds = 60
 if ($Mode -ne 'probe') {
     $arguments += @('-ServicePort', $ServicePort, '-StateDirectory', ('"' + $StateDirectory + '"'),
-        '-PythonExe', ('"' + $PythonExe + '"'), '-MsixPackageFullName', $MsixPackageFullName)
+        '-PythonExe', ('"' + $PythonExe + '"'), '-UninstallMode', $UninstallMode)
+    if ($MsixPackageFullName) { $arguments += @('-MsixPackageFullName', $MsixPackageFullName) }
+    if ($BeforeReinstall) {
+        $previous = (Resolve-Path -LiteralPath $BeforeReinstall).ProviderPath
+        $arguments += @('-BeforeReinstall', ('"' + $previous + '"'))
+    }
     $timeoutSeconds = 1020
 }
 $action = New-ScheduledTaskAction -Execute $taskShell -Argument ($arguments -join ' ') -WorkingDirectory $PSScriptRoot

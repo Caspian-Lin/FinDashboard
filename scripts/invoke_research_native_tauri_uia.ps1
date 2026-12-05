@@ -7,7 +7,9 @@ param(
     [Parameter(Mandatory = $true)][string]$StateDirectory,
     [Parameter(Mandatory = $true)][string]$PythonExe,
     [Parameter(Mandatory = $true)][string]$ResearchEvidence,
-    [switch]$VerifyMsixSandbox
+    [switch]$VerifyMsixSandbox,
+    [ValidateSet('purge', 'preserve')][string]$UninstallMode = 'purge',
+    [string]$BeforeReinstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -364,16 +366,84 @@ function Start-ResearchGateway {
             $state.phase -eq 'ready' -and $state.port -eq $ServicePort
         }
     })
-    return $seconds
+    $savedReadySeconds = $timer.Elapsed.TotalSeconds
+    $log = Join-Path $StateDirectory 'logs/gateway.log'
+    $migrationSeconds = if (Test-Path -LiteralPath $log -PathType Leaf) {
+        foreach ($line in (Get-Content -LiteralPath $log -TotalCount 16)) {
+            if ($line -cmatch '^\{"event": "native_migrations_ready", "elapsed_ms": ([0-9]+(?:\.[0-9]+)?)\}$') {
+                [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) / 1000
+                break
+            }
+        }
+    }
+    return @{
+        gateway_seconds = $seconds
+        saved_ready_seconds = $savedReadySeconds
+        migration_and_recovery_seconds = $migrationSeconds
+    }
+}
+
+function Test-Workbench([bool]$WithSample) {
+    $readyText = if ($WithSample) {
+        'Native research clean installation verification'
+    } else {
+        @('No research topics yet', '还没有研究课题')
+    }
+    $open = Wait-Enabled 'open-workbench' @('Open in app', '在应用内打开') -Button
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-Control $open
+    [void](Wait-Uia 'the research workbench topic list to render' {
+        foreach ($window in Get-CandidateWindows) {
+            if ($window.Current.NativeWindowHandle -ne $managementHwnd.ToInt64() -and
+                (Find-Control '' $readyText $window)) {
+                return $true
+            }
+        }
+    })
+    $timer.Elapsed.TotalSeconds
 }
 
 function Stop-ResearchGateway {
     # The gateway can answer before the manager finishes the operation and its
     # client inventory refresh. The stop control is disabled until both return.
-    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70)
-    [void](Wait-Uia 'the research listener to stop' {
-        !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
-    } 60)
+    $stop = Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70
+    $editionRuntime = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition/runtime'
+    $private = Join-Path $StateDirectory 'private'
+    $ownedRuntimeRoots = @($editionRuntime, (Join-Path $private 'postgres-runtime'),
+        (Join-Path $private 'service-runtime')) | ForEach-Object {
+        [IO.Path]::GetFullPath($_).TrimEnd([char]92, [char]47) + [IO.Path]::DirectorySeparatorChar
+    }
+    $children = @(Get-Process -Name 'python', 'postgres' -ErrorAction SilentlyContinue | Where-Object {
+        $path = $_.Path
+        $path -and ($ownedRuntimeRoots | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })
+    })
+    try {
+        $gateway = @(Get-NetTCPConnection -State Listen -LocalPort $ServicePort |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+        $postgres = [int](Get-Content -LiteralPath (Join-Path $StateDirectory 'postgres-data/postmaster.pid') -TotalCount 1)
+        if (!$gateway.Count -or $postgres -notin $children.Id -or
+            ($gateway | Where-Object { $_ -notin $children.Id })) {
+            throw 'Cannot establish ownership of the active native research processes.'
+        }
+        # Open the handles before stopping, so a reused process ID cannot count as a survivor.
+        foreach ($child in $children) { [void]$child.Handle }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-Control $stop
+        [void](Wait-Uia 'the research listener to stop' {
+            !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
+        } 60)
+        $listenerSeconds = $timer.Elapsed.TotalSeconds
+        [void](Wait-Uia 'the native runtime processes to exit' {
+            -not ($children | Where-Object { !$_.HasExited })
+        } 30)
+        @{
+            listener_closed_seconds = $listenerSeconds
+            processes_reaped_seconds = $timer.Elapsed.TotalSeconds
+            process_count = $children.Count
+        }
+    } finally {
+        foreach ($child in $children) { $child.Dispose() }
+    }
 }
 
 function Invoke-InstalledResearchProbe([string[]]$Arguments, [string]$LogName) {
@@ -399,8 +469,11 @@ try {
         }
     }
     $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
+    $managementSeconds = ([DateTime]::UtcNow - $manager.StartTime.ToUniversalTime()).TotalSeconds
     $action = 'start the gateway and check readiness'
-    $startSeconds = Start-ResearchGateway
+    $start = Start-ResearchGateway
+    $startSeconds = $start.gateway_seconds
+    $firstWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench ([bool]$BeforeReinstall) }
 
     $action = 'verify research and MCP state'
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
@@ -428,21 +501,27 @@ try {
     $action = 'register research code and complete a sample run through installed MCP'
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
-    $research = Invoke-InstalledResearchProbe $arguments 'installed-research.log'
+    $research = if ($BeforeReinstall) {
+        Invoke-InstalledResearchProbe ($arguments + @('--before-reinstall', $BeforeReinstall)) 'reinstalled-research.log'
+    } else {
+        Invoke-InstalledResearchProbe $arguments 'installed-research.log'
+    }
     @{ start_seconds=$startSeconds; research=$research } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the gateway before restarting'
-    Stop-ResearchGateway
+    $stop = Stop-ResearchGateway
     $action = 'restart the gateway and check readiness'
-    $restartSeconds = Start-ResearchGateway
+    $restart = Start-ResearchGateway
+    $restartSeconds = $restart.gateway_seconds
+    $restartWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench $true }
     $action = 'read the frozen research evidence through the same MCP client after restarting'
     $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'
     @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the restarted gateway and check the listener'
-    Stop-ResearchGateway
+    $restartStop = Stop-ResearchGateway
 
     $action = 'open the maintenance section'
     if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
@@ -451,19 +530,41 @@ try {
         }
         Expand-Control $maintenance
     }
-    $action = 'open the removal prompt and enter its confirmation'
-    Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
-    $confirmation = Wait-Enabled 'confirmation' @(
-        'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
-    (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
-    $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
+    if ($UninstallMode -eq 'preserve') {
+        $exitControl = Wait-Enabled 'preserve' @('Uninstall and keep research data', '卸载并保留研究数据') -Button
+    } else {
+        $action = 'open the removal prompt and enter its confirmation'
+        Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
+        $confirmation = Wait-Enabled 'confirmation' @(
+            'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
+        (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
+        $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
+    }
     $action = 'exit the manager normally'
+    $removalStartedTicks = [Diagnostics.Stopwatch]::GetTimestamp()
     try { Invoke-Control $exitControl }
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
-    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
-        restart_seconds=$restartSeconds; restart_verified=$true; start_dispatch_hresult=$startDispatch } |
+    @{
+        technology = 'windows-uia'
+        research = $research
+        start_seconds = $startSeconds
+        restart_seconds = $restartSeconds
+        management_seconds = $managementSeconds
+        start_saved_ready_seconds = $start.saved_ready_seconds
+        first_migration_and_recovery_seconds = $start.migration_and_recovery_seconds
+        restart_migration_and_recovery_seconds = $restart.migration_and_recovery_seconds
+        restart_saved_ready_seconds = $restart.saved_ready_seconds
+        first_workbench_seconds = $firstWorkbenchSeconds
+        restart_workbench_seconds = $restartWorkbenchSeconds
+        stop = $stop
+        restart_stop = $restartStop
+        removal_started_ticks = $removalStartedTicks
+        stopped = $true
+        restart_verified = $true
+        start_dispatch_hresult = $startDispatch
+    } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
     $failure = $_.Exception.Message

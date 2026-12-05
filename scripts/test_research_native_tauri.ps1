@@ -10,6 +10,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Msix,
     [Parameter(Mandatory = $true)][string]$EvidenceDirectory,
     [switch]$DisconnectDuringClean,
+    [switch]$PreserveAndReinstall,
+    [ValidateRange(1, 2147483647)][int]$Samples = 1,
+    [string]$TimingBudget,
     [switch]$IsolatedRunner
 )
 
@@ -80,6 +83,7 @@ $runtimeVersion = if ($current.Version -match '^(\d+\.\d+\.\d+)\.([1-9]\d*)$') {
 }
 
 function Install-Candidate {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     if ($current.Signed) { Add-AppxPackage -Path $Msix }
     elseif ($preview) { Add-AppxPackage -Path $Msix -AllowUnsigned }
     else { throw 'A release MSIX must be signed.' }
@@ -87,20 +91,23 @@ function Install-Candidate {
     if (!$installed -or "$($installed.Version)" -cne $current.Version) {
         throw "Expected the MSIX package registered at version $($current.Version)."
     }
+    $registrationSeconds = $timer.Elapsed.TotalSeconds
     $manifest = Get-Content -LiteralPath (Join-Path $installed.InstallLocation 'edition/native-runtime.json') -Raw |
         ConvertFrom-Json
     if ($manifest.backend -cne 'windows-native' -or $manifest.channel -cne $channel -or
         $manifest.version -cne $runtimeVersion) {
         throw 'The installed Windows runtime must match the MSIX channel and version.'
     }
-    return $installed
+    return @{ package = $installed; registration_seconds = $registrationSeconds }
 }
 
-function Test-Tauri($Installed) {
+function Test-Tauri($Installed, [string]$EvidencePath, [string]$UninstallMode, [string]$BeforeReinstall) {
     $options = @{
         ProbeExecutable = (Join-Path $Installed.InstallLocation 'finboard-research-desktop.exe')
         MsixPackageFullName = $Installed.PackageFullName
-        EvidenceDirectory = (Join-Path $evidence 'current-clean-uia')
+        EvidenceDirectory = $EvidencePath
+        UninstallMode = $UninstallMode
+        BeforeReinstall = $BeforeReinstall
         IsolatedRunner = $true
         Mode = 'clean'
         ServicePort = $servicePort
@@ -148,7 +155,25 @@ function Invoke-OfflinePhase([scriptblock]$Check) {
     }
 }
 
-function Test-CleanInstall {
+function Wait-MsixRemoval($Witness, [bool]$KeepData) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    do {
+        $registered = Get-AppxPackage -Name $current.Name
+        $statePresent = Test-Path -LiteralPath $instance
+        if (!$registered -and $statePresent -eq $KeepData) {
+            if ($KeepData -and !(Test-Path -LiteralPath (
+                Join-Path $instance 'state/postgres-data/PG_VERSION') -PathType Leaf)) {
+                throw 'The preserve operation removed the research database.'
+            }
+            return ([Diagnostics.Stopwatch]::GetTimestamp() - [long]$Witness.removal_started_ticks) /
+                [double][Diagnostics.Stopwatch]::Frequency
+        }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The manager did not unregister the MSIX and leave the expected research data state.'
+}
+
+function Test-CleanInstall([string]$SampleEvidence) {
     if ($DisconnectDuringClean) {
         $dockerDesktop = Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
             Where-Object DisplayName -EQ 'Docker Desktop'
@@ -157,32 +182,107 @@ function Test-CleanInstall {
         }
     }
     try {
-        $cold = Invoke-OfflinePhase {
+        $sample = Invoke-OfflinePhase {
             $installed = Install-Candidate
-            $cold = Test-Tauri $installed
-            $deadline = [DateTime]::UtcNow.AddSeconds(45)
-            while (((Test-Path -LiteralPath $instance) -or (Get-AppxPackage -Name $current.Name)) -and
-                [DateTime]::UtcNow -lt $deadline) {
-                Start-Sleep -Milliseconds 250
+            $mode = if ($PreserveAndReinstall) { 'preserve' } else { 'purge' }
+            $cold = Test-Tauri $installed.package (Join-Path $SampleEvidence 'current-clean-uia') $mode
+            $uninstallSeconds = Wait-MsixRemoval $cold ([bool]$PreserveAndReinstall)
+            $timings = [ordered]@{
+                install_registered_seconds = $installed.registration_seconds
+                management_seconds = $cold.management_seconds
+                first_gateway_seconds = $cold.start_seconds
+                first_saved_ready_seconds = $cold.start_saved_ready_seconds
+                first_migration_and_recovery_seconds = $cold.first_migration_and_recovery_seconds
+                restart_migration_and_recovery_seconds = $cold.restart_migration_and_recovery_seconds
+                first_workbench_seconds = $cold.first_workbench_seconds
+                restart_gateway_seconds = $cold.restart_seconds
+                restart_saved_ready_seconds = $cold.restart_saved_ready_seconds
+                restart_workbench_seconds = $cold.restart_workbench_seconds
+                stop_listener_seconds = $cold.stop.listener_closed_seconds
+                stop_reaped_seconds = $cold.stop.processes_reaped_seconds
+                restart_stop_listener_seconds = $cold.restart_stop.listener_closed_seconds
+                restart_stop_reaped_seconds = $cold.restart_stop.processes_reaped_seconds
             }
-            if ((Test-Path -LiteralPath $instance) -or (Get-AppxPackage -Name $current.Name)) {
-                throw 'The manager did not purge the local instance and remove the MSIX registration.'
+            if ($PreserveAndReinstall) {
+                $timings.preserve_uninstall_seconds = $uninstallSeconds
+                $before = Join-Path $SampleEvidence 'before-reinstall.json'
+                @{ research = $cold.research } | ConvertTo-Json -Depth 6 |
+                    Set-Content -LiteralPath $before -Encoding utf8
+                $reinstalled = Install-Candidate
+                $timings.reinstall_registered_seconds = $reinstalled.registration_seconds
+                $warm = Test-Tauri $reinstalled.package (Join-Path $SampleEvidence 'retained-data-uia') 'purge' $before
+                $timings.reinstall_gateway_seconds = $warm.start_seconds
+                $timings.reinstall_workbench_seconds = $warm.first_workbench_seconds
+                $timings.purge_uninstall_seconds = Wait-MsixRemoval $warm $false
+            } else {
+                $timings.purge_uninstall_seconds = $uninstallSeconds
             }
-            return $cold
+            @{
+                timings = $timings
+                cold = $cold
+                preserved_reinstall_verified = [bool]$PreserveAndReinstall
+            }
         }
     } finally {
         Get-AppxPackage -Name $current.Name | Remove-AppxPackage
     }
     if ($DisconnectDuringClean) {
         @{ msix_version=$current.Version; docker_desktop_installed=$false; adapters_up=$false;
-            restart_verified=$cold.restart_verified; uninstalled=$true } |
-            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'offline-install.json') -Encoding UTF8
+            restart_verified=$sample.cold.restart_verified; uninstalled=$true } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $SampleEvidence 'offline-install.json') -Encoding UTF8
     }
-    return $cold
+    return $sample
+}
+
+function Get-Percentile([double[]]$Values, [double]$Fraction) {
+    $sorted = @($Values | Sort-Object)
+    $position = ($sorted.Count - 1) * $Fraction
+    $lower = [int][Math]::Floor($position)
+    $upper = [int][Math]::Ceiling($position)
+    return $sorted[$lower] + ($sorted[$upper] - $sorted[$lower]) * ($position - $lower)
 }
 
 $servicePort = if ($preview) { 8376 } else { 8276 }
-$cold = Test-CleanInstall
+$limits = if ($TimingBudget) {
+    $budget = Get-Content -LiteralPath $TimingBudget -Raw | ConvertFrom-Json -AsHashtable
+    if ($budget -isnot [System.Collections.IDictionary] -or !$budget.Count) {
+        throw 'The timing budget must be a nonempty JSON object of metric names and p95 seconds.'
+    }
+    foreach ($metric in $budget.Keys) {
+        $limit = $budget[$metric]
+        if ($limit -isnot [ValueType] -or $limit -is [bool] -or
+            ![double]::IsFinite($limit) -or $limit -le 0) {
+            throw "The timing budget for $metric must be a finite positive number."
+        }
+    }
+    $budget
+}
+$sampleResults = @(for ($number = 1; $number -le $Samples; $number++) {
+    $samplePath = if ($Samples -eq 1) { $evidence } else {
+        (New-Item -Path (Join-Path $evidence "sample-$number") -ItemType Directory -Force).FullName
+    }
+    Test-CleanInstall $samplePath
+})
+$summary = [ordered]@{}
+foreach ($metric in $sampleResults[0].timings.Keys) {
+    $values = [double[]]@($sampleResults | ForEach-Object {
+        $value = $_.timings[$metric]
+        if ($null -ne $value) { $value }
+    })
+    if (!$values.Count) { continue }
+    $summary[$metric] = @{
+        n = $values.Count
+        p50_seconds = Get-Percentile $values 0.5
+        p95_seconds = Get-Percentile $values 0.95
+    }
+}
+$budgetFailures = @(foreach ($metric in $limits.Keys) {
+    if (!$summary.Contains($metric)) { "Timing budget metric was not measured: $metric" }
+    elseif ($summary[$metric].p95_seconds -gt $limits[$metric]) {
+        "$metric p95 $($summary[$metric].p95_seconds)s exceeded $($limits[$metric])s"
+    }
+})
+$cold = $sampleResults[0].cold
 @{
     msix_version = $current.Version
     cold_start_seconds = $cold.start_seconds
@@ -192,4 +292,22 @@ $cold = Test-CleanInstall
     research = $cold.research
     stopped = $cold.stopped
     uninstalled = $true
-} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $evidence 'tauri-verification.json') -Encoding utf8
+    preserved_reinstall_verified = [bool]$PreserveAndReinstall
+    package_bytes = (Get-Item -LiteralPath $Msix).Length
+    package_sha256 = (Get-FileHash -LiteralPath $Msix -Algorithm SHA256).Hash.ToLowerInvariant()
+    signed = $current.Signed
+    channel = $channel
+    hardware = @{
+        windows_version = [Environment]::OSVersion.Version.ToString()
+        logical_processors = [Environment]::ProcessorCount
+        physical_memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+        processor_names = @(Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name)
+    }
+    fixture = 'installed starter bundle and research code'
+    cache_conditions = 'fresh instance on first start; operating-system file cache uncontrolled'
+    samples = $sampleResults
+    timings = $summary
+    p95_budget_seconds = $limits
+    budget_failures = $budgetFailures
+} | ConvertTo-Json -Depth 11 | Set-Content -LiteralPath (Join-Path $evidence 'tauri-verification.json') -Encoding utf8
+if ($budgetFailures) { throw ($budgetFailures -join [Environment]::NewLine) }

@@ -17,12 +17,26 @@
 
 ## 自动复测
 
-在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。自动复测覆盖真实 MSIX 安装、沙箱权限、WebView2、研究服务停启和管理台彻底卸载。CI 支持 `verify-native-msix` 标签触发。断网验收用可丢弃的 Windows 测试机或虚拟机，提前准备安装包和 Python 测试依赖。证据中的 `start_seconds` 从 GUI 启动计至管理台就绪，底层启动另行计时。
+在 PowerShell 7.4 或更新版本上运行下列脚本。测试使用可丢弃的 Windows 11 x64 环境，Windows UI Automation 需要交互桌面。自动复测覆盖真实 MSIX 安装、沙箱权限、WebView2、研究服务停启和管理台彻底卸载。CI 支持 `verify-native-msix` 标签触发并留存 `tauri-verification.json`。断网验收用可丢弃的 Windows 测试机或虚拟机，提前准备安装包和 Python 测试依赖。
 
 ```powershell
 uv sync --locked --all-packages --no-install-workspace
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner `
     -Msix C:/test/current.msix -EvidenceDirectory .tmp/tauri-evidence
+```
+
+### 启停和卸载性能复测
+
+附加 `-PreserveAndReinstall` 覆盖从管理台保留卸载、同渠道重装并读回研究工件，再彻底卸载。安装时间从调用部署开始至当前用户注册到目标版本。管理台时间从应用进程启动至主题控件可操作。首次启动和已有库重启分别记录启动点击到 HTTP 网关就绪、迁移及恢复耗时、状态文件就绪。工作台从点击打开到 WebView2 读出课题空态或已保存的样例课题。停服务从点击至监听关闭及本实例子进程退出分别计时。两种卸载从点击确认至注册移除及目录状态符合预期。
+
+`-Samples` 控制独立实例样本数，每个样本均从无已注册实例开始。文件页缓存由操作系统管理，样本标记实例冷启动和已有库重启。需要受控冷缓存对照时，在相同测试机快照上启动每组。记录相同网络状态、候选 SHA-256、包大小、Windows 版本、CPU、内存和样例口径。JSON 保留单样本和按线性插值计算的 p50/p95，`n` 为实际取得该阶段的样本数。
+
+先在同渠道基线测定稳定场景预算，然后将指标名和允许的 p95 秒数写入 JSON 对象，随复测传入 `-TimingBudget`。例如可使用 `first_gateway_seconds`、`stop_reaped_seconds`、`preserve_uninstall_seconds`。若未观察到指定指标或 p95 超限，脚本先写证据再退出失败。现有安装、端口、子进程和卸载超时仍负责判断功能失败。
+
+```powershell
+./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreserveAndReinstall -Samples 5 `
+    -Msix C:/test/current.msix -EvidenceDirectory .tmp/lifecycle-candidate `
+    -TimingBudget C:/test/lifecycle-baseline-budget.json
 ```
 
 使用候选自带的 Python 和沙箱启动器检查回环及外网隔离、冻结输入只读、私有资料隔离、输出可写、Job Object 资源限额、超时和取消。复用冻结研究 E2E 比较因子与逐期策略输出、PIT 清单、质量门、验证链路及产物校验和。`scripts/smoke_research_native.py --sandbox-tests` 还覆盖原生因子的样本外验证与晋级证据回读。测试使用独立 PostgreSQL 数据库。

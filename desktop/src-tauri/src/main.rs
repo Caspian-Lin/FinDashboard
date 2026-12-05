@@ -234,7 +234,7 @@ fn workbench_url(status: &OperationResult) -> Result<Url, String> {
     if state.port < 1024 {
         return Err("端口无效。".into());
     }
-    Url::parse(&format!("http://127.0.0.1:{}/research", state.port))
+    Url::parse(&format!("http://127.0.0.1:{}/", state.port))
         .map_err(|_| "端口无效。".into())
 }
 
@@ -456,7 +456,7 @@ mod tests {
         };
         assert_eq!(
             workbench_url(&result).unwrap().as_str(),
-            "http://127.0.0.1:8376/research"
+            "http://127.0.0.1:8376/"
         );
         result.status.as_mut().unwrap().running = false;
         assert_eq!(
@@ -468,7 +468,7 @@ mod tests {
         state.port = 9184;
         assert_eq!(
             workbench_url(&result).unwrap().as_str(),
-            "http://127.0.0.1:9184/research"
+            "http://127.0.0.1:9184/"
         );
         result.status.as_mut().unwrap().port = 80;
         assert_eq!(workbench_url(&result).unwrap_err(), "端口无效。");
