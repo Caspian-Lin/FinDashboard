@@ -195,6 +195,7 @@ function Test-CleanInstall([string]$SampleEvidence) {
                 first_migration_and_recovery_seconds = $cold.first_migration_and_recovery_seconds
                 restart_migration_and_recovery_seconds = $cold.restart_migration_and_recovery_seconds
                 first_workbench_seconds = $cold.first_workbench_seconds
+                restart_action_ready_seconds = $cold.restart_action_ready_seconds
                 restart_gateway_seconds = $cold.restart_seconds
                 restart_saved_ready_seconds = $cold.restart_saved_ready_seconds
                 restart_workbench_seconds = $cold.restart_workbench_seconds

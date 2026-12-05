@@ -35,6 +35,8 @@ uv sync --locked --all-packages --no-install-workspace
 
 先在同渠道基线测定稳定场景预算，然后将指标名和允许的 p95 秒数写入 JSON 对象，随复测传入 `-TimingBudget`。例如可使用 `first_gateway_seconds`、`stop_reaped_seconds`、`preserve_uninstall_seconds`。预算内指标须在每个样本取得实测值。若样本缺测或 p95 超限，脚本先写证据再退出失败。现有安装、端口、子进程和卸载超时仍负责判断功能失败。
 
+`restart_action_ready_seconds` 记录停服务的进程回收检查结束后，管理台恢复可用启动按钮的等待时间。`restart_gateway_seconds` 从触发启动到网关返回就绪，分别记录这两段能区分管理台刷新和服务启动的开销。
+
 ```powershell
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreserveAndReinstall -Samples 5 `
     -Msix C:/test/current.msix -EvidenceDirectory .tmp/lifecycle-candidate `

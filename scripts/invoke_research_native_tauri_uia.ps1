@@ -70,21 +70,30 @@ function Get-ManagerWindow {
     }
 }
 
-function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $Patterns) {
+function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $Patterns, [switch]$Enabled) {
     if (!$Scope) { $Scope = Get-ManagerWindow }
     if (!$Scope) { return }
-    if ($Id) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
-        $target = $Scope.FindFirst($descendants, $condition)
-        if ($target) { return $target }
-    }
-    foreach ($name in $Names) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+    $conditions = @(
+        if ($Id) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
+        }
+        foreach ($name in $Names) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+        }
+    )
+    $filters = @(
         if ($Button) {
-            $type = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new(
                 $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        }
+        if ($Enabled) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::IsEnabledProperty, $true)
+        }
+    )
+    foreach ($condition in $conditions) {
+        if ($filters.Count) {
             $condition = [System.Windows.Automation.AndCondition]::new(
-                [System.Windows.Automation.Condition[]]@($condition, $type))
+                [System.Windows.Automation.Condition[]](@($condition) + $filters))
         }
         if (!$Patterns) {
             $target = $Scope.FindFirst($descendants, $condition)
@@ -102,8 +111,7 @@ function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $P
 
 function Wait-Enabled([string]$Id, [string[]]$Names, [switch]$Button, [int]$Seconds = 40) {
     Wait-Uia $Names[0] {
-        $target = Find-Control $Id $Names -Button:$Button
-        if ($target -and $target.Current.IsEnabled) { return $target }
+        Find-Control $Id $Names -Button:$Button -Enabled
     } $Seconds
 }
 
@@ -253,6 +261,8 @@ function Get-ManagerCrashEvidence {
 
 function Get-StartupDiagnostic {
     $start = Find-Control 'start' $startNames -Button
+    $startAction = Find-Control 'start' $startNames -Button -Patterns @($invokePattern) -Enabled
+    $startName = if ($start -and $start.Current.Name -in $startNames) { $start.Current.Name }
     $stop = Find-Control 'stop' @('Stop', '停止') -Button
     $documentType = [System.Windows.Automation.PropertyCondition]::new(
         $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
@@ -291,6 +301,8 @@ function Get-StartupDiagnostic {
         candidate_windows = $windows
         start_found = [bool]$start
         start_enabled = [bool]($start -and $start.Current.IsEnabled)
+        start_name = $startName
+        start_invokable = [bool]$startAction
         stop_found = [bool]$stop
         stop_enabled = [bool]($stop -and $stop.Current.IsEnabled)
         workbench_controls = @(foreach ($id in @('open-workbench', 'open-workbench-alternate')) {
@@ -328,17 +340,16 @@ $action = 'find the management page'
 $startDispatch = $null
 $startSeconds = $null
 
-function Start-ResearchGateway {
+function Start-ResearchGateway([int]$ControlWaitSeconds = 40) {
     $script:startDispatch = $null
     $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
         'Stopped', '已停止', 'Research data kept', '研究数据已保留')
     $observed = @{ state = $null }
+    $controlWait = [Diagnostics.Stopwatch]::StartNew()
     $start = Wait-Uia 'the enabled start control after native status initialization' {
-        $control = Find-Control 'start' $startNames -Button
+        $control = Find-Control 'start' $startNames -Button -Patterns @($invokePattern) -Enabled
         $serviceState = Find-Control '' $knownStartStates
-        $pattern = $null
-        if (!$control -or !$control.Current.IsEnabled -or !$serviceState -or
-            !$control.TryGetCurrentPattern($invokePattern, [ref]$pattern)) {
+        if (!$control -or !$serviceState) {
             $observed.state = $null
             return
         }
@@ -346,7 +357,8 @@ function Start-ResearchGateway {
         $stamp = $control.Current.Name + ' ' + $serviceState.Current.Name
         if ($observed.state -eq $stamp) { return $control }
         $observed.state = $stamp
-    }
+    } $ControlWaitSeconds
+    $actionReadySeconds = $controlWait.Elapsed.TotalSeconds
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try { Invoke-Control $start }
     catch {
@@ -398,6 +410,7 @@ function Start-ResearchGateway {
         }
     }
     return @{
+        action_ready_seconds = $actionReadySeconds
         gateway_seconds = $seconds
         saved_ready_seconds = $savedReadySeconds
         migration_and_recovery_seconds = $migrationSeconds
@@ -553,13 +566,20 @@ try {
     $action = 'stop the gateway before restarting'
     $stop = Stop-ResearchGateway
     $action = 'restart the gateway and check readiness'
-    $restart = Start-ResearchGateway
+    # Reaping the service processes can precede completion of the manager's client inventory.
+    $restart = Start-ResearchGateway -ControlWaitSeconds 70
     $restartSeconds = $restart.gateway_seconds
     $action = 'open the in-app research workbench after restarting'
     $restartWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench $true }
     $action = 'read the frozen research evidence through the same MCP client after restarting'
     $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'
-    @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
+    @{
+        start_seconds = $startSeconds
+        restart_action_ready_seconds = $restart.action_ready_seconds
+        restart_seconds = $restartSeconds
+        restart_verified = $true
+        research = $research
+    } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the restarted gateway and check the listener'
@@ -595,6 +615,7 @@ try {
         restart_seconds = $restartSeconds
         management_seconds = $managementSeconds
         start_saved_ready_seconds = $start.saved_ready_seconds
+        restart_action_ready_seconds = $restart.action_ready_seconds
         first_migration_and_recovery_seconds = $start.migration_and_recovery_seconds
         restart_migration_and_recovery_seconds = $restart.migration_and_recovery_seconds
         restart_saved_ready_seconds = $restart.saved_ready_seconds

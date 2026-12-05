@@ -34,7 +34,7 @@ function element(id) {
 
 async function loadWorkbench({
   storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
-  profiles = [], clients = [], installations = [], repair, runtime = 'windows-native',
+  profiles = [], clients = [], installations = [], repair, runtime = 'windows-native', includeStopStatus = true,
   manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
   const nodes = new Map(Array.from(page.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element(id)]));
@@ -90,7 +90,10 @@ async function loadWorkbench({
             workspace = args.operation.path ?? defaultWorkspace;
             return { exit_code: 0, elapsed_seconds: 0, command: 'desktop-workspace-set' };
           }
-          if (args.operation.kind === 'stop') running = false;
+          if (args.operation.kind === 'stop') {
+            running = false;
+            if (!includeStopStatus) return { exit_code: 0, elapsed_seconds: 0, command: 'stop' };
+          }
           if (args.operation.kind === 'install') {
             running = true;
             port = args.operation.port;
@@ -224,7 +227,9 @@ test('stop and restart clear the old address and use the new service port', asyn
   const session = await loadWorkbench({ clipboardDenied: true });
   await session.click('copy-workbench-address');
   assert.equal(session.nodes.get('workbench-address').hidden, false);
+  const beforeStop = session.calls.length;
   await session.click('stop');
+  assert.deepEqual(session.calls.slice(beforeStop).map(([, args]) => args.operation.kind), ['stop']);
   assert.equal(session.nodes.get('service-state').textContent, '已停止');
   assert.equal(session.nodes.get('workbench-address').hidden, true);
   assert.equal(session.nodes.get('copy-workbench-address').disabled, true);
@@ -235,6 +240,15 @@ test('stop and restart clear the old address and use the new service port', asyn
   assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
   await session.click('copy-workbench-address');
   assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/');
+});
+
+test('refreshes the service state when the stop result does not include a native snapshot', async () => {
+  const session = await loadWorkbench({ includeStopStatus: false });
+  const beforeStop = session.calls.length;
+  await session.click('stop');
+  assert.deepEqual(session.calls.slice(beforeStop).map(([, args]) => args.operation.kind), ['stop', 'status']);
+  assert.equal(session.nodes.get('service-state').textContent, '已停止');
+  assert.equal(session.nodes.get('start').disabled, false);
 });
 
 test('a native diagnostic retains its help text in both languages', async () => {
