@@ -31,6 +31,25 @@ interface BundlePreview {
   calendar_conflict: boolean;
 }
 
+interface ImportDraft {
+  key: number;
+  name: string;
+  source: File | "starter";
+  selected: boolean;
+  preview?: BundlePreview;
+  duplicateOf?: string;
+  percent?: number;
+  error?: string;
+}
+
+interface SubmittedImport {
+  jobId: string;
+  name?: string;
+  preview?: BundlePreview;
+}
+
+const importJobsKey = "finboard-release-bundle-import-jobs";
+const previousImportJobKey = "finboard-release-bundle-import-job";
 const portableKinds = new Set(["bars", "daily_metrics", "financial_indicators", "convertible_metrics"]);
 
 function uploadForPreview(file: File, onProgress: (percent: number) => void): Promise<BundlePreview> {
@@ -51,6 +70,7 @@ function uploadForPreview(file: File, onProgress: (percent: number) => void): Pr
       }
     });
     request.addEventListener("error", () => reject(new Error("bundle_connection_lost")));
+    request.addEventListener("abort", () => reject(new Error("bundle_upload_interrupted")));
     request.send(file);
   });
 }
@@ -73,8 +93,8 @@ function useBundleJob(jobId: string | undefined) {
   });
 }
 
-function useStoredBundleJob(action: "import" | "export") {
-  const key = `finboard-release-bundle-${action}-job`;
+function useStoredExportJob() {
+  const key = "finboard-release-bundle-export-job";
   const [id, setId] = React.useState(() => localStorage.getItem(key) ?? undefined);
   function remember(jobId: string | undefined) {
     if (jobId) localStorage.setItem(key, jobId);
@@ -82,6 +102,50 @@ function useStoredBundleJob(action: "import" | "export") {
     setId(jobId);
   }
   return [id, remember] as const;
+}
+
+function readImportJobs(): SubmittedImport[] {
+  let previous: string | null = null;
+  try {
+    previous = localStorage.getItem(previousImportJobKey);
+    const saved: unknown = JSON.parse(localStorage.getItem(importJobsKey) ?? "null");
+    if (Array.isArray(saved)) {
+      return saved.filter((entry): entry is SubmittedImport => typeof entry?.jobId === "string");
+    }
+  } catch {
+    // A damaged browser record must not hide the legacy job or block uploads.
+  }
+  return previous ? [{ jobId: previous }] : [];
+}
+
+function submitBundle(preview: BundlePreview) {
+  return fetchJSON<JobOut>("/data/bundles/imports", {
+    method: "POST",
+    body: JSON.stringify({ bundle_id: preview.bundle_id, checksum: preview.checksum }),
+  });
+}
+
+function blockedPreview(preview: BundlePreview) {
+  return preview.calendar_conflict || preview.release_conflicts.length > 0;
+}
+
+function conflictingSelections(rows: ImportDraft[]) {
+  const releases = new Map<string, { key: number; id: string; checksum: string }>();
+  const conflicts = new Set<number>();
+  for (const row of rows) {
+    for (const release of row.preview?.releases ?? []) {
+      const identity = JSON.stringify([release.dataset_name, release.source, release.version]);
+      for (const key of [release.release_id, identity]) {
+        const previous = releases.get(key);
+        if (previous && (previous.id !== release.release_id || previous.checksum !== release.release_checksum)) {
+          conflicts.add(previous.key).add(row.key);
+        } else {
+          releases.set(key, { key: row.key, id: release.release_id, checksum: release.release_checksum });
+        }
+      }
+    }
+  }
+  return conflicts;
 }
 
 function BundleActivity({ job, jobId, error }: { job?: JobOut; jobId: string; error: Error | null }) {
@@ -121,6 +185,10 @@ function BundleActivity({ job, jobId, error }: { job?: JobOut; jobId: string; er
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <span>{message}</span>
+      <span className="break-all font-mono text-xs text-muted-foreground">{jobId}</span>
+      {status === "running" && !!job?.progress_total && (
+        <progress aria-label={message} value={job.progress_done} max={job.progress_total} />
+      )}
       {status === "failed" && job?.error_summary && (
         <span className="break-words text-destructive">{job.error_summary}</span>
       )}
@@ -138,6 +206,209 @@ function BundleActivity({ job, jobId, error }: { job?: JobOut; jobId: string; er
   );
 }
 
+function BundlePreviewDetails({ preview }: { preview: BundlePreview }) {
+  const { tl } = useT();
+  return (
+    <div className="space-y-2">
+      <dl className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+        <div><dt className="text-muted-foreground">{tl({ zh: "包格式", en: "Bundle format" })}</dt><dd className="break-all">{preview.format}</dd></div>
+        <div><dt className="text-muted-foreground">{tl({ zh: "文件体积", en: "Archive size" })}</dt><dd>{prettySize(preview.archive_bytes)}</dd></div>
+        <div><dt className="text-muted-foreground">{tl({ zh: "解包体积", en: "Unpacked size" })}</dt><dd>{prettySize(preview.unpacked_bytes)}</dd></div>
+      </dl>
+      <ul className="divide-y divide-border border-y">
+        {preview.releases.map((item) => (
+          <li key={item.release_id} className="py-2 text-sm">
+            <div className="break-all font-medium">{item.release_id}</div>
+            <div className="break-words text-muted-foreground">{item.dataset_name} · {item.version}</div>
+            <div className="break-words text-muted-foreground">{item.source} · {item.adjustment} · {item.start_date} – {item.end_date} · {item.symbol_count} {tl({ zh: "标的", en: "instruments" })}</div>
+            <div className="break-all font-mono text-xs text-muted-foreground">SHA-256 {item.release_checksum}</div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ImportActivity({ item, onImported, onRetry }: {
+  item: SubmittedImport;
+  onImported: () => void;
+  onRetry: (next: SubmittedImport) => void;
+}) {
+  const { tl } = useT();
+  const job = useBundleJob(item.jobId);
+  const notified = React.useRef(false);
+  React.useEffect(() => {
+    if (job.data?.status === "succeeded" && !notified.current) {
+      notified.current = true;
+      onImported();
+    }
+  }, [job.data?.status, onImported]);
+  const retry = useMutation({
+    mutationFn: submitBundle,
+    onSuccess: (next) => onRetry({ ...item, jobId: next.job_id }),
+  });
+  const status = job.data?.status;
+  const retryable = status === "failed" || status === "cancelled"
+    || (status === "interrupted" && !isJobRecovering(job.data));
+  const preview = item.preview;
+  return (
+    <li className="space-y-2 rounded-md border p-3">
+      {item.name && <p className="break-all text-sm font-medium">{item.name}</p>}
+      <BundleActivity job={job.data} jobId={item.jobId} error={job.error} />
+      {preview && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm">{tl({ zh: "发布与校验和", en: "Releases and checksums" })}</summary>
+          <BundlePreviewDetails preview={preview} />
+        </details>
+      )}
+      {retryable && preview && (
+        <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(preview)}>
+          {tl({ zh: "重试导入", en: "Retry import" })}
+        </Button>
+      )}
+      {retry.isError && <p role="alert" className="break-words text-sm text-destructive">{tl({ zh: "重试提交失败。", en: "Could not submit the retry." })} {retry.error.message}</p>}
+    </li>
+  );
+}
+
+function BundleImports({ onImported }: { onImported: () => void }) {
+  const { tl } = useT();
+  const [drafts, setDrafts] = React.useState<ImportDraft[]>([]);
+  const [imports, setImports] = React.useState(readImportJobs);
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(importJobsKey, JSON.stringify(imports));
+      localStorage.removeItem(previousImportJobKey);
+    } catch {
+      // The submitted jobs remain available in the task center if browser storage is unavailable.
+    }
+  }, [imports]);
+
+  function updateDraft(key: number, update: Partial<ImportDraft>) {
+    setDrafts((rows) => rows.map((row) => row.key === key ? { ...row, ...update } : row));
+  }
+
+  const starter = useQuery({
+    queryKey: ["data-bundles", "starter"],
+    queryFn: () => fetchJSON<{ available: boolean }>("/data/bundles/starter"),
+    retry: false,
+  });
+  const inspect = useMutation({
+    mutationFn: async (rows: ImportDraft[]) => {
+      const seen = new Map<string, string>();
+      for (const row of rows) {
+        if (row.preview && !row.duplicateOf) seen.set(row.preview.checksum, row.name);
+      }
+      for (const row of rows.filter((entry) => !entry.preview)) {
+        updateDraft(row.key, { percent: 0, error: undefined });
+        try {
+          // The server serializes previews through a shared staging budget.
+          const preview = row.source === "starter"
+            ? await fetchJSON<BundlePreview>("/data/bundles/starter/preview", { method: "POST" })
+            : await uploadForPreview(row.source, (percent) => updateDraft(row.key, { percent }));
+          const duplicateOf = seen.get(preview.checksum);
+          if (!duplicateOf) seen.set(preview.checksum, row.name);
+          updateDraft(row.key, { preview, duplicateOf, selected: !duplicateOf && !blockedPreview(preview), percent: undefined });
+        } catch (error) {
+          updateDraft(row.key, { error: (error as Error).message, percent: undefined });
+        }
+      }
+    },
+  });
+  const submit = useMutation({
+    mutationFn: async (rows: ImportDraft[]) => {
+      for (const row of rows) {
+        const preview = row.preview;
+        if (!preview || row.duplicateOf || blockedPreview(preview)) continue;
+        updateDraft(row.key, { error: undefined });
+        try {
+          const job = await submitBundle(preview);
+          setImports((previous) => [
+            ...previous.filter((item) => item.jobId !== job.job_id),
+            { jobId: job.job_id, name: row.name, preview },
+          ]);
+          setDrafts((previous) => previous.filter((draft) => draft.key !== row.key));
+        } catch (error) {
+          updateDraft(row.key, { error: (error as Error).message });
+        }
+      }
+    },
+  });
+  const busy = inspect.isPending || submit.isPending;
+  const selected = drafts.filter((row) => row.selected);
+  const conflicts = conflictingSelections(selected);
+
+  function previewStarter() {
+    const name = tl({ zh: "随包合成样例", en: "Bundled synthetic sample" });
+    const rows: ImportDraft[] = [{ key: 0, name, source: "starter", selected: false }];
+    setDrafts(rows);
+    inspect.mutate(rows);
+  }
+
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-semibold">{tl({ zh: "导入发布", en: "Import releases" })}</h3>
+      {starter.data?.available && (
+        <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={busy} onClick={previewStarter}>
+          {tl({ zh: "预览随包合成样例", en: "Preview bundled synthetic sample" })}
+        </Button>
+      )}
+      <Label htmlFor="bundle-import-file">{tl({ zh: "本机 ZIP 发布包", en: "Local ZIP bundle" })}</Label>
+      <Input id="bundle-import-file" type="file" multiple className="h-11 sm:h-9" accept=".zip,application/zip" disabled={busy}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          if (files.length) setDrafts(files.map((file, key) => ({ key, name: file.name, source: file, selected: false })));
+          event.target.value = "";
+        }} />
+      {drafts.some((row) => row.source !== "starter") && (
+        <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={busy || drafts.every((row) => row.preview)} onClick={() => inspect.mutate(drafts)}>
+          {tl({ zh: "上传并预览", en: "Upload and preview" })}
+        </Button>
+      )}
+      {drafts.length > 0 && (
+        <ul className="space-y-2">
+          {drafts.map((row) => (
+            <li key={row.key} className="space-y-2 rounded-md border p-3">
+              <p className="break-all text-sm font-medium">{row.name}</p>
+              {row.percent !== undefined && (
+                <div role="status" className="space-y-1 text-sm">
+                  <span>{row.source === "starter" || row.percent === 100 ? tl({ zh: "正在核对清单", en: "Checking manifests" }) : `${row.percent}%`}</span>
+                  {row.source !== "starter" && <progress aria-label={tl({ zh: "上传进度", en: "Upload progress" })} value={row.percent} max={100} className="block w-full" />}
+                </div>
+              )}
+              {row.preview && <BundlePreviewDetails preview={row.preview} />}
+              {row.preview && blockedPreview(row.preview) && <p role="alert" className="break-words text-sm text-destructive">{tl({ zh: "发布身份或交易日历存在冲突。", en: "Release identity or trading calendar conflicts." })} {row.preview.release_conflicts.join(", ")}</p>}
+              {conflicts.has(row.key) && <p role="alert" className="text-sm text-destructive">{tl({ zh: "与其他已选包的发布身份冲突。每个身份只选一份。", en: "Release identity conflicts with another selection. Choose one bundle per identity." })}</p>}
+              {row.duplicateOf && <p className="break-words text-sm text-muted-foreground">{tl({ zh: "与同批发布包重复", en: "Duplicates another bundle" })} · {row.duplicateOf}</p>}
+              {row.preview && !blockedPreview(row.preview) && !row.duplicateOf && (
+                <label className="flex items-center gap-2 break-all text-sm">
+                  <input type="checkbox" className="accent-primary" checked={row.selected} disabled={busy}
+                    onChange={(event) => updateDraft(row.key, { selected: event.target.checked })} />
+                  {tl({ zh: "清单已校验，可导入", en: "Manifest checked, ready to import" })} · {row.name}
+                </label>
+              )}
+              {row.error && <p role="alert" className="break-words text-sm text-destructive">
+                {row.preview ? tl({ zh: "导入提交失败。", en: "Import submission failed." }) : tl({ zh: "预览失败。", en: "Preview failed." })} {row.error}
+              </p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {drafts.some((row) => row.preview) && (
+        <Button size="sm" className="h-11 sm:h-8" onClick={() => submit.mutate(selected)} disabled={busy || !selected.length || conflicts.size > 0}>
+          {tl({ zh: "确认导入", en: "Confirm import" })}
+        </Button>
+      )}
+      {imports.length > 0 && (
+        <ul className="space-y-2">
+          {imports.map((item) => <ImportActivity key={item.jobId} item={item} onImported={onImported}
+            onRetry={(next) => setImports((previous) => previous.map((job) => job.jobId === item.jobId ? next : job))} />)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function ReleaseBundlePanel({
   entries, onImported,
 }: {
@@ -148,12 +419,7 @@ export function ReleaseBundlePanel({
   const section = React.useRef<HTMLElement>(null);
   const [dataset, setDataset] = React.useState("");
   const [chosen, setChosen] = React.useState<CatalogRelease[]>([]);
-  const [file, setFile] = React.useState<File>();
-  const [preview, setPreview] = React.useState<BundlePreview>();
-  const [percent, setPercent] = React.useState(0);
-  const [exportId, setExportId] = useStoredBundleJob("export");
-  const [importId, setImportId] = useStoredBundleJob("import");
-  const notified = React.useRef<string | null>(null);
+  const [exportId, setExportId] = useStoredExportJob();
 
   React.useEffect(() => {
     if (window.location.hash === "#release-bundles") section.current?.scrollIntoView?.();
@@ -167,34 +433,7 @@ export function ReleaseBundlePanel({
     queryFn: () => catalogApi.dataset(dataset),
     enabled: !!dataset,
   });
-  const starter = useQuery({
-    queryKey: ["data-bundles", "starter"],
-    queryFn: () => fetchJSON<{ available: boolean }>("/data/bundles/starter"),
-    retry: false,
-  });
   const exportJob = useBundleJob(exportId);
-  const importJob = useBundleJob(importId);
-  React.useEffect(() => {
-    if (importJob.data?.status === "succeeded" && notified.current !== importJob.data.job_id) {
-      notified.current = importJob.data.job_id;
-      onImported();
-    }
-  }, [importJob.data, onImported]);
-
-  const inspect = useMutation({
-    mutationFn: (value: File | "starter") => value === "starter"
-      ? fetchJSON<BundlePreview>("/data/bundles/starter/preview", { method: "POST" })
-      : uploadForPreview(value, setPercent),
-    onMutate: () => { setPreview(undefined); setImportId(undefined); setPercent(0); },
-    onSuccess: (result) => setPreview(result),
-  });
-  const submitImport = useMutation({
-    mutationFn: (value: BundlePreview) => fetchJSON<JobOut>("/data/bundles/imports", {
-      method: "POST",
-      body: JSON.stringify({ bundle_id: value.bundle_id, checksum: value.checksum }),
-    }),
-    onSuccess: (job) => setImportId(job.job_id),
-  });
   const submitExport = useMutation({
     mutationFn: (releaseIds: string[]) => fetchJSON<{ job_id: string }>("/data/bundles/exports", {
       method: "POST",
@@ -202,12 +441,8 @@ export function ReleaseBundlePanel({
     }),
     onSuccess: (job) => setExportId(job.job_id),
   });
-  const imported = importJob.data?.status === "succeeded";
-  const busyImport = Boolean(importId && !importJob.isError
-    && (!importJob.data || isJobRunning(importJob.data) || isJobRecovering(importJob.data)));
   const busyExport = Boolean(exportId && !exportJob.isError
     && (!exportJob.data || isJobRunning(exportJob.data) || isJobRecovering(exportJob.data)));
-  const hadConflict = preview && (preview.calendar_conflict || preview.release_conflicts.length > 0);
   const verifiedExport = exportJob.data?.status === "succeeded" ? exportJob.data.result_ref : null;
 
   function toggle(release: CatalogRelease) {
@@ -264,66 +499,7 @@ export function ReleaseBundlePanel({
           {exportId && <BundleActivity job={exportJob.data} jobId={exportId} error={exportJob.error} />}
           {verifiedExport && <Button asChild size="sm" className="h-11 sm:h-8" variant="outline"><a href={`/api/data/bundles/${encodeURIComponent(verifiedExport)}/download`} download>{tl({ zh: "下载发布包", en: "Download bundle" })}</a></Button>}
         </div>
-        <div className="space-y-3">
-          <h3 className="text-sm font-semibold">{tl({ zh: "导入发布", en: "Import releases" })}</h3>
-          {starter.data?.available && (
-            <div className="space-y-2 rounded-md border p-3">
-              <p className="text-sm text-muted-foreground">
-                {tl({ zh: "随安装包附带合成样例，可离线完成首次研究。", en: "The bundled synthetic sample supports a first research run offline." })}
-              </p>
-              <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={inspect.isPending || submitImport.isPending || busyImport}
-                onClick={() => inspect.mutate("starter")}>
-                {tl({ zh: "预览随包合成样例", en: "Preview bundled synthetic sample" })}
-              </Button>
-            </div>
-          )}
-          <Label htmlFor="bundle-import-file">{tl({ zh: "本机 ZIP 发布包", en: "Local ZIP bundle" })}</Label>
-          <Input id="bundle-import-file" type="file" className="h-11 sm:h-9" accept=".zip,application/zip" disabled={inspect.isPending || submitImport.isPending || busyImport} onChange={(event) => {
-            setFile(event.target.files?.[0]);
-            setPreview(undefined);
-            setImportId(undefined);
-            inspect.reset();
-          }} />
-          <Button size="sm" className="h-11 sm:h-8" variant="outline" disabled={!file || inspect.isPending || submitImport.isPending || busyImport} onClick={() => file && inspect.mutate(file)}>
-            {tl({ zh: "上传并预览", en: "Upload and preview" })}
-          </Button>
-          {inspect.isPending && (
-            <div role="status" className="space-y-1 text-sm">
-              <span>{inspect.variables === "starter" || percent === 100 ? tl({ zh: "正在核对清单", en: "Checking manifests" }) : `${percent}%`}</span>
-              {inspect.variables !== "starter" && <progress aria-label={tl({ zh: "上传进度", en: "Upload progress" })} value={percent} max={100} className="block w-full" />}
-            </div>
-          )}
-          {inspect.isError && (
-            <p role="alert" className="break-all text-sm text-destructive">
-              {tl({ zh: "预览失败，请检查发布包或存储容量。", en: "Preview failed. Check the bundle or storage capacity." })} {inspect.error.message}
-            </p>
-          )}
-          {preview && (
-            <div className="space-y-2">
-              <dl className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-                <div><dt className="text-muted-foreground">{tl({ zh: "包格式", en: "Bundle format" })}</dt><dd className="break-all">{preview.format}</dd></div>
-                <div><dt className="text-muted-foreground">{tl({ zh: "文件体积", en: "Archive size" })}</dt><dd>{prettySize(preview.archive_bytes)}</dd></div>
-                <div><dt className="text-muted-foreground">{tl({ zh: "解包体积", en: "Unpacked size" })}</dt><dd>{prettySize(preview.unpacked_bytes)}</dd></div>
-              </dl>
-              <ul className="divide-y divide-border border-y">
-                {preview.releases.map((item) => (
-                  <li key={item.release_id} className="py-2 text-sm">
-                    <div className="break-all font-medium">{item.release_id}</div>
-                    <div className="break-words text-muted-foreground">{item.dataset_name} · {item.version}</div>
-                    <div className="text-muted-foreground">{item.source} · {item.adjustment} · {item.start_date} – {item.end_date} · {item.symbol_count} {tl({ zh: "标的", en: "instruments" })}</div>
-                    <div className="break-all font-mono text-xs text-muted-foreground">SHA-256 {item.release_checksum}</div>
-                  </li>
-                ))}
-              </ul>
-              {hadConflict && <p role="alert" className="break-words text-sm text-destructive">{tl({ zh: "发布身份或交易日历存在冲突。", en: "Release identity or trading calendar conflicts." })} {preview.release_conflicts.join(", ")}</p>}
-              <Button size="sm" className="h-11 sm:h-8" onClick={() => submitImport.mutate(preview)} disabled={Boolean(hadConflict) || imported || busyImport || submitImport.isPending}>
-                {tl({ zh: "确认导入", en: "Confirm import" })}
-              </Button>
-            </div>
-          )}
-          {submitImport.isError && <p role="alert" className="text-sm text-destructive">{tl({ zh: "导入提交失败，请重新预览或重试。", en: "Import submission failed. Preview again or retry." })}</p>}
-          {importId && <BundleActivity job={importJob.data} jobId={importId} error={importJob.error} />}
-        </div>
+        <BundleImports onImported={onImported} />
       </div>
     </section>
   );

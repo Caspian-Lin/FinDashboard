@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ReleaseBundlePanel } from "./ReleaseBundlePanel";
@@ -25,8 +25,12 @@ class PreviewRequest extends EventTarget {
   }
 
   complete(conflicts: string[] = []) {
-    this.status = 200;
-    this.response = preview("bars-demo-v1", conflicts);
+    this.respond(200, preview("bars-demo-v1", conflicts));
+  }
+
+  respond(status: number, response: unknown) {
+    this.status = status;
+    this.response = response;
     this.dispatchEvent(new Event("load"));
   }
 }
@@ -64,6 +68,7 @@ function show() {
 afterEach(() => {
   requests.length = 0;
   localStorage.removeItem("finboard-release-bundle-import-job");
+  localStorage.removeItem("finboard-release-bundle-import-jobs");
   vi.unstubAllGlobals();
 });
 
@@ -158,5 +163,70 @@ describe("importing a frozen bundle", () => {
         bundle_id: "RB-123", checksum: "a".repeat(64),
       }) }),
     ));
+  });
+
+  it("previews each ZIP sequentially and submits only the confirmed selection", async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (path: string, options?: RequestInit) => {
+      if (path.endsWith("/starter")) return Response.json({ available: false });
+      if (path.endsWith("/imports")) {
+        const receipt = JSON.parse(String(options?.body));
+        calls.push(receipt.bundle_id);
+        return Response.json({ job_id: `BJ-${calls.length}` });
+      }
+      const jobId = path.split("/").at(-1);
+      return Response.json({
+        job_id: jobId,
+        status: jobId === "BJ-1" ? "failed" : "succeeded",
+        error_summary: jobId === "BJ-1" ? "validation failed in worker" : null,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const page = show();
+    const fileNames = ["first.zip", "damaged.zip", "duplicate.zip", "conflict.zip", "second.zip", "skip.zip"];
+    fireEvent.change(screen.getByLabelText("Local ZIP bundle"), {
+      target: { files: fileNames.map((name) => new File([name], name)) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+    const successful = (releaseId: string, id: string, checksum: string) => {
+      const receipt = preview(releaseId);
+      receipt.releases[0].version = id;
+      return { ...receipt, bundle_id: id, checksum: checksum.repeat(64) };
+    };
+    const previews = [
+      successful("first-release", "RB-first", "a"),
+      null,
+      successful("first-release", "RB-duplicate", "a"),
+      { ...preview("conflicting-release", ["conflicting-release"]), checksum: "d".repeat(64) },
+      successful("second-release", "RB-second", "b"),
+      successful("skip-release", "RB-skip", "c"),
+    ];
+    for (const [index, value] of previews.entries()) {
+      await waitFor(() => expect(requests).toHaveLength(index + 1));
+      expect(requests[index].file?.name).toBe(fileNames[index]);
+      if (value) requests[index].respond(200, value);
+      else requests[index].respond(422, { detail: "bundle_unreadable_archive" });
+    }
+    expect(await screen.findByText(/Preview failed.*bundle_unreadable_archive/)).toBeVisible();
+    expect(screen.getByText(/Duplicates another bundle/)).toBeVisible();
+    expect(screen.getByText(/Release identity or trading calendar conflicts/)).toBeVisible();
+    expect(calls).toEqual([]);
+    const skip = await screen.findByRole("checkbox", { name: /skip\.zip/ });
+    await waitFor(() => expect(skip).toBeEnabled());
+    fireEvent.click(skip);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+    expect(await screen.findByText("validation failed in worker")).toBeVisible();
+    await waitFor(() => expect(calls).toEqual(["RB-first", "RB-second"]));
+    expect(await screen.findByText("BJ-2")).toBeVisible();
+    const second = screen.getByText("second.zip", { selector: "p" }).closest("li");
+    expect(second).not.toBeNull();
+    expect(within(second!).getByRole("link", { name: "View job" })).toHaveAttribute("href", "/jobs?job=BJ-2");
+
+    page.unmount();
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry import" }));
+    await waitFor(() => expect(calls).toEqual(["RB-first", "RB-second", "RB-first"]));
+    expect(await screen.findByText("BJ-3")).toBeVisible();
+    expect(screen.getByText("BJ-2")).toBeVisible();
   });
 });
