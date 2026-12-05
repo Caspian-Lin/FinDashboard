@@ -63,6 +63,7 @@ WORKER_FORCE_EXIT_CODE = 130
 #: 保证第二次停止信号的反应延迟有界(≤ ~0.4s),而不是被整个宽限窗口卡住。
 _DRAIN_POLL_SECONDS = 0.2
 _CANCEL_POLL_SECONDS = 1.0
+_RESEARCH_CANCEL_POLL_SECONDS = 0.25
 
 #: 停滞看门狗线程的轮询粒度上界(秒):实际取 ``阈值/4`` 与本值的小者 ——
 #: 15 分钟阈值下每 5s 醒一次(开销可忽略),测试注入亚秒级阈值时同步收缩,
@@ -649,24 +650,29 @@ class BackgroundWorker:
             nonlocal cancel_requested
             loop = asyncio.get_running_loop()
             interval = self._config.heartbeat_interval_seconds
+            cancel_poll = (
+                _RESEARCH_CANCEL_POLL_SECONDS
+                if record.kind == "research_run" else _CANCEL_POLL_SECONDS
+            )
             next_renewal = loop.time() + interval
             while not cancel_requested:
-                await asyncio.sleep(min(_CANCEL_POLL_SECONDS, interval))
+                await asyncio.sleep(min(cancel_poll, interval))
                 renew = loop.time() >= next_renewal
                 try:
                     async with self._session_maker() as session:
                         repo = BackgroundJobRepository(session)
-                        row = await repo.get(job_id, for_update=renew)
-                        if row is None or row.worker_id != self._config.worker_id or row.attempt != record.attempt:
+                        lease = await repo.read_execution_state(job_id, for_update=renew)
+                        if lease is None or lease[:2] != (self._config.worker_id, record.attempt):
                             execute_task.cancel()
                             return
-                        if row.status == BackgroundJobStatus.CANCEL_REQUESTED.value:
+                        _, _, status = lease
+                        if status == BackgroundJobStatus.CANCEL_REQUESTED.value:
                             cancel_requested = True
                             execute_task.cancel()
                             return
-                        if row.status != BackgroundJobStatus.RUNNING.value:
+                        if status != BackgroundJobStatus.RUNNING.value:
                             # 导入可在业务事务内自行完成任务。保留其正常返回与耗时统计。
-                            if row.status != BackgroundJobStatus.SUCCEEDED.value:
+                            if status != BackgroundJobStatus.SUCCEEDED.value:
                                 execute_task.cancel()
                             return
                         if renew:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -946,6 +947,131 @@ class TestBackgroundWorkerEndToEnd:
         assert row.status == "cancelled"
         assert row.finished_at is not None
         assert row.lease_until is None
+
+    @pytest.mark.parametrize("stage", ["queued", "loading", "native_call", "before_commit"])
+    async def test_research_cancel_measurements(self, engine: AsyncEngine, stage: str) -> None:
+        """#622:真实租约与提交边界下量请求、观察、资源与刷新。"""
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from finboard_api.deps import get_db_session
+        from finboard_api.routes.jobs import router
+
+        sessions = session_factory(engine)
+        app = FastAPI()
+        app.include_router(router)
+
+        async def db_session() -> AsyncIterator[AsyncSession]:
+            async with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_db_session] = db_session
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        native_release = asyncio.Event()
+        observed_at: float | None = None
+        released_at: float | None = None
+        marker_job = generate_background_job_id()
+
+        def native_work() -> None:
+            nonlocal released_at
+            loop.call_soon_threadsafe(started.set)
+            # 模拟已进入且需要自然返回的 C 调用,让实际线程释放时间单独可观测。
+            time.sleep(1.4)
+            released_at = time.perf_counter()
+            loop.call_soon_threadsafe(native_release.set)
+
+        class ProbeExecutor:
+            async def execute(self, job: JobRecord, progress: ProgressCallback) -> JobResult:
+                nonlocal observed_at, released_at
+                try:
+                    await progress(0, None, f"research_run:probe:{stage}")
+                    if stage == "native_call":
+                        await asyncio.to_thread(native_work)
+                    elif stage == "before_commit":
+                        async with sessions.begin() as session:
+                            await BackgroundJobRepository(session).create_or_get(
+                                job_id=marker_job, idempotency_key=f"probe-{marker_job}",
+                                kind="echo", queue="default", status="queued", payload={},
+                                priority=0, max_attempts=1,
+                                payload_checksum=_checksum({}), requested_by="probe",
+                            )
+                            started.set()
+                            await asyncio.Event().wait()
+                    else:
+                        started.set()
+                        await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    observed_at = time.perf_counter()
+                    raise
+                finally:
+                    if stage != "native_call":
+                        released_at = time.perf_counter()
+                raise AssertionError("the fixture must be cancelled before successful completion")
+
+        registry = JobExecutorRegistry()
+        registry.register("research_run", ProbeExecutor())
+        worker = BackgroundWorker(
+            engine=engine, session_maker=sessions, registry=registry,
+            config=WorkerConfig(
+                worker_id="w-cancel-timing", poll_interval_seconds=0.05, max_concurrent=1,
+                lease_timeout_seconds=60, heartbeat_interval_seconds=30.0,
+            ),
+        )
+        job_id = await _enqueue(engine, kind="research_run")
+        path = f"/api/jobs/{job_id}"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            try:
+                if stage != "queued":
+                    await worker._fill_concurrency()
+                    await asyncio.wait_for(started.wait(), timeout=5)
+
+                request_wall = datetime.now(UTC)
+                requested_at = time.perf_counter()
+                response = await client.post(f"{path}/cancel", json={"reason": "latency probe"})
+                acknowledged_at = time.perf_counter()
+                assert response.status_code == 200, response.text
+                assert response.json()["status"] == ("cancelled" if stage == "queued" else "cancel_requested")
+
+                # 模拟任务详情的独立刷新。API 和 worker 分用各自的数据库 session。
+                async with asyncio.timeout(5):
+                    while True:
+                        response = await client.get(path)
+                        assert response.status_code == 200, response.text
+                        row = response.json()
+                        if row["status"] == "cancelled":
+                            refreshed_at = time.perf_counter()
+                            break
+                        assert row["status"] == "cancel_requested"
+                        await asyncio.sleep(0.025)
+
+                await asyncio.wait_for(asyncio.gather(*worker._inflight), timeout=5)
+                if stage == "native_call":
+                    await asyncio.wait_for(native_release.wait(), timeout=5)
+                assert (await client.get(path)).json()["status"] == "cancelled"
+            finally:
+                await worker._drain()
+
+        async with sessions() as session:
+            repo = BackgroundJobRepository(session)
+            persisted = await repo.get(job_id)
+            assert persisted is not None
+            assert persisted.finished_at is not None
+            assert persisted.status == "cancelled"
+            assert persisted.lease_until is None
+            assert await repo.get(marker_job) is None
+        if stage != "queued":
+            assert observed_at is not None
+            assert released_at is not None
+        print(json.dumps({
+            "stage": stage,
+            "ack_seconds": acknowledged_at - requested_at,
+            "executor_observed_seconds": None if observed_at is None else observed_at - requested_at,
+            "job_finished_seconds": (persisted.finished_at - request_wall).total_seconds(),
+            "terminal_visible_seconds": refreshed_at - requested_at,
+            "resource_release_seconds": None if released_at is None else released_at - requested_at,
+        }))
 
     async def test_echo_job_succeeds_end_to_end(self, engine: AsyncEngine) -> None:
         echo_payload: dict[str, object] = {"steps": 2}
