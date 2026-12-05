@@ -107,6 +107,7 @@ from finboard_backtest.research_run.frozen_loader import (
     SymbolCloseHistory,
 )
 from finboard_backtest.research_run.industry_rotation import (
+    ROTATION_DECISION_TIME,
     industry_rotation,
     load_industry_rotation,
     validate_rotation_strategy,
@@ -1049,7 +1050,7 @@ async def _resolve_decision_days(
 
     window = research_window(manifest.parameters)
     if industry_rotation(manifest.parameters) is not None:
-        decision_days = [(datetime.combine(at.date(), time(10), UTC), snapshot_id)
+        decision_days = [(datetime.combine(at.date(), ROTATION_DECISION_TIME), snapshot_id)
                          for at, snapshot_id in decision_days]
     if window is not None:
         decision_days = [(d, s) for d, s in decision_days
@@ -1064,9 +1065,13 @@ async def _resolve_decision_days(
     open_policy = raw_open_policy(manifest.parameters)
     if open_policy is not None:
         calendar = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+        scheduled = list(schedule.dates) if schedule is not None and schedule.kind == "custom" else [
+            decision_at.date() for decision_at, _ in decision_days
+        ]
         if window is not None:
             calendar = [day for day in calendar if day <= window["valuation_end"]]
-        open_policy.validate_schedule(calendar, [decision_at.date() for decision_at, _ in decision_days])
+            scheduled = [day for day in scheduled if window["decision_start"] <= day <= window["decision_end"]]
+        open_policy.validate_schedule(calendar, scheduled)
     return decision_days
 
 

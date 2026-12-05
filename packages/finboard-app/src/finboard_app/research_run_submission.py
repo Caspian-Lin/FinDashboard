@@ -122,6 +122,7 @@ from finboard_backtest.research_run.industry_rotation import (
     SMALL_CAP_BENCHMARK,
     WIDE_BENCHMARK,
     industry_rotation,
+    require_rotation_benchmark_history,
     rotation_release_inputs,
     validate_rotation_strategy,
 )
@@ -151,6 +152,7 @@ from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
 from finboard_data.index_returns import DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.releases import (
+    DatasetReleaseError,
     FrozenReleaseProvider,
     ReleaseCapabilityError,
     ReleaseDatasetKind,
@@ -665,8 +667,9 @@ class ResearchRunSubmissionService:
                 if trading_days is None:
                     trading_days = await self._enqueue_trading_days(primary, raw_open=True)
                 open_window = research_window(submitted_parameters)
-                decision_dates = enqueue_decision_dates(
-                    parameters=submitted_parameters, trading_days=trading_days,
+                decision_dates = (
+                    list(schedule.dates) if schedule is not None and schedule.kind == "custom"
+                    else enqueue_decision_dates(parameters=submitted_parameters, trading_days=trading_days)
                 )
                 calendar = trading_days
                 if open_window is not None:
@@ -695,14 +698,18 @@ class ResearchRunSubmissionService:
                     item.instrument_type is InstrumentType.STOCK for item in primary.instruments
                 ):
                     raise ValueError("industry_rotation_selection_limit_truncates_universe")
-                if (trading_days is None or len(trading_days) < 200 or not decision_dates
-                        or decision_dates[0] < trading_days[199]):
+                if trading_days is None:
                     raise ValueError("industry_rotation_preheat_missing")
                 if payload.data_scope is not None and not {WIDE_BENCHMARK, *rotation.industry_benchmarks.values()} <= set(
                     scoped_benchmarks
                 ):
                     raise ValueError("industry_rotation_benchmarks_missing_from_data_scope")
-            except ValueError as exc:
+                provider = await asyncio.to_thread(
+                    FrozenReleaseProvider, release_root=self._release_root,
+                    release_id=primary.release_id, expected_checksum=primary.release_checksum,
+                )
+                await require_rotation_benchmark_history(rotation, provider, trading_days, decision_dates)
+            except (ValueError, DatasetReleaseError) as exc:
                 raise ResearchInvalidInputError(str(exc), code="industry_rotation_invalid") from exc
         if "exposure_symbol" in payload.benchmark_config:
             try:

@@ -2024,8 +2024,9 @@ def _execute_raw_open_attempt(
             if first_orders is not None else None,
         )
         quantity = requested
+        reject_reason = None
         if reference is None:
-            quantity = Decimal()
+            reject_reason = "raw_open_reference_unavailable"
         elif buy:
             info = item.lot_info[symbol]
             rate, minimum, slippage = _order_fee_terms(info, execution_model)
@@ -2034,20 +2035,26 @@ def _execute_raw_open_attempt(
                 commission_rate=rate, commission_min=minimum, slippage_bps=slippage,
             ))
             if quantity < minimums.get(symbol, info.lot_size):
-                quantity = Decimal()
-            if quantity:
+                reject_reason = "raw_open_cash_below_minimum"
+            else:
                 notional = _notional(quantity, reference, info)
                 available -= (
                     notional + max(notional * Decimal(str(rate)), Decimal(str(minimum)))
                     + notional * Decimal(str(slippage)) / Decimal("10000")
                 )
-        if not quantity:
+        elif requested < minimums.get(symbol, 0):
+            book = state.positions.get(symbol)
+            if book is None or instruction.target_quantity or requested != book.quantity:
+                reject_reason = "申报数量低于板块最低限制(minimum_order_quantity)"
+            else:
+                instruction = replace(instruction, current_quantity=book.quantity)
+        if reject_reason is not None:
             declined.append(ResearchOrder(
                 research_order_id=f"{namespace}:O:{index:08d}:D{offset:04d}{suffix}",
                 instruction_id=instruction.instruction_id, symbol=symbol, action=instruction.action,
                 quantity=requested,
                 status=ResearchOrderStatus.EXPIRED if first_orders is not None else ResearchOrderStatus.REJECTED,
-                reject_reason="raw_open_reference_unavailable" if reference is None else "raw_open_cash_below_minimum",
+                reject_reason=reject_reason,
                 raw_open=evidence,
             ))
             continue

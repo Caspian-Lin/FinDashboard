@@ -2,15 +2,15 @@
 
 ## 冻结数据
 
-- `dataset_sync` 显式指定 `quarterly_income_statements` 可逐标的获取 Tushare 类型 1、2、3。`income_statements` 发布需至少冻结报告期、公告日、报表类型和 `basic_eps`。仅有公告日期时，按上海时间次日零点生效。跨年按季度序号定位。非一季度使用直接单季 EPS，计量基础不明的拆送转股区间及冲突修订有具名缺失原因。 [利润表字段](https://tushare.pro/document/2?doc_id=33)
-- `industry_membership_history` 摄取申万分类区间，`industry_memberships` 在数据目录可查且可冻结。读取按 `effective_from <= 业务日 < effective_to` 及 `available_at <= decision_at`。区间结束为空表示仍在生效。源端仅给出业务日期时，以观察时间作为可见下界。不同申万版本可以并存，同一版本在同日的多个一级归属记为冲突。 [行业成员字段](https://tushare.pro/document/2?doc_id=335)
+- `dataset_sync` 显式指定 `quarterly_income_statements` 可逐标的获取 Tushare 类型 1、2、3。`income_statements` 发布需至少冻结报告期、公告日、报表类型、修订标志 `update_flag` 和 `basic_eps`。仅有公告日期时，按上海时间次日零点生效。跨年按季度序号定位。非一季度使用直接单季 EPS，计量基础不明的拆送转股区间及冲突修订有具名缺失原因。 [利润表字段](https://tushare.pro/document/2?doc_id=33)
+- `industry_membership_history` 摄取申万分类区间，`industry_memberships` 在数据目录可查且可冻结。每次独立同步可登记新观测。研究先对每个成员键取 `available_at <= decision_at` 的最新观测，再应用 `effective_from <= 业务日 < effective_to`。区间结束为空表示仍在生效，重拉缺行不构成撤销证据。源端仅给出业务日期时，以响应收齐时间作为可见下界。不同申万版本可以并存，同一版本在同日的多个一级归属记为冲突。 [行业成员字段](https://tushare.pro/document/2?doc_id=335)
 - `H00300.CSI` 和 `H00852.CSI` 分别为沪深 300 和中证 1000 日频收盘全收益指数。主 bars 发布的逐标的清单保留代码、来源、日历、校验和及 `index_return_basis=total_return_daily_close`。如源端仅有收盘点位，日线存储的 OHLC 同为收盘，成交量和成交额置零。全收益指数只用于研究比较，开盘价格读取拒绝。 [中证指数计算](https://www.sse.com.cn/market/sseindex/calculation/c/10765000/files/fa4fc087fde8418d8f86265d511446bd.pdf#page=38)
 
 ## 运行预检与复算
 
 从 `multi_factor` 模板构建发布规格。设 `execution_model.timing=next_open`，`portfolio_policy` 等权、12 个持仓上限、目标股票敞口 0.9。候选池保留沪深 A 股、历史风险警示和退市过滤，`universe.ranking` 留空，`selection_limit` 覆盖所绑定的股票池。关闭规格或 `risk_config` 中生效的 `portfolio_drawdown_derisk` 规则。保留正式组合硬约束。
 
-对同一冻结发布和参数，分别提交 A、B、C。下面是运行字段示例。行业基准值按已冻结的指数代码填写，范围预览需要包含主基准、同敞口基准和行业基准。
+对同一冻结发布和参数，分别提交 A、B、C。下面是运行字段示例。行业基准值按已冻结的指数代码填写，范围预览需要包含主基准、同敞口基准和行业基准。入队检查每期宽基 200 个交易日及行业基准 61 个交易日的收盘覆盖。显式决策列表中的日期都需要留出冻结开盘执行与续单窗口。
 
 ```json
 {

@@ -43,6 +43,8 @@ $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
 $startNames = @('Install and start', 'Start service', '安装并启动', '启动服务')
+$inAppNames = @('Open in app', '在应用内打开')
+$browserNames = @('Open in browser', '在浏览器中打开')
 $serviceFailureMessages = @('The operation did not finish. Review Diagnostics and try again.',
     '操作未完成。请查看诊断，处理后可以重试。')
 $managementHwnd = [IntPtr]::Zero
@@ -291,6 +293,20 @@ function Get-StartupDiagnostic {
         start_enabled = [bool]($start -and $start.Current.IsEnabled)
         stop_found = [bool]$stop
         stop_enabled = [bool]($stop -and $stop.Current.IsEnabled)
+        workbench_controls = @(foreach ($id in @('open-workbench', 'open-workbench-alternate')) {
+            $button = Find-Control $id @()
+            $pattern = $null
+            @{
+                id = $id
+                found = [bool]$button
+                name = if ($button -and $button.Current.Name -in ($inAppNames + $browserNames)) {
+                    $button.Current.Name
+                }
+                enabled = [bool]($button -and $button.Current.IsEnabled)
+                offscreen = [bool]($button -and $button.Current.IsOffscreen)
+                invoke = [bool]($button -and $button.TryGetCurrentPattern($invokePattern, [ref]$pattern))
+            }
+        })
         startup = Get-StartupLogEvidence
     }
     foreach ($id in $known.Keys) {
@@ -369,11 +385,11 @@ function Start-ResearchGateway {
     $savedReadySeconds = $timer.Elapsed.TotalSeconds
     $log = Join-Path $StateDirectory 'logs/gateway.log'
     $migrationSeconds = if (Test-Path -LiteralPath $log -PathType Leaf) {
-        foreach ($line in (Get-Content -LiteralPath $log -TotalCount 16)) {
-            if ($line -cmatch '^\{"event": "native_migrations_ready", "elapsed_ms": ([0-9]+(?:\.[0-9]+)?)\}$') {
-                [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) / 1000
-                break
-            }
+        $marker = Get-Content -LiteralPath $log | Select-String -CaseSensitive `
+            -Pattern '^\{"event":\s*"native_migrations_ready",\s*"elapsed_ms":\s*([0-9]+(?:\.[0-9]+)?)\}$' |
+            Select-Object -First 1
+        if ($marker) {
+            [double]::Parse($marker.Matches[0].Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) / 1000
         }
     }
     return @{
@@ -389,7 +405,27 @@ function Test-Workbench([bool]$WithSample) {
     } else {
         @('No research topics yet', '还没有研究课题')
     }
-    $open = Wait-Enabled 'open-workbench' @('Open in app', '在应用内打开') -Button
+    $search = @{ expanded = $false }
+    $open = Wait-Uia 'the enabled in-app workbench action' {
+        $button = Find-Control 'open-workbench' $inAppNames -Button
+        if ($button -and $button.Current.Name -in $browserNames) {
+            if (!$search.expanded) {
+                $options = Find-Control '' @('Opening options and address', '打开方式与地址') `
+                    -Patterns @($expandPattern, $invokePattern)
+                if ($options) {
+                    Expand-Control $options
+                    $search.expanded = $true
+                }
+            }
+            $button = Find-Control 'open-workbench-alternate' $inAppNames -Button
+        }
+        if (!$button -or !$button.Current.IsEnabled) {
+            $button = Find-Control '' $inAppNames -Button -Patterns @($invokePattern)
+        }
+        $pattern = $null
+        if ($button -and $button.Current.IsEnabled -and $button.Current.Name -notin $browserNames -and
+            $button.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { return $button }
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Control $open
     [void](Wait-Uia 'the research workbench topic list to render' {
@@ -473,6 +509,7 @@ try {
     $action = 'start the gateway and check readiness'
     $start = Start-ResearchGateway
     $startSeconds = $start.gateway_seconds
+    $action = 'open the first in-app research workbench'
     $firstWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench ([bool]$BeforeReinstall) }
 
     $action = 'verify research and MCP state'
@@ -514,6 +551,7 @@ try {
     $action = 'restart the gateway and check readiness'
     $restart = Start-ResearchGateway
     $restartSeconds = $restart.gateway_seconds
+    $action = 'open the in-app research workbench after restarting'
     $restartWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench $true }
     $action = 'read the frozen research evidence through the same MCP client after restarting'
     $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'

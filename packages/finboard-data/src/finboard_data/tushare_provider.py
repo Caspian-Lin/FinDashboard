@@ -536,7 +536,6 @@ class TushareResearchDataProvider:
         """
         _reject_skip_for_symbol_query(dirty_row_policy, "index_member_all")
         normalized_symbol = _normalize_symbol(symbol)
-        observed_at = self._observed_at()
         rows: list[Mapping[str, object]] = []
         for flag in (("Y",) if current_only else ("Y", "N")):
             page = await self._call(
@@ -544,6 +543,7 @@ class TushareResearchDataProvider:
             )
             _reject_possible_truncation(page, "index_member_all", limit=2000)
             rows.extend(page)
+        observed_at = self._observed_at()
         memberships = [
             self._parse_industry(row, index, observed_at) for index, row in enumerate(rows)
         ]

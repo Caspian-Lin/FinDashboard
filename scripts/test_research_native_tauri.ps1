@@ -278,6 +278,9 @@ foreach ($metric in $sampleResults[0].timings.Keys) {
 }
 $budgetFailures = @(foreach ($metric in $limits.Keys) {
     if (!$summary.Contains($metric)) { "Timing budget metric was not measured: $metric" }
+    elseif ($summary[$metric].n -ne $Samples) {
+        "$metric measured $($summary[$metric].n) out of $Samples samples"
+    }
     elseif ($summary[$metric].p95_seconds -gt $limits[$metric]) {
         "$metric p95 $($summary[$metric].p95_seconds)s exceeded $($limits[$metric])s"
     }

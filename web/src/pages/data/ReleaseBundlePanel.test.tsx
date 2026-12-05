@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import type { CatalogEntry, CatalogRelease } from "@/lib/data-catalog";
 import { ReleaseBundlePanel } from "./ReleaseBundlePanel";
 
 vi.mock("@/i18n", () => ({
@@ -53,13 +54,13 @@ function preview(releaseId: string, conflicts: string[] = []) {
   };
 }
 
-function show() {
+function show(entries: CatalogEntry[] = []) {
   vi.stubGlobal("XMLHttpRequest", PreviewRequest);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ReleaseBundlePanel entries={[]} onImported={vi.fn()} />
+        <ReleaseBundlePanel entries={entries} onImported={vi.fn()} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -69,7 +70,50 @@ afterEach(() => {
   requests.length = 0;
   localStorage.removeItem("finboard-release-bundle-import-job");
   localStorage.removeItem("finboard-release-bundle-import-jobs");
+  localStorage.removeItem("finboard-release-bundle-export-job");
   vi.unstubAllGlobals();
+});
+
+it("exports an industry release with its frozen statement release", async () => {
+  const entries = ["industry_memberships", "income_statements"].map((kind): CatalogEntry => {
+    const release: CatalogRelease = {
+      release_id: `${kind}-frozen`, dataset_name: kind, dataset_kind: kind,
+      version: `${kind}-v1`, source: "fixture", schema_version: "1",
+      start_date: "2024-01-01", end_date: "2024-12-31", adjustment: "none",
+      symbol_count: 2, row_count: 10, coverage_pct: 100, quality_status: "passed",
+      published_at: "2024-12-31T00:00:00Z", release_checksum: "a".repeat(64),
+      storage_uri: "released", capabilities: [],
+    };
+    return {
+      key: kind, title: kind, title_en: kind, storage: "parquet", publishable: true,
+      source: release.source, status: "usable", release, batch: null,
+      coverage_pct: release.coverage_pct, symbol_count: release.symbol_count, row_count: release.row_count,
+      denominator: "symbols", local_start: release.start_date, local_end: release.end_date,
+      updated_at: release.published_at, cache_files: 0, cache_bytes: 0, warnings: [],
+    };
+  });
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === "/api/data/bundles/starter") return new Response(JSON.stringify({ available: false }));
+    if (path === "/api/data/bundles/exports") return new Response(JSON.stringify({ job_id: "BJ-export" }));
+    if (path === "/api/jobs/BJ-export") return new Response(JSON.stringify({ status: "succeeded" }));
+    const entry = entries.find((item) => path.endsWith(`/${item.key}`));
+    return new Response(JSON.stringify({ releases: [entry?.release] }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  show(entries);
+
+  for (const entry of entries) {
+    fireEvent.change(screen.getByLabelText("Dataset"), { target: { value: entry.key } });
+    fireEvent.click(await screen.findByRole("checkbox", { name: new RegExp(`${entry.key}-v1`) }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Export bundle" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    "/api/data/bundles/exports",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ release_ids: ["industry_memberships-frozen", "income_statements-frozen"] }),
+    }),
+  ));
 });
 
 describe("importing a frozen bundle", () => {

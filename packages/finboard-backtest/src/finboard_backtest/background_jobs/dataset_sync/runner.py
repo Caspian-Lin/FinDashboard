@@ -325,6 +325,8 @@ class DatasetSyncExecutor:
                     if dataset is not None:
                         current_dataset = dataset
                     current_version = spec.slice_version(query)
+                    if spec.name == "industry_membership_history":
+                        current_version = f"{current_version}:{job.job_id}"
                     await progress(done, None, _phase(query))
                     records = await spec.fetch(provider, query)
                     if not records:

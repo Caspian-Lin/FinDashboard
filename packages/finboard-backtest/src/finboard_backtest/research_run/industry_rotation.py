@@ -7,7 +7,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 from itertools import groupby
 from math import ceil, isfinite
 from statistics import fmean, median
@@ -44,12 +44,17 @@ SMALL_CAP_BENCHMARK = "H00852.CSI"
 STOCK_SLOTS = 12
 SLOT_WEIGHT = 0.075
 INDUSTRY_LIMIT = 0.25
+WIDE_LOOKBACK = 200
+SECTOR_LOOKBACK = 61
+ROTATION_DECISION_TIME = time(10, tzinfo=UTC)
 _COVERAGE = 0.85
 _MIN_MEDIAN_AMOUNT = 30_000_000
 _REQUIRED_RELEASES = {
     ReleaseDatasetKind.DAILY_METRICS: {"circulating_market_cap"},
     ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS: {"taxonomy", "level1_code", "effective_from", "effective_to"},
-    ReleaseDatasetKind.INCOME_STATEMENTS: {"report_period", "announcement_date", "report_type", "basic_eps"},
+    ReleaseDatasetKind.INCOME_STATEMENTS: {
+        "report_period", "announcement_date", "report_type", "update_flag", "basic_eps",
+    },
 }
 
 
@@ -123,6 +128,30 @@ def rotation_release_inputs(
     return result
 
 
+async def require_rotation_benchmark_history(
+    policy: IndustryRotationSpec, provider: FrozenReleaseProvider,
+    calendar: Sequence[date], decisions: Sequence[date],
+) -> None:
+    offsets = [bisect_left(calendar, day) for day in decisions]
+    if not offsets or offsets[0] < WIDE_LOOKBACK - 1:
+        raise ValueError("industry_rotation_preheat_missing")
+    closing_cutoff = datetime.combine(decisions[-1], ROTATION_DECISION_TIME)
+    for lookback, codes in (
+        (WIDE_LOOKBACK, (WIDE_BENCHMARK,)),
+        (SECTOR_LOOKBACK, tuple(policy.industry_benchmarks.values())),
+    ):
+        required = {day for offset in offsets for day in calendar[offset - lookback + 1:offset + 1]}
+        for code in codes:
+            points = await provider.fetch_point_in_time_prices(
+                Symbol(code=code, market=Market.A_SHARE), provider.release.period, min(required), max(required),
+                decision_at=closing_cutoff, adjust=provider.release.adjustment,
+            )
+            valid_days = {point.timestamp.date() for point in points
+                          if isfinite(float(point.close)) and point.close > 0}
+            if missing := required - valid_days:
+                raise ValueError(f"industry_rotation_benchmark_gap: {code} {min(missing)}")
+
+
 @dataclass(frozen=True, slots=True)
 class IndustryRotationDecision:
     candidates: tuple[UniverseCandidate, ...]
@@ -188,7 +217,7 @@ async def load_industry_rotation(
 ) -> IndustryRotationDecision:
     day = decision_at.date()
     offset = bisect_left(calendar, day)
-    if offset < 199 or offset == len(calendar) or calendar[offset] != day:
+    if offset < WIDE_LOOKBACK - 1 or offset == len(calendar) or calendar[offset] != day:
         raise ValueError(f"industry_rotation_preheat_missing: {day}")
     start = calendar[offset - 60]
     sources = rotation_release_inputs(policy, primary.release, [provider.release for provider in others])
@@ -246,7 +275,7 @@ async def load_industry_rotation(
             market_eligible.append(code)
 
     stress_lookback = calendar[offset - 19:offset + 1]
-    return_days = calendar[offset - 60:offset + 1]
+    return_days = calendar[offset - SECTOR_LOOKBACK + 1:offset + 1]
 
     async def observations(code: str) -> None:
         async with semaphore:
@@ -314,9 +343,9 @@ async def load_industry_rotation(
             raise ValueError(f"industry_rotation_benchmark_invalid_close: {code} {day}")
         return values
 
-    full_days = calendar[offset - 199:offset + 1]
+    full_days = calendar[offset - WIDE_LOOKBACK + 1:offset + 1]
     wide = await benchmark(WIDE_BENCHMARK, full_days)
-    wide_return = wide[-1] / wide[-61] - 1
+    wide_return = wide[-1] / wide[-SECTOR_LOOKBACK] - 1
     relative_industries = {}
     for sector in sorted(set(sectors.values())):
         group = await benchmark(policy.industry_benchmarks[sector], return_days)

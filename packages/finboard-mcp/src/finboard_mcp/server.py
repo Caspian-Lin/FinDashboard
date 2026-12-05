@@ -294,6 +294,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   verified_raw 可声明 raw_open_policy={version:"settled_open_retry_v1",delay_sessions:0}。
   服务端冻结交易日历。盘前只使用当时可用现金。下一交易日开盘最多续单一次。
   strategy_registry 的 research_run_policies 给出 industry_trend_v1 的 A/B/C 参数。
+  入队核对宽基和行业指数预热覆盖。decision_projection 的 orders 可选 raw_open、instruction_id。
   benchmark_config.exposure_symbol 按上一收盘的股票敞口复利。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
@@ -457,7 +458,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   三表摄取对较晚的实际公告日按次日零点可见,质量拒绝在任务终态报告
   `dataset_sync_quality_rejected` 并保留对应切片的质量报告。
   显式 dataset_sync 数据集 quarterly_income_statements 请求合并累积、单季和单季修订。
-  industry_membership_history 保留申万成员区间与源端可见时间的证据边界。
+  industry_membership_history 保留申万成员区间和不同同步批的可见修订。
   feature_snapshot/bulk_download 等异步任务的进度
   统一用 finboard_job_get(job_id) 轮询(result_ref 携带产物引用如 snapshot_id;
   view=none 轮询最小集 / summary 默认剥 payload / detail 全量;返回附

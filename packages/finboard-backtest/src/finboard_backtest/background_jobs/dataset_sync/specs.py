@@ -339,7 +339,7 @@ async def _persist_industry_memberships(
         raw_payload=None,
         records=list(records),
     )
-    return PersistResult(accepted_rows=batch.accepted_rows)
+    return PersistResult(accepted_rows=batch.accepted_rows, quality_rejected=batch.status != "published")
 
 
 # ---- suspensions(DAILY_MARKET,issue #396)------------------------------------

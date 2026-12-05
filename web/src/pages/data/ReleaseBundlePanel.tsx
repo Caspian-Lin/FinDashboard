@@ -50,7 +50,18 @@ interface SubmittedImport {
 
 const importJobsKey = "finboard-release-bundle-import-jobs";
 const previousImportJobKey = "finboard-release-bundle-import-job";
-const portableKinds = new Set(["bars", "daily_metrics", "financial_indicators", "convertible_metrics"]);
+const portableKinds = new Set([
+  "bars",
+  "daily_metrics",
+  "financial_indicators",
+  "convertible_metrics",
+  "income_statements",
+  "balance_sheets",
+  "cashflow_statements",
+  "industry_memberships",
+  "equity_execution_daily",
+  "corporate_actions",
+]);
 
 function uploadForPreview(file: File, onProgress: (percent: number) => void): Promise<BundlePreview> {
   return new Promise((resolve, reject) => {

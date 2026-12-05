@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import Select, func, insert, select
+from sqlalchemy import Select, insert, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -691,20 +691,19 @@ class ResearchTableReleaseSource:
     ) -> dict[str, list[IndustryMembership]]:
         batch = ResearchSyncBatchModel
         model = ResearchIndustryMembershipModel
-        versions = (
-            select(model.id, func.dense_rank().over(
-                partition_by=model.symbol, order_by=(batch.published_at.desc(), batch.id.desc()),
-            ).label("version_rank"))
-            .join(batch, batch.id == model.batch_id)
-            .where(batch.dataset == ResearchDataset.INDUSTRY_MEMBERSHIPS.value,
-                   batch.source == "tushare", batch.status == SyncBatchStatus.PUBLISHED.value,
-                   batch.parameters["current_only"].as_boolean().is_(False),
-                   model.symbol.in_(symbols))
-            .subquery()
+        key = (model.symbol, model.taxonomy, model.level3_code, model.valid_from)
+        filters = (
+            batch.dataset == ResearchDataset.INDUSTRY_MEMBERSHIPS.value,
+            batch.source == "tushare", batch.status == SyncBatchStatus.PUBLISHED.value,
+            batch.parameters["current_only"].as_boolean().is_(False),
+            model.symbol.in_(symbols), model.valid_from <= end_date,
         )
-        rows = await self._rows(select(model).join(versions, versions.c.id == model.id).where(
-            versions.c.version_rank == 1, model.valid_from <= end_date,
-            model.valid_to.is_(None) | (model.valid_to > start_date),
+        # 保留同一成员键的全部修订。较晚观察可能把有效期改到发布起点之前。
+        overlapping = select(*key).join(batch, batch.id == model.batch_id).where(
+            *filters, model.valid_to.is_(None) | (model.valid_to > start_date),
+        ).distinct()
+        rows = await self._rows(select(model).join(batch, batch.id == model.batch_id).where(
+            *filters, tuple_(*key).in_(overlapping),
         ))
         if not rows:
             return {}

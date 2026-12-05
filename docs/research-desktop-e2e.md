@@ -33,7 +33,7 @@ uv sync --locked --all-packages --no-install-workspace
 
 `-Samples` 控制独立实例样本数，每个样本均从无已注册实例开始。文件页缓存由操作系统管理，样本标记实例冷启动和已有库重启。需要受控冷缓存对照时，在相同测试机快照上启动每组。记录相同网络状态、候选 SHA-256、包大小、Windows 版本、CPU、内存和样例口径。JSON 保留单样本和按线性插值计算的 p50/p95，`n` 为实际取得该阶段的样本数。
 
-先在同渠道基线测定稳定场景预算，然后将指标名和允许的 p95 秒数写入 JSON 对象，随复测传入 `-TimingBudget`。例如可使用 `first_gateway_seconds`、`stop_reaped_seconds`、`preserve_uninstall_seconds`。若未观察到指定指标或 p95 超限，脚本先写证据再退出失败。现有安装、端口、子进程和卸载超时仍负责判断功能失败。
+先在同渠道基线测定稳定场景预算，然后将指标名和允许的 p95 秒数写入 JSON 对象，随复测传入 `-TimingBudget`。例如可使用 `first_gateway_seconds`、`stop_reaped_seconds`、`preserve_uninstall_seconds`。预算内指标须在每个样本取得实测值。若样本缺测或 p95 超限，脚本先写证据再退出失败。现有安装、端口、子进程和卸载超时仍负责判断功能失败。
 
 ```powershell
 ./scripts/test_research_native_tauri.ps1 -IsolatedRunner -PreserveAndReinstall -Samples 5 `

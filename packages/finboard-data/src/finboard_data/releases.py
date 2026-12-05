@@ -2199,7 +2199,7 @@ class FrozenDatasetReleaseBuilder:
             )
             return sorted(industry_records.get(instrument.code, ()), key=lambda row: (
                 row.available_at, row.effective_from, row.taxonomy, row.level3_code,
-                row.effective_to or date.max,
+                row.effective_to or date.max, row.observed_at,
             ))
         raise DatasetReleaseQualityError(f"不支持的发布数据集类型: {spec.dataset_kind}")
 
@@ -2584,9 +2584,8 @@ def _audit_research_records(
         for day in expected_dates:
             deadline = d1_available_at(instrument.market, day)
             assignments: dict[str, set[str]] = defaultdict(set)
-            for item in memberships:
-                if _industry_membership_visible(item, day, deadline):
-                    assignments[item.taxonomy].add(item.level1_code)
+            for item in _industry_memberships_as_of(memberships, day, deadline):
+                assignments[item.taxonomy].add(item.level1_code)
             conflict = any(len(groups) > 1 for groups in assignments.values())
             if assignments and not conflict:
                 mapped_dates.append(day)
@@ -3271,14 +3270,22 @@ def _income_statement_from_release_row(
     return IncomeStatement(**kwargs)
 
 
-def _industry_membership_visible(
-    item: IndustryMembership, business_date: date, decision_at: datetime,
-) -> bool:
-    return (
-        item.effective_from <= business_date
-        and (item.effective_to is None or business_date < item.effective_to)
-        and item.available_at <= decision_at
-    )
+def _industry_memberships_as_of(
+    memberships: Iterable[IndustryMembership], business_date: date, decision_at: datetime,
+) -> list[IndustryMembership]:
+    latest: dict[tuple[str, str, str, date], IndustryMembership] = {}
+    for item in memberships:
+        if item.available_at > decision_at or item.effective_from > business_date:
+            continue
+        key = (item.source, item.taxonomy, item.level3_code, item.effective_from)
+        previous = latest.get(key)
+        if previous is None or previous.available_at < item.available_at:
+            latest[key] = item
+        elif (previous.available_at == item.available_at
+              and replace(item, observed_at=previous.observed_at) != previous):
+            raise ReleaseIntegrityError(f"{item.symbol}: industry_membership_conflicting_revision")
+    return [item for item in latest.values()
+            if item.effective_to is None or business_date < item.effective_to]
 
 
 def _industry_membership_from_release_row(row: dict[str, object], *, symbol: str) -> IndustryMembership:
@@ -3852,13 +3859,10 @@ class FrozenReleaseProvider:
             ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS, symbol,
             start=None, end=None, decision_at=decision_at,
         )
-        return [
-            item for row in rows
-            if _industry_membership_visible(
-                (item := _industry_membership_from_release_row(row, symbol=symbol.code)),
-                business_date, decision_at,
-            )
-        ]
+        return _industry_memberships_as_of(
+            (_industry_membership_from_release_row(row, symbol=symbol.code) for row in rows),
+            business_date, decision_at,
+        )
 
     async def fetch_balance_sheets(
         self,

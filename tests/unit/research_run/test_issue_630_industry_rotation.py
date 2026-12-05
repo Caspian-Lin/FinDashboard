@@ -1,17 +1,27 @@
 from dataclasses import fields, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from finboard_backtest.research_run.contracts import EquityPoint
-from finboard_backtest.research_run.industry_rotation import pick_industry_rotation
+from finboard_backtest.research_run.industry_rotation import (
+    WIDE_BENCHMARK,
+    IndustryRotationSpec,
+    pick_industry_rotation,
+    require_rotation_benchmark_history,
+)
 from finboard_backtest.research_run.raw_execution import RawOpenPolicy
 from finboard_backtest.research_run.signal_engine import compare_daily_exposure
 from finboard_data.quarterly_eps import quarterly_eps_acceleration
+from finboard_data.releases import FrozenReleaseProvider, PointInTimePrice
 from finboard_data.research import IncomeStatement
+from finboard_shared.models import Symbol
+from finboard_shared.types import BarPeriod
 
 pytestmark = pytest.mark.unit
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -46,10 +56,37 @@ def test_quarterly_eps_across_years_and_before_and_after_revision() -> None:
     assert quarterly_eps_acceleration(
         (*records, replace(revised, basic_eps=Decimal("1.2"))), decision_at=after,
     ).reason == "quarterly_eps_conflicting_revision_q_minus_0"
+    same_day_update = replace(revised, basic_eps=Decimal("1.2"), update_flag="1")
+    assert quarterly_eps_acceleration((*records, same_day_update), decision_at=after).value == Decimal("0.5")
     cumulative_q4 = replace(periods[1], report_type="1")
     assert quarterly_eps_acceleration(
         (*periods[:1], cumulative_q4, *periods[2:]), decision_at=after,
     ).reason == "quarterly_eps_missing_q_minus_1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_code", [None, WIDE_BENCHMARK, "801780.SI"])
+async def test_rotation_preflight_checks_frozen_benchmark_warmup(missing_code: str | None) -> None:
+    industry_code = "801780.SI"
+    start = date(2024, 1, 1)
+    calendar = [day for i in range(300) if (day := start + timedelta(days=i)).weekday() < 5]
+    decisions = [calendar[199], calendar[210]]
+    gap = calendar[140] if missing_code == industry_code else calendar[1]
+
+    async def closes(symbol: Symbol, period: BarPeriod, start: date, end: date, *,
+                     decision_at: datetime, adjust: str) -> list[PointInTimePrice]:
+        return [PointInTimePrice(datetime.combine(day, time(7), UTC), Decimal(100), decision_at)
+                for day in calendar if start <= day <= end and (symbol.code, day) != (missing_code, gap)]
+
+    provider = Mock(spec=FrozenReleaseProvider, release=SimpleNamespace(period=BarPeriod.D1, adjustment="qfq"),
+                    fetch_point_in_time_prices=AsyncMock(side_effect=closes))
+    spec = IndustryRotationSpec(version="industry_trend_v1", variant="B", taxonomy="SW2021",
+                                industry_benchmarks={"801780": industry_code})
+    if missing_code is None:
+        await require_rotation_benchmark_history(spec, provider, calendar, decisions)
+    else:
+        with pytest.raises(ValueError, match=rf"industry_rotation_benchmark_gap: {missing_code} {gap}"):
+            await require_rotation_benchmark_history(spec, provider, calendar, decisions)
 
 
 def test_rotation_variants_share_qualification_and_c_keeps_b_positions() -> None:

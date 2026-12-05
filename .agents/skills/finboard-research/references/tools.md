@@ -36,7 +36,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 |---|---|---|
 | finboard_run_diagnostics | run_id,start,end,yearly=true | period/years/markdown同源；净收益、252交易日年化与calendar次口径、rf0/ddof1、费用、实际成交边界、shortfall/requested_notional；最多100年/10000权益点，SQL先检查字节 |
 | finboard_run_compare | run_ids（2–6个）,allowed_differences | 返回 `controlled_difference`、`confounded` 或 `incomparable`。维度可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`，长值返回摘要。 |
-| finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL先白名单投影分页，最多200条/256KiB，total/next_offset/原trace与checksum；单决策不豁免，未知阶段/字段具名拒绝 |
+| finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL 白名单投影分页，最多 200 条/256 KiB，带总数、偏移、原 trace 和 checksum。`orders` 可选 `raw_open` 和 `instruction_id`。 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
 
@@ -624,7 +624,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
   只接受 A 股股票标的。FrozenReleaseProvider.fetch_income_statements /
   fetch_balance_sheets / fetch_cashflow_statements / fetch_dividends 提供
   decision_at 门控读取端(#402 C0 因子通道原料)。
-- `release_kind=industry_memberships` 冻结申万行业分类版本、成员有效区间和来源可见时间。用显式 `dataset_sync.datasets=["industry_membership_history"]` 获取历史区间。`quarterly_income_statements` 拉取类型 1、2、3 后由 `release_kind=income_statements` 冻结。两种摄取均需限定标的和日期窗。
+- `release_kind=industry_memberships` 冻结申万行业分类版本、成员有效区间和多个同步批的可见修订。用显式 `dataset_sync.datasets=["industry_membership_history"]` 获取历史区间。`quarterly_income_statements` 拉取类型 1、2、3 后由 `release_kind=income_statements` 冻结，行业策略要求 `update_flag`。两种摄取均需限定标的和日期窗。
 - `release_kind=convertible_metrics`(#265)只接受 A 股可转债标的(非转债
   `convertible_scope_violation`),从本地缓存 bars x 冻结转股价元数据
   (`convertible_metadata`)计算转股价值/转股溢价率并冻结为带日期观测;

@@ -90,7 +90,10 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_decision_projection",
-        description="SQL先投影/分页;阶段/字段白名单;最多200条/256KiB,单决策同样护栏;附total/next_offset/trace/checksum。",
+        description=(
+            "SQL先投影/分页;阶段/字段白名单;最多200条/256KiB,单决策同样护栏;"
+            "附total/next_offset/trace/checksum。orders 可选 raw_open、instruction_id 复核开盘和续单。"
+        ),
     )
     async def projection(
         run_id: str,

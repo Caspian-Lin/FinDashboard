@@ -620,6 +620,7 @@ def register(mcp: MCPServer) -> None:
             '{"version":"settled_open_retry_v1","delay_sessions":0}。只允许延迟 0 或 1 个交易日。'
             "过期余额、申报现金、首单和续单时点写入逐笔订单。\n"
             "- parameters.industry_rotation 接受 industry_trend_v1、A/B/C、申万分类版本和行业基准映射。"
+            "预检按冻结交易日核验宽基和行业指数的预热覆盖。"
             "完整规则见 finboard_strategy_registry 和 docs/research/industry-trend-raw-open.md。\n"
             '- "benchmark_config": {} —— 基准标的覆盖(如 {"symbol": "000905.SH"})。'
             "新运行将生效代码冻结为 benchmark_config.symbol,用于实际基准曲线。"

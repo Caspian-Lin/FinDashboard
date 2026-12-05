@@ -477,6 +477,100 @@ def test_star_market_order_minimum_and_increment(manifest_factory, quantity, acc
         assert "minimum_order_quantity" in (orders[0].reject_reason or "")
 
 
+@pytest.mark.parametrize("share_ratio", [Decimal(), Decimal("0.3")])
+def test_raw_open_rechecks_star_exit_after_share_credit(manifest_factory, share_ratio: Decimal) -> None:
+    from finboard_backtest.research_run.portfolio_pipeline import (
+        _BookPosition,
+        _execute_raw_open_plan,
+        _RawTimeline,
+    )
+    from finboard_backtest.research_run.raw_execution import (
+        Distribution,
+        RawOpenPolicy,
+        VerifiedExecutionMarket,
+    )
+
+    base = _input()
+    day, first, retry = date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6)
+    code = "688303.SH"
+
+    class MarketFixture(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [day, first, retry]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
+
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            if not share_ratio:
+                return {}
+            return {day: (Distribution(
+                "cash_or_stock_distribution", day, day, retry, None, retry, Decimal(), share_ratio,
+            ),)}
+
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal(10)
+
+        def prior_close(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1)
+
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            return None
+
+        def size_cap(self, symbol: str, day: date, participation: float) -> int:
+            return 200 if day == first else 1_000
+
+    manifest = replace(_manifest(manifest_factory), parameters={
+        "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+    })
+    item = replace(
+        base, execution_at=datetime(2025, 1, 3, 1, 30, tzinfo=UTC),
+        prices={code: 10.0}, execution_prices={code: 10.0},
+        lot_info={code: AssetLotInfo(code=code, lot_size=1)}, features=(),
+        candidates=(replace(base.candidates[0], symbol=code),),
+        signals=(replace(base.signals[0], symbol=code),), sleeve_map={code: "equity"},
+    )
+    plan = RebalancePlan(
+        trades=[], total_capital=3_500, cash_before=0, cash_after=3_500,
+        est_commission=0, est_tax=0, total_turnover=0, as_of=day,
+        strategy_id=manifest.strategy_spec.strategy_id,
+    )
+    instruction = RebalanceInstruction(
+        instruction_id="RR-star-raw-exit", symbol=code, action=ResearchFillAction.CLOSE_LONG,
+        target_quantity=Decimal(), current_quantity=Decimal(350), delta_quantity=Decimal(-350),
+        lot_size=1, estimated_value=Decimal(3_500), reason="科创板全清",
+    )
+    state = _PipelineState(
+        cash=Decimal(), positions={code: _BookPosition(Decimal(350), Decimal(10), opened_on=day)},
+    )
+    orders, fills, _ = _execute_raw_open_plan(
+        manifest, item, 0, plan, (instruction,), state, manifest.strategy_spec.execution_model,
+        timeline=_RawTimeline(MarketFixture()), policy=RawOpenPolicy(0),
+        turnover_notional_cap=None, forced_sales=frozenset(), historical_stamp_duty=False,
+    )
+    primary, child = orders
+    assert fills[0].quantity == Decimal(200)
+    assert child.raw_open is not None
+    assert child.raw_open.requested_quantity == Decimal(150)
+    assert child.raw_open.parent_order_id == primary.research_order_id
+    if share_ratio:
+        assert len(fills) == 1
+        assert child.status is ResearchOrderStatus.EXPIRED
+        assert "minimum_order_quantity" in (child.reject_reason or "")
+        assert child.raw_open.expired_quantity == Decimal(150)
+        assert child.raw_open.submitted_at is None
+        assert state.positions[code].quantity == Decimal(255)
+    else:
+        assert [fill.quantity for fill in fills] == [Decimal(200), Decimal(150)]
+        assert not state.positions[code].quantity
+
+
 @pytest.mark.asyncio
 async def test_formal_pipeline_generates_complete_research_lifecycle(
     manifest_factory,
