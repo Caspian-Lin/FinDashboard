@@ -76,7 +76,7 @@ async function loadWorkbench({
             const error = running ? launchError : '研究服务尚未就绪，请启动后重试。';
             return {
               status: snapshot(),
-              address: !error && args.action === 'address' ? `http://127.0.0.1:${port}/research` : null,
+              address: !error && args.action === 'address' ? `http://127.0.0.1:${port}/` : null,
               error,
             };
           }
@@ -164,12 +164,12 @@ test('copies the fresh native address and offers a selected address on clipboard
   assert.equal(session.nodes.get('port').value, '9183');
   session.setPort(9184);
   await session.click('copy-workbench-address');
-  assert.deepEqual(session.copies, ['http://127.0.0.1:8376/research', 'http://127.0.0.1:9184/research']);
+  assert.deepEqual(session.copies, ['http://127.0.0.1:8376/', 'http://127.0.0.1:9184/']);
   assert.equal(session.nodes.get('port').value, '9184');
   assert.match(session.nodes.get('service-detail').textContent, /127\.0\.0\.1:9184/);
   const denied = await loadWorkbench({ clipboardDenied: true });
   await denied.click('copy-workbench-address');
-  assert.equal(denied.nodes.get('workbench-address').value, 'http://127.0.0.1:8376/research');
+  assert.equal(denied.nodes.get('workbench-address').value, 'http://127.0.0.1:8376/');
   assert.equal(denied.nodes.get('workbench-address').selected, true);
   assert.equal(denied.nodes.get('service-state').textContent, '服务就绪');
   assert.match(denied.nodes.get('workbench-status').textContent, /剪贴板不可用/);
@@ -234,7 +234,7 @@ test('stop and restart clear the old address and use the new service port', asyn
   await new Promise(setImmediate);
   assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
   await session.click('copy-workbench-address');
-  assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/research');
+  assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/');
 });
 
 test('a native diagnostic retains its help text in both languages', async () => {

@@ -78,7 +78,7 @@ describe("工作台导航与部署能力 (#521)", () => {
       mocks.researchEdition = true;
       renderApp(path);
       expect(await screen.findByRole("heading", { name: "实盘功能需要完整版" })).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "打开研究总览" })).toHaveAttribute("href", "/research");
+      expect(screen.getByRole("link", { name: "打开研究总览" })).toHaveAttribute("href", "/");
       expect(mocks.liveMount).not.toHaveBeenCalled();
       expect(mocks.health).not.toHaveBeenCalled();
     },

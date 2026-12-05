@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { ProgressLine } from "@/components/jobs/ProgressLine";
+import { useWorkbenchState } from "@/lib/workbench-state";
 import {
   Dialog,
   DialogContent,
@@ -14,7 +16,7 @@ import type { JobOut, QualityReport } from "../lib/api";
 import { isJobRunning } from "../lib/api";
 import { INFO_HINTS, type InfoHintDefinition } from "../lib/infoHints";
 import { cn } from "../lib/utils";
-import { useT, useLanguage, type LocalizedText } from "@/i18n";
+import { useT, type LocalizedText } from "@/i18n";
 
 const BULK_PHASE_LABELS: Record<string, LocalizedText> = {
   starting: { zh: "准备任务", en: "Starting job" },
@@ -25,22 +27,8 @@ const BULK_PHASE_LABELS: Record<string, LocalizedText> = {
   writing_cache: { zh: "写入缓存", en: "Writing cache" },
 };
 
-function formatDuration(sec: number, lang: "zh" | "en"): string {
-  if (!isFinite(sec) || sec <= 0) return "—";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  if (lang === "en") {
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    return `${m}m ${s}s`;
-  }
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
 export default function Data({ embedded = false }: { embedded?: boolean }) {
   const { tl } = useT();
-  const { lang } = useLanguage();
   const queryClient = useQueryClient();
   // 缓存预览对话框选中的标的(null=关闭)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null);
@@ -64,11 +52,10 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
   const [dlSource, setDlSource] = useState("");
   const [showQualityDetail, setShowQuality] = useState(false);
   const [repairSource, setRepairSource] = useState<"akshare" | "yfinance" | "tushare">("tushare");
-  const [nowTick, setNowTick] = useState(() => Date.now());
 
   // 统一任务队列(#144):批量拉取/同步/修复都 enqueue 一个 BJ- 任务,
   // 前端轮询 /api/jobs/{job_id} 直到终态再读 progress_done/total/phase/result_ref。
-  const [bulkJobId, setBulkJobId] = useState<string | null>(null);
+  const [bulkJobId, setBulkJobId] = useWorkbenchState("bulk-download:job");
   const [syncJobId, setSyncJobId] = useState<string | null>(null);
   const [repairJobId, setRepairJobId] = useState<string | null>(null);
 
@@ -228,19 +215,6 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
       ? tl(BULK_PHASE_LABELS[bulkJob.phase])
       : bulkJob.phase
     : undefined;
-
-  useEffect(() => {
-    if (!isDownloading) return;
-    const id = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [isDownloading]);
-
-  const startedAtMs = bulkJob?.started_at ? Date.parse(bulkJob.started_at) : 0;
-  const elapsedSec = startedAtMs > 0 ? Math.max(1, (nowTick - startedAtMs) / 1000) : 0;
-  const bulkDone = bulkJob?.progress_done ?? 0;
-  const bulkTotal = bulkJob?.progress_total ?? 0;
-  const bulkSpeed = elapsedSec > 0 ? (bulkDone / elapsedSec) * 60 : 0;
-  const bulkEtaSec = bulkSpeed > 0 ? ((bulkTotal - bulkDone) / bulkSpeed) * 60 : 0;
 
   useEffect(() => {
     setInstPage(1);
@@ -685,39 +659,15 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
 
-        {/* Progress bar */}
-        {isDownloading && bulkJob && (
-          <div className="mt-4" aria-live="polite">
-            <div className="flex justify-between text-sm text-muted-foreground mb-1">
-              <span>{tl({ zh: `进度: ${bulkDone} / ${bulkTotal}`, en: `Progress: ${bulkDone} / ${bulkTotal}` })}</span>
-              <span>{bulkTotal > 0 ? `${(bulkDone * 100 / bulkTotal).toFixed(1)}%` : ""}</span>
-            </div>
-            <div
-              className="w-full bg-muted rounded-full h-3 overflow-hidden"
-              role="progressbar"
-              aria-label={tl({ zh: "批量行情拉取进度", en: "Bulk market data download progress" })}
-              aria-valuemin={0}
-              aria-valuemax={bulkTotal}
-              aria-valuenow={bulkDone}
-            >
-              <div
-                className="bg-success h-full rounded-full transition-all duration-500"
-                style={{
-                  width: `${bulkTotal > 0 ? (bulkDone * 100 / bulkTotal) : 0}%`,
-                }}
-              />
-            </div>
-            {startedAtMs > 0 && bulkDone > 0 && (
-              <div className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums">
-                <span>{tl({ zh: `速度: ${bulkSpeed.toFixed(1)} 标的/分`, en: `Speed: ${bulkSpeed.toFixed(1)} symbols/min` })}</span>
-                <span>{tl({ zh: `预计剩余: ${formatDuration(bulkEtaSec, lang)}`, en: `ETA: ${formatDuration(bulkEtaSec, lang)}` })}</span>
-              </div>
-            )}
-            {phaseLabel && (
-              <p className="mt-2 text-xs text-muted-foreground font-mono">
-                {phaseLabel}
-              </p>
-            )}
+        {bulkJob && (
+          <div className="mt-4">
+            <ProgressLine
+              job={bulkJob}
+              variant="detail"
+              showStatus
+              phaseLabel={phaseLabel}
+              ariaLabel={tl({ zh: "批量行情拉取进度", en: "Bulk market data download progress" })}
+            />
             <p className="mt-1 text-xs text-muted-foreground">
               {tl({
                 zh: "统一任务队列已合并逐标的日志/质量报告(#144),完成后再检查缓存质量查看明细。",
@@ -728,11 +678,6 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
         )}
 
         {/* Download result */}
-        {bulkJob && !isJobRunning(bulkJob) && bulkJob.status === "succeeded" && (
-          <p className="mt-3 text-sm text-success">
-            {tl({ zh: `拉取完成: ${bulkDone} / ${bulkTotal}。`, en: `Download completed: ${bulkDone} / ${bulkTotal}.` })}
-          </p>
-        )}
         {bulkJob && !isJobRunning(bulkJob) && bulkJob.status !== "succeeded" && (
           <p className="mt-3 text-sm text-destructive">
             {tl({ zh: "错误: ", en: "Error: " })}

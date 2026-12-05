@@ -47,7 +47,8 @@ import {
   LoadingState,
 } from "@/components/ui/states";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
+import { useWorkbenchSelection, useWorkbenchState } from "@/lib/workbench-state";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import { Separator } from "@/components/ui/separator";
 import {
   HintLabel,
@@ -840,11 +841,16 @@ export default function Experiments() {
   const { lang } = useLanguage();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const [outcomeFilter, setOutcomeFilter] = React.useState("all");
-  const [statusFilter, setStatusFilter] = React.useState<string>("all");
-  const selectedId = params.get("experiment");
+  const [outcomeFilter, setOutcomeFilter] = useWorkbenchState("experiments:outcome", "all");
+  const [statusFilter, setStatusFilter] = useWorkbenchState("experiments:status", "all");
+  const linkedExperiment = params.get("experiment");
   const sourceTopicId = params.get("topic");
-  const setSelectedId = (id: string | null) => setParams(id ? { experiment: id } : {});
+  const [lastExperiment, rememberSelection] = useWorkbenchSelection("experiments:selected", linkedExperiment);
+  const selectedId = sourceTopicId ? linkedExperiment : lastExperiment;
+  const setSelectedId = (id: string | null) => {
+    rememberSelection(id);
+    setParams(id ? { experiment: id } : {});
+  };
   const [createOpen, setCreateOpen] = React.useState(false);
   const [formalOpen, setFormalOpen] = React.useState(false);
   const [rejectOpen, setRejectOpen] = React.useState(false);
@@ -959,9 +965,8 @@ export default function Experiments() {
         </AlertDescription>
       </Alert>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <MasterList
-          className="lg:col-span-1"
+      <MasterDetailLayout storageKey="experiments" sidebar={
+        <MasterList listKey="experiments"
           title={
             <HintLabel hint={RESEARCH_HINTS.experiments.validation}>
               {tl({ zh: "实验列表", en: "Experiment list" })}
@@ -1082,8 +1087,8 @@ export default function Experiments() {
             />
           )}
         </MasterList>
-
-        <div className="lg:col-span-2">
+      }>
+        <div className="min-w-0">
           {selectedId ? (
             <Card>
               <CardHeader className="pb-3">
@@ -1336,7 +1341,7 @@ export default function Experiments() {
             />
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       {formalOpen && <FormalExperimentDialog onClose={() => setFormalOpen(false)} onCreated={(id, topicId) => {
         setFormalOpen(false);

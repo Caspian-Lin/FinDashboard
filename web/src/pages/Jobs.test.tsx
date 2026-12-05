@@ -121,7 +121,7 @@ describe("任务中心页", () => {
     expect(screen.getByText("执行中")).toBeInTheDocument();
     expect(screen.getByText("成功")).toBeInTheDocument();
     expect(screen.getByText("回测")).toBeInTheDocument();
-    expect(screen.getByText(/4\/10/)).toBeInTheDocument();
+    expect(screen.getByText("4 / 10 · 40%")).toBeInTheDocument();
   });
 
   it("列表请求带分页参数:默认第 1 页每页 10 条(issue #373)", async () => {
@@ -577,10 +577,10 @@ describe("任务进度可视化(issue #442)", () => {
     expect(
       screen.getByRole("progressbar", { name: "执行进度" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("4/10 · 40%")).toBeInTheDocument();
+    expect(screen.getByText("4 / 10 · 40%")).toBeInTheDocument();
   });
 
-  it("total=0 不渲染进度条,phase 缺失显示 —", async () => {
+  it("未知总量显示已处理数", async () => {
     vi.mocked(api.listJobs).mockResolvedValue(
       listResult([
         makeJob({
@@ -595,7 +595,7 @@ describe("任务进度可视化(issue #442)", () => {
     renderWithProviders(<Jobs />);
     expect(await screen.findByText("BJ-TEST000000000001")).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.getByText("已处理 0 · 总量未知")).toBeInTheDocument();
   });
 
   it("已运行时长 = started_at → now,随轮询刷新(刷新按钮触发重取)", async () => {
@@ -646,7 +646,7 @@ describe("任务进度可视化(issue #442)", () => {
     nowSpy.mockRestore();
   });
 
-  it("运行中/终态样式区分:终态进度条降灰、行打 terminal 标记", async () => {
+  it("终态仍显示工作计数，进度条使用终态颜色", async () => {
     vi.mocked(api.listJobs).mockResolvedValue(
       listResult([
         makeJob({
@@ -678,11 +678,11 @@ describe("任务进度可视化(issue #442)", () => {
       container.querySelector('[data-job-progress="running"]'),
     ).toBeInTheDocument();
     expect(
-      container.querySelector('[data-job-progress="terminal"]'),
+      container.querySelector('[data-job-progress="succeeded"]'),
     ).toBeInTheDocument();
   });
 
-  it("JobDetail 展开完整:phase 解析 + 缺失字段显示 — + 最后更新时龄", async () => {
+  it("JobDetail 展开后展示阶段、未知总量和服务端更新时间", async () => {
     const updated = new Date(Date.now() - 30_000).toISOString();
     const job = makeJob({
       kind: "research_run",
@@ -705,10 +705,9 @@ describe("任务进度可视化(issue #442)", () => {
     const scope = within(detailProgress as HTMLElement);
     // 加载帧 phase 解析(issue #308 回归:详情同样走 parseJobPhase)。
     expect(scope.getByText(/加载决策上下文 4\/36 期/)).toBeInTheDocument();
-    // total=0:进度条区域显示 —。
-    expect(scope.getByText("—")).toBeInTheDocument();
-    // started_at 缺失 → 已运行位置显示 —;updated_at 时龄(心跳代理)可见。
-    expect(scope.getByText(/^— · 最后更新 3\d 秒前/)).toBeInTheDocument();
+    expect(scope.getByText("已处理 0 · 总量未知")).toBeInTheDocument();
+    expect(scope.queryByText(/已运行/)).not.toBeInTheDocument();
+    expect(scope.getByText(/^最后更新 3\d 秒前/)).toHaveAttribute("datetime", updated);
   });
 
   it("zh/en 双语:en 显示 Running for / Updated … ago,中文默认零破坏", async () => {
@@ -727,7 +726,7 @@ describe("任务进度可视化(issue #442)", () => {
     );
     renderWithLang(<Jobs />, "en");
     // 行内紧凑:done/total + 百分比 + 已运行时长(英文)。
-    expect(await screen.findByText("4/10 · 40%")).toBeInTheDocument();
+    expect(await screen.findByText("4 / 10 · 40%")).toBeInTheDocument();
     expect(screen.getByText(/Running for 1m 0s/)).toBeInTheDocument();
     // 时龄在展开详情里(完整形态):进度条 + 阶段 + 时长 + 最后更新。
     await userEvent.click(screen.getByRole("button", { name: "Expand job details" }));

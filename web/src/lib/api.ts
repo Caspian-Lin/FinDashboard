@@ -76,9 +76,9 @@ export interface JobOut {
 }
 
 export function jobProgressPercent(job: JobOut | undefined): number | null {
-  if (!job?.progress_total) return null;
+  if (!job?.progress_total || job.progress_total < 0 || !Number.isFinite(job.progress_total)) return null;
   const maximum = job.kind === "research_run" && job.status !== "succeeded" ? 99 : 100;
-  return Math.min(maximum, Math.round((job.progress_done / job.progress_total) * 100));
+  return Math.max(0, Math.min(maximum, Math.round((job.progress_done / job.progress_total) * 100)));
 }
 
 export function isJobRunning(job: Pick<JobOut, "status"> | undefined | null): boolean {

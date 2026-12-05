@@ -11,7 +11,7 @@ export default function NotFound() {
       <p className="text-4xl font-bold text-foreground">404</p>
       <h1 className="mt-2 text-sm font-semibold text-muted-foreground">{t("notFound.description")}</h1>
       <Button asChild variant="outline" size="sm" className="mt-6">
-        <Link to="/research">
+        <Link to="/">
           <ArrowLeft className="mr-2 h-4 w-4" />
           {t("notFound.backResearch")}
         </Link>

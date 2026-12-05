@@ -44,7 +44,8 @@ import {
 } from "@/components/ui/accordion";
 import { Link } from "react-router-dom";
 import { strategySpecApi, datasetApi, factorLabApi } from "@/lib/research";
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
+import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import type {
   DatasetReleaseSummary,
   FactorCatalogEntry,
@@ -316,6 +317,7 @@ export default function StrategyStudio() {
   const { tl } = useT();
   const qc = useQueryClient();
   const [selectedKind, setSelectedKind] = React.useState<string | null>(null);
+  const previousStrategy = React.useRef(readWorkbenchState("strategy-studio:selected"));
   const [showSetup, setShowSetup] = React.useState(false);
   const [spec, setSpec] = React.useState<Record<string, unknown> | null>(null);
   const [editMode, setEditMode] = React.useState(false);
@@ -339,6 +341,15 @@ export default function StrategyStudio() {
     queryFn: () => strategySpecApi.list(50),
   });
   const strategies = strategiesQuery.data;
+  React.useEffect(() => {
+    if (!strategies || !previousStrategy.current) return;
+    const saved = strategies.find((item) => item.strategy_id === previousStrategy.current);
+    previousStrategy.current = null;
+    if (saved) {
+      setSelectedKind(saved.strategy_id);
+      setSpec(saved.spec);
+    }
+  }, [strategies]);
 
   const historyQuery = useQuery({
     queryKey: ["spec-history", selectedKind],
@@ -457,10 +468,9 @@ export default function StrategyStudio() {
         </AlertDescription>
       </Alert>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-        {/* Left: Strategy list */}
-        <div className="space-y-4 lg:col-span-1">
-          <MasterList
+      <MasterDetailLayout storageKey="strategy-studio" sidebar={
+        <div className="space-y-3">
+          <MasterList listKey="strategy-types"
             title={
               <HintLabel hint={RESEARCH_HINTS.strategy.studio} className="text-sm font-semibold">
                 {tl({ zh: "策略类型", en: "Strategy Type" })}
@@ -482,6 +492,8 @@ export default function StrategyStudio() {
                     key={kind}
                     selected={selectedKind === kind && !showSetup}
                     onClick={() => {
+                      previousStrategy.current = null;
+                      writeWorkbenchState("strategy-studio:selected", null);
                       setSelectedKind(kind);
                       setTemplateError(null);
                       setShowSetup(true);
@@ -497,7 +509,7 @@ export default function StrategyStudio() {
           </MasterList>
 
           {strategies && strategies.length > 0 && (
-            <MasterList
+            <MasterList listKey="saved-strategies"
               title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
               count={strategies.length}
             >
@@ -506,6 +518,8 @@ export default function StrategyStudio() {
                   key={`${s.strategy_id}@${s.version}`}
                   selected={selectedKind === s.strategy_id && !showSetup}
                   onClick={() => {
+                    previousStrategy.current = null;
+                    writeWorkbenchState("strategy-studio:selected", s.strategy_id);
                     setSelectedKind(s.strategy_id);
                     setSpec(s.spec);
                     setShowSetup(false);
@@ -523,9 +537,8 @@ export default function StrategyStudio() {
             </MasterList>
           )}
         </div>
-
-        {/* Center+Right: Editor */}
-        <div className="lg:col-span-3">
+      }>
+        <div className="min-w-0">
           {templateError && (
             <Alert variant="destructive" className="mb-4">
               <AlertTitle>{tl({ zh: "模板加载失败", en: "Failed to Load Template" })}</AlertTitle>
@@ -853,7 +866,7 @@ export default function StrategyStudio() {
             </div>
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       {/* Setup dialog */}
       <SetupDialog

@@ -16,8 +16,10 @@ import {
   RefreshCw,
   XCircle,
 } from "lucide-react";
+import { ProgressLine } from "@/components/jobs/ProgressLine";
 import { PageHeader } from "@/components/ui/page-header";
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
+import { useWorkbenchSelection, useWorkbenchState } from "@/lib/workbench-state";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import {
   Card,
   CardContent,
@@ -68,7 +70,7 @@ import {
   type ResearchRunQueueIn,
   type ResearchRunSummary,
 } from "@/lib/research";
-import { api, isJobRecovering, isJobRunning, isJobTerminal, jobProgressPercent } from "@/lib/api";
+import { api, isJobRecovering, isJobRunning, isJobTerminal } from "@/lib/api";
 import { cn, formatCurrency, formatDateTime, timeAgo } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
 
@@ -376,11 +378,12 @@ function CreateResearchRunDialog({
 export default function ResearchRuns() {
   const { tl, lang } = useT();
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useWorkbenchState("runs:status", "all");
   // 选中运行进 URL(?run=RR-xxx):刷新/分享/返回不再丢详情。
   const [searchParams, setSearchParams] = useSearchParams();
-  const selectedId = searchParams.get("run");
+  const [selectedId, rememberSelection] = useWorkbenchSelection("runs:selected", searchParams.get("run"));
   const setSelectedId = (runId: string | null) => {
+    rememberSelection(runId);
     setSearchParams(runId ? { run: runId } : {}, { replace: true });
   };
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -403,6 +406,8 @@ export default function ResearchRuns() {
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [requestedBy, setRequestedBy] = useState("");
   const [lineageOpen, setLineageOpen] = useState(false);
+  const [artifactRunId, setArtifactRunId] = useState<string | null>(null);
+  const artifactsOpen = selectedId !== null && artifactRunId === selectedId;
   // 决策产物表中被展开查看 payload 的 artifact。
   const [expandedArtifacts, setExpandedArtifacts] = useState<Set<string>>(new Set());
 
@@ -432,7 +437,7 @@ export default function ResearchRuns() {
   const artifactsQuery = useQuery({
     queryKey: ["research-runs", "artifacts", selectedId],
     queryFn: () => researchRunApi.artifacts(selectedId as string),
-    enabled: selectedId !== null,
+    enabled: artifactsOpen && searchParams.get("tab") !== "report" && searchParams.get("tab") !== "explanation",
   });
 
   const detail = detailQuery.data;
@@ -544,7 +549,7 @@ export default function ResearchRuns() {
               {tl({ zh: "排队研究运行", en: "Queue research run" })}
             </Button>
             <Button asChild variant="outline" size="sm">
-              <Link to="/research">
+              <Link to="/">
                 <ArrowLeft className="h-4 w-4" />
                 {tl({ zh: "返回研究", en: "Back to research" })}
               </Link>
@@ -553,49 +558,40 @@ export default function ResearchRuns() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2">
-          <Label className="text-xs text-muted-foreground">{tl({ zh: "状态筛选", en: "Status filter" })}</Label>
-          <ResearchHint hint={RESEARCH_HINTS.runs.statusFilter} />
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="h-9 w-[160px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {tl(opt.label)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          {listQuery.data
-            ? tl({
-                zh: `筛选结果共 ${listQuery.data.length} 个运行(服务端按状态过滤)`,
-                en: `${listQuery.data.length} runs shown (filtered by status on the server)`,
-              })
-            : tl({ zh: "加载中…", en: "Loading…" })}
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => listQuery.refetch()}
-          disabled={listQuery.isFetching}
-        >
-          <RefreshCw
-            className={cn("h-4 w-4", listQuery.isFetching && "animate-spin")}
-          />
-          {tl({ zh: "刷新", en: "Refresh" })}
-        </Button>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <MasterList
-          className="lg:col-span-1"
+      <MasterDetailLayout storageKey="runs" sidebar={
+        <MasterList listKey="runs"
           title={tl({ zh: "运行列表", en: "Run list" })}
           count={listQuery.isSuccess ? filteredRuns.length : undefined}
+          actions={
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => listQuery.refetch()}
+              disabled={listQuery.isFetching}
+              aria-label={tl({ zh: "刷新运行", en: "Refresh runs" })}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", listQuery.isFetching && "animate-spin")} />
+            </Button>
+          }
+          toolbar={
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Label htmlFor="run-status">{tl({ zh: "状态筛选", en: "Status filter" })}</Label>
+                <ResearchHint hint={RESEARCH_HINTS.runs.statusFilter} />
+              </div>
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger id="run-status" className="h-8 w-full text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STATUS_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>{tl(opt.label)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          }
         >
           {listQuery.isLoading ? (
             <LoadingState rows={5} />
@@ -658,15 +654,15 @@ export default function ResearchRuns() {
             />
           )}
         </MasterList>
-
-        <div className="lg:col-span-2">
+      }>
+        <div className="min-w-0">
           {selectedId ? (
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <CardTitle className="flex items-center gap-2 text-base">
-                      <span className="font-mono text-sm">{selectedId}</span>
+                      <span className="min-w-0 break-all font-mono text-sm">{selectedId}</span>
                     </CardTitle>
                     {detail && (
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -686,7 +682,7 @@ export default function ResearchRuns() {
                     variant="ghost"
                     size="icon"
                     onClick={() => setSelectedId(null)}
-                      aria-label={tl({ zh: "取消选择", en: "Clear selection" })}
+                    aria-label={tl({ zh: "取消选择", en: "Clear selection" })}
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </Button>
@@ -706,7 +702,7 @@ export default function ResearchRuns() {
                 ) : detail ? (
                   <Tabs value={activeTab} onValueChange={handleTabChange}>
                     <div className="mb-3 flex flex-wrap items-center gap-3">
-                      <TabsList>
+                      <TabsList className="max-w-full justify-start overflow-x-auto">
                         <TabsTrigger value="explanation">{tl({ zh: "策略说明书", en: "Strategy explanation" })}</TabsTrigger>
                         <TabsTrigger value="overview">
                           {tl({ zh: "概览", en: "Overview" })}
@@ -731,7 +727,7 @@ export default function ResearchRuns() {
                           <RunResultSummary detail={detail} />
                           <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
                             <InfoItem label={tl({ zh: "运行 ID", en: "Run ID" })}>
-                              <span className="font-mono text-xs">
+                              <span className="break-all font-mono text-xs">
                                 {detail.run_id}
                               </span>
                             </InfoItem>
@@ -820,19 +816,6 @@ export default function ResearchRuns() {
                                         </span>
                                       </span>
                                       <span>
-                                        {tl({ zh: "当前阶段(含阶段内进度):", en: "Current phase (in-phase progress):" })}
-                                        <span className="ml-1 font-mono text-foreground">
-                                          {jobQuery.data.phase ?? "—"}
-                                        </span>
-                                      </span>
-                                      <span>
-                                        {tl({ zh: "作业整体进度:", en: "Overall job progress:" })}
-                                        <span className="ml-1 tabular-nums text-foreground">
-                                          {jobQuery.data.progress_done}/
-                                          {jobQuery.data.progress_total ?? "—"}
-                                        </span>
-                                      </span>
-                                      <span>
                                         {tl({ zh: "尝试:", en: "Attempts:" })}
                                         <span className="ml-1 tabular-nums text-foreground">
                                           {jobQuery.data.attempt}/
@@ -854,16 +837,7 @@ export default function ResearchRuns() {
                                         </span>
                                       )}
                                     </div>
-                                    {!!jobQuery.data.progress_total && (
-                                      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                                        <div
-                                          className="h-full rounded-full bg-primary transition-all"
-                                          style={{
-                                            width: `${jobProgressPercent(jobQuery.data)}%`,
-                                          }}
-                                        />
-                                      </div>
-                                    )}
+                                    <ProgressLine job={jobQuery.data} variant="detail" />
                                     {jobQuery.data.error_code && (
                                       <Alert variant="destructive">
                                         <AlertTitle>
@@ -927,163 +901,178 @@ export default function ResearchRuns() {
                             </details>
                           </div>
 
-                          <div>
-                            <div className="mb-2 flex items-center justify-between">
-                              <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                                {tl({ zh: "决策产物（artifacts）", en: "Decision artifacts" })}
-                                <ResearchHint hint={RESEARCH_HINTS.runs.artifacts} />
-                                {artifactsQuery.data &&
-                                  tl({
-                                    zh: `（${artifactsQuery.data.length}）`,
-                                    en: ` (${artifactsQuery.data.length})`,
-                                  })}
-                              </p>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => artifactsQuery.refetch()}
-                                disabled={artifactsQuery.isFetching}
-                              >
-                                <RefreshCw
-                                  className={cn(
-                                    "h-3.5 w-3.5",
-                                    artifactsQuery.isFetching && "animate-spin",
-                                  )}
-                                />
-                              </Button>
-                            </div>
-                            {artifactsQuery.isLoading ? (
-                              <LoadingState rows={3} />
-                            ) : artifactsQuery.isError ? (
-                              <ErrorState
-                                message={errorMessage(
-                                  artifactsQuery.error,
-                                  tl({ zh: "无法加载决策产物", en: "Failed to load decision artifacts" }),
-                                )}
-                                onRetry={() => artifactsQuery.refetch()}
-                              />
-                            ) : artifactsQuery.data &&
-                              artifactsQuery.data.length > 0 ? (
-                              <div className="rounded-lg border border-border">
-                                <Table>
-                                  <TableHeader className="sticky top-0 bg-card">
-                                    <TableRow>
-                                      <TableHead className="w-16">#</TableHead>
-                                      <TableHead>{tl({ zh: "阶段", en: "Stage" })}</TableHead>
-                                      <TableHead>{tl({ zh: "决策 ID", en: "Decision ID" })}</TableHead>
-                                      <TableHead>trace_id</TableHead>
-                                      <TableHead>{tl({ zh: "父 trace", en: "Parent trace" })}</TableHead>
-                                    </TableRow>
-                                  </TableHeader>
-                                  <TableBody>
-                                    {artifactsQuery.data.map((art) => {
-                                      const expanded = expandedArtifacts.has(art.artifact_id);
-                                      return (
-                                        <Fragment key={art.artifact_id}>
-                                        <TableRow
-                                          className="cursor-pointer"
-                                          onClick={() =>
-                                            setExpandedArtifacts((current) => {
-                                              const next = new Set(current);
-                                              if (next.has(art.artifact_id)) {
-                                                next.delete(art.artifact_id);
-                                              } else {
-                                                next.add(art.artifact_id);
-                                              }
-                                              return next;
-                                            })
-                                          }
-                                        >
-                                          <TableCell className="tabular-nums">
-                                            <span className={cn("mr-1 inline-block text-[10px] text-muted-foreground transition-transform", expanded && "rotate-90")}>
-                                              ▶
-                                            </span>
-                                            {art.sequence}
-                                          </TableCell>
-                                          <TableCell>
-                                            <Badge variant="info" className="font-mono">
-                                              {art.stage}
-                                            </Badge>
-                                          </TableCell>
-                                          <TableCell>
-                                            {art.decision_id ? (
-                                              <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                  <span className="font-mono text-xs text-muted-foreground">
-                                                    {art.decision_id.slice(0, 12)}…
-                                                  </span>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="font-mono">
-                                                  {art.decision_id}
-                                                </TooltipContent>
-                                              </Tooltip>
-                                            ) : (
-                                              <span className="text-xs text-muted-foreground">—</span>
-                                            )}
-                                          </TableCell>
-                                          <TableCell>
-                                            {art.trace_id ? (
-                                              <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                  <span className="font-mono text-xs text-muted-foreground">
-                                                    {art.trace_id.slice(0, 12)}…
-                                                  </span>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="font-mono">
-                                                  {art.trace_id}
-                                                </TooltipContent>
-                                              </Tooltip>
-                                            ) : (
-                                              <span className="text-xs text-muted-foreground">—</span>
-                                            )}
-                                          </TableCell>
-                                          <TableCell>
-                                            {art.parent_trace_ids.length > 0 ? (
-                                              <div className="flex flex-wrap gap-1">
-                                                {art.parent_trace_ids.map((pid) => (
-                                                  <Tooltip key={pid}>
-                                                    <TooltipTrigger asChild>
-                                                      <Badge
-                                                        variant="outline"
-                                                        className="font-mono text-[10px]"
-                                                      >
-                                                        {pid.slice(0, 8)}…
-                                                      </Badge>
-                                                    </TooltipTrigger>
-                                                    <TooltipContent className="font-mono">
-                                                      {pid}
-                                                    </TooltipContent>
-                                                  </Tooltip>
-                                                ))}
-                                              </div>
-                                            ) : (
-                                              <span className="text-xs text-muted-foreground">
-                                                —
-                                              </span>
-                                            )}
-                                          </TableCell>
-                                        </TableRow>
-                                        {expanded && (
-                                          <TableRow className="hover:bg-transparent">
-                                            <TableCell colSpan={5} className="bg-muted/20">
-                                              <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed">
-                                                {art.payload ? JSON.stringify(art.payload, null, 2) : "—"}
-                                              </pre>
-                                            </TableCell>
-                                          </TableRow>
+                          <div className="space-y-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-expanded={artifactsOpen}
+                              aria-controls="run-decision-artifacts"
+                              onClick={() => setArtifactRunId(artifactsOpen ? null : selectedId)}
+                            >
+                              {tl({ zh: "决策产物", en: "Decision artifacts" })}
+                            </Button>
+                            <div id="run-decision-artifacts" hidden={!artifactsOpen}>
+                              {artifactsOpen && (
+                                <>
+                                  <div className="mb-2 flex items-center justify-between">
+                                    <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                                      <ResearchHint hint={RESEARCH_HINTS.runs.artifacts} />
+                                      {artifactsQuery.data &&
+                                        tl({
+                                          zh: `（${artifactsQuery.data.length}）`,
+                                          en: ` (${artifactsQuery.data.length})`,
+                                        })}
+                                    </p>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => artifactsQuery.refetch()}
+                                      disabled={artifactsQuery.isFetching}
+                                    >
+                                      <RefreshCw
+                                        className={cn(
+                                          "h-3.5 w-3.5",
+                                          artifactsQuery.isFetching && "animate-spin",
                                         )}
-                                        </Fragment>
-                                      );
-                                    })}
-                                  </TableBody>
-                                </Table>
-                              </div>
-                            ) : (
-                              <EmptyState
-                                title={tl({ zh: "暂无决策产物", en: "No decision artifacts yet" })}
-                                description={tl({ zh: "该运行尚未产生任何决策产物 (artifact)。", en: "This run has not produced any decision artifacts yet." })}
-                              />
-                            )}
+                                      />
+                                    </Button>
+                                  </div>
+                                  {artifactsQuery.isLoading ? (
+                                    <LoadingState rows={3} />
+                                  ) : artifactsQuery.isError ? (
+                                    <ErrorState
+                                      message={errorMessage(
+                                        artifactsQuery.error,
+                                        tl({ zh: "无法加载决策产物", en: "Failed to load decision artifacts" }),
+                                      )}
+                                      onRetry={() => artifactsQuery.refetch()}
+                                    />
+                                  ) : artifactsQuery.data &&
+                                    artifactsQuery.data.length > 0 ? (
+                                    <div className="rounded-lg border border-border">
+                                      <Table>
+                                        <TableHeader className="sticky top-0 bg-card">
+                                          <TableRow>
+                                            <TableHead className="w-16">#</TableHead>
+                                            <TableHead>{tl({ zh: "阶段", en: "Stage" })}</TableHead>
+                                            <TableHead>{tl({ zh: "决策 ID", en: "Decision ID" })}</TableHead>
+                                            <TableHead>trace_id</TableHead>
+                                            <TableHead>{tl({ zh: "父 trace", en: "Parent trace" })}</TableHead>
+                                          </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                          {artifactsQuery.data.map((art) => {
+                                            const expanded = expandedArtifacts.has(art.artifact_id);
+                                            return (
+                                              <Fragment key={art.artifact_id}>
+                                              <TableRow
+                                                className="cursor-pointer"
+                                                onClick={() =>
+                                                  setExpandedArtifacts((current) => {
+                                                    const next = new Set(current);
+                                                    if (next.has(art.artifact_id)) {
+                                                      next.delete(art.artifact_id);
+                                                    } else {
+                                                      next.add(art.artifact_id);
+                                                    }
+                                                    return next;
+                                                  })
+                                                }
+                                              >
+                                                <TableCell className="tabular-nums">
+                                                  <span className={cn("mr-1 inline-block text-[10px] text-muted-foreground transition-transform", expanded && "rotate-90")}>
+                                                    ▶
+                                                  </span>
+                                                  {art.sequence}
+                                                </TableCell>
+                                                <TableCell>
+                                                  <Badge variant="info" className="font-mono">
+                                                    {art.stage}
+                                                  </Badge>
+                                                </TableCell>
+                                                <TableCell>
+                                                  {art.decision_id ? (
+                                                    <Tooltip>
+                                                      <TooltipTrigger asChild>
+                                                        <span className="font-mono text-xs text-muted-foreground">
+                                                          {art.decision_id.slice(0, 12)}…
+                                                        </span>
+                                                      </TooltipTrigger>
+                                                      <TooltipContent className="font-mono">
+                                                        {art.decision_id}
+                                                      </TooltipContent>
+                                                    </Tooltip>
+                                                  ) : (
+                                                    <span className="text-xs text-muted-foreground">—</span>
+                                                  )}
+                                                </TableCell>
+                                                <TableCell>
+                                                  {art.trace_id ? (
+                                                    <Tooltip>
+                                                      <TooltipTrigger asChild>
+                                                        <span className="font-mono text-xs text-muted-foreground">
+                                                          {art.trace_id.slice(0, 12)}…
+                                                        </span>
+                                                      </TooltipTrigger>
+                                                      <TooltipContent className="font-mono">
+                                                        {art.trace_id}
+                                                      </TooltipContent>
+                                                    </Tooltip>
+                                                  ) : (
+                                                    <span className="text-xs text-muted-foreground">—</span>
+                                                  )}
+                                                </TableCell>
+                                                <TableCell>
+                                                  {art.parent_trace_ids.length > 0 ? (
+                                                    <div className="flex flex-wrap gap-1">
+                                                      {art.parent_trace_ids.map((pid) => (
+                                                        <Tooltip key={pid}>
+                                                          <TooltipTrigger asChild>
+                                                            <Badge
+                                                              variant="outline"
+                                                              className="font-mono text-[10px]"
+                                                            >
+                                                              {pid.slice(0, 8)}…
+                                                            </Badge>
+                                                          </TooltipTrigger>
+                                                          <TooltipContent className="font-mono">
+                                                            {pid}
+                                                          </TooltipContent>
+                                                        </Tooltip>
+                                                      ))}
+                                                    </div>
+                                                  ) : (
+                                                    <span className="text-xs text-muted-foreground">
+                                                      —
+                                                    </span>
+                                                  )}
+                                                </TableCell>
+                                              </TableRow>
+                                              {expanded && (
+                                                <TableRow className="hover:bg-transparent">
+                                                  <TableCell colSpan={5} className="bg-muted/20">
+                                                    <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed">
+                                                      {art.payload ? JSON.stringify(art.payload, null, 2) : "—"}
+                                                    </pre>
+                                                  </TableCell>
+                                                </TableRow>
+                                              )}
+                                              </Fragment>
+                                            );
+                                          })}
+                                        </TableBody>
+                                      </Table>
+                                    </div>
+                                  ) : (
+                                    <EmptyState
+                                      title={tl({ zh: "暂无决策产物", en: "No decision artifacts yet" })}
+                                      description={tl({ zh: "该运行尚未产生任何决策产物 (artifact)。", en: "This run has not produced any decision artifacts yet." })}
+                                    />
+                                  )}
+                                </>
+                              )}
+                            </div>
                           </div>
 
                           <Separator />
@@ -1118,8 +1107,7 @@ export default function ResearchRuns() {
                                 {tl({ zh: "重放", en: "Replay" })}
                               </Button>
                             )}
-                            {artifactsQuery.data &&
-                              artifactsQuery.data.length > 0 && (
+                            {artifactsOpen && leafTraceId && (
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -1150,7 +1138,7 @@ export default function ResearchRuns() {
             />
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       <Dialog open={cancelOpen} onOpenChange={setCancelOpen}>
         <DialogContent>
