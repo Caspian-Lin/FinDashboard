@@ -7,21 +7,23 @@ use windows_sys::Win32::{
     Storage::Packaging::Appx::{GetCurrentPackageFullName, GetStagedPackagePathByFullName},
 };
 
+use super::Channel;
+
+pub(super) fn package_channel(name: &str) -> Option<Channel> {
+    match name.split_once('_')?.0 {
+        "FinDashboard.Research" => Some(Channel::Release),
+        "FinDashboard.Research.Preview" => Some(Channel::Preview),
+        _ => None,
+    }
+}
+
 pub(crate) fn package_full_name() -> Option<HSTRING> {
-    let is_research = |name: &str| {
-        name.split_once('_').is_some_and(|(identity, _)| {
-            matches!(
-                identity,
-                "FinDashboard.Research" | "FinDashboard.Research.Preview"
-            )
-        })
-    };
     let mut length = 0;
     if unsafe { GetCurrentPackageFullName(&mut length, null_mut()) } == ERROR_INSUFFICIENT_BUFFER {
         let mut name = vec![0; length as usize];
         if unsafe { GetCurrentPackageFullName(&mut length, name.as_mut_ptr()) } == ERROR_SUCCESS {
             let name = HSTRING::from_wide(&name[..length as usize - 1]);
-            if is_research(&name.to_string_lossy()) {
+            if package_channel(&name.to_string_lossy()).is_some() {
                 return Some(name);
             }
         }
@@ -32,9 +34,7 @@ pub(crate) fn package_full_name() -> Option<HSTRING> {
     let exe = env::current_exe().ok()?;
     let directory = dunce::simplified(exe.parent()?);
     let name = directory.file_name()?.to_str()?;
-    if !is_research(name) {
-        return None;
-    }
+    package_channel(name)?;
     let full_name = HSTRING::from(name);
     let mut length = 0;
     if unsafe { GetStagedPackagePathByFullName(full_name.as_ptr(), &mut length, null_mut()) }
@@ -52,17 +52,37 @@ pub(crate) fn package_full_name() -> Option<HSTRING> {
     .then_some(full_name)
 }
 
-pub(crate) fn remove_current() -> io::Result<bool> {
+pub(super) fn remove_current(options: RemovalOptions) -> io::Result<bool> {
     let Some(name) = package_full_name() else {
         return Ok(false);
     };
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(io::Error::other)?;
     let result = (|| {
         let deployment = PackageManager::new()?
-            .RemovePackageWithOptionsAsync(&name, RemovalOptions::DeferRemovalWhenPackagesAreInUse)?
+            .RemovePackageWithOptionsAsync(&name, options)?
             .join()?;
         deployment.ExtendedErrorCode()?.ok()
     })();
     unsafe { RoUninitialize() };
     result.map(|()| true).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_identity_selects_its_own_research_channel() {
+        assert_eq!(
+            package_channel("FinDashboard.Research_1.0.0.0_x64__publisher")
+                .map(Channel::directory),
+            Some("ResearchDesktop")
+        );
+        assert_eq!(
+            package_channel("FinDashboard.Research.Preview_1.0.0.0_x64__publisher")
+                .map(Channel::directory),
+            Some("ResearchDesktopPreview")
+        );
+        assert!(package_channel("FinDashboard.Research.Other_1.0.0.0_x64__publisher").is_none());
+    }
 }

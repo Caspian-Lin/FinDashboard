@@ -307,6 +307,8 @@ _FIELDS = [
     "triggered",
     "target_weight",
     "research_order_id",
+    "instruction_id",
+    "raw_open",
     "research_fill_id",
     "reject_reason",
     "filled_at",

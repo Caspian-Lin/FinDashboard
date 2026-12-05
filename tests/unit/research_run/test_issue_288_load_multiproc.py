@@ -20,9 +20,12 @@ PostgreSQL;spawn 测试真实创建子进程(本机 Windows,无 fork 可走)。
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -879,6 +882,51 @@ def _stub_provider() -> _StubProvider:
             for code in _SYMBOLS
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_pool_creation_reaps_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finboard_backtest import factor_lab
+
+    provider, _ = await _build_release(tmp_path)
+    loop = asyncio.get_running_loop()
+    spawning = asyncio.Event()
+    spawned = asyncio.Event()
+    release_spawn = threading.Event()
+    original = factor_lab._create_price_feature_process_executor
+    executors: list[ProcessPoolExecutor] = []
+    processes: list[BaseProcess] = []
+
+    def create(**kwargs: Any) -> tuple[ProcessPoolExecutor, tuple[Future[None], ...]]:
+        loop.call_soon_threadsafe(spawning.set)
+        if not release_spawn.wait(timeout=5):
+            raise TimeoutError("pool creation gate timed out")
+        executor, warmups = original(**kwargs)
+        executors.append(executor)
+        processes.extend((executor._processes or {}).values())
+        loop.call_soon_threadsafe(spawned.set)
+        return executor, warmups
+
+    monkeypatch.setattr(factor_lab, "_create_price_feature_process_executor", create)
+    pool = factor_lab.PriceFeatureProcessPool(provider=provider, worker_count=1)
+    starting = asyncio.create_task(pool.start())
+    try:
+        await asyncio.wait_for(spawning.wait(), timeout=5)
+        starting.cancel()
+        await asyncio.sleep(0)
+        release_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+        await asyncio.wait_for(spawned.wait(), timeout=5)
+        assert processes
+        assert all(not process.is_alive() for process in processes)
+    finally:
+        release_spawn.set()
+        await asyncio.gather(starting, return_exceptions=True)
+        for executor in executors:
+            await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
 
 
 @pytest.mark.asyncio

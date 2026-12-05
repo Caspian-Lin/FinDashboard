@@ -1149,6 +1149,7 @@ class ResearchDatasetReleaseCreate(BaseSchema):
         # issue #397:财务面扩展(三表 + dividend 分红明细,从 research_*
         # 表冻结,独立 kind 独立白名单)。
         "income_statements",
+        "industry_memberships",
         "balance_sheets",
         "cashflow_statements",
         "dividends",

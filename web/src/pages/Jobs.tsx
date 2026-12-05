@@ -64,6 +64,7 @@ import { useT } from "@/i18n";
 
 const ALL = "all";
 const POLL_MS = 5000;
+const CANCEL_POLL_MS = 500;
 /** 每页条数(issue #373):默认前 10 条,翻页查看;页码入 URL search params。 */
 const PAGE_SIZE = 10;
 
@@ -73,6 +74,16 @@ const RUN_STUCK_STATUSES: ReadonlySet<string> = new Set([
   "failed",
   "cancelled",
 ]);
+
+function jobPollInterval(jobs: readonly (JobOut | undefined)[] = []): number | false {
+  // 取消请求写回后短时加快读回，避免长时间未收敛时持续密集查询。
+  const now = Date.now();
+  if (jobs.some((job) => job?.status === "cancel_requested"
+    && Math.abs(Date.parse(job.updated_at) - now) < POLL_MS)) {
+    return CANCEL_POLL_MS;
+  }
+  return jobs.some((job) => isJobRunning(job) || isJobRecovering(job)) ? POLL_MS : false;
+}
 
 /** 任务中心:研究/数据/回测域统一后台任务的集中管理页(issue #161;#221 归档)。 */
 export default function Jobs() {
@@ -127,10 +138,7 @@ export default function Jobs() {
         created_before: dayBound(through, true),
       }),
     // 轮询只在还有非终态任务时进行;全部终态后自动停止,避免静态页面持续请求。
-    refetchInterval: (query) => {
-      const items = query.state.data?.items;
-      return items?.some((job) => isJobRunning(job) || isJobRecovering(job)) ? POLL_MS : false;
-    },
+    refetchInterval: ({ state: { data } }) => jobPollInterval(data?.items),
   });
 
   // 批量归档目标计数(issue #373):分页后当前页不再是全量 —— 用轻量
@@ -208,8 +216,7 @@ export default function Jobs() {
     queryKey: ["job", directJobId],
     queryFn: () => api.getJob(directJobId ?? ""),
     enabled: showDirect,
-    refetchInterval: ({ state: { data } }) =>
-      isJobRunning(data) || isJobRecovering(data) ? POLL_MS : false,
+    refetchInterval: ({ state: { data } }) => jobPollInterval([data]),
   });
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   // 页码越界(过滤/归档后总页数缩水)自动回退到最后一页。
@@ -578,7 +585,7 @@ function JobDetail({ job }: { job: JobOut }) {
     queryKey: ["job", job.job_id],
     queryFn: () => api.getJob(job.job_id),
     enabled: isResearchRun,
-    refetchInterval: isJobRunning(job) || isJobRecovering(job) ? POLL_MS : false,
+    refetchInterval: ({ state: { data } }) => jobPollInterval([data ?? job]),
   });
   const runStatus = live?.run_status ?? job.run_status ?? null;
   const lease = (live ?? job).lease_until;

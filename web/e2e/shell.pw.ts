@@ -131,6 +131,7 @@ test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, i
 
   for (const legacy of [
     '/research/workbench?topic=' + topicId + '#handoff',
+    "/research",
     "/research/agent-connect",
     "/research/data?tab=releases",
     "/strategies?preset=example#saved",
@@ -140,7 +141,7 @@ test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, i
   }
   await page.goto("/fixture-route-missing");
   await expect(page.getByRole("heading", { level: 1 })).toContainText(research ? /does not exist|has been moved/i : /不存在|已被移动/);
-  await expect(page.getByRole("main").getByRole("link", { name: research ? /Research/i : /研究/ })).toHaveAttribute("href", "/research");
+  await expect(page.getByRole("main").getByRole("link", { name: research ? /Research/i : /研究/ })).toHaveAttribute("href", "/");
   expect(wire.unexpected).toEqual([]);
 });
 
@@ -226,7 +227,7 @@ test("direct navigation renders the remaining shared routes with one page headin
   await preferences(page, research ? "en" : "zh", research ? "light" : "dark");
   const wire = await mockApi(page);
   for (const path of [
-    "/research", "/research/tools", "/research/factors", "/research/strategy", "/research/strategy-explanation",
+    "/", "/research/tools", "/research/factors", "/research/strategy", "/research/strategy-explanation",
     "/research/portfolio", "/research/docs", "/backtest",
   ]) {
     await test.step(path, async () => {

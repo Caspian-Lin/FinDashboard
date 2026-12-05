@@ -368,7 +368,7 @@ class ResearchDataQualityValidator:
             expected_symbols=expected_symbols,
         )
         invalid_ranges = sum(
-            (item.effective_to is not None and item.effective_to < item.effective_from)
+            (item.effective_to is not None and item.effective_to <= item.effective_from)
             or not all(
                 (
                     item.taxonomy,

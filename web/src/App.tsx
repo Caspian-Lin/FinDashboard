@@ -64,7 +64,6 @@ export default function App() {
             {/* Research */}
             <Route path="/research/topics" element={<ResearchTopics />} />
             <Route path="/research/strategy-explanation" element={<StrategyExplanationPage />} />
-            <Route path="/research" element={<ResearchHome />} />
             <Route path="/research/tools" element={<ResearchTools />} />
             <Route path="/research/factors" element={<FactorLab />} />
             <Route path="/research/strategy" element={<StrategyStudio />} />

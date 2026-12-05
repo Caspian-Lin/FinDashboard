@@ -116,8 +116,11 @@ export function navigationContext(pathname: string, researchEdition: boolean): N
     toolsNav,
     ...availableResearchTools(researchEdition),
     ...(researchEdition ? [] : livePages),
-    { to: "/research", label: { zh: "研究总览", en: "Research overview" }, icon: LayoutDashboard },
-    { to: "/", label: { zh: "工作总览", en: "Workspace overview" }, icon: LayoutDashboard },
+    {
+      to: "/",
+      label: researchEdition ? { zh: "研究总览", en: "Research overview" } : { zh: "工作总览", en: "Workspace overview" },
+      icon: LayoutDashboard,
+    },
   ];
   return pages.find((page) => isCurrentPath(pathname, page.to));
 }

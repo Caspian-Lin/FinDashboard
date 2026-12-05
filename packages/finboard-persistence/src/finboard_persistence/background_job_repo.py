@@ -205,6 +205,20 @@ class BackgroundJobRepository:
             stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def read_execution_state(
+        self, job_id: str, *, for_update: bool = False
+    ) -> tuple[str | None, int, str] | None:
+        """查询 worker 观察取消和核对属主所需的列。"""
+        stmt = select(
+            BackgroundJobModel.worker_id,
+            BackgroundJobModel.attempt,
+            BackgroundJobModel.status,
+        ).where(BackgroundJobModel.job_id == job_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt)).one_or_none()
+        return None if row is None else row._tuple()
+
     async def get_by_idempotency_key(
         self, idempotency_key: str
     ) -> BackgroundJobModel | None:

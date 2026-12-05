@@ -6,7 +6,7 @@ import type * as React from "react";
 import { BookOpen, Map, ScrollText, Table2, FileText } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import {
-  MasterList,
+  MasterDetailLayout, MasterList,
   MasterListItem,
 } from "@/components/ui/master-list";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,7 @@ import {
 import { researchDocsApi, type ResearchDocKind, type ResearchDocSummary } from "@/lib/research";
 import { useT } from "@/i18n";
 import { cn, timeAgo } from "@/lib/utils";
+import { useWorkbenchSelection } from "@/lib/workbench-state";
 
 const KIND_BADGE: Record<ResearchDocKind, { zh: string; en: string; className: string }> = {
   overview: { zh: "治理", en: "Governance", className: "bg-primary/10 text-primary" },
@@ -124,6 +125,7 @@ export default function ResearchDocs() {
   const { tl } = useT();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeDoc = searchParams.get("doc");
+  const [lastDoc, rememberSelection] = useWorkbenchSelection("research-docs:selected", activeDoc);
 
   const listQuery = useQuery({
     queryKey: ["research-docs"],
@@ -131,7 +133,7 @@ export default function ResearchDocs() {
   });
   const docs = listQuery.data?.docs ?? [];
 
-  const selectedPath = activeDoc ?? docs[0]?.path ?? null;
+  const selectedPath = activeDoc ?? docs.find((doc) => doc.path === lastDoc)?.path ?? docs[0]?.path ?? null;
 
   const detailQuery = useQuery({
     queryKey: ["research-docs", selectedPath],
@@ -142,6 +144,7 @@ export default function ResearchDocs() {
   const selectDoc = (path: string) => {
     const next = new URLSearchParams(searchParams);
     next.set("doc", path);
+    rememberSelection(path);
     setSearchParams(next, { replace: true });
   };
 
@@ -165,9 +168,8 @@ export default function ResearchDocs() {
         }
       />
 
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <div className="w-full shrink-0 lg:w-80 lg:self-start lg:sticky lg:top-16">
-          <MasterList title={tl({ zh: "文档列表", en: "Documents" })} count={docs.length}>
+      <MasterDetailLayout storageKey="research-docs" sidebar={
+          <MasterList listKey="research-docs" title={tl({ zh: "文档列表", en: "Documents" })} count={docs.length}>
             {listQuery.isLoading ? (
               <LoadingState rows={4} />
             ) : listQuery.isError ? (
@@ -210,8 +212,7 @@ export default function ResearchDocs() {
               </>
             )}
           </MasterList>
-        </div>
-
+      }>
         <div className="min-w-0 flex-1">
           {selectedPath === null ? (
             <EmptyState
@@ -263,7 +264,7 @@ export default function ResearchDocs() {
             </div>
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
     </div>
   );
 }

@@ -182,7 +182,11 @@ async def add_evidence(db_session: AsyncSession) -> None:
             (
                 "orders",
                 "orders",
-                [{"symbol": "A", "status": "rejected", "reason": "volume_limit", "quantity": 100}],
+                [{"symbol": "A", "status": "rejected", "reason": "volume_limit", "quantity": 100,
+                  "instruction_id": "instruction-A", "raw_open": {
+                      "cash_at_submission": "300000", "reference_price": "10",
+                      "parent_order_id": "primary-A", "expired_quantity": "100",
+                  }}],
             ),
             ("fills", "fills", []),
         ]

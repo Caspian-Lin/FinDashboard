@@ -160,7 +160,7 @@ class TestDiscoverIndices:
             assert info.market is Market.A_SHARE
             assert info.instrument_type is InstrumentType.INDEX
             assert info.listing_board is ListingBoard.UNKNOWN
-            expected_exchange = {"SH": "SSE", "SZ": "SZSE", "BJ": "BSE"}[
+            expected_exchange = {"SH": "SSE", "SZ": "SZSE", "BJ": "BSE", "CSI": "CSI"}[
                 code.rpartition(".")[2]
             ]
             assert info.exchange == expected_exchange

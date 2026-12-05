@@ -776,3 +776,7 @@ HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `r
 ## 研究桌面热修评审 0.2.1alpha
 
 官方 Codex 桥由随附 Skill 提供公共流程。连接诊断分开报告可达性、授权、运行时和目录指纹。研究作业 detail 保留尝试历史和最近账本锚。持仓排名缓冲与历史印花税按清单显式启用。差异维度由工具 schema 公布。 [热修档案](../../docs/research/research-desktop-hotfix-0.2.1alpha.md)
+
+### #630 原价开盘与行业趋势
+
+研究运行预检冻结开盘与续单交易日。策略注册表登记 `industry_trend_v1`，发布和数据目录支持行业成员，数据同步接受单季合并报表及行业区间。日频全收益支持上一收盘股票敞口基准。 [原价开盘研究](../../docs/research/industry-trend-raw-open.md)

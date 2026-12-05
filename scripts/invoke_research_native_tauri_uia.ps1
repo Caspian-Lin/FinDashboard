@@ -7,7 +7,9 @@ param(
     [Parameter(Mandatory = $true)][string]$StateDirectory,
     [Parameter(Mandatory = $true)][string]$PythonExe,
     [Parameter(Mandatory = $true)][string]$ResearchEvidence,
-    [switch]$VerifyMsixSandbox
+    [switch]$VerifyMsixSandbox,
+    [ValidateSet('purge', 'preserve')][string]$UninstallMode = 'purge',
+    [string]$BeforeReinstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +43,8 @@ $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
 $startNames = @('Install and start', 'Start service', '安装并启动', '启动服务')
+$inAppNames = @('Open in app', '在应用内打开')
+$browserNames = @('Open in browser', '在浏览器中打开')
 $serviceFailureMessages = @('The operation did not finish. Review Diagnostics and try again.',
     '操作未完成。请查看诊断，处理后可以重试。')
 $managementHwnd = [IntPtr]::Zero
@@ -66,21 +70,30 @@ function Get-ManagerWindow {
     }
 }
 
-function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $Patterns) {
+function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $Patterns, [switch]$Enabled) {
     if (!$Scope) { $Scope = Get-ManagerWindow }
     if (!$Scope) { return }
-    if ($Id) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
-        $target = $Scope.FindFirst($descendants, $condition)
-        if ($target) { return $target }
-    }
-    foreach ($name in $Names) {
-        $condition = [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+    $conditions = @(
+        if ($Id) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::AutomationIdProperty, $Id)
+        }
+        foreach ($name in $Names) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::NameProperty, $name)
+        }
+    )
+    $filters = @(
         if ($Button) {
-            $type = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new(
                 $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        }
+        if ($Enabled) {
+            [System.Windows.Automation.PropertyCondition]::new($elementType::IsEnabledProperty, $true)
+        }
+    )
+    foreach ($condition in $conditions) {
+        if ($filters.Count) {
             $condition = [System.Windows.Automation.AndCondition]::new(
-                [System.Windows.Automation.Condition[]]@($condition, $type))
+                [System.Windows.Automation.Condition[]](@($condition) + $filters))
         }
         if (!$Patterns) {
             $target = $Scope.FindFirst($descendants, $condition)
@@ -98,8 +111,7 @@ function Find-Control([string]$Id, [string[]]$Names, $Scope, [switch]$Button, $P
 
 function Wait-Enabled([string]$Id, [string[]]$Names, [switch]$Button, [int]$Seconds = 40) {
     Wait-Uia $Names[0] {
-        $target = Find-Control $Id $Names -Button:$Button
-        if ($target -and $target.Current.IsEnabled) { return $target }
+        Find-Control $Id $Names -Button:$Button -Enabled
     } $Seconds
 }
 
@@ -249,6 +261,8 @@ function Get-ManagerCrashEvidence {
 
 function Get-StartupDiagnostic {
     $start = Find-Control 'start' $startNames -Button
+    $startAction = Find-Control 'start' $startNames -Button -Patterns @($invokePattern) -Enabled
+    $startName = if ($start -and $start.Current.Name -in $startNames) { $start.Current.Name }
     $stop = Find-Control 'stop' @('Stop', '停止') -Button
     $documentType = [System.Windows.Automation.PropertyCondition]::new(
         $elementType::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
@@ -287,8 +301,25 @@ function Get-StartupDiagnostic {
         candidate_windows = $windows
         start_found = [bool]$start
         start_enabled = [bool]($start -and $start.Current.IsEnabled)
+        start_name = $startName
+        start_invokable = [bool]$startAction
         stop_found = [bool]$stop
         stop_enabled = [bool]($stop -and $stop.Current.IsEnabled)
+        workbench_controls = @(foreach ($id in @('open-workbench', 'open-workbench-alternate')) {
+            $button = Find-Control $id @()
+            $pattern = $null
+            $name = if ($button -and $button.Current.Name -in ($inAppNames + $browserNames)) {
+                $button.Current.Name
+            }
+            @{
+                id = $id
+                found = [bool]$button
+                name = $name
+                enabled = [bool]($button -and $button.Current.IsEnabled)
+                offscreen = [bool]($button -and $button.Current.IsOffscreen)
+                invoke = [bool]($button -and $button.TryGetCurrentPattern($invokePattern, [ref]$pattern))
+            }
+        })
         startup = Get-StartupLogEvidence
     }
     foreach ($id in $known.Keys) {
@@ -309,21 +340,25 @@ $action = 'find the management page'
 $startDispatch = $null
 $startSeconds = $null
 
-function Start-ResearchGateway {
+function Start-ResearchGateway([int]$ControlWaitSeconds = 40) {
     $script:startDispatch = $null
     $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
         'Stopped', '已停止', 'Research data kept', '研究数据已保留')
-    $observed = @{ control = $null }
+    $observed = @{ state = $null }
+    $controlWait = [Diagnostics.Stopwatch]::StartNew()
     $start = Wait-Uia 'the enabled start control after native status initialization' {
-        $control = Find-Control 'start' $startNames -Button
-        if (!$control -or !$control.Current.IsEnabled -or !(Find-Control '' $knownStartStates)) {
-            $observed.control = $null
+        $control = Find-Control 'start' $startNames -Button -Patterns @($invokePattern) -Enabled
+        $serviceState = Find-Control '' $knownStartStates
+        if (!$control -or !$serviceState) {
+            $observed.state = $null
             return
         }
-        $stamp = ($control.GetRuntimeId() -join '.') + ' ' + $control.Current.Name
-        if ($observed.control -eq $stamp) { return $control }
-        $observed.control = $stamp
-    }
+        # WebView2 can rebuild the accessibility element while the action and service state stay stable.
+        $stamp = $control.Current.Name + ' ' + $serviceState.Current.Name
+        if ($observed.state -eq $stamp) { return $control }
+        $observed.state = $stamp
+    } $ControlWaitSeconds
+    $actionReadySeconds = $controlWait.Elapsed.TotalSeconds
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try { Invoke-Control $start }
     catch {
@@ -364,16 +399,109 @@ function Start-ResearchGateway {
             $state.phase -eq 'ready' -and $state.port -eq $ServicePort
         }
     })
-    return $seconds
+    $savedReadySeconds = $timer.Elapsed.TotalSeconds
+    $log = Join-Path $StateDirectory 'logs/gateway.log'
+    $migrationSeconds = if (Test-Path -LiteralPath $log -PathType Leaf) {
+        $marker = Get-Content -LiteralPath $log | Select-String -CaseSensitive `
+            -Pattern '^\{"event":\s*"native_migrations_ready",\s*"elapsed_ms":\s*([0-9]+(?:\.[0-9]+)?)\}$' |
+            Select-Object -First 1
+        if ($marker) {
+            [double]::Parse($marker.Matches[0].Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) / 1000
+        }
+    }
+    return @{
+        action_ready_seconds = $actionReadySeconds
+        gateway_seconds = $seconds
+        saved_ready_seconds = $savedReadySeconds
+        migration_and_recovery_seconds = $migrationSeconds
+    }
+}
+
+function Test-Workbench([bool]$WithSample) {
+    $readyText = if ($WithSample) {
+        'Native research clean installation verification'
+    } else {
+        @('No research topics yet', '还没有研究课题')
+    }
+    $search = @{ expanded = $false }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $open = Wait-Uia 'the enabled in-app workbench action' {
+        $button = Find-Control 'open-workbench' ($inAppNames + $browserNames) -Button
+        if ($button -and $button.Current.Name -in $browserNames) {
+            if (!$search.expanded) {
+                $options = Find-Control '' @('Opening options and address', '打开方式与地址') `
+                    -Patterns @($expandPattern, $invokePattern)
+                if ($options) {
+                    Expand-Control $options
+                    $search.expanded = $true
+                }
+            }
+            $button = Find-Control 'open-workbench-alternate' $inAppNames -Button
+        }
+        $pattern = $null
+        if ($button -and $button.Current.IsEnabled -and $button.Current.Name -notin $browserNames -and
+            $button.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { return $button }
+        $button = Find-Control '' $inAppNames -Button -Patterns @($invokePattern)
+        if ($button -and $button.Current.IsEnabled) { return $button }
+    } 70
+    $actionReadySeconds = $timer.Elapsed.TotalSeconds
+    $timer.Restart()
+    Invoke-Control $open
+    [void](Wait-Uia 'the research workbench topic list to render' {
+        foreach ($window in Get-CandidateWindows) {
+            if ($window.Current.NativeWindowHandle -ne $managementHwnd.ToInt64() -and
+                (Find-Control '' $readyText $window)) {
+                return $true
+            }
+        }
+    })
+    @{
+        action_ready_seconds = $actionReadySeconds
+        topic_list_seconds = $timer.Elapsed.TotalSeconds
+    }
 }
 
 function Stop-ResearchGateway {
     # The gateway can answer before the manager finishes the operation and its
     # client inventory refresh. The stop control is disabled until both return.
-    Invoke-Control (Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70)
-    [void](Wait-Uia 'the research listener to stop' {
-        !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
-    } 60)
+    $stop = Wait-Enabled 'stop' @('Stop', '停止') -Button -Seconds 70
+    $editionRuntime = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition/runtime'
+    $private = Join-Path $StateDirectory 'private'
+    $ownedRuntimeRoots = @($editionRuntime, (Join-Path $private 'postgres-runtime'),
+        (Join-Path $private 'service-runtime')) | ForEach-Object {
+        [IO.Path]::GetFullPath($_).TrimEnd([char]92, [char]47) + [IO.Path]::DirectorySeparatorChar
+    }
+    $children = @(Get-Process -Name 'python', 'postgres' -ErrorAction SilentlyContinue | Where-Object {
+        $path = $_.Path
+        $path -and ($ownedRuntimeRoots | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })
+    })
+    try {
+        $gateway = @(Get-NetTCPConnection -State Listen -LocalPort $ServicePort |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+        $postgres = [int](Get-Content -LiteralPath (Join-Path $StateDirectory 'postgres-data/postmaster.pid') -TotalCount 1)
+        if (!$gateway.Count -or $postgres -notin $children.Id -or
+            ($gateway | Where-Object { $_ -notin $children.Id })) {
+            throw 'Cannot establish ownership of the active native research processes.'
+        }
+        # Open the handles before stopping, so a reused process ID cannot count as a survivor.
+        foreach ($child in $children) { [void]$child.Handle }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-Control $stop
+        [void](Wait-Uia 'the research listener to stop' {
+            !(Get-NetTCPConnection -State Listen -LocalPort $ServicePort -ErrorAction SilentlyContinue)
+        } 60)
+        $listenerSeconds = $timer.Elapsed.TotalSeconds
+        [void](Wait-Uia 'the native runtime processes to exit' {
+            -not ($children | Where-Object { !$_.HasExited })
+        } 30)
+        @{
+            listener_closed_seconds = $listenerSeconds
+            processes_reaped_seconds = $timer.Elapsed.TotalSeconds
+            process_count = $children.Count
+        }
+    } finally {
+        foreach ($child in $children) { $child.Dispose() }
+    }
 }
 
 function Invoke-InstalledResearchProbe([string[]]$Arguments, [string]$LogName) {
@@ -399,8 +527,12 @@ try {
         }
     }
     $managementHwnd = [IntPtr]$management.Current.NativeWindowHandle
+    $managementSeconds = ([DateTime]::UtcNow - $manager.StartTime.ToUniversalTime()).TotalSeconds
     $action = 'start the gateway and check readiness'
-    $startSeconds = Start-ResearchGateway
+    $start = Start-ResearchGateway
+    $startSeconds = $start.gateway_seconds
+    $action = 'open the first in-app research workbench'
+    $firstWorkbench = if ($VerifyMsixSandbox) { Test-Workbench ([bool]$BeforeReinstall) }
 
     $action = 'verify research and MCP state'
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
@@ -428,21 +560,35 @@ try {
     $action = 'register research code and complete a sample run through installed MCP'
     $arguments = @('-m', 'scripts.smoke_research_native_installed', '--port', $ServicePort,
         '--state', $StateDirectory, '--edition', $edition)
-    $research = Invoke-InstalledResearchProbe $arguments 'installed-research.log'
+    $research = if ($BeforeReinstall) {
+        Invoke-InstalledResearchProbe ($arguments + @('--before-reinstall', $BeforeReinstall)) 'reinstalled-research.log'
+    } else {
+        Invoke-InstalledResearchProbe $arguments 'installed-research.log'
+    }
     @{ start_seconds=$startSeconds; research=$research } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the gateway before restarting'
-    Stop-ResearchGateway
+    $stop = Stop-ResearchGateway
     $action = 'restart the gateway and check readiness'
-    $restartSeconds = Start-ResearchGateway
+    # Reaping the service processes can precede completion of the manager's client inventory.
+    $restart = Start-ResearchGateway -ControlWaitSeconds 70
+    $restartSeconds = $restart.gateway_seconds
+    $action = 'open the in-app research workbench after restarting'
+    $restartWorkbench = if ($VerifyMsixSandbox) { Test-Workbench $true }
     $action = 'read the frozen research evidence through the same MCP client after restarting'
     $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'
-    @{ start_seconds=$startSeconds; restart_seconds=$restartSeconds; restart_verified=$true; research=$research } |
+    @{
+        start_seconds = $startSeconds
+        restart_action_ready_seconds = $restart.action_ready_seconds
+        restart_seconds = $restartSeconds
+        restart_verified = $true
+        research = $research
+    } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResearchEvidence -Encoding UTF8
 
     $action = 'stop the restarted gateway and check the listener'
-    Stop-ResearchGateway
+    $restartStop = Stop-ResearchGateway
 
     $action = 'open the maintenance section'
     if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
@@ -451,19 +597,44 @@ try {
         }
         Expand-Control $maintenance
     }
-    $action = 'open the removal prompt and enter its confirmation'
-    Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
-    $confirmation = Wait-Enabled 'confirmation' @(
-        'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
-    (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
-    $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
+    if ($UninstallMode -eq 'preserve') {
+        $exitControl = Wait-Enabled 'preserve' @('Uninstall and keep research data', '卸载并保留研究数据') -Button
+    } else {
+        $action = 'open the removal prompt and enter its confirmation'
+        Expand-Control (Wait-Enabled 'show-purge' @('Remove everything…', '彻底卸载…') -Button)
+        $confirmation = Wait-Enabled 'confirmation' @(
+            'Type the confirmation phrase DELETE-THIS-INSTANCE', '输入确认文字 DELETE-THIS-INSTANCE')
+        (Get-ControlPattern $confirmation $valuePattern).SetValue('DELETE-THIS-INSTANCE')
+        $exitControl = Wait-Enabled 'purge' @('Delete this instance and its research data', '删除本实例和研究数据') -Button
+    }
     $action = 'exit the manager normally'
+    $removalStartedTicks = [Diagnostics.Stopwatch]::GetTimestamp()
     try { Invoke-Control $exitControl }
     catch [System.Windows.Automation.ElementNotAvailableException] {
         if (!$manager.WaitForExit(3000)) { throw }
     }
-    @{ technology='windows-uia'; research=$research; start_seconds=$startSeconds; stopped=$true;
-        restart_seconds=$restartSeconds; restart_verified=$true; start_dispatch_hresult=$startDispatch } |
+    @{
+        technology = 'windows-uia'
+        research = $research
+        start_seconds = $startSeconds
+        restart_seconds = $restartSeconds
+        management_seconds = $managementSeconds
+        start_saved_ready_seconds = $start.saved_ready_seconds
+        restart_action_ready_seconds = $restart.action_ready_seconds
+        first_migration_and_recovery_seconds = $start.migration_and_recovery_seconds
+        restart_migration_and_recovery_seconds = $restart.migration_and_recovery_seconds
+        restart_saved_ready_seconds = $restart.saved_ready_seconds
+        first_workbench_action_ready_seconds = $firstWorkbench.action_ready_seconds
+        first_workbench_seconds = $firstWorkbench.topic_list_seconds
+        restart_workbench_action_ready_seconds = $restartWorkbench.action_ready_seconds
+        restart_workbench_seconds = $restartWorkbench.topic_list_seconds
+        stop = $stop
+        restart_stop = $restartStop
+        removal_started_ticks = $removalStartedTicks
+        stopped = $true
+        restart_verified = $true
+        start_dispatch_hresult = $startDispatch
+    } |
         ConvertTo-Json -Depth 6 -Compress
 } catch {
     $failure = $_.Exception.Message

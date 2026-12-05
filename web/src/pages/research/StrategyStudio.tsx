@@ -16,8 +16,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/ui/states";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -44,7 +43,8 @@ import {
 } from "@/components/ui/accordion";
 import { Link } from "react-router-dom";
 import { strategySpecApi, datasetApi, factorLabApi } from "@/lib/research";
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
+import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import type {
   DatasetReleaseSummary,
   FactorCatalogEntry,
@@ -316,6 +316,7 @@ export default function StrategyStudio() {
   const { tl } = useT();
   const qc = useQueryClient();
   const [selectedKind, setSelectedKind] = React.useState<string | null>(null);
+  const previousStrategy = React.useRef(readWorkbenchState("strategy-studio:selected"));
   const [showSetup, setShowSetup] = React.useState(false);
   const [spec, setSpec] = React.useState<Record<string, unknown> | null>(null);
   const [editMode, setEditMode] = React.useState(false);
@@ -324,10 +325,11 @@ export default function StrategyStudio() {
   const [showRollbackDialog, setShowRollbackDialog] = React.useState(false);
   const [templateError, setTemplateError] = React.useState<string | null>(null);
 
-  const { data: registry, isLoading: registryLoading } = useQuery({
+  const registryQuery = useQuery({
     queryKey: ["spec-registry"],
     queryFn: strategySpecApi.registry,
   });
+  const registry = registryQuery.data;
 
   const releasesQuery = useQuery({
     queryKey: ["dataset-releases", "studio"],
@@ -339,6 +341,15 @@ export default function StrategyStudio() {
     queryFn: () => strategySpecApi.list(50),
   });
   const strategies = strategiesQuery.data;
+  React.useEffect(() => {
+    if (!strategies || !previousStrategy.current) return;
+    const saved = strategies.find((item) => item.strategy_id === previousStrategy.current);
+    previousStrategy.current = null;
+    if (saved) {
+      setSelectedKind(saved.strategy_id);
+      setSpec(saved.spec);
+    }
+  }, [strategies]);
 
   const historyQuery = useQuery({
     queryKey: ["spec-history", selectedKind],
@@ -457,23 +468,24 @@ export default function StrategyStudio() {
         </AlertDescription>
       </Alert>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-        {/* Left: Strategy list */}
-        <div className="space-y-4 lg:col-span-1">
-          <MasterList
+      <MasterDetailLayout storageKey="strategy-studio" sidebar={
+        <div className="space-y-3">
+          <MasterList listKey="strategy-types"
             title={
               <HintLabel hint={RESEARCH_HINTS.strategy.studio} className="text-sm font-semibold">
                 {tl({ zh: "策略类型", en: "Strategy Type" })}
               </HintLabel>
             }
           >
-            {registryLoading ? (
-              <div className="space-y-2 p-2">
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
-              </div>
-            ) : (
-              registry?.strategies.map((s) => {
+            {registryQuery.isLoading ? (
+              <LoadingState rows={2} />
+            ) : registryQuery.isError && !registry ? (
+              <ErrorState
+                message={tl({ zh: "无法加载策略类型", en: "Could not load strategy types" })}
+                onRetry={() => void registryQuery.refetch()}
+              />
+            ) : registry?.strategies.length ? (
+              registry.strategies.map((s) => {
                 const kind = s.kind as string;
                 const name = (s.name ?? kind) as string;
                 const desc = (s.description ?? "") as string;
@@ -482,6 +494,8 @@ export default function StrategyStudio() {
                     key={kind}
                     selected={selectedKind === kind && !showSetup}
                     onClick={() => {
+                      previousStrategy.current = null;
+                      writeWorkbenchState("strategy-studio:selected", null);
                       setSelectedKind(kind);
                       setTemplateError(null);
                       setShowSetup(true);
@@ -493,19 +507,30 @@ export default function StrategyStudio() {
                   </MasterListItem>
                 );
               })
+            ) : (
+              <EmptyState title={tl({ zh: "暂无策略类型", en: "No strategy types yet" })} />
             )}
           </MasterList>
 
-          {strategies && strategies.length > 0 && (
-            <MasterList
-              title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
-              count={strategies.length}
-            >
-              {strategies.map((s) => (
+          <MasterList listKey="saved-strategies"
+            title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
+            count={strategies?.length}
+          >
+            {strategiesQuery.isLoading ? (
+              <LoadingState rows={2} />
+            ) : strategiesQuery.isError && !strategies ? (
+              <ErrorState
+                message={tl({ zh: "无法加载已保存策略", en: "Could not load saved strategies" })}
+                onRetry={() => void strategiesQuery.refetch()}
+              />
+            ) : strategies?.length ? (
+              strategies.map((s) => (
                 <MasterListItem
                   key={`${s.strategy_id}@${s.version}`}
                   selected={selectedKind === s.strategy_id && !showSetup}
                   onClick={() => {
+                    previousStrategy.current = null;
+                    writeWorkbenchState("strategy-studio:selected", s.strategy_id);
                     setSelectedKind(s.strategy_id);
                     setSpec(s.spec);
                     setShowSetup(false);
@@ -519,13 +544,14 @@ export default function StrategyStudio() {
                     </span>
                   </div>
                 </MasterListItem>
-              ))}
-            </MasterList>
-          )}
+              ))
+            ) : (
+              <EmptyState title={tl({ zh: "暂无已保存策略", en: "No saved strategies yet" })} />
+            )}
+          </MasterList>
         </div>
-
-        {/* Center+Right: Editor */}
-        <div className="lg:col-span-3">
+      }>
+        <div className="min-w-0">
           {templateError && (
             <Alert variant="destructive" className="mb-4">
               <AlertTitle>{tl({ zh: "模板加载失败", en: "Failed to Load Template" })}</AlertTitle>
@@ -595,18 +621,6 @@ export default function StrategyStudio() {
                 {tl({
                   zh: "已发布当前策略版本。发布不会自动启动研究运行，请前往研究运行页面显式排队。",
                   en: "The current strategy version has been published. Publishing does not automatically start a research run; queue one explicitly on the research runs page.",
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-          {strategiesQuery.isError && (
-            <Alert variant="warning" className="mb-4">
-              <AlertTitle>{tl({ zh: "已保存策略列表暂时不可用", en: "Saved Strategy List Temporarily Unavailable" })}</AlertTitle>
-              <AlertDescription>
-                {errorMessage(strategiesQuery.error, tl({ zh: "无法读取策略版本历史", en: "Could not read strategy version history" }))}
-                {tl({
-                  zh: "；新模板仍可编辑，但保存后的版本可能需要刷新或后端恢复后才能显示。",
-                  en: "; New templates remain editable, but saved versions may only appear after a refresh or once the backend recovers.",
                 })}
               </AlertDescription>
             </Alert>
@@ -853,7 +867,7 @@ export default function StrategyStudio() {
             </div>
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       {/* Setup dialog */}
       <SetupDialog

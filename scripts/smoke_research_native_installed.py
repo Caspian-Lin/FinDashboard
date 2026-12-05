@@ -142,6 +142,7 @@ def snapshot(bridge: Bridge, topic_id: str, run_id: str, code_commit: str) -> di
 
 def research_evidence(
     base: str, bridge: Bridge, version: str, before_restart: dict[str, Any] | None,
+    *, replaced_client: bool = False,
 ) -> dict[str, Any]:
     hello = bridge.request("initialize", {
         "protocolVersion": "2025-06-18", "capabilities": {},
@@ -160,6 +161,10 @@ def research_evidence(
     after = snapshot(
         bridge, before_restart["topic_id"], before_restart["run_id"], before_restart["code_commit"],
     )
+    if replaced_client:
+        if after["mcp_client_id"] == before_restart["mcp_client_id"]:
+            raise RuntimeError("Preserved reinstall did not replace the detached smoke client")
+        before_restart = {**before_restart, "mcp_client_id": after["mcp_client_id"]}
     if after != before_restart:
         mismatched = sorted(
             key for key in after.keys() | before_restart.keys() if after.get(key) != before_restart.get(key)
@@ -198,18 +203,24 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--edition", type=Path, required=True)
-    parser.add_argument("--before-restart", type=Path)
+    previous = parser.add_mutually_exclusive_group()
+    previous.add_argument("--before-restart", type=Path)
+    previous.add_argument("--before-reinstall", type=Path)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("expected the isolated desktop's loopback port")
     version = validate_installed_instance(args.edition, args.state)
     bridge = Bridge(args.state)
     before_restart = None
-    if args.before_restart:
-        before_restart = json.loads(args.before_restart.read_text(encoding="utf-8-sig"))["research"]
-    else:
+    previous_evidence = args.before_restart or args.before_reinstall
+    if previous_evidence:
+        before_restart = json.loads(previous_evidence.read_text(encoding="utf-8-sig"))["research"]
+    if not args.before_restart:
         prepare_running_client(args.edition, bridge, args.port)
-    result = research_evidence(f"http://127.0.0.1:{args.port}", bridge, version, before_restart)
+    result = research_evidence(
+        f"http://127.0.0.1:{args.port}", bridge, version, before_restart,
+        replaced_client=args.before_reinstall is not None,
+    )
     print(json.dumps(result))
 
 

@@ -1,4 +1,5 @@
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
+import { useWorkbenchSelection, useWorkbenchState } from "@/lib/workbench-state";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useT } from "@/i18n";
@@ -1685,12 +1686,11 @@ function ReplayBarDialog({
 export default function Simulation() {
   const { tl, lang } = useT();
   const queryClient = useQueryClient();
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
-    null,
-  );
+  const [selectedAccountId, setSelectedAccountId] = useWorkbenchState("simulation:account");
   const [params, setParams] = useSearchParams();
-  const selectedSessionId = params.get("session");
+  const [selectedSessionId, rememberSelection] = useWorkbenchSelection("simulation:session", params.get("session"));
   function setSelectedSessionId(id: string | null) {
+    rememberSelection(id);
     const next = new URLSearchParams(params);
     if (id) next.set("session", id);
     else next.delete("session");
@@ -1721,8 +1721,10 @@ export default function Simulation() {
 
   useEffect(() => {
     if (linkedSession.data) setSelectedAccountId(linkedSession.data.simulation_account_id);
-    else if (selectedAccountId === null && accounts.length > 0) setSelectedAccountId(accounts[0].account_id);
-  }, [accounts, linkedSession.data, selectedAccountId]);
+    else if (accounts.length > 0 && !accounts.some((account) => account.account_id === selectedAccountId)) {
+      setSelectedAccountId(accounts[0].account_id);
+    }
+  }, [accounts, linkedSession.data, selectedAccountId, setSelectedAccountId]);
 
   const selectedAccount = accounts.find(
     (a) => a.account_id === selectedAccountId,
@@ -1766,8 +1768,8 @@ export default function Simulation() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-        <div className="space-y-4 lg:col-span-1">
+      <MasterDetailLayout storageKey="simulation" sidebar={
+        <div className="space-y-3">
           <Alert variant="info">
             <AlertTitle>{tl({ zh: "实盘隔离", en: "Live-trading isolation" })}</AlertTitle>
             <AlertDescription>
@@ -1851,7 +1853,7 @@ export default function Simulation() {
             </CardContent>
           </Card>
 
-          <MasterList
+          <MasterList listKey="simulation-sessions"
             title={tl({ zh: "会话列表", en: "Sessions" })}
             count={selectedAccountId && sessionsQuery.isSuccess ? sessions.length : undefined}
             actions={
@@ -1929,8 +1931,8 @@ export default function Simulation() {
             </Button>
           </MasterList>
         </div>
-
-        <div className="min-w-0 space-y-4 lg:col-span-3">
+      }>
+        <div className="min-w-0 space-y-4">
           {overviewSession && <SessionOverview session={overviewSession} />}
           {selectedSession ? (
             <SessionDetail
@@ -1947,7 +1949,7 @@ export default function Simulation() {
             />
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       <CreateAccountDialog
         open={accountDialogOpen}

@@ -581,6 +581,33 @@ class RebalanceInstruction:
 
 
 @dataclass(frozen=True, slots=True)
+class RawOrderEvidence:
+    attempted_at: datetime
+    requested_quantity: Decimal
+    cash_at_submission: Decimal
+    submitted_at: datetime | None = None
+    reference_price: Decimal | None = None
+    parent_order_id: str | None = None
+    proceeds_available_at: datetime | None = None
+    expired_quantity: Decimal = Decimal()
+
+    def __post_init__(self) -> None:
+        _require_aware(self.attempted_at, "RawOrderEvidence.attempted_at")
+        if self.submitted_at is not None:
+            _require_aware(self.submitted_at, "RawOrderEvidence.submitted_at")
+            if self.submitted_at >= self.attempted_at or self.reference_price is None:
+                raise ValueError("原价开盘委托必须有盘前申报时间和参考价")
+        if self.proceeds_available_at is not None:
+            _require_aware(self.proceeds_available_at, "RawOrderEvidence.proceeds_available_at")
+            if self.proceeds_available_at <= self.attempted_at:
+                raise ValueError("开盘卖出回款必须晚于撮合时点才可用")
+        if self.requested_quantity <= 0 or self.cash_at_submission < 0:
+            raise ValueError("原价委托证据的意向数量与可用现金无效")
+        if not 0 <= self.expired_quantity <= self.requested_quantity:
+            raise ValueError("原价委托证据的到期数量无效")
+
+
+@dataclass(frozen=True, slots=True)
 class ResearchOrder:
     research_order_id: str
     instruction_id: str
@@ -589,6 +616,7 @@ class ResearchOrder:
     quantity: Decimal
     status: ResearchOrderStatus
     reject_reason: str | None = None
+    raw_open: RawOrderEvidence | None = None
 
     def __post_init__(self) -> None:
         if not self.research_order_id.startswith("RR-"):
@@ -597,6 +625,8 @@ class ResearchOrder:
             raise ValueError("订单数量必须为正")
         if self.status is ResearchOrderStatus.REJECTED and not self.reject_reason:
             raise ValueError("拒单必须记录原因")
+        if self.raw_open is not None and self.quantity > self.raw_open.requested_quantity:
+            raise ValueError("原价委托数量不能超过申报前意向")
 
 
 @dataclass(frozen=True, slots=True)
@@ -982,6 +1012,7 @@ class ResearchRunReport:
     # 时,引擎侧用 sharpe_rf0(同口径),不用引擎主口径 sharpe_ratio(rf=3%)。
     risk_free_annual: float = 0.0
     stamp_duty_schedule: dict[str, JsonValue] | None = None
+    exposure_benchmark: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         metrics = (
@@ -1482,6 +1513,7 @@ def report_from_json(payload: dict[str, object]) -> ResearchRunReport:
         # issue #262:历史 report 无该字段 → 默认 0.0(历史口径即 rf=0)。
         risk_free_annual=float(str(payload.get("risk_free_annual", 0.0))),
         stamp_duty_schedule=_optional_json_dict(payload.get("stamp_duty_schedule")),
+        exposure_benchmark=_optional_json_dict(payload.get("exposure_benchmark")),
     )
 
 
@@ -1536,6 +1568,10 @@ def _to_json_value(value: object) -> JsonValue:
             payload.pop("canonical_fragments", None)
         if isinstance(value, ResearchRunReport) and value.stamp_duty_schedule is None:
             payload.pop("stamp_duty_schedule", None)
+        if isinstance(value, ResearchRunReport) and value.exposure_benchmark is None:
+            payload.pop("exposure_benchmark", None)
+        if isinstance(value, ResearchOrder) and value.raw_open is None:
+            payload.pop("raw_open", None)
         if isinstance(value, LedgerSnapshot):
             if not value.corporate_action_receivable:
                 payload.pop("corporate_action_receivable", None)

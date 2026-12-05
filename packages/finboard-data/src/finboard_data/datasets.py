@@ -23,6 +23,7 @@ from finboard_data.releases import (
     EQUITY_EXECUTION_DAILY_FIELDS,
     FINANCIAL_INDICATORS_FIELDS,
     INCOME_STATEMENTS_FIELDS,
+    INDUSTRY_MEMBERSHIP_FIELDS,
     RELEASE_FIELDS,
     ReleaseDatasetKind,
 )
@@ -40,6 +41,7 @@ class CatalogDataset(StrEnum):
     BALANCE_SHEETS = "balance_sheets"
     CASHFLOW_STATEMENTS = "cashflow_statements"
     DIVIDENDS = "dividends"
+    INDUSTRY_MEMBERSHIPS = "industry_memberships"
     PROFILES = "profiles"
     SUSPENSIONS = "suspensions"
     EQUITY_EXECUTION_DAILY = "equity_execution_daily"
@@ -267,6 +269,24 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         fields=DIVIDENDS_FIELDS,
         unit_notes=("每股派息为元/股;比例为小数比例",),
         gap_denominator="发布 expected_sessions x 发布标的数",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.INDUSTRY_MEMBERSHIPS,
+        title="历史行业成员",
+        title_en="Historical industry memberships",
+        storage=CatalogStorage.RESEARCH_TABLE,
+        asset_classes=_STOCK,
+        release_kind=ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
+        sync_dataset="industry_memberships",
+        table="research_industry_memberships",
+        publishable=True,
+        source="tushare",
+        adjustment=None,
+        pit_rule="分类生效区间左闭右开且 available_at <= decision_at。缺历史发布时间时使用观察时间",
+        calendar_market="SSE",
+        fields=INDUSTRY_MEMBERSHIP_FIELDS,
+        unit_notes=("按申万分类版本记录行业代码。生效区间单位为自然日",),
+        gap_denominator="标的上市期间发布窗内的交易日。未映射和多重归属计缺口",
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.PROFILES,

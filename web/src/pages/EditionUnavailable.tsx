@@ -23,7 +23,7 @@ export function EditionUnavailable({ capability }: { capability: "live" | "simul
         })}
       />
       <Button asChild variant="outline">
-        <Link to="/research">{tl({ zh: "打开研究总览", en: "Open research overview" })}</Link>
+        <Link to="/">{tl({ zh: "打开研究总览", en: "Open research overview" })}</Link>
       </Button>
     </PageContainer>
   );

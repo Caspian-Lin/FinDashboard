@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 router = APIRouter(prefix="/api/data/bundles", tags=["data-bundles"])
+_UPLOAD_WRITE_BYTES = 1024 * 1024
 
 
 class BundleImportIn(BaseSchema):
@@ -118,6 +119,7 @@ async def _write_bundle(
 ) -> tuple[int, str]:
     checksum = hashlib.sha256()
     count = 0
+    pending = bytearray()
     async with await anyio.Path(path).open("xb") as output:
         async for chunk in chunks:
             count += len(chunk)
@@ -126,7 +128,18 @@ async def _write_bundle(
             if count > budget:
                 raise ReleaseBundleError("bundle_preview_capacity")
             checksum.update(chunk)
-            await output.write(chunk)
+            if len(chunk) >= _UPLOAD_WRITE_BYTES:
+                if pending:
+                    await output.write(pending)
+                    pending.clear()
+                await output.write(chunk)
+            else:
+                pending.extend(chunk)
+                if len(pending) >= _UPLOAD_WRITE_BYTES:
+                    await output.write(pending)
+                    pending.clear()
+        if pending:
+            await output.write(pending)
     return count, checksum.hexdigest()
 
 

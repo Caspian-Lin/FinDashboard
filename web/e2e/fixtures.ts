@@ -43,10 +43,10 @@ export const failedJob = {
   error_summary: "工作器在加载研究输入时中断。",
 };
 export const paperAccount = {
-  simulation_account_id: accountId, status: "active", name: "Paper workbench", cash: "100000", equity: "100000", created_at: stamp,
+  account_id: accountId, status: "active", name: "Paper workbench", cash: "100000", equity: "100000", created_at: stamp,
 };
 export const paperSession = {
-  simulation_session_id: sessionId, simulation_account_id: accountId, strategy_id: evidenceRun.strategy_id,
+  session_id: sessionId, simulation_account_id: accountId, strategy_id: evidenceRun.strategy_id,
   strategy_version: 2, status: "paused", source_mode: "historical_replay", validation_run_id: runId,
   clock: { current_at: stamp }, config: {}, recovery_count: 0, created_at: stamp,
 };

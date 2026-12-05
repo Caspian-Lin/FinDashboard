@@ -74,7 +74,7 @@ export function formatJobElapsed(
 ): string | null {
   if (!startedAt) return null;
   const start = new Date(startedAt).getTime();
-  if (Number.isNaN(start)) return null;
+  if (!Number.isFinite(start) || !Number.isFinite(endMs)) return null;
   const sec = Math.max(0, Math.floor((endMs - start) / 1000));
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);

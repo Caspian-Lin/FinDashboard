@@ -8,6 +8,8 @@ import time
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from datetime import time as clock_time
 from decimal import Decimal
 from typing import cast
 
@@ -32,6 +34,7 @@ from finboard_backtest.research_run.contracts import (
     ResearchArtifact,
     ResearchConstraintViolationError,
     ResearchFillAction,
+    ResearchOrder,
     ResearchOrderStatus,
     ResearchPositionSide,
     ResearchRunConflictError,
@@ -56,6 +59,7 @@ from finboard_backtest.research_run.failure_context import (
     FailureContext,
     build_failure_summary,
 )
+from finboard_backtest.research_run.raw_execution import frozen_raw_open_calendar, raw_open_policy
 from finboard_backtest.research_run.stage_timing import collect_stage_timings
 from finboard_backtest.research_run.store import CheckpointChecksumStore, ResearchRunStore
 from finboard_data.cache import ParquetReadJobStats, collect_parquet_read_stats
@@ -1097,7 +1101,8 @@ class ResearchRunCoordinator:
         if len(instruction_by_id) != len(decision.rebalance_plan):
             raise ResearchRunConflictError("研究调仓指令不允许重复")
         order_by_id = {item.research_order_id: item for item in decision.orders}
-        orders_by_instruction: dict[str, list[object]] = defaultdict(list)
+        open_policy = raw_open_policy(manifest.parameters)
+        orders_by_instruction: dict[str, list[ResearchOrder]] = defaultdict(list)
         for order in decision.orders:
             instruction = instruction_by_id.get(order.instruction_id)
             if instruction is None:
@@ -1108,17 +1113,26 @@ class ResearchRunCoordinator:
                 raise ResearchRunConflictError("研究订单与调仓指令方向/标的不一致")
             if order.quantity > abs(instruction.delta_quantity):
                 raise ResearchRunConflictError("研究订单数量超过调仓指令数量")
+            if (order.raw_open is None) != (open_policy is None):
+                raise ResearchRunConflictError("开盘订单证据与冻结执行规则不一致")
             orders_by_instruction[order.instruction_id].append(order)
         missing_orders = sorted(set(instruction_by_id) - set(orders_by_instruction))
         if missing_orders:
             raise ResearchRunConflictError(
                 f"调仓指令缺少研究订单证据: {missing_orders}"
             )
-        if any(len(items) != 1 for items in orders_by_instruction.values()):
+        if open_policy is None and any(len(items) != 1 for items in orders_by_instruction.values()):
             raise ResearchRunConflictError("第一阶段每条调仓指令必须对应唯一研究订单")
         for symbol, credited in decision.ledger.corporate_action_share_credits.items():
             key = (symbol, ResearchPositionSide.LONG)
-            if manifest.parameters.get("execution_price_mode") != "verified_raw" or key not in position_quantities:
+            established_this_period = open_policy is not None and any(
+                fill.symbol == symbol and fill.action is ResearchFillAction.OPEN_LONG
+                for fill in decision.fills
+            )
+            if (
+                manifest.parameters.get("execution_price_mode") != "verified_raw"
+                or (key not in position_quantities and not established_this_period)
+            ):
                 raise ResearchRunConflictError(f"{symbol} 公司行动到账缺少历史研究持仓")
             position_quantities[key] += credited
         fill_quantities: dict[str, Decimal] = defaultdict(Decimal)
@@ -1136,6 +1150,11 @@ class ResearchRunCoordinator:
                 or fill.symbol != matched_order.symbol
             ):
                 raise ResearchRunConflictError("成交与订单方向/标的不一致")
+            order_evidence = matched_order.raw_open
+            if order_evidence is not None and (
+                order_evidence.submitted_at is None or fill.filled_at != order_evidence.attempted_at
+            ):
+                raise ResearchRunConflictError("原价成交必须对应已申报订单及其冻结尝试时点")
             fill_quantities[matched_order.research_order_id] += fill.quantity
             side, delta = _position_delta(fill.action, fill.quantity)
             key = (fill.symbol, side)
@@ -1155,8 +1174,36 @@ class ResearchRunCoordinator:
                 raise ResearchRunConflictError(
                     "PARTIALLY_FILLED 研究订单必须存在小于委托量的正成交"
                 )
-            if order.status is ResearchOrderStatus.REJECTED and filled != 0:
-                raise ResearchRunConflictError("REJECTED 研究订单不能存在成交")
+            if order.status in (ResearchOrderStatus.REJECTED, ResearchOrderStatus.EXPIRED) and filled:
+                raise ResearchRunConflictError("被拒绝或已到期的研究订单不能存在成交")
+        if open_policy is not None:
+            calendar = frozen_raw_open_calendar(manifest.parameters)
+            if calendar is None:
+                raise ResearchRunConflictError("原价开盘订单缺少冻结交易日历")
+            sessions = open_policy.sessions(calendar, decision.business_date)
+            expected_times = tuple(datetime.combine(day, clock_time(1, 30), UTC) for day in sessions)
+            for instruction_id, attempts in orders_by_instruction.items():
+                if len(attempts) > 2:
+                    raise ResearchRunConflictError("原价研究订单只允许一次续单")
+                remaining = abs(instruction_by_id[instruction_id].delta_quantity)
+                parent = None
+                for attempt_index, order in enumerate(attempts):
+                    order_evidence = order.raw_open
+                    assert order_evidence is not None
+                    if (
+                        order_evidence.requested_quantity != remaining
+                        or order_evidence.parent_order_id != (parent.research_order_id if parent else None)
+                        or order_evidence.attempted_at != expected_times[attempt_index]
+                        or order_evidence.attempted_at <= decision.decision_at
+                        or (attempt_index < len(attempts) - 1 and order_evidence.expired_quantity != 0)
+                    ):
+                        raise ResearchRunConflictError("原价续单数量、时点或原单引用不一致")
+                    remaining -= fill_quantities.get(order.research_order_id, Decimal())
+                    parent = order
+                assert parent is not None
+                assert parent.raw_open is not None
+                if parent.raw_open.expired_quantity != remaining:
+                    raise ResearchRunConflictError("原价订单最终到期数量与成交不一致")
 
         reported = {
             (item.symbol, item.position_side): item.quantity

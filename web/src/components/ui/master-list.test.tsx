@@ -6,6 +6,7 @@ describe("MasterList", () => {
   it("allows a long action group to wrap below the title instead of overflowing", () => {
     render(
       <MasterList
+        listKey="experiment-list-test"
         title="Experiment list"
         count={11}
         actions={<button type="button">Create validation experiment</button>}

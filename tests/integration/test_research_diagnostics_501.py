@@ -40,6 +40,20 @@ async def test_single_decision_guard_before_materializing_rows(db_session):
         assert not any(s.lstrip().startswith("SELECT a.decision_id") for s in statements)
 
 
+async def test_raw_open_order_evidence_is_available_in_bounded_projection(db_session):
+    await add_evidence(db_session)
+    page = await decision_projection(
+        db_session, run_id="RR-bounded-explain", decision_id="RR-bounded-explain:D:00000001",
+        stage="orders", symbol="A", fields=["instruction_id", "raw_open"], limit=1,
+    )
+    assert page["total"] == 1
+    assert page["items"][0]["item"] == {
+        "instruction_id": "instruction-A",
+        "raw_open": {"cash_at_submission": "300000", "reference_price": "10",
+                     "parent_order_id": "primary-A", "expired_quantity": "100"},
+    }
+
+
 async def test_comparison_reports_unknown_values_and_normalizes_capital_alias(db_session):
     run_ids = ["RR-compare-base", "RR-compare-other"]
     with pytest.raises(ValueError, match=r"unknown comparison dimension: 'cash'.*datasets.*capital"):

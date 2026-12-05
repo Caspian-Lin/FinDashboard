@@ -277,11 +277,10 @@ describe("目标页面 InfoHint 接入", () => {
     });
     await user.click(startButton);
 
-    // 进度条出现,显示 2 / 3。
-    const progressbar = await screen.findByRole("progressbar");
-    expect(progressbar).toHaveAttribute("aria-valuenow", "2");
-    expect(progressbar).toHaveAttribute("aria-valuemax", "3");
-    expect(screen.getByText("进度: 2 / 3")).toBeInTheDocument();
+    const progressbar = await screen.findByRole("progressbar", { name: "批量行情拉取进度" });
+    expect(progressbar).toHaveAttribute("aria-valuenow", "67");
+    expect(progressbar).toHaveAttribute("aria-valuetext", "2 / 3 · 67%");
+    expect(screen.getByText("2 / 3 · 67%")).toBeInTheDocument();
   });
 
   it("设置页展示数据源与定时任务说明", async () => {

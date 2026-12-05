@@ -1374,11 +1374,44 @@ def _create_price_feature_process_executor(
         # 内存累积(spawn 上下文才支持本参数;fork 不支持,本项目只在 spawn 用池)。
         max_tasks_per_child=max_tasks_per_child,
     )
-    warmups = tuple(
-        executor.submit(_price_feature_process_warmup)
-        for _ in range(worker_count)
-    )
+    try:
+        warmups = tuple(
+            executor.submit(_price_feature_process_warmup)
+            for _ in range(worker_count)
+        )
+    except BaseException:
+        executor.shutdown(wait=True, cancel_futures=True)
+        raise
     return executor, warmups
+
+
+async def _open_price_feature_process_executor(
+    *,
+    worker_count: int,
+    provider: FrozenReleaseProvider,
+    max_tasks_per_child: int | None = None,
+) -> tuple[ProcessPoolExecutor, tuple[Future[None], ...]]:
+    """把启动阶段的取消延迟到尚未交付的进程池回收完成。"""
+    creation = asyncio.create_task(asyncio.to_thread(
+        _create_price_feature_process_executor,
+        worker_count=worker_count,
+        provider=provider,
+        max_tasks_per_child=max_tasks_per_child,
+    ))
+    try:
+        return await asyncio.shield(creation)
+    except asyncio.CancelledError:
+        # to_thread 取消后,已经开始的 spawn 仍会继续。其结果需要显式回收。
+        async def reap_unclaimed_pool() -> None:
+            try:
+                executor, _ = await creation
+                await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
+            except Exception:
+                _logger.debug("price_feature_pool.cancelled_spawn_cleanup_failed", exc_info=True)
+
+        # 任务停止期间若再次收到取消,已安排的回收仍可继续。
+        await asyncio.shield(reap_unclaimed_pool())
+        raise
 
 
 #: 常驻池(:class:`PriceFeatureProcessPool`)每个 worker 进程重启前的任务数
@@ -1460,8 +1493,7 @@ class PriceFeatureProcessPool:
         """
         if self._executor is not None:
             return
-        executor, warmups = await asyncio.to_thread(
-            _create_price_feature_process_executor,
+        executor, warmups = await _open_price_feature_process_executor(
             worker_count=self._worker_count,
             provider=self._provider,
             max_tasks_per_child=self._max_tasks_per_child,
@@ -1542,8 +1574,7 @@ async def _build_price_feature_snapshot_in_processes(
 
     executor = external_executor
     if executor is None:
-        executor, warmups = await asyncio.to_thread(
-            _create_price_feature_process_executor,
+        executor, warmups = await _open_price_feature_process_executor(
             worker_count=worker_count,
             provider=provider,
         )

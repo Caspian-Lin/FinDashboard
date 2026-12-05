@@ -196,6 +196,7 @@ The current phase prioritizes research data releases, factor experiments, Resear
 - [External agent integration](./docs/agent-integration.md) — per-client MCP setup, tested / pending matrix, and migration from the retired built-in workbench (#520).
 - [MCP client credentials and scopes](./docs/mcp-client-auth.md)
 - [Research data operations](./docs/research/data-ops.md) — the shared data base Web entry point is `/data` (overview / datasets / sync & publish / tech detail).
+- [Research workbench paths and performance checks](./docs/research/web-workbench-verification.md)
 - [Research roadmap and findings](./docs/research/)
 - [Demo plan and verification](./docs/demo/README.md)
 - [Production-grade system plan](./phase1_doc.md)

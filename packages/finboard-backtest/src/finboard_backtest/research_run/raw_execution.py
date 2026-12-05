@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -26,10 +26,59 @@ RAW_EXECUTION_KINDS = {
 }
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _BAR_COLUMNS = ("open", "close", "volume")
+RAW_OPEN_POLICY_VERSION = "settled_open_retry_v1"
+RAW_OPEN_CALENDAR_KEY = "raw_open_calendar"
 
 
 def uses_verified_raw(parameters: Mapping[str, object]) -> bool:
     return parameters.get("execution_price_mode") == "verified_raw"
+
+
+@dataclass(frozen=True, slots=True)
+class RawOpenPolicy:
+    delay_sessions: int
+
+    def sessions(self, calendar: list[date] | tuple[date, ...], decision: date) -> tuple[date, date]:
+        first = bisect_right(calendar, decision) + self.delay_sessions
+        if first + 1 >= len(calendar):
+            raise ValueError(f"raw_open_retry_window_uncovered: {decision}")
+        return calendar[first], calendar[first + 1]
+
+    def validate_schedule(self, calendar: list[date], decisions: list[date]) -> None:
+        retry_day: date | None = None
+        for decision in decisions:
+            if retry_day is not None and decision < retry_day:
+                raise ValueError(f"raw_open_retry_overlaps_next_decision: {decision}")
+            _, retry_day = self.sessions(calendar, decision)
+
+
+def raw_open_policy(parameters: Mapping[str, object]) -> RawOpenPolicy | None:
+    if "raw_open_policy" not in parameters:
+        return None
+    policy = parameters["raw_open_policy"]
+    if (
+        not uses_verified_raw(parameters)
+        or not isinstance(policy, dict)
+        or set(policy) - {"version", "delay_sessions"}
+        or policy.get("version") != RAW_OPEN_POLICY_VERSION
+    ):
+        raise ValueError("raw_open_policy_invalid")
+    delay = policy.get("delay_sessions", 0)
+    if type(delay) is not int or delay not in (0, 1):
+        raise ValueError("raw_open_policy_delay_invalid")
+    return RawOpenPolicy(delay)
+
+
+def frozen_raw_open_calendar(parameters: Mapping[str, object]) -> list[date] | None:
+    if RAW_OPEN_CALENDAR_KEY not in parameters:
+        return None
+    raw = parameters[RAW_OPEN_CALENDAR_KEY]
+    if not isinstance(raw, list) or not raw or any(not isinstance(day, str) for day in raw):
+        raise ValueError("raw_open_calendar_invalid")
+    dates = [date.fromisoformat(day) for day in raw]
+    if dates != sorted(set(dates)):
+        raise ValueError("raw_open_calendar_invalid")
+    return dates
 
 
 def frozen_execution_refs(parameters: Mapping[str, JsonValue]) -> dict[str, tuple[str, str]]:
@@ -100,6 +149,7 @@ class VerifiedExecutionMarket:
         calendar: list[date],
     ) -> None:
         self.calendar = calendar
+        self._strict_halts = raw_open_policy(parameters) is not None
         self._providers: dict[str, FrozenReleaseProvider] = {}
         for role, (release_id, checksum) in frozen_execution_refs(parameters).items():
             provider = provider_for(release_id)
@@ -210,18 +260,64 @@ class VerifiedExecutionMarket:
 
     def mark(self, symbol: str, day: date) -> Decimal:
         price = self.bar_price(symbol, day, "close")
+        row = self.constraints(symbol).get(day, {}) if price is None or self._strict_halts else {}
+        events = row.get("suspension_events") or ()
+        halted_all_day = "S:" in events and not any(event.startswith("R:") for event in events)
+        if price is not None and halted_all_day:
+            raise ValueError(f"raw_execution_halt_bar_conflict: {symbol} {day}")
         if price is not None:
             return price
         dates, bars = self._bars(symbol)
-        row = self.constraints(symbol).get(day, {})
-        events = row.get("suspension_events") or ()
-        if "S:" in events and not any(event.startswith("R:") for event in events):
+        if halted_all_day:
             day_number = day.toordinal() - _EPOCH_ORDINAL
             volumes, closes = bars["volume"], bars["close"]
             for index in range(bisect_right(dates, day_number) - 1, -1, -1):
                 if _decimal(volumes[index].as_py()):
                     return _decimal(closes[index].as_py())
         raise ValueError(f"unverified_raw_mark: {symbol} {day}")
+
+    def share_change_dates(self, symbol: str, through: date) -> tuple[date, ...]:
+        return tuple(sorted({
+            action.ex or action.record
+            for actions in self.actions(symbol).values() for action in actions
+            if (action.ex or action.record) <= through
+            and (action.shares > 0 or action.kind == "rights_offering")
+        }))
+
+    def total_return(self, symbol: str, sessions: Sequence[date]) -> float:
+        """Reinvest verified pre-tax distributions at ex-date closing prices."""
+        on_ex_date: dict[date, list[Distribution]] = defaultdict(list)
+        for actions in self.actions(symbol).values():
+            for action in actions:
+                if action.ex is not None and sessions[0] < action.ex <= sessions[-1]:
+                    on_ex_date[action.ex].append(action)
+        previous = self.mark(symbol, sessions[0])
+        previous_factor = self.factor(symbol, sessions[0])
+        wealth = Decimal(1)
+        for day in sessions[1:]:
+            close, factor = self.mark(symbol, day), self.factor(symbol, day)
+            actions_today = on_ex_date.get(day, ())
+            if not previous_factor or not factor or (factor != previous_factor and not actions_today):
+                raise ValueError(f"raw_return_unverified_adjustment: {symbol} {day}")
+            if any(
+                action.kind != "cash_or_stock_distribution" or action.announced is None
+                or action.announced >= day or action.record >= day for action in actions_today
+            ):
+                raise ValueError(f"raw_return_unverified_corporate_action: {symbol} {day}")
+            cash = sum((action.cash for action in actions_today), Decimal())
+            shares = sum((action.shares for action in actions_today), Decimal())
+            wealth *= (close * (1 + shares) + cash) / previous
+            previous, previous_factor = close, factor
+        return float(wealth - 1)
+
+    def prior_close(self, symbol: str, day: date) -> Decimal | None:
+        """Last traded close strictly before the opening order's session."""
+        dates, bars = self._bars(symbol)
+        prior = bisect_left(dates, day.toordinal() - _EPOCH_ORDINAL)
+        for index in range(prior - 1, -1, -1):
+            if _decimal(bars["volume"][index].as_py()):
+                return _decimal(bars["close"][index].as_py()) or None
+        return None
 
     def reject_reason(
         self, symbol: str, day: date, price: Decimal | None, *, buy: bool,

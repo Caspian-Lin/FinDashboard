@@ -37,6 +37,8 @@ class TestRegistry:
                 "balance_sheets",
                 "cashflow_statements",
                 "dividends",
+                "industry_membership_history",
+                "quarterly_income_statements",
             }
         )
 

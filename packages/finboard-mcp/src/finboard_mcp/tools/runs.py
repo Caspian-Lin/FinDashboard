@@ -616,10 +616,17 @@ def register(mcp: MCPServer) -> None:
             '- "portfolio_config.rank_buffer": {"version":"actual_holdings_v1",'
             '"entry_rank":15,"exit_rank":25}。带排名买入规则的 verified_raw 多期'
             "运行可选。按实际已成交持仓保留旧仓,limits 继续受规格和组合约束校验\n"
+            '- verified_raw + next_open 可声明 parameters.raw_open_policy='
+            '{"version":"settled_open_retry_v1","delay_sessions":0}。只允许延迟 0 或 1 个交易日。'
+            "过期余额、申报现金、首单和续单时点写入逐笔订单。\n"
+            "- parameters.industry_rotation 接受 industry_trend_v1、A/B/C、申万分类版本和行业基准映射。"
+            "预检按冻结交易日核验宽基和行业指数的预热覆盖。"
+            "完整规则见 finboard_strategy_registry 和 docs/research/industry-trend-raw-open.md。\n"
             '- "benchmark_config": {} —— 基准标的覆盖(如 {"symbol": "000905.SH"})。'
             "新运行将生效代码冻结为 benchmark_config.symbol,用于实际基准曲线。"
             "声明 data_scope.benchmarks 时须包含该代码。范围冲突或基准行情缺失在"
             "预检具名拒绝(scope_benchmark_mismatch / benchmark_missing_bars)。\n"
+            "  exposure_symbol 可取同一 bars 发布中的日频收盘全收益指数。权重为上一收盘股票敞口。\n"
             '- "portfolio_config"/"risk_config": {} —— 组合约束 / 风险退出'
             "分区覆盖(#303,键位不可混):\n"
             "  · portfolio_config 管组合约束(overrides 直接就是键值),如 "

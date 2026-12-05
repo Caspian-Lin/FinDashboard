@@ -220,17 +220,21 @@ async def _calendar_conflicts(
 def _existing_conflicts(
     root: Path, releases: Iterable[ResearchDatasetRelease],
     checkpoint: Callable[[], None] | None = None,
+    *, staging: Path | None = None,
 ) -> list[str]:
     result = []
     for release in releases:
         final = root / release.release_id
+        needs_reuse = staging is not None and not (staging / release.release_id).is_dir()
         if final.is_symlink():
             result.append(release.release_id)
         elif final.exists():
             try:
-                verify_release_directory(root, release, checkpoint=checkpoint)
+                verify_release_directory(root, release, checkpoint=checkpoint, verify_parquet=needs_reuse)
             except (OSError, ReleaseBundleError):
                 result.append(release.release_id)
+        elif needs_reuse:
+            result.append(release.release_id)
     return result
 
 
@@ -399,7 +403,7 @@ async def import_registered_bundle(
         if progress is not None:
             await progress(2, 4, "bundle_extract")
         bundle = await _cancellable_file_io(
-            lambda checkpoint: unpack_release_bundle(path, staging, checkpoint=checkpoint),
+            lambda checkpoint: unpack_release_bundle(path, staging, checkpoint=checkpoint, reuse_root=root),
         )
         if progress is not None:
             await progress(3, 4, "bundle_register")
@@ -407,7 +411,7 @@ async def import_registered_bundle(
             await _lock_releases(session, (release.release_id for release in bundle.releases))
             mismatched = await _release_conflicts(session, bundle)
             mismatched += await _cancellable_file_io(
-                lambda checkpoint: _existing_conflicts(root, bundle.releases, checkpoint)
+                lambda checkpoint: _existing_conflicts(root, bundle.releases, checkpoint, staging=staging)
             )
             if mismatched:
                 raise ReleaseBundleError(f"bundle_release_conflict:{','.join(sorted(set(mismatched)))}")

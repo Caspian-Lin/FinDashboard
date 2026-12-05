@@ -29,11 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from finboard_backtest.background_jobs.contracts import JobRecord
 from finboard_backtest.background_jobs.dataset_sync import DatasetSyncExecutor
 from finboard_data import TushareResearchDataProvider
+from finboard_data.release_bundle import export_release_bundle, unpack_release_bundle
 from finboard_data.releases import (
+    INDUSTRY_MEMBERSHIP_FIELDS,
     DatasetReleaseSpec,
     FrozenReleaseProvider,
     ReleaseDatasetKind,
 )
+from finboard_data.research import IndustryMembership
 from finboard_data.tushare_provider import (
     _BALANCE_FIELDS,
     _CASHFLOW_FIELDS,
@@ -48,6 +51,7 @@ from finboard_persistence import (
     create_async_engine,
     session_factory,
 )
+from finboard_persistence.research_sync import ResearchDataSyncService
 from finboard_shared.models import Symbol
 from finboard_shared.types import Market
 
@@ -290,6 +294,86 @@ async def _publish(
         ),
         [_CODE],
     )
+
+
+async def test_issue_630_industry_release_replays_effective_dates_and_visibility(
+    engine: AsyncEngine, tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from finboard_data.quality import ResearchDataQualityValidator
+
+    await _seed_instrument(engine)
+    first = datetime(2025, 12, 20, 9, tzinfo=UTC)
+    switch = date(2025, 12, 31)
+    latest = datetime(2025, 12, 31, 9, tzinfo=UTC)
+    old = IndustryMembership(
+        symbol=_CODE, security_name="历史样本", taxonomy="SW2021",
+        level1_code="110000.SI", level1_name="一级甲", level2_code="110100.SI", level2_name="二级甲",
+        level3_code="110101.SI", level3_name="三级甲", effective_from=date(2025, 12, 1),
+        effective_to=None, is_current=True, source="tushare", observed_at=first, available_at=first,
+    )
+    corrected = replace(old, effective_to=date(2025, 12, 22), is_current=False,
+                        observed_at=latest, available_at=latest)
+    new = replace(old, level1_code="120000.SI", level1_name="一级乙", level2_code="120100.SI",
+                  level2_name="二级乙", level3_code="120101.SI", level3_name="三级乙",
+                  effective_from=switch, observed_at=latest, available_at=latest)
+    observed_at = first
+    sync = ResearchDataSyncService(
+        session_factory(engine), validator_factory=lambda: ResearchDataQualityValidator(now=observed_at),
+    )
+    batch = await sync.sync_industry_memberships(
+        source="tushare", dataset_version=f"industry_history_v1:{_CODE}:2025-12-01:2025-12-31",
+        code_version="integration-630", parameters={"symbol": _CODE, "current_only": False},
+        raw_payload=None, records=[old],
+    )
+    assert batch.status == "published", batch.quality_report
+    service = ResearchDatasetReleaseService(
+        None, session_factory=session_factory(engine), cache_dir=tmp_path / "cache", release_root=tmp_path / "releases",
+    )
+    spec = DatasetReleaseSpec(
+        release_id="integration-r630-industry-v1", dataset_name="industry_memberships", source="tushare",
+        version="v1", start_date=date(2025, 12, 29), end_date=date(2026, 1, 5), code_version="integration-630",
+        adjustment="none", fields=INDUSTRY_MEMBERSHIP_FIELDS, required_capabilities=("stock",),
+        dataset_kind=ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
+        minimum_symbol_coverage=Decimal("0.5"), minimum_release_coverage=Decimal("0.5"),
+    )
+    original = await service.publish(spec, [_CODE])
+    observed_at = latest
+    batch = await sync.sync_industry_memberships(
+        source="tushare", dataset_version=f"industry_history_v1:{_CODE}:2025-12-01:2025-12-31:BJ-reobserve",
+        code_version="integration-630", parameters={"symbol": _CODE, "current_only": False},
+        raw_payload=None, records=[corrected, new],
+    )
+    assert batch.status == "published", batch.quality_report
+    release = await service.publish(replace(spec, release_id="integration-r630-industry-v2", version="v2"), [_CODE])
+    bundle_path = tmp_path / "industry.zip"
+    export_release_bundle(bundle_path, tmp_path / "releases", [release], [])
+    unpacked = tmp_path / "unpacked"
+    unpacked.mkdir()
+    bundle = unpack_release_bundle(bundle_path, unpacked)
+    assert bundle.releases[0].release_checksum == release.release_checksum
+    provider = FrozenReleaseProvider(
+        release_root=unpacked, release_id=release.release_id, expected_checksum=release.release_checksum,
+    )
+    assert release.instrument(_CODE).row_count == 3
+    assert await provider.fetch_industry_memberships(
+        _SYMBOL, business_date=date(2025, 12, 30), decision_at=datetime(2025, 12, 30, 10, tzinfo=UTC),
+    ) == [old]
+    assert await provider.fetch_industry_memberships(
+        _SYMBOL, business_date=switch, decision_at=datetime(2025, 12, 31, 8, tzinfo=UTC),
+    ) == [old]
+    assert await provider.fetch_industry_memberships(_SYMBOL, business_date=switch, decision_at=latest) == [new]
+    assert await provider.fetch_industry_memberships(
+        _SYMBOL, business_date=date(2025, 12, 30), decision_at=latest,
+    ) == []
+    original_provider = FrozenReleaseProvider(
+        release_root=tmp_path / "releases", release_id=original.release_id,
+        expected_checksum=original.release_checksum,
+    )
+    assert await original_provider.fetch_industry_memberships(
+        _SYMBOL, business_date=switch, decision_at=latest,
+    ) == [old]
 
 
 class TestThreeStatementsChain:

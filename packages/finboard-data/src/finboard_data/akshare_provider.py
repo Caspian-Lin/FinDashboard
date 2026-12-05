@@ -32,6 +32,7 @@ from finboard_data.cache import (
     expected_last_bar_date,
     incremental_fetch_start,
 )
+from finboard_data.index_returns import CSI_TOTAL_RETURN_CODES
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import BarPeriod
 
@@ -66,6 +67,8 @@ def is_index_code(code: str) -> bool:
 
     指数无除权复权概念,akshare 指数接口也不接受 adjust 参数。
     """
+    if code.upper() in CSI_TOTAL_RETURN_CODES:
+        return True
     bare, _, suffix = code.partition(".")
     exchange = suffix.upper()
     if exchange not in {"SH", "SZ", "BJ"}:
@@ -1395,6 +1398,8 @@ class AkShareProvider:
             return self._fetch_futures_main_sync(ak, symbol, period, start, end)
 
         if is_index_code(symbol.code):
+            if symbol.code.upper() in CSI_TOTAL_RETURN_CODES:
+                raise ValueError(f"{symbol.code}: 全收益日收盘请使用 Tushare index_daily")
             # 指数基准行情(issue #184):无复权概念,index_zh_a_hist 不接受
             # adjust 参数;分钟线留待有需要时接入。
             if period is not BarPeriod.D1:

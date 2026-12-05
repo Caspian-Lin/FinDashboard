@@ -106,12 +106,23 @@ from finboard_backtest.research_run.frozen_loader import (
     SuspensionView,
     SymbolCloseHistory,
 )
+from finboard_backtest.research_run.industry_rotation import (
+    ROTATION_DECISION_TIME,
+    industry_rotation,
+    load_industry_rotation,
+    validate_rotation_strategy,
+)
 from finboard_backtest.research_run.portfolio_pipeline import (
     DeferredCovariance,
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
     RankSignalResolver,
     _ResumeReplayStub,
+)
+from finboard_backtest.research_run.raw_execution import (
+    VerifiedExecutionMarket,
+    frozen_raw_open_calendar,
+    raw_open_policy,
 )
 from finboard_backtest.research_run.runner import research_run_work_total
 from finboard_backtest.research_run.stage_timing import job_load_progress, record_stage_timing
@@ -804,6 +815,26 @@ async def _load_benchmark_curve(
     return ()
 
 
+def compare_daily_exposure(
+    equity: Sequence[EquityPoint], closes: Sequence[tuple[date, Decimal]],
+) -> tuple[Decimal, Decimal]:
+    """Compare full exposure and previous-close stock exposure on the same sessions."""
+    if len(equity) < 2 or [point.trade_date for point in equity] != [day for day, _ in closes]:
+        raise ValueError("exposure_benchmark_calendar_mismatch")
+    if any(not close.is_finite() or close <= 0 for _, close in closes):
+        raise ValueError("exposure_benchmark_unsupported_close")
+    matched_total = Decimal(1)
+    for index, (left, right) in enumerate(pairwise(closes)):
+        point = equity[index]
+        if point.cash is None or point.equity <= 0:
+            raise ValueError("exposure_benchmark_accounting_evidence_missing")
+        asset_value = point.equity - point.cash - (point.corporate_action_receivable or Decimal())
+        if not 0 <= asset_value <= point.equity:
+            raise ValueError("exposure_benchmark_invalid_stock_exposure")
+        matched_total *= 1 + (asset_value / point.equity) * (right[1] / left[1] - 1)
+    return closes[-1][1] / closes[0][1] - 1, matched_total - 1
+
+
 #: 交易日历采样并集的标的数上限(issue #334):对 ready 标的等距采样
 #: (含首尾)取 bar 日期并集,单标的(尤其代码排序恰好的第一只)的大段
 #: 数据缺失由其余采样标的补齐,不再偏移决策 / 成交时点。
@@ -855,6 +886,25 @@ def _validate_calendar_contiguity(days: Sequence[date]) -> None:
 type TradingDaysLoader = Callable[[], Awaitable[list[date] | None]]
 
 
+@dataclass(frozen=True, slots=True)
+class _FrozenTradingDays:
+    days: list[date]
+
+    async def __call__(self) -> list[date]:
+        return self.days
+
+
+def _bind_trading_days(
+    manifest: ResearchRunManifest, loader: TradingDaysLoader | None,
+) -> TradingDaysLoader | None:
+    if isinstance(loader, _FrozenTradingDays) or raw_open_policy(manifest.parameters) is None:
+        return loader
+    days = frozen_raw_open_calendar(manifest.parameters)
+    if days is None:
+        raise ValueError("raw_open_calendar_missing")
+    return _FrozenTradingDays(days)
+
+
 async def _release_trading_days(
     provider: FrozenReleaseProvider,
     *,
@@ -880,6 +930,8 @@ async def _release_trading_days(
     from finboard_data.releases import FrozenReleaseProvider
     from finboard_shared.models import Symbol
 
+    if isinstance(trading_days_loader, _FrozenTradingDays):
+        return trading_days_loader.days
     cacheable = isinstance(provider, FrozenReleaseProvider)
     if cacheable:
         cached = _TRADING_DAYS_CACHE.get(provider)
@@ -997,6 +1049,9 @@ async def _resolve_decision_days(
     from finboard_backtest.research_run.window import research_window
 
     window = research_window(manifest.parameters)
+    if industry_rotation(manifest.parameters) is not None:
+        decision_days = [(datetime.combine(at.date(), ROTATION_DECISION_TIME), snapshot_id)
+                         for at, snapshot_id in decision_days]
     if window is not None:
         decision_days = [(d, s) for d, s in decision_days
                          if window["decision_start"] <= d.date() <= window["decision_end"]]
@@ -1007,6 +1062,16 @@ async def _resolve_decision_days(
                                             market_session_policy=manifest.uses_market_session_policy)
         if execution.date() > window["valuation_end"]:
             raise ValueError("research_window_execution_tail_missing")
+    open_policy = raw_open_policy(manifest.parameters)
+    if open_policy is not None:
+        calendar = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+        scheduled = list(schedule.dates) if schedule is not None and schedule.kind == "custom" else [
+            decision_at.date() for decision_at, _ in decision_days
+        ]
+        if window is not None:
+            calendar = [day for day in calendar if day <= window["valuation_end"]]
+            scheduled = [day for day in scheduled if window["decision_start"] <= day <= window["decision_end"]]
+        open_policy.validate_schedule(calendar, scheduled)
     return decision_days
 
 
@@ -2482,6 +2547,7 @@ async def iter_decision_load_contexts(
     一帧 ``precompute start`` / ``precompute done``;只写 phase 文本,
     done/total 数值列与分块探针调用序列(#306/#308 契约)均不受影响。
     """
+    trading_days_loader = _bind_trading_days(manifest, trading_days_loader)
     if not manifest.dataset_releases:
         raise ValueError("manifest 必须冻结至少一个数据发布")
     release_ref = _bars_release_ref(manifest, release_provider_factory)
@@ -2917,6 +2983,7 @@ async def iter_decision_inputs(
     precompute_cancel_probe: Callable[[], Awaitable[None]] | None = None,
     skip_prefix: int = 0,
     prefetch_next_batch: bool = True,
+    verified_market: VerifiedExecutionMarket | None = None,
 ) -> AsyncIterator[PortfolioDecisionInput]:
     """逐期流式产出 ``PortfolioDecisionInput``(issue #170 / #183 / #463)。
 
@@ -2946,6 +3013,25 @@ async def iter_decision_inputs(
     """
     schedule = resolve_decision_schedule(manifest.parameters)
     rank_buffer = "rank_buffer" in section_overrides(manifest.portfolio_config)
+    trading_days_loader = _bind_trading_days(manifest, trading_days_loader)
+    rotation = industry_rotation(manifest.parameters)
+    other_providers: tuple[FrozenReleaseProvider, ...] = ()
+    rotation_calendar: list[date] = []
+    if rotation is not None:
+        validate_rotation_strategy(
+            manifest.strategy_spec, manifest.parameters,
+            portfolio_overrides=section_overrides(manifest.portfolio_config),
+            risk_overrides=section_overrides(manifest.risk_config),
+        )
+        release_ref = _bars_release_ref(manifest, release_provider_factory)
+        primary = release_provider_factory(release_ref.artifact_id)
+        other_providers = tuple(release_provider_factory(ref.artifact_id) for ref in manifest.dataset_releases
+                                if ref.artifact_id != release_ref.artifact_id)
+        rotation_calendar = await _release_trading_days(primary, trading_days_loader=trading_days_loader)
+        if verified_market is None:
+            verified_market = await asyncio.to_thread(
+                VerifiedExecutionMarket, release_provider_factory, manifest.parameters, rotation_calendar,
+            )
     # 信号求值(特征图 + 规则)是逐决策的纯 CPU 密集段,经 asyncio.to_thread
     # 卸载(issue #286):长计算不再阻塞事件循环线程,worker 心跳可续约。
     # 特征图在该线程内完成,排名缓冲随后使用本期特征和账户实际仓位裁决。
@@ -2967,23 +3053,44 @@ async def iter_decision_inputs(
     try:
         async for loaded in source:
             position_scores: dict[str, float] | None = {} if manifest.max_positions is not None else None
-            signals, rank_signal_resolver = await asyncio.to_thread(
-                _prepare_normalized_signals,
-                manifest.strategy_spec,
-                features=loaded.features,
-                prices=loaded.context.prices,
-                included_symbols=loaded.signalable,
-                factor_snapshot_id=None if schedule is not None else loaded.snapshot_id,
-                price_series=loaded.price_series,
-                position_scores=position_scores,
-                rank_buffer=rank_buffer,
-            )
+            features, candidates = loaded.features, loaded.candidates
+            sleeve_map: dict[str, str] = {}
+            gross_target = None
+            rank_signal_resolver = None
+            if rotation is not None:
+                assert verified_market is not None
+                try:
+                    rotated = await load_industry_rotation(
+                        rotation, candidates=candidates, signalable=loaded.signalable,
+                        primary=primary, others=other_providers, execution_market=verified_market,
+                        calendar=rotation_calendar, decision_at=loaded.context.decision_at,
+                    )
+                except Exception as exc:
+                    attach_decision_load_context(
+                        exc, decision_at=loaded.context.decision_at, release_id=primary.release.release_id,
+                    )
+                    raise
+                candidates, features, signals = rotated.candidates, rotated.features, rotated.signals
+                sleeve_map, gross_target = rotated.industry_by_symbol, rotated.gross_target
+                position_scores = rotated.position_scores
+            else:
+                signals, rank_signal_resolver = await asyncio.to_thread(
+                    _prepare_normalized_signals,
+                    manifest.strategy_spec,
+                    features=features,
+                    prices=loaded.context.prices,
+                    included_symbols=loaded.signalable,
+                    factor_snapshot_id=None if schedule is not None else loaded.snapshot_id,
+                    price_series=loaded.price_series,
+                    position_scores=position_scores,
+                    rank_buffer=rank_buffer,
+                )
             yield PortfolioDecisionInput(
                 business_date=loaded.context.business_date,
                 decision_at=loaded.context.decision_at,
                 execution_at=loaded.context.execution_at,
-                candidates=loaded.candidates,
-                features=loaded.features,
+                candidates=candidates,
+                features=features,
                 signals=signals,
                 prices=loaded.context.prices,
                 execution_prices=loaded.context.execution_prices,
@@ -2991,6 +3098,8 @@ async def iter_decision_inputs(
                 input_artifact_ids=loaded.context.input_artifact_ids,
                 covariance=loaded.covariance,
                 deferred_covariance=loaded.deferred_covariance,
+                sleeve_map=sleeve_map,
+                gross_target=gross_target,
                 position_scores=position_scores or {},
                 rank_signal_resolver=rank_signal_resolver,
                 fee_instruments=loaded.context.fee_instruments,
@@ -3211,7 +3320,7 @@ class SignalEnginePipelineAdapter:
         # 信息,行为不变)与交易日历 DB 优先读取回调(trade_cal;None =
         # 回退发布 bar 并集推导)。
         self._suspension_view_factory = suspension_view_factory
-        self._trading_days_loader = trading_days_loader
+        self._trading_days_loader = _bind_trading_days(manifest, trading_days_loader)
         # issue #288:multi_period 逐期价格特征使用的常驻进程池 worker 数
         # (settings ``research_price_feature_process_workers``;0 = 进程内)。
         self._process_workers = max(0, process_workers)
@@ -3260,6 +3369,7 @@ class SignalEnginePipelineAdapter:
         self._fast_path = False
         self._equity_curve: tuple[EquityPoint, ...] = ()
         self._benchmark_curve: tuple[tuple[date, Decimal], ...] = ()
+        self._exposure_benchmark: dict[str, JsonValue] | None = None
         # issue #217:用户因子 screen 指标(决策消费后计算,report 阶段取用)。
         self._factor_screen: dict[str, Any] | None = None
         # issue #314:断点续算种子(coordinator 从 artifact 读回的已完成决策
@@ -3385,7 +3495,8 @@ class SignalEnginePipelineAdapter:
             return None
 
     def _iter_captured_inputs(
-        self, suspension_view: SuspensionView | None, *, skip_prefix: int = 0
+        self, suspension_view: SuspensionView | None, *, skip_prefix: int = 0,
+        verified_market: VerifiedExecutionMarket | None = None,
     ) -> AsyncIterator[PortfolioDecisionInput]:
         """流式决策输入 + 逐期捕获包装(issue #463)。
 
@@ -3420,6 +3531,7 @@ class SignalEnginePipelineAdapter:
                 precompute_cancel_probe=self._precompute_cancel_probe,
                 skip_prefix=skip_prefix,
                 prefetch_next_batch=self._prefetch_next_batch,
+                verified_market=verified_market,
             )
             try:
                 async for item in source:
@@ -3580,7 +3692,7 @@ class SignalEnginePipelineAdapter:
                 self._stub_prefix_periods = len(resume)
                 skip_prefix = len(resume)
             self._input_iterator = self._iter_captured_inputs(
-                self._suspension_view, skip_prefix=skip_prefix
+                self._suspension_view, skip_prefix=skip_prefix, verified_market=verified_market,
             )
         return PortfolioPipelineAdapter(
             strategy_kind=self.strategy_kind,
@@ -3716,6 +3828,32 @@ class SignalEnginePipelineAdapter:
             self._benchmark_curve = await _load_benchmark_curve(
                 manifest, self._release_provider_factory
             )
+            benchmark_overrides = manifest.benchmark_config.get("overrides")
+            if isinstance(benchmark_overrides, dict) and "exposure_symbol" in benchmark_overrides:
+                from finboard_data.index_returns import DAILY_CLOSE_TOTAL_RETURN
+
+                code = benchmark_overrides["exposure_symbol"]
+                if (manifest.parameters.get("execution_price_mode") != "verified_raw"
+                        or not isinstance(code, str) or len(self._equity_curve) < 2):
+                    raise ValueError("exposure_benchmark_requires_verified_raw")
+                reference = _bars_release_ref(manifest, self._release_provider_factory)
+                provider = self._release_provider_factory(reference.artifact_id)
+                if provider.release.instrument(code).index_return_basis != DAILY_CLOSE_TOTAL_RETURN:
+                    raise ValueError("exposure_benchmark_total_return_required")
+                closes = await load_benchmark_closes(
+                    provider, code, self._equity_curve[0].trade_date, self._equity_curve[-1].trade_date,
+                )
+                full, matched = compare_daily_exposure(self._equity_curve, closes)
+                self._exposure_benchmark = {
+                    "symbol": code,
+                    "release_id": reference.artifact_id,
+                    "release_checksum": reference.checksum,
+                    "sample_sessions": len(closes),
+                    "return_basis": DAILY_CLOSE_TOTAL_RETURN,
+                    "weight_time": "previous_close",
+                    "full_exposure_return": float(full),
+                    "matched_exposure_return": float(matched),
+                }
             # issue #217:用户因子 screen 指标 —— 尽力而为,计算失败只记
             # warning 不把 run 打挂(展示层指标,不影响决策/账本语义)。
             # issue #304:组合阶段拒绝时由 compute_partial_evidence 走同一补算。
@@ -3852,6 +3990,8 @@ class SignalEnginePipelineAdapter:
         )
         if self._factor_screen is not None:
             report = replace(report, factor_screen=self._factor_screen)
+        if self._exposure_benchmark is not None:
+            report = replace(report, exposure_benchmark=self._exposure_benchmark)
         return report
 
 

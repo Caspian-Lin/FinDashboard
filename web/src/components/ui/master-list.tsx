@@ -1,43 +1,112 @@
-import type { ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { readWorkbenchState, useWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
 
-/**
- * 主从布局页的左侧二级列表统一容器:Card + 标题/计数/操作一行 + 统一高度滚动区。
- * 此前 5 个页面各自为政(九种 max-h、两种卡片内边距、三种头部模式),本组件收拢。
- *
- * 滚动用原生 overflow-y-auto 而非 Radix ScrollArea:后者的 Viewport 高度
- * 约束依赖 max-h 在 Root/Viewport 间的传递,真实客户端出现过约束失效
- * (内容被裁切且不可滚);原生溢出滚动无此类高度传递前提。
- */
+export function MasterDetailLayout({
+  storageKey,
+  sidebar,
+  children,
+}: {
+  storageKey: string;
+  sidebar: ReactNode;
+  children: ReactNode;
+}) {
+  const { tl } = useT();
+  const sidebarId = useId();
+  const [visibility, setVisibility] = useWorkbenchState(storageKey + ":sidebar", "expanded");
+  const collapsed = visibility === "collapsed";
+
+  return (
+    <div className={cn(
+      "grid min-w-0 grid-cols-1 items-start gap-4",
+      !collapsed && "lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]",
+    )}>
+      <div className="min-w-0 space-y-2 lg:sticky lg:top-0">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="gap-2 bg-card"
+          aria-expanded={!collapsed}
+          aria-controls={sidebarId}
+          onClick={() => setVisibility(collapsed ? "expanded" : "collapsed")}
+        >
+          {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+          {collapsed
+            ? tl({ zh: "展开列表", en: "Expand lists" })
+            : tl({ zh: "折叠列表", en: "Collapse lists" })}
+        </Button>
+        <div
+          id={sidebarId}
+          hidden={collapsed}
+          className="max-h-[max(12rem,calc(100dvh-8rem))] min-w-0 space-y-3 overflow-y-auto overscroll-contain scrollbar-thin"
+        >
+          {sidebar}
+        </div>
+      </div>
+      <div className="min-w-0" data-master-detail>{children}</div>
+    </div>
+  );
+}
+
+/** Keep headers and controls outside the independently scrollable list body. */
 export function MasterList({
   title,
   count,
   actions,
   toolbar,
   children,
-  className,
+  listKey,
 }: {
   title: ReactNode;
   count?: number;
   actions?: ReactNode;
-  /** 头部下方的筛选/工具行(可选)。 */
   toolbar?: ReactNode;
   children: ReactNode;
-  className?: string;
+  listKey: string;
 }) {
+  const titleId = useId();
+  const scroller = useRef<HTMLDivElement>(null);
+  const rows = useRef<HTMLDivElement>(null);
+  const restoring = useRef(true);
+  const storageKey = listKey + ":scroll";
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const content = rows.current;
+    if (!element || !content) return;
+    const saved = Number(readWorkbenchState(storageKey));
+    restoring.current = Number.isFinite(saved) && saved > 0;
+    if (!restoring.current) return;
+    const restore = () => {
+      if (restoring.current && element.clientHeight && element.scrollHeight - element.clientHeight >= saved) {
+        restoring.current = false;
+        element.scrollTop = saved;
+      }
+    };
+    restore();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(restore);
+    observer?.observe(element);
+    observer?.observe(content);
+    return () => observer?.disconnect();
+  }, [storageKey]);
+
   return (
-    <Card className={className}>
-      <CardHeader className="pb-3">
+    <Card className="min-w-0">
+      <CardHeader className="px-3 pb-2 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="flex min-w-0 flex-wrap items-center gap-1.5 text-base">
+          <CardTitle id={titleId} className="flex min-w-0 flex-wrap items-center gap-1.5 text-base">
             {title}
             {typeof count === "number" && (
               <span className="text-xs font-normal text-muted-foreground">{count}</span>
             )}
           </CardTitle>
           {actions && (
-            <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
               {actions}
             </div>
           )}
@@ -45,22 +114,26 @@ export function MasterList({
         {toolbar && <div className="mt-2">{toolbar}</div>}
       </CardHeader>
       <CardContent className="p-2 pt-0">
-        {/* overflow-auto 而非 x-hidden(issue #373):横向空间不足时出滚动条
-            而非静默裁切;内容不超宽时与原行为无差异。 */}
-        {/* 高度跟随视口(calc)而非写死:固定 560px 在高分屏上列表只占卡片
-            一小截,下方大片空白;360px 下限防极矮视口退化为不可用。 */}
-        <div className="max-h-[max(360px,calc(100vh-320px))] space-y-2 overflow-auto scrollbar-thin">
-          {children}
+        <div
+          ref={scroller}
+          tabIndex={0}
+          role="region"
+          aria-labelledby={titleId}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            if (!element.clientHeight) return;
+            restoring.current = false;
+            writeWorkbenchState(storageKey, String(element.scrollTop));
+          }}
+          className="max-h-[max(9rem,calc(100dvh-18rem))] overflow-auto overscroll-y-contain rounded-sm scrollbar-thin focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
+          <div className="space-y-2 p-0.5" ref={rows}>{children}</div>
         </div>
       </CardContent>
     </Card>
   );
 }
 
-/**
- * 统一列表项:选中态描边高亮。子内容默认套 min-w-0,
- * 防止长 mono ID 以 min-content 宽度撑破卡片被按字符裁切。
- */
 export function MasterListItem({
   selected,
   onClick,
@@ -78,7 +151,7 @@ export function MasterListItem({
       onClick={onClick}
       aria-pressed={selected}
       className={cn(
-        "block w-full min-w-0 rounded-md border border-border p-3 text-left transition-colors hover:bg-accent",
+        "block w-full min-w-0 rounded-md border border-border px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         selected && "border-primary bg-accent ring-1 ring-primary/40",
         className,
       )}

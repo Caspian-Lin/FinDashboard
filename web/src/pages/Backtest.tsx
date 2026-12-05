@@ -18,8 +18,9 @@ import StrategyParamForm from "../components/StrategyParamForm";
 import { StrategyPresetsPanel } from "./Strategies";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
-import { MasterList, MasterListItem } from "@/components/ui/master-list";
-import { EmptyState } from "@/components/ui/states";
+import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -114,6 +115,7 @@ export default function Backtest() {
   // 结果视图: 当前结果或历史记录
   const [activeResult, setActiveResult] = useState<BacktestResult | null>(null);
   const [activeHistoryId, setActiveHistoryId] = useState<number | null>(null);
+  const previousHistoryId = useRef(Number(readWorkbenchState("backtest:selected-history")));
   // 历史删除的二次确认目标(null=未打开确认弹窗)
   const [deleteTarget, setDeleteTarget] = useState<BacktestHistoryItem | null>(null);
   // 策略预设抽屉(原独立「策略预设」页并入)
@@ -208,11 +210,12 @@ export default function Backtest() {
     strategyParams,
   ]);
 
-  const { data: history } = useQuery({
+  const historyQuery = useQuery({
     queryKey: ["backtest-history"],
     queryFn: () => api.getBacktestHistory(30),
     refetchInterval: false,
   });
+  const history = historyQuery.data;
 
   // 标的列表(搜索 + 筛选统一走分页端点)
   const hasSearch = searchQuery.length >= 2;
@@ -308,6 +311,7 @@ export default function Backtest() {
       });
       setFillsPage(0);
       setActiveHistoryId(detail.id);
+      writeWorkbenchState("backtest:selected-history", String(detail.id));
       setStrategy(detail.strategy);
       const definition = backtestStrategies.find(
         (item) => item.kind === detail.strategy,
@@ -326,9 +330,20 @@ export default function Backtest() {
     },
   });
 
+  const restoreHistory = loadHistory.mutate;
+  useEffect(() => {
+    if (!history || !previousHistoryId.current) return;
+    const id = previousHistoryId.current;
+    previousHistoryId.current = 0;
+    if (history.some((item) => item.id === id)) restoreHistory(id);
+  }, [history, restoreHistory]);
+
   const deleteHistory = useMutation({
     mutationFn: (id: number) => api.deleteBacktestHistory(id),
-    onSuccess: () => {
+    onSuccess: (_result, id) => {
+      if (String(id) === readWorkbenchState("backtest:selected-history")) {
+        writeWorkbenchState("backtest:selected-history", null);
+      }
       setDeleteTarget(null);
       qc.invalidateQueries({ queryKey: ["backtest-history"] });
     },
@@ -877,10 +892,8 @@ export default function Backtest() {
         }
       />
 
-      <div className="flex flex-col gap-6 lg:flex-row">
-        {/* 历史侧栏:DOM 首位 = lg+ 左列并吸附;移动端 order 排到主列之后 */}
-        <div className="order-2 w-full shrink-0 lg:order-1 lg:w-80 lg:self-start lg:sticky lg:top-16">
-          <MasterList
+      <MasterDetailLayout storageKey="backtest" sidebar={
+          <MasterList listKey="backtest-history"
             title={tl({ zh: "回测历史", en: "Backtest History" })}
             count={history?.length}
             toolbar={
@@ -892,24 +905,30 @@ export default function Backtest() {
               </p>
             }
           >
-            {history && history.length === 0 && (
-              <p className="text-xs text-muted-foreground/70">{tl({ zh: "暂无历史记录", en: "No history yet" })}</p>
-            )}
-            {history?.map((h) => (
-              <HistoryCard
-                key={h.id}
-                item={h}
-                active={h.id === activeHistoryId}
-                loading={loadHistory.isPending && loadHistory.variables === h.id}
-                onClick={() => loadHistory.mutate(h.id)}
-                onDelete={() => setDeleteTarget(h)}
+            {historyQuery.isLoading ? (
+              <LoadingState rows={3} />
+            ) : historyQuery.isError && !history ? (
+              <ErrorState
+                message={tl({ zh: "无法加载回测历史", en: "Could not load backtest history" })}
+                onRetry={() => void historyQuery.refetch()}
               />
-            ))}
+            ) : history?.length ? (
+              history.map((h) => (
+                <HistoryCard
+                  key={h.id}
+                  item={h}
+                  active={h.id === activeHistoryId}
+                  loading={loadHistory.isPending && loadHistory.variables === h.id}
+                  onClick={() => loadHistory.mutate(h.id)}
+                  onDelete={() => setDeleteTarget(h)}
+                />
+              ))
+            ) : (
+              <EmptyState title={tl({ zh: "暂无历史记录", en: "No history yet" })} />
+            )}
           </MasterList>
-        </div>
-
-        {/* 主列:结果优先,其后是折叠的配置卡与空态引导 */}
-        <div className="order-1 flex min-w-0 flex-1 flex-col gap-6 lg:order-2">
+      }>
+        <div className="flex min-w-0 flex-col gap-6">
           {resultsSection}
           {configCard}
           {!m && (
@@ -933,7 +952,7 @@ export default function Backtest() {
             />
           )}
         </div>
-      </div>
+      </MasterDetailLayout>
 
       <Dialog open={!!backtestPreview.data} onOpenChange={(open) => {
         if (!open && !runBacktest.isPending) backtestPreview.reset();
