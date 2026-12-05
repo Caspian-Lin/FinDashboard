@@ -10,6 +10,7 @@ import pytest
 
 from finboard_backtest.research_run.contracts import EquityPoint
 from finboard_backtest.research_run.industry_rotation import (
+    SMALL_CAP_BENCHMARK,
     WIDE_BENCHMARK,
     IndustryRotationSpec,
     pick_industry_rotation,
@@ -65,13 +66,18 @@ def test_quarterly_eps_across_years_and_before_and_after_revision() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing_code", [None, WIDE_BENCHMARK, "801780.SI"])
-async def test_rotation_preflight_checks_frozen_benchmark_warmup(missing_code: str | None) -> None:
+@pytest.mark.parametrize(("missing_code", "offset"), [
+    (None, 0), (WIDE_BENCHMARK, 1), (WIDE_BENCHMARK, 213),
+    (SMALL_CAP_BENCHMARK, 205), ("801780.SI", 140),
+])
+async def test_rotation_preflight_checks_frozen_benchmark_warmup_and_valuation(
+    missing_code: str | None, offset: int,
+) -> None:
     industry_code = "801780.SI"
     start = date(2024, 1, 1)
     calendar = [day for i in range(300) if (day := start + timedelta(days=i)).weekday() < 5]
     decisions = [calendar[199], calendar[210]]
-    gap = calendar[140] if missing_code == industry_code else calendar[1]
+    gap = calendar[offset]
 
     async def closes(symbol: Symbol, period: BarPeriod, start: date, end: date, *,
                      decision_at: datetime, adjust: str) -> list[PointInTimePrice]:

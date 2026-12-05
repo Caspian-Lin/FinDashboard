@@ -649,6 +649,7 @@ class ResearchRunSubmissionService:
             raise ResearchInvalidInputError(str(exc), code="rank_buffer_invalid") from exc
         open_policy = raw_open_policy(submitted_parameters)
         trading_days = frozen_raw_open_calendar(frozen_parameters) if open_policy is not None else None
+        open_calendar: list[date] = []
         decision_dates: list[date] = []
         if schedule is not None and schedule.kind == "custom":
             if trading_days is None:
@@ -671,14 +672,14 @@ class ResearchRunSubmissionService:
                     list(schedule.dates) if schedule is not None and schedule.kind == "custom"
                     else enqueue_decision_dates(parameters=submitted_parameters, trading_days=trading_days)
                 )
-                calendar = trading_days
+                open_calendar = trading_days
                 if open_window is not None:
                     decision_dates = [day for day in decision_dates
                                       if open_window["decision_start"] <= day <= open_window["decision_end"]]
-                    calendar = [day for day in trading_days if day <= open_window["valuation_end"]]
+                    open_calendar = [day for day in trading_days if day <= open_window["valuation_end"]]
                 if not decision_dates:
                     raise ValueError("raw_open_policy_no_decisions")
-                open_policy.validate_schedule(calendar, decision_dates)
+                open_policy.validate_schedule(open_calendar, decision_dates)
                 versioned_parameters[RAW_OPEN_CALENDAR_KEY] = [day.isoformat() for day in trading_days]
             except ValueError as exc:
                 raise ResearchInvalidInputError(str(exc), code="raw_open_policy_calendar_invalid") from exc
@@ -698,8 +699,6 @@ class ResearchRunSubmissionService:
                     item.instrument_type is InstrumentType.STOCK for item in primary.instruments
                 ):
                     raise ValueError("industry_rotation_selection_limit_truncates_universe")
-                if trading_days is None:
-                    raise ValueError("industry_rotation_preheat_missing")
                 if payload.data_scope is not None and not {WIDE_BENCHMARK, *rotation.industry_benchmarks.values()} <= set(
                     scoped_benchmarks
                 ):
@@ -708,7 +707,7 @@ class ResearchRunSubmissionService:
                     FrozenReleaseProvider, release_root=self._release_root,
                     release_id=primary.release_id, expected_checksum=primary.release_checksum,
                 )
-                await require_rotation_benchmark_history(rotation, provider, trading_days, decision_dates)
+                await require_rotation_benchmark_history(rotation, provider, open_calendar, decision_dates)
             except (ValueError, DatasetReleaseError) as exc:
                 raise ResearchInvalidInputError(str(exc), code="industry_rotation_invalid") from exc
         if "exposure_symbol" in payload.benchmark_config:

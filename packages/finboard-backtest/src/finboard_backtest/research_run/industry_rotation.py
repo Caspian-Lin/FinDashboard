@@ -135,12 +135,13 @@ async def require_rotation_benchmark_history(
     offsets = [bisect_left(calendar, day) for day in decisions]
     if not offsets or offsets[0] < WIDE_LOOKBACK - 1:
         raise ValueError("industry_rotation_preheat_missing")
-    closing_cutoff = datetime.combine(decisions[-1], ROTATION_DECISION_TIME)
-    for lookback, codes in (
-        (WIDE_LOOKBACK, (WIDE_BENCHMARK,)),
-        (SECTOR_LOOKBACK, tuple(policy.industry_benchmarks.values())),
+    closing_cutoff = datetime.combine(calendar[-1], ROTATION_DECISION_TIME)
+    broad_days = set(calendar[offsets[0] - WIDE_LOOKBACK + 1:])
+    sector_days = {day for offset in offsets for day in calendar[offset - SECTOR_LOOKBACK + 1:offset + 1]}
+    for required, codes in (
+        (broad_days, (WIDE_BENCHMARK, SMALL_CAP_BENCHMARK)),
+        (sector_days, tuple(policy.industry_benchmarks.values())),
     ):
-        required = {day for offset in offsets for day in calendar[offset - lookback + 1:offset + 1]}
         for code in codes:
             points = await provider.fetch_point_in_time_prices(
                 Symbol(code=code, market=Market.A_SHARE), provider.release.period, min(required), max(required),

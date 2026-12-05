@@ -407,7 +407,7 @@ function Test-Workbench([bool]$WithSample) {
     }
     $search = @{ expanded = $false }
     $open = Wait-Uia 'the enabled in-app workbench action' {
-        $button = Find-Control 'open-workbench' $inAppNames -Button
+        $button = Find-Control 'open-workbench' ($inAppNames + $browserNames) -Button
         if ($button -and $button.Current.Name -in $browserNames) {
             if (!$search.expanded) {
                 $options = Find-Control '' @('Opening options and address', '打开方式与地址') `
@@ -419,12 +419,11 @@ function Test-Workbench([bool]$WithSample) {
             }
             $button = Find-Control 'open-workbench-alternate' $inAppNames -Button
         }
-        if (!$button -or !$button.Current.IsEnabled) {
-            $button = Find-Control '' $inAppNames -Button -Patterns @($invokePattern)
-        }
         $pattern = $null
         if ($button -and $button.Current.IsEnabled -and $button.Current.Name -notin $browserNames -and
             $button.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { return $button }
+        $button = Find-Control '' $inAppNames -Button -Patterns @($invokePattern)
+        if ($button -and $button.Current.IsEnabled) { return $button }
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Control $open
