@@ -552,6 +552,8 @@ class TestTushareQuota:
         assert env.status == "ok"
         assert env.data["date"] == "2026-08-10"
         assert env.data["remaining"] == 99_950
+        assert env.data["quota_source"] == "local_request_budget"
+        assert env.data["upstream_entitlements_checked"] is False
 
     async def test_records_audit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snapshot = SimpleNamespace(
@@ -571,3 +573,48 @@ class TestTushareQuota:
         app = _make_app()
         await data_tools.tushare_quota(app)
         assert app.audit.records[0].tool_name == "finboard.tushare.quota"
+
+
+class TestTushareProbe:
+    async def test_absent_token_never_starts_provider(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from finboard_data import tushare_bar_provider
+
+        factory = MagicMock(side_effect=AssertionError("provider should not be started"))
+        monkeypatch.setattr(tushare_bar_provider, "TushareBarProvider", factory)
+        app = _make_app()
+        monkeypatch.setattr(app.settings, "tushare_token", "")
+        probe = await data_tools.tushare_probe(
+            app, endpoint="daily", symbol="000001.SZ", trade_date=date(2024, 1, 2),
+        )
+        assert probe.status == "ok"
+        assert probe.data["status"] == "token_not_configured"
+        factory.assert_not_called()
+
+    async def test_namechange_spends_one_budget_and_returns_redacted_status(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from finboard_data import tushare_bar_provider
+
+        local_budget = SimpleNamespace(acquire=AsyncMock())
+        namechange = MagicMock(side_effect=RuntimeError("permission denied for private account identifier"))
+        monkeypatch.setattr(
+            tushare_bar_provider.TushareBarProvider, "_create_client",
+            lambda *_args: SimpleNamespace(namechange=namechange),
+        )
+        monkeypatch.setattr(
+            tushare_bar_provider, "shared_tushare_budget", lambda **_kwargs: local_budget,
+        )
+        app = _make_app()
+        monkeypatch.setattr(app.settings, "tushare_token", "fixture-token")
+        probe = await data_tools.tushare_probe(
+            app, endpoint="namechange", symbol="000001.SZ", trade_date=date(2024, 1, 2),
+        )
+        assert probe.status == "ok"
+        assert probe.data == {
+            "endpoint": "namechange", "symbol": "000001.SZ", "trade_date": None,
+            "status": "upstream_permission_denied",
+        }
+        local_budget.acquire.assert_awaited_once()
+        namechange.assert_called_once_with(
+            ts_code="000001.SZ", fields="ts_code,name,start_date,end_date,ann_date", limit="1",
+        )
