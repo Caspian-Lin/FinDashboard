@@ -35,6 +35,7 @@ from finboard_backtest.background_jobs.executors.factor_series_build import (
 )
 from finboard_backtest.factors.predefined import predefined_factor_commit
 from finboard_backtest.research_run.contracts import manifest_from_json
+from finboard_backtest.research_run.signal_engine import TradingDaysLoader
 from finboard_backtest.research_sandbox.runner import FactorSeriesRunSpec
 from finboard_backtest.strategy_spec import (
     FeatureKind,
@@ -413,7 +414,9 @@ def _patch_trading_days(monkeypatch: pytest.MonkeyPatch) -> None:
         bars_release_id: str,
         bars_release_checksum: str,
         release_root: Any,
+        trading_days_loader: TradingDaysLoader | None = None,
     ) -> list[date]:
+        assert trading_days_loader is None
         del bars_release_id, bars_release_checksum, release_root
         return [date(2023, 8, 1) + timedelta(days=i) for i in range(61)]
 

@@ -15,9 +15,9 @@
 接口(stock / fund ETF)不覆盖指数,``discover_indices`` 产出
 ``instrument_type=index`` 的标的——这是「指数登记 → 同步 → 发布 →
 benchmark_return」链路的唯一登记写入者。#394 起登记源从受控登记表
-(9 只)扩大为 tushare ``index_basic`` 全量(A 股三所指数按
-:func:`finboard_data.akshare_provider.is_index_code` 收窄;编外市场
-CSI / CIC / MSCI 无行情上游,不登记);:data:`BENCHMARK_INDEX_REGISTRY`
+(9 只)扩大为 tushare ``index_basic`` 全量(A 股三所指数及有收盘行情的受控
+中证全收益基准按 :func:`finboard_data.akshare_provider.is_index_code` 收窄)。
+:data:`BENCHMARK_INDEX_REGISTRY`
 保留并收窄为「基准资格白名单」(:func:`is_benchmark_index` 只认白名单,
 哪些指数可作 benchmark 的受控语义不变,#256 边界:指数一律不可撮合,
 只做基准 / 研究数据)。index_basic 的 ``base_date`` 随登记携带
@@ -313,10 +313,9 @@ class UniverseDiscovery:
 
         #256 的受控登记表(9 只)从 #394 起收窄为基准资格白名单
         (:func:`is_benchmark_index`),登记写入者扩大为 ``index_basic``
-        全量:provider 保留全部市场快照,本方法按 ``is_index_code``
-        (000xxx.SH / 399xxx.SZ / 899xxx.BJ)收窄登记域 —— 与行情路由 /
-        冻结发布 / benchmark 消费口径同域;编外市场(CSI / CIC / MSCI
-        等)无行情上游,登记即噪音,不进 instruments 表。
+        全量。provider 保留全部市场快照。本方法按 ``is_index_code`` 登记
+        000xxx.SH、399xxx.SZ、899xxx.BJ 及有收盘行情的受控中证全收益基准。
+        登记域与行情路由、冻结发布和 benchmark 消费口径一致。
 
         只登记在市指数(``list_status`` 缺省或 L);上游按市场分片动态裁列,
         ``list_status`` 实测经常整批缺失(2026-09-10 复核)—— 缺失按在市
