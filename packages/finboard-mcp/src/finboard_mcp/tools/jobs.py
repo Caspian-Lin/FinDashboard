@@ -752,6 +752,7 @@ def register(mcp: MCPServer) -> None:
             "'convertible_profiles'|'daily_metrics'|'suspensions'|"
             "'financial_indicators'|'industry_memberships'|"
             "'income_statements'|'balance_sheets'|'cashflow_statements'|"
+            "'quarterly_income_statements'|'industry_membership_history'|"
             "'dividends']"
             "(可选,缺省=全部十一类;convertible_profiles=#265 转债条款快照,"
             "tushare cb_basic→convertible_metadata + akshare 评级/强赎兜底;"

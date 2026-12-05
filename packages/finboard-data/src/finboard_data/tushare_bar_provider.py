@@ -38,6 +38,7 @@ from finboard_data.akshare_provider import (
     to_tushare_futures_code,
 )
 from finboard_data.cache import CacheMetadata, ParquetCache, expected_last_bar_date
+from finboard_data.index_returns import CSI_TOTAL_RETURN_CODES
 from finboard_data.tushare_budget import (
     TushareBudget,
     TushareRequestLimitError,
@@ -453,6 +454,7 @@ class TushareBarProvider(AkShareProvider):
                 volume_multiplier=Decimal("10"),
             )
         if is_index_code(symbol.code):
+            close_only = symbol.code.upper() in CSI_TOTAL_RETURN_CODES
             # 指数日线(issue #341):index_daily 是 2000 积分档专属接口
             #(官方文档本就标注 2000 可调,2026-09-06 实测复核),指数无
             # 复权概念 —— 不调 adj_factor,原始指数点落盘;缓存键沿用请求
@@ -468,10 +470,18 @@ class TushareBarProvider(AkShareProvider):
                         ts_code=symbol.code,
                         start_date=cursor.strftime("%Y%m%d"),
                         end_date=chunk_end.strftime("%Y%m%d"),
-                        fields=_DAILY_FIELDS,
+                        fields="ts_code,trade_date,close" if close_only else _DAILY_FIELDS,
                     )
                 )
                 cursor = chunk_end + timedelta(days=1)
+            if close_only:
+                # Bar 文件的通用 OHLC 列保留。发布清单显式标为仅日收盘,
+                # 该指数不参与撮合或日内收益拆分。
+                index_rows = [
+                    {**row, "open": row["close"], "high": row["close"], "low": row["close"],
+                     "vol": 0, "amount": 0}
+                    for row in index_rows
+                ]
             return _build_bars(
                 symbol,
                 index_rows,

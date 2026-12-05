@@ -536,20 +536,21 @@ class TushareResearchDataProvider:
         """
         _reject_skip_for_symbol_query(dirty_row_policy, "index_member_all")
         normalized_symbol = _normalize_symbol(symbol)
-        kwargs = {"fields": _INDUSTRY_FIELDS, "ts_code": normalized_symbol}
-        if current_only:
-            kwargs["is_new"] = "Y"
-
         observed_at = self._observed_at()
-        rows = await self._call("index_member_all", **kwargs)
-        _reject_possible_truncation(rows, "index_member_all", limit=2000)
+        rows: list[Mapping[str, object]] = []
+        for flag in (("Y",) if current_only else ("Y", "N")):
+            page = await self._call(
+                "index_member_all", fields=_INDUSTRY_FIELDS, ts_code=normalized_symbol, is_new=flag,
+            )
+            _reject_possible_truncation(page, "index_member_all", limit=2000)
+            rows.extend(page)
         memberships = [
             self._parse_industry(row, index, observed_at) for index, row in enumerate(rows)
         ]
         if any(item.symbol != normalized_symbol for item in memberships):
             raise ResearchDataContractError("Tushare index_member_all 返回了请求标的之外的记录")
         return sorted(
-            memberships,
+            dict.fromkeys(memberships),
             key=lambda item: (item.symbol, item.effective_from, item.level3_code),
         )
 
@@ -1189,6 +1190,7 @@ class TushareResearchDataProvider:
         start_announced: date,
         end_announced: date,
         dirty_row_policy: str | None = None,
+        report_type: str | None = None,
     ) -> list[IncomeStatement]:
         """读取单只股票公告日窗内的利润表修订(issue #397,2000 积分档)。
 
@@ -1196,11 +1198,14 @@ class TushareResearchDataProvider:
         fina_indicator 切片键同口径);保留全部修订版本与报告口径行。
         按 symbol 精确查询:单行契约违规整批拒;``dirty_row_policy="skip"``
         被显式拒绝(参数仅为框架统一透传而接受,#392)。
+        显式传入报表类型时向源端请求精确口径。例如 2 和 3 为单季合并及修订。
         """
         _reject_skip_for_symbol_query(dirty_row_policy, "income")
         normalized_symbol = _normalize_symbol(symbol)
         if start_announced > end_announced:
             raise ResearchDataConfigurationError("start_announced 不能晚于 end_announced")
+        if report_type is not None and report_type not in {"1", "2", "3"}:
+            raise ResearchDataConfigurationError("利润表支持显式请求报表类型 1、2、3")
         observed_at = self._observed_at()
         rows = await self._call(
             "income",
@@ -1208,6 +1213,7 @@ class TushareResearchDataProvider:
             fields=_INCOME_FIELDS,
             start_date=_format_date(start_announced),
             end_date=_format_date(end_announced),
+            **({"report_type": report_type} if report_type is not None else {}),
         )
         _reject_possible_truncation(rows, "income", limit=_STATEMENT_LIMIT)
         parsed = [
@@ -1223,6 +1229,8 @@ class TushareResearchDataProvider:
         ]
         if any(item.symbol != normalized_symbol for item in parsed):
             raise ResearchDataContractError("Tushare income 返回了请求标的之外的记录")
+        if report_type is not None and any(item.report_type != report_type for item in parsed):
+            raise ResearchDataContractError("Tushare income 返回了请求类型之外的报表")
         return sorted(dict.fromkeys(parsed), key=_statement_sort_key)
 
     async def fetch_balance_sheets(

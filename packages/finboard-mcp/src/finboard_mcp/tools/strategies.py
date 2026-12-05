@@ -260,6 +260,17 @@ async def strategy_registry(app: McpAppContext) -> ToolEnvelope:
             ],
             "feature_sources": sources,
             "operators": operators,
+            "research_run_policies": {
+                "industry_rotation": {
+                    "version": "industry_trend_v1",
+                    "strategy_kind": "multi_factor",
+                    "variants": ["A", "B", "C"],
+                    "taxonomies": ["SW2014", "SW2021"],
+                    "industry_benchmarks": "申万一级行业代码对应同一 bars 发布中的全收益指数代码",
+                    "required_dataset_kinds": ["daily_metrics", "industry_memberships", "income_statements"],
+                    "documentation": "docs/research/industry-trend-raw-open.md",
+                },
+            },
             "lifecycle_stages": list(LIFECYCLE_STAGES),
             "publication_starts_run": False,
             "accepts_python": False,

@@ -23,7 +23,7 @@ import re
 import shutil
 import tempfile
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkabl
 from zoneinfo import ZoneInfo
 
 from finboard_data.cache import CacheMetadata, CloseColumns, ParquetCache
+from finboard_data.index_returns import CSI_TOTAL_RETURN_CODES, DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.quality import BarQualityChecker
 from finboard_data.research import (
     BalanceSheet,
@@ -43,6 +44,7 @@ from finboard_data.research import (
     DividendRecord,
     FinancialIndicator,
     IncomeStatement,
+    IndustryMembership,
 )
 from finboard_data.trading_calendar import trading_days as _trading_days
 from finboard_shared.instruments import ASSET_METADATA_VERSION, DatasetManifest
@@ -93,11 +95,18 @@ class ReleaseDatasetKind(StrEnum):
     BALANCE_SHEETS = "balance_sheets"
     CASHFLOW_STATEMENTS = "cashflow_statements"
     DIVIDENDS = "dividends"
+    INDUSTRY_MEMBERSHIPS = "industry_memberships"
     EQUITY_EXECUTION_DAILY = "equity_execution_daily"
     CORPORATE_ACTIONS = "corporate_actions"
 
 
 RELEASE_KINDS = frozenset(kind.value for kind in ReleaseDatasetKind)
+
+INDUSTRY_MEMBERSHIP_FIELDS = (
+    "security_name", "taxonomy",
+    "level1_code", "level1_name", "level2_code", "level2_name", "level3_code", "level3_name",
+    "effective_from", "effective_to", "is_current",
+)
 
 EQUITY_EXECUTION_DAILY_FIELDS = (
     "trade_date",
@@ -874,6 +883,7 @@ class ReleaseInstrumentSpec:
     present_event_types: tuple[str, ...] = ()
     required_event_types: tuple[str, ...] = ()
     name_history: tuple[tuple[str, date, date | None], ...] = ()
+    index_return_basis: str | None = None
 
     def __post_init__(self) -> None:
         if not _SAFE_SYMBOL.fullmatch(self.code):
@@ -884,6 +894,7 @@ class ReleaseInstrumentSpec:
             raise ValueError("available_at 必须带时区")
         if self.instrument_type is InstrumentType.ETF and self.etf_category is None:
             raise ValueError("ETF 必须声明 etf_category")
+        _validate_index_return_basis(self.instrument_type, self.index_return_basis)
         event_types = {event.event_type for event in self.lifecycle_events}
         if not event_types.issubset(self.present_event_types):
             raise ValueError("lifecycle_events 的类型必须包含在 present_event_types")
@@ -953,6 +964,10 @@ class DatasetReleaseSpec:
                 f"{self.dataset_kind.value} 发布 fields 包含未冻结字段: "
                 f"{sorted(unknown_fields)}"
             )
+        if self.dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS and set(self.fields) != set(
+            INDUSTRY_MEMBERSHIP_FIELDS
+        ):
+            raise ValueError("行业成员发布须完整冻结分类、区间和成员身份")
         if not (Decimal("0") < self.minimum_symbol_coverage <= Decimal("1")):
             raise ValueError("minimum_symbol_coverage 必须落在 (0, 1]")
         if not (Decimal("0") < self.minimum_release_coverage <= Decimal("1")):
@@ -977,6 +992,8 @@ def _fields_whitelist(kind: ReleaseDatasetKind) -> frozenset[str]:
         return frozenset(CASHFLOW_STATEMENTS_FIELDS)
     if kind is ReleaseDatasetKind.DIVIDENDS:
         return frozenset(DIVIDENDS_FIELDS)
+    if kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+        return frozenset(INDUSTRY_MEMBERSHIP_FIELDS)
     if kind is ReleaseDatasetKind.EQUITY_EXECUTION_DAILY:
         return frozenset(EQUITY_EXECUTION_DAILY_FIELDS)
     if kind is ReleaseDatasetKind.CORPORATE_ACTIONS:
@@ -1031,6 +1048,10 @@ class ReleasedInstrument:
     duplicate_count: int = 0
     pre_list_bars: int = 0
     post_delist_bars: int = 0
+    index_return_basis: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_index_return_basis(self.instrument_type, self.index_return_basis)
 
     @property
     def capability_key(self) -> str:
@@ -1079,6 +1100,7 @@ class ReleasedInstrument:
             "industry": self.industry,
             "status": self.status.value,
             "metadata_complete": self.metadata_complete,
+            **({"index_return_basis": self.index_return_basis} if self.index_return_basis else {}),
             "lifecycle_events": [event.as_dict() for event in self.lifecycle_events],
             "present_event_types": list(self.present_event_types),
             "required_event_types": list(self.required_event_types),
@@ -1146,6 +1168,7 @@ class ReleasedInstrument:
             industry=str(raw["industry"]) if raw.get("industry") is not None else None,
             status=ListingStatus(str(raw.get("status", ListingStatus.UNKNOWN.value))),
             metadata_complete=bool(raw.get("metadata_complete", True)),
+            index_return_basis=cast(str | None, raw.get("index_return_basis")),
             lifecycle_events=tuple(ReleaseLifecycleEvent.from_dict(item) for item in events_raw),
             present_event_types=tuple(
                 str(item) for item in cast(list[object], raw.get("present_event_types", []))
@@ -1631,6 +1654,15 @@ class ResearchDataReleaseSource(Protocol):
         end_date: date,
     ) -> dict[str, list[DividendRecord]]:
         """返回 {symbol: [PIT 时点化的分红送股进展]}(#397),按 available_at 升序。"""
+        ...
+
+
+@runtime_checkable
+class IndustryMembershipReleaseSource(Protocol):
+    async def industry_memberships(
+        self, *, symbols: Sequence[str], start_date: date, end_date: date,
+    ) -> dict[str, list[IndustryMembership]]:
+        """返回与冻结窗相交的原始行业有效区间并保留来源可见时间。"""
         ...
 
 
@@ -2159,6 +2191,16 @@ class FrozenDatasetReleaseBuilder:
             return sorted(
                 dividend_records[instrument.code], key=_research_record_available_at
             )
+        if spec.dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+            if not isinstance(self._research_source, IndustryMembershipReleaseSource):
+                raise DatasetReleaseQualityError("industry_membership_source_unavailable")
+            industry_records = await self._research_source.industry_memberships(
+                symbols=[instrument.code], start_date=spec.start_date, end_date=spec.end_date,
+            )
+            return sorted(industry_records.get(instrument.code, ()), key=lambda row: (
+                row.available_at, row.effective_from, row.taxonomy, row.level3_code,
+                row.effective_to or date.max,
+            ))
         raise DatasetReleaseQualityError(f"不支持的发布数据集类型: {spec.dataset_kind}")
 
     async def _freeze_convertible_metrics_instrument(
@@ -2463,6 +2505,7 @@ class FrozenDatasetReleaseBuilder:
                 present_event_types=instrument.present_event_types,
                 required_event_types=instrument.required_event_types,
                 name_history=instrument.name_history,
+                index_return_basis=_index_return_basis(instrument),
             )
 
 
@@ -2530,7 +2573,31 @@ def _audit_research_records(
     effective_list = instrument.list_date or start_date
     effective_delist = instrument.delist_date or end_date
 
-    if spec.dataset_kind is ReleaseDatasetKind.DAILY_METRICS:
+    ambiguous = 0
+    if spec.dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+        expected_dates = _trading_days(
+            max(spec.start_date, instrument.list_date or spec.start_date),
+            min(spec.end_date, instrument.delist_date or spec.end_date),
+        )
+        memberships = [cast(IndustryMembership, item) for item in records]
+        mapped_dates = []
+        for day in expected_dates:
+            deadline = d1_available_at(instrument.market, day)
+            assignments: dict[str, set[str]] = defaultdict(set)
+            for item in memberships:
+                if _industry_membership_visible(item, day, deadline):
+                    assignments[item.taxonomy].add(item.level1_code)
+            conflict = any(len(groups) > 1 for groups in assignments.values())
+            if assignments and not conflict:
+                mapped_dates.append(day)
+            ambiguous += conflict
+        if mapped_dates:
+            start_date, end_date = min(mapped_dates), max(mapped_dates)
+        expected_sessions = len(expected_dates)
+        missing_sessions = expected_sessions - len(mapped_dates)
+        coverage = Decimal(len(mapped_dates)) / Decimal(expected_sessions) if expected_sessions else Decimal("0")
+        category = "full" if not missing_sessions else "gaps"
+    elif spec.dataset_kind is ReleaseDatasetKind.DAILY_METRICS:
         expected_dates = _trading_days(
             max(spec.start_date, effective_list),
             min(spec.end_date, effective_delist),
@@ -2607,6 +2674,8 @@ def _audit_research_records(
     issues: list[str] = []
     if missing_sessions:
         issues.append(f"missing_sessions:{missing_sessions}")
+    if ambiguous:
+        issues.append(f"ambiguous_industry_sessions:{ambiguous}")
     stale_fields = [
         field_name
         for field_name, null_count in field_null_counts.items()
@@ -2693,12 +2762,12 @@ def _write_research_records(
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    key_field = (
-        "trade_date"
-        if dataset_kind
-        in (ReleaseDatasetKind.DAILY_METRICS, ReleaseDatasetKind.CONVERTIBLE_METRICS)
-        else "report_period"
-    )
+    if dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+        key_field = "effective_from"
+    elif dataset_kind in (ReleaseDatasetKind.DAILY_METRICS, ReleaseDatasetKind.CONVERTIBLE_METRICS):
+        key_field = "trade_date"
+    else:
+        key_field = "report_period"
     columns: dict[str, object] = {
         key_field: [_research_record_date(item, key_field) for item in records],
         "available_at": [
@@ -3202,6 +3271,40 @@ def _income_statement_from_release_row(
     return IncomeStatement(**kwargs)
 
 
+def _industry_membership_visible(
+    item: IndustryMembership, business_date: date, decision_at: datetime,
+) -> bool:
+    return (
+        item.effective_from <= business_date
+        and (item.effective_to is None or business_date < item.effective_to)
+        and item.available_at <= decision_at
+    )
+
+
+def _industry_membership_from_release_row(row: dict[str, object], *, symbol: str) -> IndustryMembership:
+    effective = _coerce_date(row.get("effective_from"))
+    end = _coerce_date(row.get("effective_to"))
+    if effective is None or (end is not None and end <= effective):
+        raise ReleaseIntegrityError(f"{symbol}: invalid_industry_effective_interval")
+    required = (
+        "security_name", "taxonomy", "level1_code", "level1_name", "level2_code", "level2_name",
+        "level3_code", "level3_name", "source",
+    )
+    if any(not isinstance(row.get(key), str) or not row[key] for key in required):
+        raise ReleaseIntegrityError(f"{symbol}: incomplete_industry_membership")
+    if not isinstance((current := row.get("is_current")), bool):
+        raise ReleaseIntegrityError(f"{symbol}: invalid_industry_current_flag")
+    return IndustryMembership(
+        symbol=symbol, security_name=str(row["security_name"]), taxonomy=str(row["taxonomy"]),
+        level1_code=str(row["level1_code"]), level1_name=str(row["level1_name"]),
+        level2_code=str(row["level2_code"]), level2_name=str(row["level2_name"]),
+        level3_code=str(row["level3_code"]), level3_name=str(row["level3_name"]),
+        effective_from=effective, effective_to=end, is_current=current, source=str(row["source"]),
+        observed_at=_coerce_datetime(row.get("observed_at")),
+        available_at=_research_record_available_at(row),
+    )
+
+
 def _balance_sheet_from_release_row(
     row: dict[str, object],
     *,
@@ -3576,6 +3679,8 @@ class FrozenReleaseProvider:
         if decision_at.tzinfo is None:
             raise ValueError("decision_at 必须带时区")
         item = self._validate_fetch_request(symbol, period, start, end, adjust)
+        if include_open and item.index_return_basis == DAILY_CLOSE_TOTAL_RETURN:
+            raise ReleaseCapabilityError(f"{item.code}: total_return_open_unavailable")
         if period is BarPeriod.D1:
             await self._verified_artifact(item)
             columns = await self._cache.read_close_columns(
@@ -3731,6 +3836,26 @@ class FrozenReleaseProvider:
         return [
             _income_statement_from_release_row(row, symbol=symbol.code)
             for row in rows
+        ]
+
+    async def fetch_industry_memberships(
+        self, symbol: Symbol, *, business_date: date, decision_at: datetime,
+    ) -> list[IndustryMembership]:
+        """按半开有效区间和冻结可见时间回放行业归属。"""
+        if decision_at.utcoffset() is None or business_date > decision_at.astimezone(
+            ZoneInfo("Asia/Shanghai")
+        ).date():
+            raise ValueError("industry_business_date_after_decision")
+        rows = await self._fetch_research_records(
+            ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS, symbol,
+            start=None, end=None, decision_at=decision_at,
+        )
+        return [
+            item for row in rows
+            if _industry_membership_visible(
+                (item := _industry_membership_from_release_row(row, symbol=symbol.code)),
+                business_date, decision_at,
+            )
         ]
 
     async def fetch_balance_sheets(
@@ -4282,11 +4407,22 @@ def _assert_same_release_identity(
     )
     if actual != expected:
         raise ImmutableReleaseError(f"release_id={spec.release_id} 已存在且规格不同,禁止覆盖")
-    if {(item.code, item.market) for item in release.instruments} != {
-        (item.code, item.market) for item in instruments
+    if {(item.code, item.market, item.index_return_basis) for item in release.instruments} != {
+        (item.code, item.market, _index_return_basis(item) if spec.dataset_kind is ReleaseDatasetKind.BARS else None)
+        for item in instruments
     }:
         raise ImmutableReleaseError(f"release_id={spec.release_id} 已存在且标的范围不同,禁止覆盖")
 
+
+def _validate_index_return_basis(instrument_type: InstrumentType, basis: str | None) -> None:
+    if basis is not None and (instrument_type is not InstrumentType.INDEX or basis != DAILY_CLOSE_TOTAL_RETURN):
+        raise ValueError("invalid_index_return_basis")
+
+
+def _index_return_basis(instrument: ReleaseInstrumentSpec) -> str | None:
+    if instrument.instrument_type is InstrumentType.INDEX and instrument.code in CSI_TOTAL_RETURN_CODES:
+        return DAILY_CLOSE_TOTAL_RETURN
+    return instrument.index_return_basis
 
 def _release_checksum(release: ResearchDatasetRelease) -> str:
     payload = release.as_dict()

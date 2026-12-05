@@ -860,6 +860,120 @@ async def test_benchmark_symbol_prefers_config_over_plan(manifest_factory) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("capital", ["300000", "500000"])
+async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
+    manifest_factory, capital: str,
+) -> None:
+    from finboard_backtest.research_run.checkpoint_resume import _rebuild_order
+    from finboard_backtest.research_run.contracts import to_json_value
+    from finboard_backtest.research_run.raw_execution import Distribution, VerifiedExecutionMarket
+
+    a, b, _ = SYMBOLS
+    second_open, retry_open = date(2023, 8, 25), date(2023, 8, 28)
+
+    class MarketFixture(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [date(2023, 8, day) for day in (22, 23, 24, 25, 28, 29)]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
+
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            return {}
+
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal(10)
+
+        def prior_close(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1)
+
+        def prior_volume(self, symbol: str, day: date) -> int:
+            # 20,000 元可以在 8 月 25 日成交。余量在税率切换后的首日撮合。
+            return 20_000 if symbol == a and day == second_open else 2_000_000
+
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            return None
+
+    base = _manifest(manifest_factory)
+    portfolio = base.strategy_spec.portfolio_policy.model_copy(update={
+        "max_positions": 1, "target_gross_exposure": 0.9, "max_target_weight": 1.0,
+        "rebalance_threshold": 0.0,
+    })
+    execution = base.strategy_spec.execution_model.model_copy(update={
+        "commission_rate": 0.0, "minimum_commission": 0.0, "slippage_bps": 0.0,
+        "max_volume_participation": 0.1,
+    })
+    spec = base.strategy_spec.model_copy(update={
+        "portfolio_policy": portfolio, "execution_model": execution,
+    })
+    fee = {"stamp_duty_schedule": "cn_stock_stamp_duty_v1", "commission_rate": 0.0,
+           "minimum_commission": 0.0, "slippage_bps": 0.0}
+    manifest = replace(
+        base, initial_capital=Decimal(capital), strategy_spec=spec,
+        strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        fee_config={"overrides": fee, "stamp_duty_schedule": freeze_stamp_duty_schedule(fee)},
+        portfolio_config={"overrides": {"max_weight_per_asset": 1.0,
+                                        "max_weight_per_sleeve": 1.0, "max_risk_contribution": 1.0}},
+        parameters={
+            "decision_schedule": {"kind": "custom", "dates": ["2023-08-22", "2023-08-24"]},
+            "fee_policy_version": FEE_POLICY_VERSION,
+            "execution_price_mode": "verified_raw",
+            "raw_open_policy": {"version": "settled_open_retry_v1"},
+            "raw_open_calendar": [day.isoformat() for day in MarketFixture().calendar],
+            "raw_execution_inputs": {
+                role: {"release_id": role, "checksum": "b" * 64}
+                for role in ("raw_bars", "daily_constraints", "corporate_actions")
+            },
+        },
+    )
+
+    def rotation(day: int, symbol: str) -> PortfolioDecisionInput:
+        item = _input(covariance=_covariance())
+        cutoff = datetime(2023, 8, day, 10, tzinfo=UTC)
+        return replace(
+            item, business_date=cutoff.date(), decision_at=cutoff, execution_at=cutoff + timedelta(days=1),
+            features=tuple(replace(feature, available_at=cutoff) for feature in item.features),
+            signals=tuple(signal for signal in item.signals if signal.symbol == symbol),
+            fee_instruments=dict.fromkeys(SYMBOLS, (Market.A_SHARE, InstrumentType.STOCK)),
+        )
+
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind=manifest.strategy_kind, verified_market=MarketFixture(),
+        decision_inputs=(rotation(22, a), rotation(24, b)),
+    )
+    first, second = await _collect_decisions(adapter, manifest)
+    sales = [fill for fill in second.fills if fill.action is ResearchFillAction.CLOSE_LONG]
+    assert [fill.filled_at.date() for fill in sales] == [second_open, retry_open]
+    assert sales[0].quantity == Decimal("2000")
+    assert sales[0].tax == Decimal("20")
+    assert sales[1].tax == sales[1].quantity * sales[1].price * Decimal("0.0005")
+    buys = [fill for fill in second.fills if fill.action is ResearchFillAction.OPEN_LONG]
+    assert {fill.filled_at.date() for fill in buys} == {second_open, retry_open}
+    before_trading = first.ledger.cash
+    assert sum(fill.quantity * fill.price for fill in buys if fill.filled_at.date() == second_open) <= before_trading
+    assert second.ledger.tax_paid == sum(fill.tax for fill in sales)
+    assert second.ledger.cash == (
+        before_trading + sum(fill.quantity * fill.price - fill.tax for fill in sales)
+        - sum(fill.quantity * fill.price for fill in buys)
+    )
+    for order in second.orders:
+        assert _rebuild_order(to_json_value(order), "order") == order
+    assert any(order.raw_open is not None and order.raw_open.parent_order_id for order in second.orders)
+    quantities: dict[tuple[str, ResearchPositionSide], Decimal] = defaultdict(Decimal)
+    seen: set[str] = set()
+    for decision in (first, second):
+        ResearchRunCoordinator._validate_decision(
+            decision, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capital", ["300000", "500000"])
 async def test_raw_rank_buffer_uses_partial_fills_and_preserves_hard_execution_guards(
     manifest_factory, capital: str,
 ) -> None:

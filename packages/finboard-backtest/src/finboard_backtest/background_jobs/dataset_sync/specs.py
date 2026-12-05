@@ -319,7 +319,7 @@ async def _fetch_industry_memberships(
     assert query.symbol is not None
     return await provider.fetch_industry_memberships(
         symbol=query.symbol,
-        current_only=True,
+        current_only=query.dataset == "industry_memberships",
         dirty_row_policy=query.row_policy,
     )
 
@@ -335,7 +335,7 @@ async def _persist_industry_memberships(
         source=context.source,
         dataset_version=context.dataset_version,
         code_version=context.code_version,
-        parameters={"symbol": context.query.symbol, "current_only": True},
+        parameters=_industry_parameters(context.query),
         raw_payload=None,
         records=list(records),
     )
@@ -388,6 +388,24 @@ async def _fetch_income_statements(
         end_announced=query.end_date,
         dirty_row_policy=query.row_policy,
     )
+
+
+async def _fetch_quarterly_income_statements(
+    provider: ResearchDataProvider, query: SliceQuery,
+) -> list[Any]:
+    assert query.symbol is not None
+    assert query.start_date is not None
+    assert query.end_date is not None
+    records = []
+    for report_type in ("1", "2", "3"):
+        records.extend(await provider.fetch_income_statements(
+            query.symbol,
+            start_announced=query.start_date,
+            end_announced=query.end_date,
+            dirty_row_policy=query.row_policy,
+            report_type=report_type,
+        ))
+    return records
 
 
 async def _persist_income_statements(
@@ -548,12 +566,14 @@ def _financial_parameters(query: SliceQuery) -> dict[str, object]:
 
 def _industry_version(query: SliceQuery) -> str:
     assert query.symbol is not None
-    return f"industry:{query.symbol}"
+    if query.dataset == "industry_memberships":
+        return f"industry:{query.symbol}"
+    return _statement_version(query, "industry_history_v1")
 
 
 def _industry_parameters(query: SliceQuery) -> dict[str, object]:
     assert query.symbol is not None
-    return {"symbol": query.symbol, "current_only": True}
+    return {"symbol": query.symbol, "current_only": query.dataset == "industry_memberships"}
 
 
 def _statement_version(query: SliceQuery, dataset: str) -> str:
@@ -678,6 +698,26 @@ def register_default_specs() -> None:
             persist=_persist_dividends,
             slice_version=lambda query: _statement_version(query, "dividend"),
             slice_parameters=_statement_parameters,
+        ),
+        SyncSpec(
+            name="industry_membership_history",
+            shape=EnumShape.PER_SYMBOL_RANGE,
+            title="申万行业成员历史区间(tushare index_member_all)",
+            fetch=_fetch_industry_memberships,
+            persist=_persist_industry_memberships,
+            slice_version=_industry_version,
+            slice_parameters=_industry_parameters,
+            include_in_default=False,
+        ),
+        SyncSpec(
+            name="quarterly_income_statements",
+            shape=EnumShape.PER_SYMBOL_RANGE,
+            title="利润表累计、单季和修订单季合并报表(tushare income 类型 1/2/3)",
+            fetch=_fetch_quarterly_income_statements,
+            persist=_persist_income_statements,
+            slice_version=lambda query: _statement_version(query, "quarterly_income_v1"),
+            slice_parameters=_statement_parameters,
+            include_in_default=False,
         ),
     ):
         SYNC_SPECS.register(spec)

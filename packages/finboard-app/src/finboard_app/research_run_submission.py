@@ -118,6 +118,18 @@ from finboard_backtest.research_run.fee_schedule import (
     STAMP_DUTY_SCHEDULE_KEY,
     freeze_stamp_duty_schedule,
 )
+from finboard_backtest.research_run.industry_rotation import (
+    SMALL_CAP_BENCHMARK,
+    WIDE_BENCHMARK,
+    industry_rotation,
+    rotation_release_inputs,
+    validate_rotation_strategy,
+)
+from finboard_backtest.research_run.raw_execution import (
+    RAW_OPEN_CALENDAR_KEY,
+    frozen_raw_open_calendar,
+    raw_open_policy,
+)
 from finboard_backtest.research_run.signal_engine import (
     SIGNAL_ENGINE_STRATEGY_KINDS,
     decision_schedule_dates_gate_error,
@@ -129,7 +141,7 @@ from finboard_backtest.research_run.signal_engine import (
 )
 from finboard_backtest.research_run.window import research_window
 from finboard_backtest.strategy_spec import ResearchStrategySpec
-from finboard_backtest.strategy_spec.contracts import ConstraintName, FeatureKind
+from finboard_backtest.strategy_spec.contracts import ConstraintName, ExecutionTiming, FeatureKind
 from finboard_backtest.strategy_spec.universe_precheck import (
     describe_empty_pool,
     preview_universe_pool,
@@ -137,6 +149,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 )
 from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
+from finboard_data.index_returns import DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.releases import (
     FrozenReleaseProvider,
     ReleaseCapabilityError,
@@ -158,6 +171,7 @@ from finboard_persistence.models import (
     ResearchRunModel,
     ResearchStrategySpecModel,
 )
+from finboard_shared.types import InstrumentType, Market
 
 # --------------------------------------------------------------------------- #
 # 输入 DTO(字段 / 默认值 / 校验器与历史 ResearchRunQueueIn 逐项一致)
@@ -233,6 +247,8 @@ class ResearchRunSubmitInput(BaseModel):
             raise ValueError(f"fee_policy_version 仅支持 {FEE_POLICY_VERSION}")
         if value.get("execution_price_mode", "estimate") not in ("estimate", "verified_raw"):
             raise ValueError("execution_price_mode 仅支持 estimate 或 verified_raw")
+        raw_open_policy(value)
+        industry_rotation(value)
         return value
 
     @classmethod
@@ -585,10 +601,12 @@ class ResearchRunSubmissionService:
             ref.name is ConstraintName.TURNOVER for ref in spec.portfolio_policy.constraint_refs
         ):
             versioned_parameters["turnover_projection_policy_version"] = TURNOVER_PROJECTION_POLICY_VERSION
+        frozen_parameters: dict[str, Any] = {}
         if existing is not None:
-            frozen_parameters = existing.manifest.get("parameters", {})
-            if not isinstance(frozen_parameters, dict):
+            stored_parameters = existing.manifest.get("parameters", {})
+            if not isinstance(stored_parameters, dict):
                 raise ResearchConflictError("既有运行的冻结参数无效", code="run_conflict")
+            frozen_parameters = stored_parameters
             versioned_parameters = {
                 key: frozen_parameters[key]
                 for key in versioned_parameters
@@ -600,6 +618,7 @@ class ResearchRunSubmissionService:
             for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
             if key not in {
                 "decision_execution_policy_version", "raw_execution_inputs", "turnover_projection_policy_version",
+                RAW_OPEN_CALENDAR_KEY,
             }
         }
         if not isinstance(stored_symbol, str) and (scoped_benchmarks or "symbol" in payload.benchmark_config):
@@ -626,14 +645,76 @@ class ResearchRunSubmissionService:
             )
         except ValueError as exc:
             raise ResearchInvalidInputError(str(exc), code="rank_buffer_invalid") from exc
-        trading_days: list[date] | None = None
+        open_policy = raw_open_policy(submitted_parameters)
+        trading_days = frozen_raw_open_calendar(frozen_parameters) if open_policy is not None else None
+        decision_dates: list[date] = []
         if schedule is not None and schedule.kind == "custom":
-            trading_days = await self._enqueue_trading_days(primary)
+            if trading_days is None:
+                trading_days = await self._enqueue_trading_days(primary, raw_open=open_policy is not None)
             dates_error = decision_schedule_dates_gate_error(schedule, trading_days)
             if dates_error is not None:
                 raise ResearchInvalidInputError(
                     dates_error, code="decision_schedule_dates"
                 )
+        if open_policy is not None:
+            if spec.execution_model.timing is not ExecutionTiming.NEXT_OPEN:
+                raise ResearchInvalidInputError(
+                    "开盘续单只支持 next_open", code="raw_open_policy_requires_next_open",
+                )
+            try:
+                if trading_days is None:
+                    trading_days = await self._enqueue_trading_days(primary, raw_open=True)
+                open_window = research_window(submitted_parameters)
+                decision_dates = enqueue_decision_dates(
+                    parameters=submitted_parameters, trading_days=trading_days,
+                )
+                calendar = trading_days
+                if open_window is not None:
+                    decision_dates = [day for day in decision_dates
+                                      if open_window["decision_start"] <= day <= open_window["decision_end"]]
+                    calendar = [day for day in trading_days if day <= open_window["valuation_end"]]
+                if not decision_dates:
+                    raise ValueError("raw_open_policy_no_decisions")
+                open_policy.validate_schedule(calendar, decision_dates)
+                versioned_parameters[RAW_OPEN_CALENDAR_KEY] = [day.isoformat() for day in trading_days]
+            except ValueError as exc:
+                raise ResearchInvalidInputError(str(exc), code="raw_open_policy_calendar_invalid") from exc
+        rotation = industry_rotation(submitted_parameters)
+        exposure_code = payload.benchmark_config.get("exposure_symbol")
+        if rotation is not None:
+            try:
+                validate_rotation_strategy(
+                    spec, submitted_parameters,
+                    portfolio_overrides=payload.portfolio_config, risk_overrides=payload.risk_config,
+                )
+                if (schedule is None or schedule.kind not in {"monthly", "custom"}
+                        or benchmark_symbol != SMALL_CAP_BENCHMARK or exposure_code != WIDE_BENCHMARK):
+                    raise ValueError("industry_rotation_requires_monthly_or_custom_and_total_return_benchmarks")
+                rotation_release_inputs(rotation, primary, releases)
+                if spec.universe.selection_limit < sum(
+                    item.instrument_type is InstrumentType.STOCK for item in primary.instruments
+                ):
+                    raise ValueError("industry_rotation_selection_limit_truncates_universe")
+                if (trading_days is None or len(trading_days) < 200 or not decision_dates
+                        or decision_dates[0] < trading_days[199]):
+                    raise ValueError("industry_rotation_preheat_missing")
+                if payload.data_scope is not None and not {WIDE_BENCHMARK, *rotation.industry_benchmarks.values()} <= set(
+                    scoped_benchmarks
+                ):
+                    raise ValueError("industry_rotation_benchmarks_missing_from_data_scope")
+            except ValueError as exc:
+                raise ResearchInvalidInputError(str(exc), code="industry_rotation_invalid") from exc
+        if "exposure_symbol" in payload.benchmark_config:
+            try:
+                if not isinstance(exposure_code, str) or submitted_parameters.get("execution_price_mode") != "verified_raw":
+                    raise ValueError("exposure_benchmark_requires_verified_raw")
+                if primary.instrument(exposure_code).index_return_basis != DAILY_CLOSE_TOTAL_RETURN:
+                    raise ValueError("exposure_benchmark_total_return_required")
+                if payload.data_scope is not None and exposure_code not in scoped_benchmarks:
+                    raise ValueError("exposure_benchmark_missing_from_data_scope")
+                await self._require_benchmark_bars(primary, exposure_code, submitted_parameters, scoped=payload.data_scope is not None)
+            except (ValueError, ReleaseCapabilityError) as exc:
+                raise ResearchInvalidInputError(str(exc), code="exposure_benchmark_invalid") from exc
         # issue #217:用户因子(u_ 前缀)入队门控 —— retired/不存在拒绝;
         # issue #360:被声明因子序列覆盖的 u_ 因子跳过名单检查(序列按决策日
         # 索引,不绑定单一 decision_at;冻结工件不受 artifact 生命周期影响)。
@@ -1273,7 +1354,7 @@ class ResearchRunSubmissionService:
         return job_row
 
     async def _enqueue_trading_days(
-        self, primary: ResearchDatasetRelease
+        self, primary: ResearchDatasetRelease, *, raw_open: bool = False,
     ) -> list[date]:
         """入队期读取 bars 主发布交易日历(issue #361;读失败具名 422)。
 
@@ -1282,11 +1363,19 @@ class ResearchRunSubmissionService:
         #334 并集日历 + 间隙哨兵)。
         """
 
+        async def market_calendar() -> list[date]:
+            days, _ = await load_union_calendar(self._session, (Market.A_SHARE,))
+            selected = [day for day in days if primary.start_date <= day <= primary.end_date]
+            if not selected:
+                raise ValueError("raw_open_market_calendar_missing")
+            return selected
+
         try:
             return await enqueue_trading_days(
                 bars_release_id=primary.release_id,
                 bars_release_checksum=primary.release_checksum,
                 release_root=self._release_root,
+                trading_days_loader=market_calendar if raw_open else None,
             )
         except Exception as exc:
             raise ResearchInvalidInputError(

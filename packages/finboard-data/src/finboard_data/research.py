@@ -557,6 +557,7 @@ class ResearchDataProvider(Protocol):
         start_announced: date,
         end_announced: date,
         dirty_row_policy: str | None = None,
+        report_type: str | None = None,
     ) -> list[IncomeStatement]:
         """读取单只股票、公告日窗内已公告的利润表修订(issue #397)。"""
         ...

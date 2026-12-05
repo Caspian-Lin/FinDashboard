@@ -291,6 +291,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   使用一条排名买入规则,按已成交持仓保留旧仓、按入选名次补新仓。
   fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1" 可冻结成交日、市场和品类
   对应印花税规则;费率查 run_get 的 fee_policy 或区间报告。固定 sell_tax_rate 需独立对照。
+  verified_raw 可声明 raw_open_policy={version:"settled_open_retry_v1",delay_sessions:0}。
+  服务端冻结交易日历。盘前只使用当时可用现金。下一交易日开盘最多续单一次。
+  strategy_registry 的 research_run_policies 给出 industry_trend_v1 的 A/B/C 参数。
+  benchmark_config.exposure_symbol 按上一收盘的股票敞口复利。
 - 数据查询(✅ #124):instrument list/get/search、dataset_release list/get/
   diff、dataset_manifest_list、data_cache_status、data_quality_check、tushare_quota
   (标的元数据 / 数据集发布 / 缓存状态 / 数据质量 / Tushare 本地请求预算,只读)。
@@ -452,6 +456,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   工具描述附 payload 模板;执行器入口重放同一契约(旁路入队兜底)。
   三表摄取对较晚的实际公告日按次日零点可见,质量拒绝在任务终态报告
   `dataset_sync_quality_rejected` 并保留对应切片的质量报告。
+  显式 dataset_sync 数据集 quarterly_income_statements 请求合并累积、单季和单季修订。
+  industry_membership_history 保留申万成员区间与源端可见时间的证据边界。
   feature_snapshot/bulk_download 等异步任务的进度
   统一用 finboard_job_get(job_id) 轮询(result_ref 携带产物引用如 snapshot_id;
   view=none 轮询最小集 / summary 默认剥 payload / detail 全量;返回附
@@ -475,7 +481,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   (任务化,登记 queued 返回 job_id,进度用 finboard_job_get 轮询;
   release_kind 支持 a_share_tushare|multi_asset_mixed|daily_metrics|
   financial_indicators|convertible_metrics(#265 转债派生指标)|
-  income_statements|balance_sheets|cashflow_statements|dividends
+  income_statements|balance_sheets|cashflow_statements|dividends|industry_memberships
   (#397 财务三表与分红明细,先 dataset_sync 摄取同名数据集),
   研究数据发布与 bars 联合供因子快照 #187;
   标的集三选一 #261:symbols / symbols_from_release 复制既有可用发布 /

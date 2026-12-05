@@ -66,6 +66,7 @@ from finboard_data.akshare_provider import (
     is_index_code,
     normalize_overview_code,
 )
+from finboard_data.index_returns import CSI_TOTAL_RETURN_BENCHMARKS
 from finboard_shared.types import InstrumentType, ListingBoard, Market
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ BENCHMARK_INDEX_REGISTRY: tuple[tuple[str, str], ...] = (
     ("399001.SZ", "深证成指"),
     ("399006.SZ", "创业板指"),
     ("899050.BJ", "北证50"),
+    *CSI_TOTAL_RETURN_BENCHMARKS,
 )
 
 _INVALID_INDEX_CODES = tuple(
@@ -128,7 +130,7 @@ FUTURES_CONTRACT_PRODUCTS: frozenset[str] = frozenset({"IF", "IH", "IC", "IM"})
 def _index_exchange(code: str) -> str:
     """指数代码后缀 → 交易所主数据标识(与股票 / ETF 同一口径)。"""
     suffix = code.rpartition(".")[2]
-    exchange = {"SH": "SSE", "SZ": "SZSE", "BJ": "BSE"}.get(suffix)
+    exchange = {"SH": "SSE", "SZ": "SZSE", "BJ": "BSE", "CSI": "CSI"}.get(suffix)
     if exchange is None:
         raise ValueError(f"无法识别指数交易所后缀: {code}")
     return exchange

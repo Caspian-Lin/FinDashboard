@@ -104,10 +104,10 @@ def _parse_symbols(value: object) -> tuple[str, ...]:
 
 
 def _select_datasets(raw: object) -> tuple[SyncSpec, ...]:
-    """payload ``datasets`` → 注册表声明序的去重规格元组(缺省=全部)。"""
+    """按请求去重选择规格,缺省用注册表的默认顺序。"""
 
     if raw is None:
-        return SYNC_SPECS.specs
+        return tuple(SYNC_SPECS.get(name) for name in SYNC_SPECS.default_names())
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         raise ExecutorError(
             code="invalid_payload",
@@ -141,9 +141,11 @@ def _research_dataset_for(name: str) -> ResearchDataset | None:
         "daily_metrics": ResearchDataset.DAILY_METRICS,
         "financial_indicators": ResearchDataset.FINANCIAL_INDICATORS,
         "industry_memberships": ResearchDataset.INDUSTRY_MEMBERSHIPS,
+        "industry_membership_history": ResearchDataset.INDUSTRY_MEMBERSHIPS,
         "suspensions": ResearchDataset.SUSPENSIONS,
         # issue #397:财务面扩展(三表 + dividend)。
         "income_statements": ResearchDataset.INCOME_STATEMENTS,
+        "quarterly_income_statements": ResearchDataset.INCOME_STATEMENTS,
         "balance_sheets": ResearchDataset.BALANCE_SHEETS,
         "cashflow_statements": ResearchDataset.CASHFLOW_STATEMENTS,
         "dividends": ResearchDataset.DIVIDENDS,

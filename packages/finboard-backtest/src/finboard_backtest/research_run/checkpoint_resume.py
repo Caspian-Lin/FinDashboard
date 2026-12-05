@@ -49,6 +49,7 @@ from finboard_backtest.research_run.contracts import (
     JsonValue,
     LedgerSnapshot,
     NormalizedSignal,
+    RawOrderEvidence,
     RebalanceInstruction,
     ResearchArtifact,
     ResearchFill,
@@ -969,6 +970,32 @@ def _rebuild_order(value: object, label: str) -> ResearchOrder:
         ),
         reject_reason=_as_optional_str(
             _field(item, "reject_reason", label), f"{label}.reject_reason"
+        ),
+        raw_open=_rebuild_raw_order_evidence(item["raw_open"], f"{label}.raw_open")
+        if "raw_open" in item else None,
+    )
+
+
+def _rebuild_raw_order_evidence(value: object, label: str) -> RawOrderEvidence:
+    item = _mapping(value, label)
+    return RawOrderEvidence(
+        attempted_at=_as_datetime(_field(item, "attempted_at", label), f"{label}.attempted_at"),
+        requested_quantity=_as_decimal(
+            _field(item, "requested_quantity", label), f"{label}.requested_quantity"
+        ),
+        cash_at_submission=_as_decimal(
+            _field(item, "cash_at_submission", label), f"{label}.cash_at_submission"
+        ),
+        submitted_at=_as_datetime(item["submitted_at"], f"{label}.submitted_at")
+        if item.get("submitted_at") is not None else None,
+        reference_price=_as_decimal(item["reference_price"], f"{label}.reference_price")
+        if item.get("reference_price") is not None else None,
+        parent_order_id=_as_optional_str(item.get("parent_order_id"), f"{label}.parent_order_id"),
+        proceeds_available_at=_as_datetime(
+            item["proceeds_available_at"], f"{label}.proceeds_available_at"
+        ) if item.get("proceeds_available_at") is not None else None,
+        expired_quantity=_as_decimal(
+            _field(item, "expired_quantity", label), f"{label}.expired_quantity"
         ),
     )
 

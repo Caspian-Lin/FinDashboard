@@ -1138,7 +1138,7 @@ def register(mcp: MCPServer) -> None:
             "其他参数:release_id / version / start_date / end_date / "
             "dataset_name(默认 multi_asset_daily_bars)/ release_kind"
             "(a_share_tushare|multi_asset_mixed|daily_metrics|financial_indicators|"
-            "convertible_metrics|income_statements|balance_sheets|"
+            "convertible_metrics|income_statements|industry_memberships|balance_sheets|"
             "cashflow_statements|dividends)/ "
             "source / adjustment(qfq|hqfq|none;研究数据发布与 convertible_metrics 固定 none)/ "
             "required_capabilities(stock|bond|convertible|futures|etf:index|"

@@ -415,6 +415,8 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 
 原价多期运行可将 `portfolio_config.rank_buffer` 设为 `{"version":"actual_holdings_v1","entry_rank":15,"exit_rank":25}`。需要一条买入排名规则、默认中立和规格的 `max_positions`。按同一 PIT 排名先保留前 25 的已成交旧仓，再从前 15 补入新仓。买入资格与卖出条件按规格中的信号冲突策略裁决。换手、停牌、限价、部分成交和风险退出由正式组合和撮合路径处理。
 
+原价开盘可在 `parameters.raw_open_policy` 声明 `settled_open_retry_v1`，`delay_sessions` 支持 0 或 1。预检冻结交易日历。订单证据记录申报现金、参考价、尝试与回款可用时点、原单引用和到期数量。`parameters.industry_rotation` 的 A/B/C 由 `finboard_strategy_registry` 的 `research_run_policies` 描述。`benchmark_config.exposure_symbol` 对同一 bars 发布中的日频收盘全收益指数按上一收盘敞口复利。配置与数据验收见 [原价开盘研究](../../../../docs/research/industry-trend-raw-open.md)。
+
 带决策日历的内置信号策略可设置 `fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1"`，按成交日期、市场和标的类型选择税率。固定 `sell_tax_rate` 走独立对照。版本、规则及校验和可从预检的 `manifest.fee_config`、运行详情的 `fee_policy` 和区间报告读回。
 
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
@@ -622,6 +624,7 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
   只接受 A 股股票标的。FrozenReleaseProvider.fetch_income_statements /
   fetch_balance_sheets / fetch_cashflow_statements / fetch_dividends 提供
   decision_at 门控读取端(#402 C0 因子通道原料)。
+- `release_kind=industry_memberships` 冻结申万行业分类版本、成员有效区间和来源可见时间。用显式 `dataset_sync.datasets=["industry_membership_history"]` 获取历史区间。`quarterly_income_statements` 拉取类型 1、2、3 后由 `release_kind=income_statements` 冻结。两种摄取均需限定标的和日期窗。
 - `release_kind=convertible_metrics`(#265)只接受 A 股可转债标的(非转债
   `convertible_scope_violation`),从本地缓存 bars x 冻结转股价元数据
   (`convertible_metadata`)计算转股价值/转股溢价率并冻结为带日期观测;

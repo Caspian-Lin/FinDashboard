@@ -361,6 +361,7 @@ class _RecordingProvider:
         start_announced: date,
         end_announced: date,
         dirty_row_policy: str | None = None,
+        report_type: str | None = None,
     ) -> list[IncomeStatement]:
         return []
 
