@@ -105,6 +105,15 @@ async def test_group_roundtrip_keeps_release_checksums_and_known_bar_gaps(tmp_pa
     for release in result.releases:
         manifest = f"{release.release_id}/manifest.json"
         assert (target / manifest).read_bytes() == (source / manifest).read_bytes()
+    # Reimport skips materialising the already installed release but still stages new releases.
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    (target / metrics.release_id).rename(tmp_path / "original-metrics")
+    assert unpack_release_bundle(archive, mixed, reuse_root=target) == result
+    assert not (mixed / bars.release_id).exists()
+    assert (mixed / metrics.release_id / "manifest.json").read_bytes() == (
+        tmp_path / "original-metrics" / "manifest.json"
+    ).read_bytes()
 
 
 @pytest.mark.asyncio

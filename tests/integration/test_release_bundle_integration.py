@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from time import time
@@ -18,18 +19,22 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from finboard_api.deps import get_db_session
+from finboard_api.routes import jobs as job_routes
 from finboard_api.routes.data_bundles import router
 from finboard_app import release_bundle as bundle_service
 from finboard_app import release_bundle_jobs as bundle_jobs
 from finboard_app.release_bundle import import_registered_bundle, preview_registered_bundle
 from finboard_app.release_bundle_jobs import BUNDLE_JOB_KIND, ReleaseBundleExecutor
 from finboard_backtest.background_jobs.contracts import JobRecord
+from finboard_backtest.background_jobs.registry import JobExecutorRegistry
+from finboard_backtest.background_jobs.worker import BackgroundWorker, WorkerConfig
 from finboard_data.release_bundle import (
     BundleCalendarDay,
     ReleaseBundleError,
     export_release_bundle,
     unpack_release_bundle,
 )
+from finboard_data.releases import _release_checksum, _write_manifest
 from finboard_persistence import (
     BackgroundJobRepository,
     ResearchDatasetReleaseRepository,
@@ -204,8 +209,9 @@ async def test_cancel_bundle_import_cleans_partial_extraction(
     stop = Event()
 
     def slow_unpack(
-        _path: Path, staging: Path, *, checkpoint: Callable[[], None],
+        _path: Path, staging: Path, *, checkpoint: Callable[[], None], reuse_root: Path,
     ) -> ReleaseBundle:
+        assert reuse_root == target
         (staging / "partial.parquet").write_bytes(b"partial")
         started.set()
         while not stop.wait(0.01):
@@ -378,3 +384,113 @@ async def test_web_preview_then_explicit_import_runs_data_worker(
     assert {(row.operation, row.outcome) for row in recorded} >= {
         ("bundle.preview", "succeeded"), ("bundle.import", "rejected"), ("bundle.import", "succeeded"),
     }
+
+
+@pytest.mark.asyncio
+async def test_batch_uses_independent_jobs_and_reopens_results(
+    _engine: AsyncEngine,  # noqa: PT019
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starter = tmp_path / "first.zip"
+    await build(starter)
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    bundle = unpack_release_bundle(starter, fixture)
+    first, = bundle.releases
+    second_id = "synthetic-starter-second"
+    second_root = fixture / second_id
+    shutil.copytree(fixture / first.release_id, second_root)
+    second = replace(first, release_id=second_id, storage_uri=second_id, version="v2")
+    second = replace(second, release_checksum=_release_checksum(second))
+    _write_manifest(second_root, second)
+    second_archive = tmp_path / "second.zip"
+    export_release_bundle(second_archive, fixture, [second], bundle.calendar)
+
+    root = tmp_path / "published"
+    archives = tmp_path / "archives"
+    monkeypatch.setenv("FINBOARD_DATA_RELEASE_ROOT", str(root))
+    monkeypatch.setenv("FINBOARD_DATA_BUNDLE_ROOT", str(archives))
+    sessions = session_factory(_engine)
+
+    def client() -> AsyncClient:
+        app = FastAPI()
+        app.state.session_maker = sessions
+        app.include_router(router)
+        app.include_router(job_routes.router)
+        return AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
+
+    async def preview(http: AsyncClient, contents: bytes) -> Response:
+        return await http.post(
+            "/api/data/bundles/preview", content=contents, headers={"Content-Type": "application/zip"},
+        )
+
+    async def submit(http: AsyncClient, receipt: dict[str, Any]) -> str:
+        response = await http.post("/api/data/bundles/imports", json={
+            "bundle_id": receipt["bundle_id"], "checksum": receipt["checksum"],
+        })
+        assert response.status_code == 202, response.text
+        job_id: str = response.json()["job_id"]
+        return job_id
+
+    async def wait_for_job(http: AsyncClient, job_id: str, expected: str) -> None:
+        async with asyncio.timeout(15):
+            for _ in range(300):
+                job = (await http.get(f"/api/jobs/{job_id}")).json()
+                if job["status"] == expected:
+                    return
+                await asyncio.sleep(0.05)
+        raise AssertionError(f"Expected {expected}, got {job}")
+
+    async with client() as http:
+        first_receipt = (await preview(http, starter.read_bytes())).json()
+        corrupt = await preview(http, b"bad ZIP")
+        assert corrupt.status_code == 422
+        duplicate = (await preview(http, starter.read_bytes())).json()
+        assert duplicate["checksum"] == first_receipt["checksum"]
+        second_receipt = (await preview(http, second_archive.read_bytes())).json()
+        first_job = await submit(http, first_receipt)
+        assert await submit(http, first_receipt) == first_job
+        cancelled_job = await submit(http, duplicate)
+        cancelled = await http.post(f"/api/jobs/{cancelled_job}/cancel", json={})
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        second_job = await submit(http, second_receipt)
+
+    # A receipt still binds the ZIP; changes after confirmation fail in the actual worker.
+    staged_second = archives / f"{second_receipt['bundle_id']}.zip"
+    staged_second.write_bytes(b"archive changed after confirmation")
+    registry = JobExecutorRegistry()
+    worker_id = "frozen-package-batch"
+    registry.register(BUNDLE_JOB_KIND, ReleaseBundleExecutor(sessions, worker_id=worker_id))
+    worker = BackgroundWorker(
+        engine=_engine, session_maker=sessions, registry=registry,
+        config=WorkerConfig(
+            worker_id, poll_interval_seconds=0.05, max_concurrent=1,
+            lease_timeout_seconds=60, heartbeat_interval_seconds=5, queues=["data"],
+        ),
+    )
+    running = asyncio.create_task(worker.run())
+    try:
+        async with client() as reopened:
+            await wait_for_job(reopened, first_job, "succeeded")
+            await wait_for_job(reopened, second_job, "failed")
+            await wait_for_job(reopened, cancelled_job, "cancelled")
+            async with sessions() as session:
+                repo = ResearchDatasetReleaseRepository(session)
+                saved = await repo.require_usable(first.release_id)
+                assert saved.release_checksum == first.release_checksum
+                assert await repo.get(second.release_id) is None
+            assert not list(root.glob(".bundle-import-*"))
+            shutil.copyfile(second_archive, staged_second)
+            retry = await submit(reopened, second_receipt)
+            assert retry != second_job
+            await wait_for_job(reopened, retry, "succeeded")
+            assert await submit(reopened, second_receipt) == retry
+        async with sessions() as session:
+            repo = ResearchDatasetReleaseRepository(session)
+            saved = await repo.require_usable(second_id)
+            assert saved.release_checksum == second.release_checksum
+    finally:
+        worker.request_stop()
+        await running
