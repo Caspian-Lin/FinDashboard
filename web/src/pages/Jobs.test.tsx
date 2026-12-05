@@ -220,6 +220,22 @@ describe("任务中心页", () => {
     );
   });
 
+  it("刚进入取消中的任务在常规轮询之前读到终态", async () => {
+    const pending = makeJob({ status: "cancel_requested", updated_at: new Date().toISOString() });
+    let reads = 0;
+    vi.mocked(api.listJobs).mockImplementation(async (params) => {
+      if (params?.limit === 1) return listResult([]);
+      reads += 1;
+      return listResult([reads === 1 ? pending : makeJob({ status: "cancelled" })]);
+    });
+
+    renderWithProviders(<Jobs />);
+    const id = await screen.findByText(pending.job_id);
+    const row = within(id.closest("tr")!);
+    expect(await row.findByText("已取消", { exact: true }, { timeout: 1800 })).toBeInTheDocument();
+    expect(reads).toBe(2);
+  });
+
   it("点击展开按钮显示任务详情与 payload", async () => {
     vi.mocked(api.listJobs).mockResolvedValue(listResult([makeJob()]));
     renderWithProviders(<Jobs />);
