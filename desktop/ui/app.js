@@ -687,7 +687,8 @@ async function perform(operation) {
     if (operation.kind === 'status') {
       if (result.exit_code === 0 && result.status) renderStatus(result.status);
       else setStatusUnknown();
-    } else if (operation.kind === 'stop' && result.exit_code === 0 && result.status?.runtime === 'windows-native') {
+    } else if (['install', 'stop'].includes(operation.kind) &&
+        result.exit_code === 0 && result.status?.runtime === 'windows-native') {
       renderStatus(result.status);
     } else {
       try {

@@ -234,9 +234,11 @@ test('stop and restart clear the old address and use the new service port', asyn
   assert.equal(session.nodes.get('workbench-address').hidden, true);
   assert.equal(session.nodes.get('copy-workbench-address').disabled, true);
 
+  const beforeRestart = session.calls.length;
   session.nodes.get('port').value = '9184';
   session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
   await new Promise(setImmediate);
+  assert.deepEqual(session.calls.slice(beforeRestart).map(([, args]) => args.operation.kind), ['install']);
   assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
   await session.click('copy-workbench-address');
   assert.equal(session.nodes.get('workbench-address').value, 'http://127.0.0.1:9184/');

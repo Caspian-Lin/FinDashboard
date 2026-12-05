@@ -424,6 +424,7 @@ function Test-Workbench([bool]$WithSample) {
         @('No research topics yet', '还没有研究课题')
     }
     $search = @{ expanded = $false }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $open = Wait-Uia 'the enabled in-app workbench action' {
         $button = Find-Control 'open-workbench' ($inAppNames + $browserNames) -Button
         if ($button -and $button.Current.Name -in $browserNames) {
@@ -442,8 +443,9 @@ function Test-Workbench([bool]$WithSample) {
             $button.TryGetCurrentPattern($invokePattern, [ref]$pattern)) { return $button }
         $button = Find-Control '' $inAppNames -Button -Patterns @($invokePattern)
         if ($button -and $button.Current.IsEnabled) { return $button }
-    }
-    $timer = [Diagnostics.Stopwatch]::StartNew()
+    } 70
+    $actionReadySeconds = $timer.Elapsed.TotalSeconds
+    $timer.Restart()
     Invoke-Control $open
     [void](Wait-Uia 'the research workbench topic list to render' {
         foreach ($window in Get-CandidateWindows) {
@@ -453,7 +455,10 @@ function Test-Workbench([bool]$WithSample) {
             }
         }
     })
-    $timer.Elapsed.TotalSeconds
+    @{
+        action_ready_seconds = $actionReadySeconds
+        topic_list_seconds = $timer.Elapsed.TotalSeconds
+    }
 }
 
 function Stop-ResearchGateway {
@@ -527,7 +532,7 @@ try {
     $start = Start-ResearchGateway
     $startSeconds = $start.gateway_seconds
     $action = 'open the first in-app research workbench'
-    $firstWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench ([bool]$BeforeReinstall) }
+    $firstWorkbench = if ($VerifyMsixSandbox) { Test-Workbench ([bool]$BeforeReinstall) }
 
     $action = 'verify research and MCP state'
     $edition = Join-Path (Split-Path -Parent $ExpectedExecutable) 'edition'
@@ -570,7 +575,7 @@ try {
     $restart = Start-ResearchGateway -ControlWaitSeconds 70
     $restartSeconds = $restart.gateway_seconds
     $action = 'open the in-app research workbench after restarting'
-    $restartWorkbenchSeconds = if ($VerifyMsixSandbox) { Test-Workbench $true }
+    $restartWorkbench = if ($VerifyMsixSandbox) { Test-Workbench $true }
     $action = 'read the frozen research evidence through the same MCP client after restarting'
     $research = Invoke-InstalledResearchProbe ($arguments + @('--before-restart', $ResearchEvidence)) 'restarted-research.log'
     @{
@@ -619,8 +624,10 @@ try {
         first_migration_and_recovery_seconds = $start.migration_and_recovery_seconds
         restart_migration_and_recovery_seconds = $restart.migration_and_recovery_seconds
         restart_saved_ready_seconds = $restart.saved_ready_seconds
-        first_workbench_seconds = $firstWorkbenchSeconds
-        restart_workbench_seconds = $restartWorkbenchSeconds
+        first_workbench_action_ready_seconds = $firstWorkbench.action_ready_seconds
+        first_workbench_seconds = $firstWorkbench.topic_list_seconds
+        restart_workbench_action_ready_seconds = $restartWorkbench.action_ready_seconds
+        restart_workbench_seconds = $restartWorkbench.topic_list_seconds
         stop = $stop
         restart_stop = $restartStop
         removal_started_ticks = $removalStartedTicks

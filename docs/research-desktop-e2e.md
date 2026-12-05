@@ -35,7 +35,7 @@ uv sync --locked --all-packages --no-install-workspace
 
 先在同渠道基线测定稳定场景预算，然后将指标名和允许的 p95 秒数写入 JSON 对象，随复测传入 `-TimingBudget`。例如可使用 `first_gateway_seconds`、`stop_reaped_seconds`、`preserve_uninstall_seconds`。预算内指标须在每个样本取得实测值。若样本缺测或 p95 超限，脚本先写证据再退出失败。现有安装、端口、子进程和卸载超时仍负责判断功能失败。
 
-`restart_action_ready_seconds` 记录停服务的进程回收检查结束后，管理台恢复可用启动按钮的等待时间。`restart_gateway_seconds` 从触发启动到网关返回就绪，分别记录这两段能区分管理台刷新和服务启动的开销。
+`restart_action_ready_seconds` 记录停服务的进程回收检查结束后，管理台恢复可用启动按钮的等待时间。`restart_gateway_seconds` 从触发启动到网关返回就绪。`first_workbench_action_ready_seconds` 和 `restart_workbench_action_ready_seconds` 在网关与实例状态均已就绪后，记录管理台启用工作台入口的耗时。工作台渲染仍从触发打开动作时开始计时。
 
 保留卸载先保存研究实例状态，再由同包辅助进程等待管理台退出并解除当前用户的包注册。卸载分段单独记录包注册、实例目录、数据库和保留状态。管理台卸载超时且数据库处于已保留状态时，隔离测试机可用系统卸载继续验证重装回读。系统卸载、后续重装和彻底卸载单独保留功能证据，性能汇总只采用按原路径完成的样本。管理台卸载超时仍会判定验收失败。
 
