@@ -332,16 +332,20 @@ function Start-ResearchGateway {
     $script:startDispatch = $null
     $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
         'Stopped', '已停止', 'Research data kept', '研究数据已保留')
-    $observed = @{ control = $null }
+    $observed = @{ state = $null }
     $start = Wait-Uia 'the enabled start control after native status initialization' {
         $control = Find-Control 'start' $startNames -Button
-        if (!$control -or !$control.Current.IsEnabled -or !(Find-Control '' $knownStartStates)) {
-            $observed.control = $null
+        $serviceState = Find-Control '' $knownStartStates
+        $pattern = $null
+        if (!$control -or !$control.Current.IsEnabled -or !$serviceState -or
+            !$control.TryGetCurrentPattern($invokePattern, [ref]$pattern)) {
+            $observed.state = $null
             return
         }
-        $stamp = ($control.GetRuntimeId() -join '.') + ' ' + $control.Current.Name
-        if ($observed.control -eq $stamp) { return $control }
-        $observed.control = $stamp
+        # WebView2 can rebuild the accessibility element while the action and service state stay stable.
+        $stamp = $control.Current.Name + ' ' + $serviceState.Current.Name
+        if ($observed.state -eq $stamp) { return $control }
+        $observed.state = $stamp
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try { Invoke-Control $start }
