@@ -434,12 +434,6 @@ export default function ResearchRuns() {
     enabled: selectedId !== null,
   });
 
-  const artifactsQuery = useQuery({
-    queryKey: ["research-runs", "artifacts", selectedId],
-    queryFn: () => researchRunApi.artifacts(selectedId as string),
-    enabled: artifactsOpen && searchParams.get("tab") !== "report" && searchParams.get("tab") !== "explanation",
-  });
-
   const detail = detailQuery.data;
 
   // 绩效报告页签:仅 completed 运行可用;页签状态进 URL(?tab=overview|report),
@@ -448,8 +442,15 @@ export default function ResearchRuns() {
   const requestedTab = searchParams.get("tab");
   const activeTab: "overview" | "report" | "explanation" =
     requestedTab === "explanation" ? "explanation" : requestedTab === "report" && reportAvailable ? "report" : "overview";
+  const artifactsQuery = useQuery({
+    queryKey: ["research-runs", "artifacts", selectedId],
+    queryFn: () => researchRunApi.artifacts(selectedId as string),
+    enabled: artifactsOpen && activeTab === "overview",
+  });
+
   const handleTabChange = (value: string) => {
     const next = new URLSearchParams(searchParams);
+    if (selectedId) next.set("run", selectedId);
     if (value === "report" || value === "explanation") {
       next.set("tab", value);
     } else {

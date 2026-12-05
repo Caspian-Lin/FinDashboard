@@ -80,6 +80,19 @@ test("run overview fetches decision artifacts only when the user opens the secti
   await expect.poll(() => wire.requests.filter(({ url }) => url.pathname === path).length).toBe(1);
 });
 
+test("an unavailable report deep link can still open artifacts in the overview", async ({ page }) => {
+  await preferences(page, "en", "light");
+  const detailPath = "/api/research/runs/" + evidenceRun.run_id;
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === detailPath) return { json: { ...evidenceRun, status: "failed" } };
+    if (url.pathname === detailPath + "/artifacts") return { json: [] };
+  });
+  await page.goto("/research/runs?run=" + evidenceRun.run_id + "&tab=report");
+  await expect(page.getByRole("tab", { name: "Performance report", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Decision artifacts", exact: true }).click();
+  await expect.poll(() => wire.requests.filter(({ url }) => url.pathname === detailPath + "/artifacts").length).toBe(1);
+});
+
 test("the strategy type and saved strategy lists scroll separately in a short window", async ({ page }, info) => {
   const mobile = info.project.name === "research";
   await page.setViewportSize(mobile ? { width: 390, height: 520 } : { width: 1400, height: 490 });
