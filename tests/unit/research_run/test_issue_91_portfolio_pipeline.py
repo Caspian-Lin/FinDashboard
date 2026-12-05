@@ -860,8 +860,9 @@ async def test_benchmark_symbol_prefers_config_over_plan(manifest_factory) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("capital", ["300000", "500000"])
+@pytest.mark.parametrize("first_sale_block", [None, "execution_suspended", "execution_price_limit"])
 async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
-    manifest_factory, capital: str,
+    manifest_factory, capital: str, first_sale_block: str | None,
 ) -> None:
     from finboard_backtest.research_run.checkpoint_resume import _rebuild_order
     from finboard_backtest.research_run.contracts import to_json_value
@@ -897,11 +898,11 @@ async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
         def reject_reason(
             self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
         ) -> str | None:
-            return None
+            return first_sale_block if (symbol, day, buy) == (a, second_open, False) else None
 
     base = _manifest(manifest_factory)
     portfolio = base.strategy_spec.portfolio_policy.model_copy(update={
-        "max_positions": 1, "target_gross_exposure": 0.9, "max_target_weight": 1.0,
+        "max_positions": 2, "target_gross_exposure": 0.9, "max_target_weight": 1.0,
         "rebalance_threshold": 0.0,
     })
     execution = base.strategy_spec.execution_model.model_copy(update={
@@ -924,6 +925,7 @@ async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
             "fee_policy_version": FEE_POLICY_VERSION,
             "execution_price_mode": "verified_raw",
             "raw_open_policy": {"version": "settled_open_retry_v1"},
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
             "raw_open_calendar": [day.isoformat() for day in MarketFixture().calendar],
             "raw_execution_inputs": {
                 role: {"release_id": role, "checksum": "b" * 64}
@@ -948,12 +950,18 @@ async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
     )
     first, second = await _collect_decisions(adapter, manifest)
     sales = [fill for fill in second.fills if fill.action is ResearchFillAction.CLOSE_LONG]
-    assert [fill.filled_at.date() for fill in sales] == [second_open, retry_open]
-    assert sales[0].quantity == Decimal("2000")
-    assert sales[0].tax == Decimal("20")
-    assert sales[1].tax == sales[1].quantity * sales[1].price * Decimal("0.0005")
+    if first_sale_block is None:
+        assert [fill.filled_at.date() for fill in sales] == [second_open, retry_open]
+        assert sales[0].quantity == Decimal("2000")
+        assert sales[0].tax == Decimal("20")
+    else:
+        assert [fill.filled_at.date() for fill in sales] == [retry_open]
+        assert any(first_sale_block in (order.reject_reason or "") for order in second.orders)
+    assert sales[-1].tax == sales[-1].quantity * sales[-1].price * Decimal("0.0005")
     buys = [fill for fill in second.fills if fill.action is ResearchFillAction.OPEN_LONG]
-    assert {fill.filled_at.date() for fill in buys} == {second_open, retry_open}
+    assert {fill.filled_at.date() for fill in buys} == (
+        {second_open, retry_open} if first_sale_block is None else {second_open}
+    )
     before_trading = first.ledger.cash
     assert sum(fill.quantity * fill.price for fill in buys if fill.filled_at.date() == second_open) <= before_trading
     assert second.ledger.tax_paid == sum(fill.tax for fill in sales)

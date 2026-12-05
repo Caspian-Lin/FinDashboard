@@ -199,7 +199,7 @@ async def load_industry_rotation(
             ReleaseDatasetKind.INCOME_STATEMENTS,
         )
     )
-    members = {provider.release.release_id: {item.code for item in provider.release.instruments}
+    members = {provider.release.release_id: {item.code for item in provider.release.instruments if item.ready}
                for provider in (metrics, industry, income)}
     instruments = {
         item.code: item for item in primary.release.instruments

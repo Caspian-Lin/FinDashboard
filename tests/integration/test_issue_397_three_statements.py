@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from finboard_backtest.background_jobs.contracts import JobRecord
 from finboard_backtest.background_jobs.dataset_sync import DatasetSyncExecutor
 from finboard_data import TushareResearchDataProvider
+from finboard_data.release_bundle import export_release_bundle, unpack_release_bundle
 from finboard_data.releases import (
     INDUSTRY_MEMBERSHIP_FIELDS,
     DatasetReleaseSpec,
@@ -330,8 +331,14 @@ async def test_issue_630_industry_release_replays_effective_dates_and_visibility
         dataset_kind=ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
         minimum_symbol_coverage=Decimal("0.5"), minimum_release_coverage=Decimal("0.5"),
     ), [_CODE])
+    bundle_path = tmp_path / "industry.zip"
+    export_release_bundle(bundle_path, tmp_path / "releases", [release], [])
+    unpacked = tmp_path / "unpacked"
+    unpacked.mkdir()
+    bundle = unpack_release_bundle(bundle_path, unpacked)
+    assert bundle.releases[0].release_checksum == release.release_checksum
     provider = FrozenReleaseProvider(
-        release_root=tmp_path / "releases", release_id=release.release_id, expected_checksum=release.release_checksum,
+        release_root=unpacked, release_id=release.release_id, expected_checksum=release.release_checksum,
     )
     assert release.instrument(_CODE).row_count == 2
     assert await provider.fetch_industry_memberships(

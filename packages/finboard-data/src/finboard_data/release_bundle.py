@@ -59,6 +59,7 @@ _KINDS = {
     ReleaseDatasetKind.DAILY_METRICS,
     ReleaseDatasetKind.FINANCIAL_INDICATORS,
     ReleaseDatasetKind.CONVERTIBLE_METRICS,
+    ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
     *_FINANCIAL_STATEMENT_KINDS,
     *EXECUTION_INPUT_KINDS,
 }
@@ -414,6 +415,8 @@ def _verify_release_parquet(
         columns.update(("available_at", "symbol", "source"))
     elif release.dataset_kind in _FINANCIAL_STATEMENT_KINDS:
         columns.update(("announcement_date", "report_period", "available_at", "observed_at", "source"))
+    elif release.dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+        columns.update(("effective_from", "effective_to", "available_at", "observed_at", "source"))
     else:
         columns.add("available_at")
         columns.add(

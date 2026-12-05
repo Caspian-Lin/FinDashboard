@@ -3846,6 +3846,8 @@ class FrozenReleaseProvider:
             ZoneInfo("Asia/Shanghai")
         ).date():
             raise ValueError("industry_business_date_after_decision")
+        if not self.release.start_date <= business_date <= self.release.end_date:
+            raise ReleaseCapabilityError(f"industry_business_date_outside_release: {business_date}")
         rows = await self._fetch_research_records(
             ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS, symbol,
             start=None, end=None, decision_at=decision_at,

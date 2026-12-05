@@ -1105,6 +1105,11 @@ class PortfolioPipelineAdapter:
                 for symbol, weight in sorted(retained_weights.items())
             )
         constraint_outcomes = to_research_constraint_outcomes(built)
+        if item.gross_target is not None and any(
+            code not in item.sleeve_map and weight > MAX_WEIGHT_EPSILON
+            for code, weight in target_after_constraints.weights.items()
+        ):
+            raise ResearchConstraintViolationError("industry_rotation_retained_target_membership_unverified")
         failed_hard = [
             outcome.constraint
             for outcome in constraint_outcomes
