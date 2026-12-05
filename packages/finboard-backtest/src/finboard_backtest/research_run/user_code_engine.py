@@ -59,6 +59,7 @@ from finboard_backtest.research_run.frozen_loader import (
     FactorSeriesProvider,
     FeatureSnapshotProvider,
     ReleaseProviderFactory,
+    SuspensionView,
 )
 from finboard_backtest.research_run.portfolio_pipeline import (
     PortfolioDecisionInput,
@@ -163,6 +164,7 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
         precompute_phase_reporter: LoadPhaseReporter | None = None,
         precompute_cancel_probe: Callable[[], Awaitable[None]] | None = None,
         trading_days_loader: TradingDaysLoader | None = None,
+        suspension_view_factory: Callable[[], Awaitable[SuspensionView | None]] | None = None,
     ) -> None:
         super().__init__(strategy_kind="user_code", decision_inputs=())
         self._manifest = manifest
@@ -179,6 +181,7 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
         # issue #450 追续:预计算段取消探针(只查不报)。
         self._precompute_cancel_probe = precompute_cancel_probe
         self._trading_days_loader = trading_days_loader
+        self._suspension_view_factory = suspension_view_factory
         # issue #463:流式决策上下文(惰性创建于 _ensure_loaded,逐期拉取,
         # 不再全量物化);决策日与 screen 投影在逐期消费时捕获(#304 partial
         # 证据失败期也在内)。
@@ -217,6 +220,9 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
                     "user_code 策略执行需要 settings(沙箱镜像/资源限制/代码仓库"
                     "路径);worker 未注入 settings_factory",
                 )
+            suspension_view = None
+            if self._manifest.max_positions is not None and self._suspension_view_factory is not None:
+                suspension_view = await self._suspension_view_factory()
             self._context_stream = iter_decision_load_contexts(
                 self._manifest,
                 release_provider_factory=self._release_provider_factory,
@@ -226,6 +232,7 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
                 precompute_phase_reporter=self._precompute_phase_reporter,
                 precompute_cancel_probe=self._precompute_cancel_probe,
                 trading_days_loader=self._trading_days_loader,
+                suspension_view=suspension_view,
             )
             self._sandbox = await StrategySandboxCaller.create(
                 settings=settings,
@@ -294,6 +301,7 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
                     symbols=tuple(sorted(loaded.signalable)),
                     current_weights=current_weights,
                     strategy_constraints=constraints_echo,
+                    progress=self._precompute_phase_reporter,
                 )
                 self._decision_records.append(outcome.record)
                 self._target_weights.append(dict(outcome.weights))
@@ -318,12 +326,18 @@ class UserCodeStrategyAdapter(PortfolioPipelineAdapter):
                     input_artifact_ids=context.input_artifact_ids,
                     covariance=loaded.covariance,
                     deferred_covariance=loaded.deferred_covariance,
+                    suspended_symbols=context.execution_suspended,
+                    allow_execution_bar_gap=manifest.requires_execution_session_bar,
                 )
                 # issue #463:逐期捕获 screen 投影与决策日(流式化前等价位置
                 # 为 _screen_inputs 逐期 append;不再驻留全量输入)。
                 self._screen_periods.append(_period_cross_section(item))
                 self._context_dates.append(context.business_date)
                 try:
+                    if self._precompute_phase_reporter is not None:
+                        await self._precompute_phase_reporter(
+                            f"research_run:user_code decision={index + 1} simulated_execution"
+                        )
                     decision = self._build_decision(
                         manifest=manifest,
                         item=item,

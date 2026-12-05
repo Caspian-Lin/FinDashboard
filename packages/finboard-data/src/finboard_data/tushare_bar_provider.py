@@ -38,7 +38,11 @@ from finboard_data.akshare_provider import (
     to_tushare_futures_code,
 )
 from finboard_data.cache import CacheMetadata, ParquetCache, expected_last_bar_date
-from finboard_data.tushare_budget import TushareBudget, shared_tushare_budget
+from finboard_data.tushare_budget import (
+    TushareBudget,
+    TushareRequestLimitError,
+    shared_tushare_budget,
+)
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import BarPeriod
 
@@ -132,6 +136,47 @@ class TushareBarProvider(AkShareProvider):
 
     def __repr__(self) -> str:
         return "TushareBarProvider(source='tushare', asset='stock', period='1d')"
+
+    async def probe_endpoint(
+        self,
+        endpoint: Literal["daily", "adj_factor", "namechange"],
+        *,
+        symbol: str,
+        trade_date: date,
+    ) -> dict[str, str | int]:
+        """消耗一次本地预算探测固定端点,返回脱敏类别与样本行数。"""
+        fields = {"daily": _DAILY_FIELDS, "adj_factor": _ADJ_FIELDS,
+                  "namechange": "ts_code,name,start_date,end_date,ann_date"}[endpoint]
+        method = getattr(self._client, endpoint, None)
+        if not callable(method):
+            return {"status": "sdk_unsupported"}
+        params = {"ts_code": symbol, "fields": fields}
+        if endpoint == "namechange":
+            params["limit"] = "1"
+        else:
+            params["trade_date"] = trade_date.strftime("%Y%m%d")
+        try:
+            await self._budget.acquire()
+        except TushareRequestLimitError:
+            return {"status": "local_budget_exhausted"}
+        try:
+            payload = await asyncio.get_running_loop().run_in_executor(
+                _REQUEST_EXECUTOR, partial(method, **params)
+            )
+        except Exception as exc:
+            message = str(exc).casefold()
+            if any(marker in message for marker in ("频次", "频率", "每分钟", "每天", "rate limit", "too many requests")):
+                return {"status": "upstream_rate_limited"}
+            if any(marker in message for marker in ("权限", "积分", "permission", "forbidden")):
+                return {"status": "upstream_permission_denied"}
+            if any(marker in message for marker in ("token", "invalid credential", "authentication")):
+                return {"status": "upstream_auth_rejected"}
+            return {"status": "upstream_failed"}
+        try:
+            count = len(_records(payload, endpoint))
+        except (ValueError, TypeError):
+            return {"status": "invalid_upstream_response"}
+        return {"status": "ok" if count else "no_data", "row_count": count}
 
     async def fetch_bars(
         self,

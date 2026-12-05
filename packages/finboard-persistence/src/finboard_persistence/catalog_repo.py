@@ -384,7 +384,7 @@ class CatalogRepository:
         return await self.count_instruments(release_id) == expected
 
     async def gap_summary(self, release_id: str) -> tuple[int, int, int]:
-        """(有缺口标的数, 缺口交易日总数, 期望交易日总数)。"""
+        """有缺口标的数、缺失窗口单位总数、预期窗口单位总数。单位取决于发布种类。"""
 
         row = (
             await self._session.execute(
@@ -545,7 +545,7 @@ class CatalogRepository:
         ], total
 
     async def missing_symbols(
-        self, release_id: str, symbols: tuple[str, ...]
+        self, release_id: str, symbols: tuple[str, ...], *, ready_only: bool = False,
     ) -> tuple[str, ...]:
         """返回该发布逐标的索引中缺失的 symbols(升序)。"""
 
@@ -554,16 +554,23 @@ class CatalogRepository:
         )
         if not normalized:
             return ()
-        rows = (
-            await self._session.execute(
-                select(ResearchDatasetReleaseInstrumentModel.code).where(
-                    ResearchDatasetReleaseInstrumentModel.release_id == release_id,
-                    ResearchDatasetReleaseInstrumentModel.code.in_(normalized),
-                )
-            )
-        ).all()
+        stmt = select(ResearchDatasetReleaseInstrumentModel.code).where(
+            ResearchDatasetReleaseInstrumentModel.release_id == release_id,
+            ResearchDatasetReleaseInstrumentModel.code.in_(normalized),
+        )
+        if ready_only:
+            stmt = stmt.where(ResearchDatasetReleaseInstrumentModel.ready.is_(True))
+        rows = (await self._session.execute(stmt)).all()
         found = {str(row[0]) for row in rows}
         return tuple(item for item in normalized if item not in found)
+
+    async def release_fields(self, release_id: str) -> frozenset[str]:
+        fields = await self._session.scalar(select(ResearchDatasetReleaseModel.manifest["fields"]).where(
+            ResearchDatasetReleaseModel.release_id == release_id,
+        ))
+        if not isinstance(fields, list):
+            return frozenset()
+        return frozenset(field for field in fields if isinstance(field, str))
 
     async def strategy_refs_for_releases(
         self, release_ids: tuple[str, ...], *, limit: int = 20

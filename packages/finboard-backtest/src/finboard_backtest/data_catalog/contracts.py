@@ -85,6 +85,19 @@ class DatasetDetail:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportPeriodCoverage:
+    """逐代码平均与按报告期汇总的分母分别为标的数与应有报告期数。"""
+
+    symbol_count: int
+    symbol_average_coverage_pct: float
+    expected_report_periods: int
+    missing_report_periods: int
+    covered_report_periods: int
+    period_weighted_coverage_pct: float | None
+    observation_rows: int
+
+
+@dataclass(frozen=True, slots=True)
 class CoverageReport:
     dataset: CatalogDataset
     denominator: str
@@ -96,6 +109,7 @@ class CoverageReport:
     symbols_with_gaps: int = 0
     missing_preview: tuple[ReleaseInstrumentRow, ...] = ()
     warnings: tuple[str, ...] = ()
+    report_period_coverage: ReportPeriodCoverage | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,8 +17,10 @@ from finboard_data.releases import (
     BALANCE_SHEETS_FIELDS,
     CASHFLOW_STATEMENTS_FIELDS,
     CONVERTIBLE_METRICS_FIELDS,
+    CORPORATE_ACTION_FIELDS,
     DAILY_METRICS_FIELDS,
     DIVIDENDS_FIELDS,
+    EQUITY_EXECUTION_DAILY_FIELDS,
     FINANCIAL_INDICATORS_FIELDS,
     INCOME_STATEMENTS_FIELDS,
     RELEASE_FIELDS,
@@ -40,6 +42,8 @@ class CatalogDataset(StrEnum):
     DIVIDENDS = "dividends"
     PROFILES = "profiles"
     SUSPENSIONS = "suspensions"
+    EQUITY_EXECUTION_DAILY = "equity_execution_daily"
+    CORPORATE_ACTIONS = "corporate_actions"
 
 
 class CatalogStorage(StrEnum):
@@ -55,6 +59,7 @@ class CatalogStorage(StrEnum):
     INSTRUMENT_TABLE = "instrument_table"
     #: 事件表(research_suspensions),只有批次语义,无发布。
     EVENT_TABLE = "event_table"
+    IMPORTED_RELEASE = "imported_release"
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +88,7 @@ class CatalogDatasetSpec:
     unit_notes: tuple[str, ...]
     #: 覆盖缺口的分母口径(响应原样返回,前端不自算)。
     gap_denominator: str
+    report_period_coverage: bool = False
 
     def __post_init__(self) -> None:
         if not self.title or not self.title_en:
@@ -104,6 +110,9 @@ _ALL: tuple[AssetClass, ...] = (
     AssetClass.CONVERTIBLE,
     AssetClass.COMMODITY,
     AssetClass.DERIVATIVE,
+)
+_STATEMENT_DENOMINATOR = (
+    "逐代码平均以发布标的数为分母。按报告期汇总以各标的应有报告期之和为分母"
 )
 
 _DATASETS: tuple[CatalogDatasetSpec, ...] = (
@@ -200,7 +209,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=INCOME_STATEMENTS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.BALANCE_SHEETS,
@@ -218,7 +228,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=BALANCE_SHEETS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.CASHFLOW_STATEMENTS,
@@ -236,7 +247,8 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         calendar_market="SSE",
         fields=CASHFLOW_STATEMENTS_FIELDS,
         unit_notes=("金额为元;比率为小数比例",),
-        gap_denominator="发布 expected_sessions x 发布标的数",
+        gap_denominator=_STATEMENT_DENOMINATOR,
+        report_period_coverage=True,
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.DIVIDENDS,
@@ -310,6 +322,42 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         ),
         unit_notes=("事件记录;无数量单位",),
         gap_denominator="批次 accepted_rows / received_rows",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.EQUITY_EXECUTION_DAILY,
+        title="股票日频执行约束",
+        title_en="Equity daily execution constraints",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=_STOCK,
+        release_kind=ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source="tushare",
+        adjustment="none",
+        pit_rule="日频证据整行按交易日 17:00 可见; 不用于盘前信号",
+        calendar_market="SSE",
+        fields=EQUITY_EXECUTION_DAILY_FIELDS,
+        unit_notes=("限价为元/股; 无有效限价时保持空值和状态", "复权因子为无单位比例"),
+        gap_denominator="独立未复权日线的交易记录与已观测停复牌事件",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.CORPORATE_ACTIONS,
+        title="股票公司行动",
+        title_en="Equity corporate actions",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=_STOCK,
+        release_kind=ReleaseDatasetKind.CORPORATE_ACTIONS,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source=None,
+        adjustment="none",
+        pit_rule="整条事件按公告及全部已冻结日期的保守时点可见; 不作为历史盘口",
+        calendar_market="SSE",
+        fields=CORPORATE_ACTION_FIELDS,
+        unit_notes=("现金和配股价为元/股; 送转和配股为每一旧股获得的新股数",),
+        gap_denominator="复权因子变化与公告交叉核对; 无事件行的标的不代表无事件",
     ),
 )
 

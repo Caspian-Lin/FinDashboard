@@ -159,7 +159,7 @@ async def _compile_with_releases(
         preview_universe_pool,
         resolvable_feature_names,
     )
-    from finboard_data.releases import ReleaseCapabilityError
+    from finboard_data.releases import ReleaseCapabilityError, ReleaseDatasetKind
     from finboard_persistence import ResearchDatasetReleaseRepository
 
     release_repo = ResearchDatasetReleaseRepository(session)
@@ -184,13 +184,15 @@ async def _compile_with_releases(
         raise McpToolError("invalid_argument", f"策略规格校验失败: {exc}") from exc
     if not releases:
         return plan
-    primary = releases[0]
+    primary = next((release for release in releases
+                    if release.dataset_kind is ReleaseDatasetKind.BARS), releases[0])
     return replace(
         plan,
         universe_precheck=preview_universe_pool(
             spec.universe,
             primary.instruments,
             decision_date=primary.end_date,
+            market_session_policy=True,
             available_features=resolvable_feature_names(
                 feature_graph_sources=[
                     node.source for node in spec.feature_graph.nodes if node.source is not None
@@ -943,6 +945,7 @@ def register(mcp: MCPServer) -> None:
             "参数:kind(策略类型,如 multi_factor)、strategy_id(1-64 字符)、"
             "dataset_release_ids(至少 1 个数据集发布 ID)。"
             "用于作为草稿起点,agent 填充/修改后用 strategy_validate 预览。"
+            "user_code 规格需手工声明 strategy_kind 与 code_artifact,再用 strategy_validate 校验。"
             "只读,直接调用。对应 GET /api/research/strategy-specs/templates/{kind}。"
         ),
     )

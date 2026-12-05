@@ -5,7 +5,13 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
-from finboard_app.research_diagnostics import compare_runs, decision_projection, interval_report
+from finboard_app.research_diagnostics import (
+    ComparisonDimension,
+    compare_runs,
+    daily_ledger,
+    decision_projection,
+    interval_report,
+)
 from finboard_app.research_stress import stress_matrix
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
@@ -25,6 +31,8 @@ async def call(app: McpAppContext, operation: str, args: dict[str, Any]) -> Tool
                     return await interval_report(session, **args)
                 if operation == "compare":
                     return await compare_runs(session, **args)
+                if operation == "daily_ledger":
+                    return await daily_ledger(session, **args)
                 return await decision_projection(session, **args)
             except ValueError as exc:
                 raise McpToolError(
@@ -68,10 +76,10 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_run_compare",
-        description="2-6个冻结run可比性检查;允许差异须显式声明;混数据源永不称单变量消融。",
+        description="2-6个冻结run可比性检查(research.read);允许差异见schema,initial_capital映射capital;未知值返回invalid_argument。",
     )
     async def comparison(
-        run_ids: list[str], allowed_differences: list[str] | None = None,
+        run_ids: list[str], allowed_differences: list[ComparisonDimension] | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await call(
@@ -106,4 +114,26 @@ def register(mcp: MCPServer) -> None:
                 "limit": limit,
                 "offset": offset,
             },
+        )
+
+    @mcp.tool(
+        name="finboard_run_daily_ledger",
+        description=(
+            "只读:按交易日起止闭区间查询冻结日账本,含无调仓日。"
+            "SQL 按日期过滤、分页,最多 200 行/256 KiB。返回 trade_date、equity、cash、"
+            "corporate_action_receivable、corporate_action_events、结果 checksum 和 next_offset。"
+            "旧运行未记录的金额为 null。ledger_available 表示运行是否保存了日权益。"
+        ),
+    )
+    async def ledger(
+        run_id: str,
+        start: str,
+        end: str,
+        limit: int = 100,
+        offset: int = 0,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(
+            app_context(ctx), "daily_ledger",
+            {"run_id": run_id, "start": start, "end": end, "limit": limit, "offset": offset},
         )

@@ -23,6 +23,7 @@ bar」(未上市 / 数据缺口),对象路径在同一 PIT 门控下必然同样
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -33,6 +34,7 @@ import pytest
 
 import finboard_backtest.research_run.frozen_loader as frozen_loader_module
 from finboard_backtest.research_run.contracts import (
+    DECISION_EXECUTION_POLICY_VERSION,
     FrozenArtifactRef,
     ResearchRunManifest,
     UniverseCandidate,
@@ -40,11 +42,15 @@ from finboard_backtest.research_run.contracts import (
 )
 from finboard_backtest.research_run.frozen_loader import (
     FrozenInputLoader,
+    SuspensionView,
     _load_close_histories,
     _load_close_histories_via_pool,
     _load_execution_prices_from_bars,
 )
-from finboard_backtest.research_run.signal_engine import build_decision_load_contexts
+from finboard_backtest.research_run.signal_engine import (
+    build_decision_inputs,
+    build_decision_load_contexts,
+)
 from finboard_backtest.strategy_spec import build_strategy_template
 from finboard_backtest.strategy_spec.contracts import ExecutionTiming
 from finboard_data.cache import ParquetCache
@@ -269,9 +275,9 @@ def _install_fallback_counter(
     calls = {"fallback": 0}
     real = frozen_loader_module._load_execution_prices_from_bars
 
-    async def counting(provider_arg, candidates_arg, read_as_of, *, want_open):
+    async def counting(provider_arg, candidates_arg, read_as_of, **options):
         calls["fallback"] += 1
-        return await real(provider_arg, candidates_arg, read_as_of, want_open=want_open)
+        return await real(provider_arg, candidates_arg, read_as_of, **options)
 
     monkeypatch.setattr(frozen_loader_module, "_load_execution_prices_from_bars", counting)
     return calls
@@ -463,6 +469,33 @@ class TestNextOpenZeroFallback:
             float(_open(_SYMBOLS[1], SESSIONS[4]))
         )
 
+    @pytest.mark.parametrize("timing", [ExecutionTiming.NEXT_OPEN, ExecutionTiming.NEXT_CLOSE])
+    async def test_new_run_requires_an_execution_session_bar(
+        self, tmp_path: Path, timing: ExecutionTiming
+    ) -> None:
+        gap_day = SESSIONS[4]
+        provider = await _build_release(tmp_path, skip_days={_SYMBOLS[0]: {gap_day}})
+        loader = _loader(provider)
+        manifest = replace(_manifest(timing), parameters={
+            "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+        })
+        decision_at = _decision_at(SESSIONS[3])
+        execution_at = _next_open_at(SESSIONS[3])
+        context = await loader.load_context(
+            manifest, decision_at=decision_at, execution_at=execution_at,
+        )
+        stub = await loader.load_resume_stub(
+            manifest, decision_at=decision_at, execution_at=execution_at,
+        )
+        from_bars = await _load_execution_prices_from_bars(
+            provider, _candidates(_SYMBOLS), _end_of(gap_day),
+            want_open=timing is ExecutionTiming.NEXT_OPEN, require_session=True,
+        )
+        assert context.execution_prices == stub.execution_prices == from_bars
+        assert _SYMBOLS[0] in context.prices
+        assert _SYMBOLS[0] not in context.execution_prices
+        assert _SYMBOLS[1] in context.execution_prices
+
     async def test_next_close_zero_fallback_and_values(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -536,3 +569,42 @@ class TestCloseOnlyMatrixStillFallsBack:
         assert set(prices) == set(_SYMBOLS)
         for code in _SYMBOLS:
             assert prices[code] == pytest.approx(float(_open(code, SESSIONS[3])))
+
+
+@pytest.mark.asyncio
+async def test_execution_suspension_does_not_change_decision_signals(tmp_path: Path) -> None:
+    provider, _ = await _build_multiproc_release(tmp_path)
+    spec = _price_only_spec()
+    spec = spec.model_copy(update={
+        "universe": spec.universe.model_copy(update={"exclude_st": False}),
+    })
+    source = _real_manifest(spec)
+    manifest = replace(source, parameters={
+        "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+        "decision_schedule": {"kind": "custom", "dates": [_month_end_decisions()[-1].isoformat()]},
+    })
+    reference, = await build_decision_inputs(
+        manifest, release_provider_factory=lambda _: provider,
+        snapshot_provider=_noop_snapshot_provider,
+    )
+    assert reference.signals
+    symbol = reference.signals[0].symbol
+    actual, = await build_decision_inputs(
+        manifest, release_provider_factory=lambda _: provider,
+        snapshot_provider=_noop_snapshot_provider,
+        suspension_view=SuspensionView([
+            (reference.execution_at.date(), symbol, reference.execution_at),
+        ]),
+    )
+    assert actual.suspended_symbols == {symbol}
+    assert actual.candidates == reference.candidates
+    assert actual.signals == reference.signals
+    late, = await build_decision_inputs(
+        manifest, release_provider_factory=lambda _: provider,
+        snapshot_provider=_noop_snapshot_provider,
+        suspension_view=SuspensionView([
+            (reference.execution_at.date(), symbol, reference.execution_at + timedelta(seconds=1)),
+        ]),
+    )
+    assert not late.suspended_symbols
+    assert late.signals == reference.signals

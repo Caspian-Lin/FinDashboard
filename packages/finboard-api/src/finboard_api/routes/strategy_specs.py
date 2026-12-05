@@ -204,6 +204,7 @@ async def _compile_with_releases(
             spec.universe,
             primary.instruments,
             decision_date=primary.end_date,
+            market_session_policy=True,
             available_features=resolvable_feature_names(
                 feature_graph_sources=[
                     node.source for node in spec.feature_graph.nodes if node.source is not None

@@ -4,8 +4,7 @@
 
 * 决策执行期 phase 编码 ``research_run:<stage>#<序号>@<YYYY-MM-DD>``
   (序号 1-based,日期 = decision business_date),REPORT 段保持
-  ``research_run:report`` 原样;done/total 数值与 #188 完全一致
-  (每 stage 一帧、total 随已发现决策递增);
+  ``research_run:report``。从已知计划期数计算固定总量;
 * 加载期**首帧**:决策日推导完成后、close 矩阵预建**之前**上报 ``(0, N)``
   —— 用「首帧时 provider 尚无一次 PIT bar 读取」证明帧先于预建,覆盖
   预建这段此前零进度的空白窗(RR-7a74 的「数小时 0/0」);
@@ -42,6 +41,7 @@ from finboard_backtest.research_run.contracts import (
     ResearchRunManifest,
     stable_checksum,
 )
+from finboard_backtest.research_run.runner import research_run_work_total
 from finboard_backtest.research_run.signal_engine import (
     build_decision_load_contexts,
 )
@@ -118,14 +118,14 @@ async def test_decision_phase_encodes_index_and_date(
     assert [phase for _, _, phase in reporter.calls] == [
         *_expected_stage_phases(1, _DECISION_DATE),
         "research_run:report",
+        "research_run:report",
     ]
-    # done/total 数值口径与 #188 完全一致(编码只动 phase,不动计数)。
-    for offset, (done, total, _) in enumerate(reporter.calls[:-1]):
+    for offset, (done, total, _) in enumerate(reporter.calls[:-2]):
         assert done == offset + 1
-        assert total == DECISION_STAGE_COUNT
+        assert total == research_run_work_total(1)
     assert reporter.calls[-1] == (
         DECISION_STAGE_COUNT + 1,
-        DECISION_STAGE_COUNT + 1,
+        research_run_work_total(1),
         "research_run:report",
     )
 
@@ -187,11 +187,10 @@ async def test_second_decision_phase_index_advances(
     )
     # REPORT 段 phase 保持 #188 原样(终态兼容不受编码影响)。
     assert reporter.calls[-1][2] == "research_run:report"
-    # total 自修正口径不变:第 2 段 total=26,REPORT 段 done=total=27。
-    assert second_segment[-1][1] == DECISION_STAGE_COUNT * 2
+    assert second_segment[-1][1] == research_run_work_total(2)
     assert reporter.calls[-1][:2] == (
         DECISION_STAGE_COUNT * 2 + 1,
-        DECISION_STAGE_COUNT * 2 + 1,
+        research_run_work_total(2),
     )
 
 

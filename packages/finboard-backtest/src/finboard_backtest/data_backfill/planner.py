@@ -441,6 +441,7 @@ async def plan_backfill(
                 publish=dataset_spec.publish,
                 has_gap=bool(missing_ranges) or symbol_gap or repair,
                 adjustment=adjustment,
+                source=source,
                 frozen_symbols=frozen_symbols,
                 universe_filters=item_filters,
                 symbol_unit=symbol_unit,
@@ -448,6 +449,18 @@ async def plan_backfill(
                 explicit_over_cap=explicit_over_cap,
             )
         )
+        raw_tushare_bars = (support.sync_mode == "bulk_download"
+                            and source == "tushare" and adjustment == "none")
+        if raw_tushare_bars and (
+            not frozen_symbols or any(item_types.get(code) != InstrumentType.STOCK.value
+                                      or not code.endswith((".SH", ".SZ", ".BJ"))
+                                      for code in frozen_symbols)
+        ):
+            item_blockers.append(BackfillBlocker(
+                code="backfill_raw_stock_scope_required",
+                message="Tushare 未复权日线须冻结可枚举的已登记沪深北股票范围",
+                dataset=dataset_spec.dataset,
+            ))
         if support.requires_a_share_stock and item_types:
             non_stock = sorted(
                 code
@@ -766,12 +779,19 @@ def _item_blockers(
     symbol_unit: bool,
     cross_market_bars: bool = False,
     explicit_over_cap: bool = False,
+    source: str | None = None,
 ) -> list[BackfillBlocker]:
     """运行时能力与支持清单的阻塞项(缺一项即具名,不静默跳过)。"""
 
     outcome: list[BackfillBlocker] = []
     if not has_gap:
         return outcome
+    if support.sync_mode == "bulk_download" and (source or "").strip().lower() == "baostock":
+        outcome.append(BackfillBlocker(
+            code="backfill_source_unsupported",
+            message="BaoStock 行情使用独立缓存,请从数据基座单独拉取后按来源冻结。",
+            dataset=dataset,
+        ))
     if not support.syncable:
         outcome.append(
             BackfillBlocker(
@@ -799,6 +819,7 @@ def _item_blockers(
     if (
         support.sync_mode == "bulk_download"
         and adjustment != _SUPPORTED_BARS_ADJUSTMENT
+        and (source, adjustment) != ("tushare", "none")
     ):
         # bulk_download 的缓存写入只有 qfq(契约无 adjust 维度):非 qfq 请求
         # 必须 fail-closed,不能静默按 qfq 下载出一份口径不符的缓存。
@@ -806,8 +827,8 @@ def _item_blockers(
             BackfillBlocker(
                 code="backfill_adjustment_unsupported",
                 message=(
-                    f"bars 缓存补数只支持 {_SUPPORTED_BARS_ADJUSTMENT},"
-                    f"请求 adjustment={adjustment};请改用 qfq 或换数据源链路"
+                    f"bars 缓存补数支持 {_SUPPORTED_BARS_ADJUSTMENT} 和 Tushare 未复权股票日线,"
+                    f"请求 source={source}, adjustment={adjustment} 不受支持。"
                 ),
                 dataset=dataset,
             )

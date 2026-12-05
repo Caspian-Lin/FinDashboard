@@ -165,7 +165,7 @@ async def build_data_mount(
     symbols: Iterable[str] | None = None,
     current_weights: Mapping[str, float] | None = None,
     strategy_constraints: Mapping[str, Any] | None = None,
-    on_batch: MountBatchReporter | None = None,
+    on_batch: Callable[[int, int], Awaitable[None] | None] | None = None,
 ) -> DataMount:
     """把若干冻结发布物化为一个只读挂载目录。
 
@@ -189,11 +189,13 @@ async def build_data_mount(
     batches_total = _mount_batch_total(provider_list, wanted)
     batches_done = 0
 
-    def _bump_batch() -> None:
+    async def _bump_batch() -> None:
         nonlocal batches_done
         batches_done += 1
         if on_batch is not None:
-            on_batch(batches_done, batches_total)
+            report = on_batch(batches_done, batches_total)
+            if report is not None:
+                await report
 
     await asyncio.to_thread(out_root.mkdir, parents=True, exist_ok=True)
     # 流式写入器(#371):与窗口挂载同构,bars / daily_metrics 逐标的落盘;
@@ -225,7 +227,7 @@ async def build_data_mount(
             async for batch in _iter_bars_batches(
                 provider, instruments, decision_at, include_available_at=False
             ):
-                _bump_batch()
+                await _bump_batch()
                 table = _bars_batch_table(batch, bars_schema)
                 if table.num_rows == 0:
                     continue
@@ -249,7 +251,7 @@ async def build_data_mount(
             async for rows in _iter_daily_rows_batches(
                 provider, instruments, decision_at, include_available_at=False
             ):
-                _bump_batch()
+                await _bump_batch()
                 if not rows:
                     continue
                 if daily_schema is None:
@@ -279,7 +281,7 @@ async def build_data_mount(
                 fetch_attr=ANNOUNCED_DATASETS[kind.value],
                 include_available_at=False,
             )
-            _bump_batch()
+            await _bump_batch()
             _guard_pit(rows, "announcement_date", release_id, decision_day)
             announced_rows[kind.value].extend(rows)
             contributions.append(

@@ -6,7 +6,7 @@
 
 **只读**(除 #509 逐标的读模型自愈外):不落库、不触发 ``dataset_sync``、
 不发布数据集。写侧不新增工具 ——
-提交 run 仍走 ``finboard_research_run_queue``(入队 payload 增加
+提交 run 仍走 ``finboard_run_queue``(入队 payload 增加
 ``data_scope`` + ``data_scope_resolution_id``,提交期由同一门控函数复验)。
 """
 
@@ -141,18 +141,23 @@ def _resolution_to_dict(
                 "coverage_pct": float(item.coverage_pct),
                 "symbol_count": item.symbol_count,
                 "reason": item.reason,
+                "symbol_coverage": item.symbol_coverage,
             }
             for item in resolution.releases
         ],
         "universe": {
             "requested_count": resolution.universe.requested_count,
             "resolved_count": resolution.universe.resolved_count,
+            "preview_count": resolution.universe.preview_count,
             "truncated": resolution.universe.truncated,
             "symbols_preview": list(resolution.universe.symbols_preview),
             "excluded": dict(resolution.universe.excluded),
         },
         "gaps": {
             "missing_in_bars": list(resolution.gaps.missing_in_bars),
+            "bars_symbol_coverage": resolution.gaps.bars_symbol_coverage,
+            "missing_from_catalog": list(resolution.gaps.missing_from_catalog),
+            "missing_from_catalog_count": resolution.gaps.missing_from_catalog_count,
             "missing_in_research": {
                 key: list(value)
                 for key, value in resolution.gaps.missing_in_research.items()
@@ -209,13 +214,15 @@ def register(mcp: MCPServer) -> None:
             "resolution_id(提交 run 时要带回来)/scope_checksum/window"
             "{warmup_start,decision_start,decision_end,valuation_end,"
             "warmup_sessions,decision_sessions,tail_sessions}/releases"
-            "[{artifact_id,dataset,role,version,checksum,reason}]/universe/"
-            "gaps/warnings/blockers。view=summary(默认)只回计数;"
+            "[{artifact_id,dataset,role,version,checksum,reason,symbol_coverage}]/universe/"
+            "gaps/warnings/blockers。symbol_coverage=not_checked 表示未检查标的覆盖,"
+            "resolved_only 表示仅检查已解析标的。gaps.missing_from_catalog 列名册缺失,"
+            "gaps.missing_in_bars 列发布缺口。"
             "view=detail 才回 alternatives(候选替代)与 affected_strategies"
             "(引用这些发布的策略)。mode=existing_spec 时需提供 "
             "strategy_id/version,并核对 scope 与策略 validation_plan 一致。"
             "只读:不落库、不触发同步、不发布数据集;提交仍走 "
-            "finboard_research_run_queue 的 data_scope + "
+            "finboard_run_queue 的 data_scope + "
             "data_scope_resolution_id 字段。"
         ),
     )

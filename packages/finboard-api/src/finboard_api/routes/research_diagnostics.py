@@ -7,7 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.deps import get_db_session
-from finboard_app.research_diagnostics import compare_runs, decision_projection, interval_report
+from finboard_app.research_diagnostics import (
+    ComparisonDimension,
+    compare_runs,
+    decision_projection,
+    interval_report,
+)
 from finboard_app.research_stress import stress_matrix
 
 router = APIRouter(prefix="/api/research/diagnostics", tags=["research-diagnostics"])
@@ -44,7 +49,7 @@ async def interval(
 class Comparison(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_ids: list[str] = Field(min_length=2, max_length=6)
-    allowed_differences: list[str] = Field(default_factory=list)
+    allowed_differences: list[ComparisonDimension] = Field(default_factory=list)
 
 
 class StressInput(BaseModel):

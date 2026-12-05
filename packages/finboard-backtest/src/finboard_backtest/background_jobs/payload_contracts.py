@@ -61,7 +61,7 @@ _BULK_DOWNLOAD_ALLOWED_KEYS: frozenset[str] = frozenset(
 #: (``resolve_provider_name`` 的回落链:settings 默认 → env → akshare,
 #: #341 跟进先例)。
 BULK_DOWNLOAD_SOURCES: frozenset[str] = frozenset(
-    {"akshare", "tushare", "yfinance"}
+    {"akshare", "baostock", "tushare", "yfinance"}
 )
 
 #: 逐标的迭代的数据集:symbol 池为空时整段循环零迭代(静默 no-op)。

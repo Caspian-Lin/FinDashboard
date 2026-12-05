@@ -151,7 +151,13 @@ def _patch_run_repos(
     monkeypatch.setattr(
         ResearchRunRepository,
         "list_artifacts",
-        lambda self, rid: _async_return(artifacts or []),
+        lambda self, rid, *, decision_id=None: _async_return([
+            artifact for artifact in artifacts or []
+            if decision_id is None or artifact.decision_id == decision_id
+        ]),
+    )
+    monkeypatch.setattr(
+        ResearchRunRepository, "count_artifacts", lambda self, rid: _async_return(len(artifacts or []))
     )
     # issue #478:summary 视图改走数据库侧聚合;单元层用 Python 参考实现
     # 构造等价计数(两边语义一致性由 #478 集成测试与真实 run 复测保证)。
@@ -178,7 +184,7 @@ def _patch_run_repos(
     monkeypatch.setattr(
         ResearchRunRepository,
         "estimate_artifact_payload_bytes",
-        lambda self, rid: _async_return(estimated),
+        lambda self, rid, decision_id=None: _async_return(estimated),
     )
 
 

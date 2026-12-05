@@ -24,7 +24,7 @@ from typing import cast
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from finboard_backtest.background_jobs import JobExecutorRegistry
@@ -43,6 +43,7 @@ from finboard_persistence import (
     create_async_engine,
     session_factory,
 )
+from finboard_persistence.models import ResearchRunArtifactModel, ResearchRunModel
 from finboard_shared.background_jobs import (
     BackgroundJobStatus,
     generate_background_job_id,
@@ -119,7 +120,7 @@ def _build_worker(
     )
 
 
-async def _enqueue(engine: AsyncEngine, *, kind: str) -> str:
+async def _enqueue(engine: AsyncEngine, *, kind: str, max_attempts: int = 3) -> str:
     payload: dict[str, object] = {"n": 1}
     async with session_factory(engine)() as session:
         repo = BackgroundJobRepository(session)
@@ -136,7 +137,7 @@ async def _enqueue(engine: AsyncEngine, *, kind: str) -> str:
             priority=0,
             payload=payload,
             payload_checksum=checksum,
-            max_attempts=3,
+            max_attempts=max_attempts,
             requested_by="issue-471-test",
         )
         await repo.checkpoint()
@@ -211,6 +212,64 @@ class TestStallWatchdogWorkerPath:
         row = await _get_job(engine, job_id)
         assert row is not None
         assert row.lease_until == lease_frozen
+
+    async def test_last_research_timeout_converges_in_one_maintenance_pass(self, engine: AsyncEngine) -> None:
+        class StopsAfterCheckpoint:
+            async def execute(self, job: JobRecord, progress: ProgressCallback) -> JobResult:
+                await progress(13, 26, "research_run:decision_load financial 256/512")
+                await asyncio.sleep(300)
+                raise AssertionError("watchdog did not run")
+
+        job_id = await _enqueue(engine, kind="research_run", max_attempts=1)
+        run_id = f"RR-{job_id}"
+        async with session_factory(engine)() as session:
+            session.add(ResearchRunModel(
+                run_id=run_id, idempotency_key=run_id, strategy_id="watchdog",
+                strategy_kind="multi_factor", status="running", schema_version="1",
+                manifest_checksum="a" * 64, manifest={}, job_id=job_id, requested_by="test",
+            ))
+            await session.flush()
+            session.add(ResearchRunArtifactModel(
+                run_id=run_id, artifact_id=f"{run_id}:ledger", decision_id=f"{run_id}:D:1",
+                sequence=13, stage="ledger", trace_id=f"{run_id}:trace", payload={},
+                checksum="b" * 64,
+            ))
+            await session.commit()
+        try:
+            worker = _build_worker(
+                engine, kind="research_run", executor=StopsAfterCheckpoint(),
+                stall_timeout_seconds=0.6, worker_id="w-471-last-research",
+            )
+            await worker._fill_concurrency()
+            await _wait_until(
+                lambda: _job_is(engine, job_id, "retry_waiting"),
+                timeout_seconds=10, message="末次看门狗等待超时",
+            )
+            await worker._maintenance()
+            await worker._maintenance()
+            async with session_factory(engine)() as session:
+                job = await BackgroundJobRepository(session).get(job_id)
+                run = await session.scalar(select(ResearchRunModel).where(ResearchRunModel.run_id == run_id))
+                assert job is not None
+                assert run is not None
+                assert (job.status, job.error_code) == ("failed", "max_retries_exceeded")
+                assert (run.status, run.error_code) == ("interrupted", "max_retries_exceeded")
+                assert job.attempt == 1
+                assert job.lease_until is None
+                assert job.timing is not None
+                history = job.timing["attempt_history"]
+                assert isinstance(history, list)
+                assert len(history) == 1
+                assert history[0]["error_code"] == "stall_watchdog"
+                assert history[0]["phase"] == "research_run:decision_load financial 256/512"
+                assert history[0]["progress_done"] == 13
+                checkpoint = job.timing["checkpoint"]
+                assert isinstance(checkpoint, dict)
+                assert checkpoint["ledger_checksum"] == "b" * 64
+        finally:
+            async with session_factory(engine)() as session:
+                await session.execute(delete(ResearchRunModel).where(ResearchRunModel.run_id == run_id))
+                await session.commit()
 
     async def test_progressing_job_not_killed(self, engine: AsyncEngine) -> None:
         """对照:持续上报 progress 的健康 job(阈值同样紧张)不误杀。"""

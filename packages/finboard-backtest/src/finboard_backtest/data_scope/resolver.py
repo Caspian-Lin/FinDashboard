@@ -19,7 +19,7 @@ import hashlib
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_backtest.data_scope.calendar import (
@@ -40,6 +40,7 @@ from finboard_backtest.data_scope.contracts import (
     ScopeResolution,
     ScopeUniverseResult,
     ScopeWindow,
+    SymbolCoverage,
     scope_checksum,
 )
 from finboard_data.datasets import (
@@ -53,9 +54,8 @@ from finboard_persistence.models import (
     InstrumentModel,
     ResearchStrategySpecModel,
 )
-from finboard_shared.types import AssetClass, InstrumentType, ListingStatus
+from finboard_shared.types import AssetClass, InstrumentType
 
-_UNIVERSE_LIMIT = 2000
 _PREVIEW_LIMIT = 50
 _MISSING_PREVIEW = 200
 _ALT_LIMIT = 3
@@ -128,10 +128,15 @@ async def resolve_data_scope(
             "没有可撮合的下一交易日,执行期会 fail-closed"
         )
 
-    universe, universe_blockers, resolved_symbols = await _resolve_universe(
-        session, spec, window.decision_start, warnings
+    universe, universe_blockers, resolved_symbols, missing_from_catalog = await _resolve_universe(
+        session, spec, window.decision_start, warnings, decision_end=window.decision_end
     )
     blockers.extend(universe_blockers)
+    symbol_coverage: SymbolCoverage = "checked"
+    if not resolved_symbols:
+        symbol_coverage = "not_checked"
+    elif universe.resolved_count < universe.requested_count:
+        symbol_coverage = "resolved_only"
 
     chosen, missing_by_dataset, release_blockers, release_alts = (
         await _select_releases(
@@ -140,10 +145,21 @@ async def resolve_data_scope(
             window,
             resolved_symbols,
             warnings,
+            symbol_coverage=symbol_coverage,
         )
     )
     blockers.extend(release_blockers)
     alternatives.extend(release_alts)
+    if spec.fields:
+        fields: set[str] = set()
+        repo = _repo(session)
+        for release in chosen.values():
+            fields.update(await repo.release_fields(release.artifact_id))
+        missing_fields = sorted(set(spec.fields) - fields)
+        if missing_fields:
+            blockers.append(_make_blocker(
+                "scope_required_fields_missing", "冻结发布缺少声明字段: " + ", ".join(missing_fields),
+            ))
 
     bars = chosen.get(CatalogDataset.BARS)
     gaps = ScopeGaps(
@@ -153,6 +169,11 @@ async def resolve_data_scope(
             for key, value in missing_by_dataset.items()
             if key is not CatalogDataset.BARS and value
         },
+        missing_from_catalog=tuple(missing_from_catalog[:_MISSING_PREVIEW]),
+        missing_from_catalog_count=len(missing_from_catalog),
+        bars_symbol_coverage=(
+            symbol_coverage if CatalogDataset.BARS in missing_by_dataset else "not_checked"
+        ),
     )
 
     if spec.benchmarks:
@@ -166,7 +187,7 @@ async def resolve_data_scope(
             )
         else:
             benchmark_missing = await _repo(session).missing_symbols(
-                bars.artifact_id, spec.benchmarks
+                bars.artifact_id, spec.benchmarks, ready_only=True
             )
             if benchmark_missing:
                 blockers.append(
@@ -192,7 +213,7 @@ async def resolve_data_scope(
 
     release_ids = tuple(sorted(item.artifact_id for item in chosen.values()))
     resolution_id = _resolution_id(
-        checksum, release_ids, resolver_version, window
+        checksum, release_ids, resolver_version, window, symbols=tuple(resolved_symbols)
     )
     return ScopeResolution(
         resolution_id=resolution_id,
@@ -210,6 +231,7 @@ async def resolve_data_scope(
         alternatives=tuple(alternatives),
         affected_strategies=affected,
         resolver_version=resolver_version,
+        execution_symbols=tuple(resolved_symbols),
     )
 
 
@@ -223,8 +245,10 @@ async def _resolve_universe(
     spec: DataScopeSpec,
     decision_start: date,
     warnings: list[str],
-) -> tuple[ScopeUniverseResult, list[ScopeBlocker], list[str]]:
-    """解析候选池:返回 ``(预览结果, blockers, 标的列表)``。
+    *,
+    decision_end: date | None = None,
+) -> tuple[ScopeUniverseResult, list[ScopeBlocker], list[str], list[str]]:
+    """解析候选池,同时返回已解析标的和未登记标的。
 
     一次查询同时产出「预览统计」与「用于发布缺口检查的标的清单」——
     两段各自查一遍(旧实现)会在排除统计与真实集合之间留下漂移口子。
@@ -234,6 +258,8 @@ async def _resolve_universe(
 
     blockers: list[ScopeBlocker] = []
     filters = spec.universe.filters
+    last_decision = decision_end or decision_start
+    preview_limit = min(spec.universe.selection_limit or _PREVIEW_LIMIT, _PREVIEW_LIMIT)
     min_listing = timedelta(days=filters.min_listing_days)
     # 未映射资产大类在**任何**路径都阻塞(explicit_symbols 早退也一样):
     # 声明了无法映射的范围等于声明无效,不能因为标的另行显式声明就静默放行。
@@ -258,6 +284,7 @@ async def _resolve_universe(
                 ),
                 blockers,
                 [],
+                [],
             )
     if (
         filters.exclude_benchmark_only
@@ -277,7 +304,6 @@ async def _resolve_universe(
                     InstrumentModel.code,
                     InstrumentModel.list_date,
                     InstrumentModel.delist_date,
-                    InstrumentModel.status,
                 ).where(InstrumentModel.code.in_(explicit))
             )
         ).all()
@@ -292,12 +318,12 @@ async def _resolve_universe(
             )
         eligible: list[str] = []
         excluded: dict[str, int] = {}
-        for code, list_date, delist_date, status in found.values():
+        for code, list_date, delist_date in found.values():
             reason = _lifecycle_exclusion(
                 list_date,
                 delist_date,
-                status,
                 decision_start,
+                last_decision,
                 min_listing=min_listing,
                 filters=filters,
             )
@@ -322,16 +348,17 @@ async def _resolve_universe(
             ScopeUniverseResult(
                 requested_count=len(explicit),
                 resolved_count=len(resolved),
-                truncated=False,
-                symbols_preview=tuple(resolved[:_PREVIEW_LIMIT]),
+                truncated=len(resolved) > preview_limit,
+                symbols_preview=tuple(resolved[:preview_limit]),
                 excluded=excluded,
             ),
             blockers,
             resolved,
+            missing,
         )
 
     conditions: list[Any] = [
-        InstrumentModel.list_date <= decision_start - min_listing,
+        InstrumentModel.list_date <= last_decision - min_listing,
     ]
     if spec.universe.markets:
         conditions.append(
@@ -352,34 +379,17 @@ async def _resolve_universe(
             (InstrumentModel.delist_date.is_(None))
             | (InstrumentModel.delist_date >= decision_start)
         )
-        conditions.append(InstrumentModel.status != ListingStatus.DELISTED.value)
-    if filters.exclude_suspended:
-        conditions.append(InstrumentModel.status != ListingStatus.SUSPENDED.value)
     if filters.exclude_benchmark_only:
         conditions.append(
             InstrumentModel.instrument_type.notin_(
                 (InstrumentType.INDEX.value, InstrumentType.FUTURES.value)
             )
         )
-    total = int(
-        (
-            await session.execute(
-                select(func.count()).select_from(InstrumentModel).where(*conditions)
-            )
-        ).scalar_one()
-    )
-    limit = spec.universe.selection_limit or _UNIVERSE_LIMIT
-    truncated = total > limit
-    if truncated:
-        warnings.append(
-            f"标的池 {total} 只超过上限 {limit},仅解析前 {limit} 只"
-        )
     selected_rows = (
         await session.execute(
             select(InstrumentModel.code)
             .where(*conditions)
             .order_by(InstrumentModel.code)
-            .limit(limit)
         )
     ).all()
     resolved = [str(row[0]) for row in selected_rows]
@@ -392,36 +402,32 @@ async def _resolve_universe(
         )
     return (
         ScopeUniverseResult(
-            requested_count=total,
+            requested_count=len(resolved),
             resolved_count=len(resolved),
-            truncated=truncated,
-            symbols_preview=tuple(resolved[:_PREVIEW_LIMIT]),
+            truncated=len(resolved) > preview_limit,
+            symbols_preview=tuple(resolved[:preview_limit]),
         ),
         blockers,
         resolved,
+        [],
     )
 
 
 def _lifecycle_exclusion(
     list_date: date | None,
     delist_date: date | None,
-    status: str,
     decision_start: date,
+    decision_end: date,
     *,
     min_listing: timedelta,
     filters: ScopeFilters,
 ) -> str | None:
-    if list_date is None or list_date > decision_start:
+    if list_date is None or list_date > decision_end:
         return "not_listed"
-    if list_date > decision_start - min_listing:
+    if list_date > decision_end - min_listing:
         return "listing_too_short"
-    if filters.exclude_delisted:
-        if status == ListingStatus.DELISTED.value:
-            return "delisted"
-        if delist_date is not None and delist_date < decision_start:
-            return "delisted"
-    if filters.exclude_suspended and status == ListingStatus.SUSPENDED.value:
-        return "suspended"
+    if filters.exclude_delisted and delist_date is not None and delist_date < decision_start:
+        return "delisted"
     return None
 
 
@@ -469,6 +475,8 @@ async def _select_releases(
     window: ScopeWindow,
     symbols: list[str],
     warnings: list[str],
+    *,
+    symbol_coverage: SymbolCoverage,
 ) -> tuple[
     dict[CatalogDataset, ResolvedRelease],
     dict[CatalogDataset, tuple[str, ...]],
@@ -544,11 +552,8 @@ async def _select_releases(
                         end_date=header.end_date,
                         coverage_pct=header.coverage_pct,
                         symbol_count=header.symbol_count,
-                        reason=(
-                            "窗口覆盖 + 标的齐全"
-                            if not missing
-                            else f"窗口覆盖,缺 {len(missing)} 只标的"
-                        ),
+                        reason=_release_reason(symbol_coverage, len(symbols), len(missing)),
+                        symbol_coverage=symbol_coverage,
                     ),
                     missing,
                 )
@@ -583,11 +588,7 @@ async def _select_releases(
                     dataset=dataset,
                     release_id=resolved.artifact_id,
                     version=resolved.version,
-                    reason=(
-                        "可选数据集可用(不进入冻结集合,需要时加入 required)"
-                        if not missing
-                        else f"可选数据集可用但缺 {len(missing)} 只标的(容忍)"
-                    ),
+                    reason=f"可选数据集 · {resolved.reason}",
                 )
             )
             if missing:
@@ -617,6 +618,16 @@ async def _select_releases(
             )
 
     return chosen, missing_by_dataset, blockers, alternatives
+
+
+def _release_reason(coverage: SymbolCoverage, resolved_count: int, missing_count: int) -> str:
+    if coverage == "not_checked":
+        return "窗口覆盖。有效标的为零,未检查标的覆盖"
+    if coverage == "resolved_only":
+        return f"窗口覆盖。核查已解析的 {resolved_count} 只标的,其中缺 {missing_count} 只"
+    if missing_count:
+        return f"窗口覆盖,缺 {missing_count} 只标的"
+    return "窗口覆盖 + 标的齐全"
 
 
 async def _candidate_headers(
@@ -659,7 +670,7 @@ async def _check_header(
         return None
     if not await repo.ensure_instruments(header.release_id):
         return None
-    return await repo.missing_symbols(header.release_id, symbols)
+    return await repo.missing_symbols(header.release_id, symbols, ready_only=True)
 
 
 def _make_blocker(
@@ -776,6 +787,8 @@ def _resolution_id(
     release_ids: tuple[str, ...],
     resolver_version: str,
     window: ScopeWindow,
+    *,
+    symbols: tuple[str, ...] = (),
 ) -> str:
     """内容指纹:scope + 发布集合 + 解析器版本 + **解析出的窗口**。
 
@@ -790,9 +803,10 @@ def _resolution_id(
         f"{window.warmup_sessions}|{window.decision_sessions}|"
         f"{window.tail_sessions}|{','.join(sorted(window.calendar_markets))}"
     )
-    digest = hashlib.sha256(
-        f"{checksum}|{','.join(release_ids)}|{resolver_version}|{window_key}".encode()
-    ).hexdigest()[:16]
+    identity = f"{checksum}|{','.join(release_ids)}|{resolver_version}|{window_key}"
+    if symbols:
+        identity += "|" + ",".join(symbols)
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     return f"SC-{digest}"
 
 

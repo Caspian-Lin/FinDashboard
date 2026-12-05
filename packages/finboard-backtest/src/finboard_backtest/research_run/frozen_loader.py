@@ -59,10 +59,11 @@ if TYPE_CHECKING:
     from finboard_data.releases import (
         FrozenReleaseProvider,
         PointInTimeBar,
+        ReleaseCapabilityError,
         ReleasedInstrument,
     )
-    from finboard_data.research import DailySecurityMetrics
-    from finboard_shared.types import Market
+    from finboard_data.research import DailySecurityMetrics, FinancialIndicator
+    from finboard_shared.types import InstrumentType, Market
 
 logger = structlog.get_logger(__name__)
 
@@ -196,6 +197,9 @@ def _declared_domain_instruments(
     narrowed, _missing = explicit_symbol_domain(
         manifest.strategy_spec.universe, instruments
     )
+    scope = manifest.scoped_execution_symbols
+    if scope is not None:
+        narrowed = [item for item in narrowed if item.code in scope]
     if len(narrowed) != len(instruments):
         logger.debug(
             "frozen_loader.close_matrix_domain_narrowed",
@@ -333,23 +337,26 @@ class SymbolCloseHistory:
             datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=micros)
         ).astimezone(tz)
 
-    def visible_index(self, as_of: datetime) -> int:
-        """``as_of`` 时点可见最后一根的索引;-1 表示无可见 bar。"""
+    def visible_index(self, as_of: datetime, *, same_session: bool = False) -> int:
+        """返回时点可见的最后一根索引,可限定同一交易日。"""
         if self.available_at_us.size and (
             (as_of.tzinfo is not None) != self.available_tz_aware
         ):
             raise TypeError("can't compare offset-naive and offset-aware datetimes")
+        day_number = as_of.date().toordinal() - _EPOCH_ORDINAL
         index = min(
             int(np.searchsorted(self.available_at_us, _datetime_epoch_micros(as_of), side="right")),
             int(
                 np.searchsorted(
                     self.date_days,
-                    as_of.date().toordinal() - _EPOCH_ORDINAL,
+                    day_number,
                     side="right",
                 )
             ),
-        )
-        return index - 1
+        ) - 1
+        if same_session and index >= 0 and self.date_days[index] != day_number:
+            return -1
+        return index
 
     def close_at(self, as_of: datetime) -> float | None:
         """``as_of`` 时点可见的最新 close;无可见 bar 时为 ``None``。"""
@@ -586,6 +593,11 @@ class LoadedDecisionContext:
     # 信息(research_suspensions 未同步或未接线),消费端行为与历史一致。
     decision_suspended: frozenset[str] = field(default_factory=frozenset)
     execution_suspended: frozenset[str] = field(default_factory=frozenset)
+    fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
+
+
+type FinancialObservation = FinancialIndicator | ReleaseCapabilityError | None
+type FinancialBatch = dict[tuple[str, datetime], dict[str, FinancialObservation]]
 
 
 class SuspensionView:
@@ -657,7 +669,7 @@ class FrozenInputLoader:
     _price_precompute_built: bool = field(default=False, init=False, repr=False)
     # 发布和显式标的域冻结后,所有期次共用候选与执行元数据值。
     _market_metadata: tuple[
-        tuple[FrozenArtifactRef, tuple[str, ...]],
+        tuple[FrozenArtifactRef, tuple[str, ...], frozenset[str] | None],
         tuple[UniverseCandidate, ...],
         dict[str, AssetLotInfo],
     ] | None = field(default=None, init=False, repr=False)
@@ -815,7 +827,8 @@ class FrozenInputLoader:
         release_ref: FrozenArtifactRef,
         provider: FrozenReleaseProvider,
     ) -> tuple[tuple[UniverseCandidate, ...], dict[str, AssetLotInfo]]:
-        key = (release_ref, tuple(manifest.strategy_spec.universe.explicit_symbols))
+        key = (release_ref, tuple(manifest.strategy_spec.universe.explicit_symbols),
+               manifest.scoped_execution_symbols)
         cached = self._market_metadata
         if cached is None or cached[0] != key:
             candidates, lots = _build_candidates_and_lots(
@@ -825,12 +838,36 @@ class FrozenInputLoader:
             self._market_metadata = cached
         return cached[1], cached[2]
 
+    async def prepare_financial_batch(
+        self,
+        manifest: ResearchRunManifest,
+        decision_ats: Sequence[datetime],
+        progress: PrecomputeProgressReporter | None,
+    ) -> FinancialBatch:
+        from finboard_data.releases import FrozenReleaseProvider, ReleaseDatasetKind
+
+        result: FinancialBatch = {}
+        if len(decision_ats) < 2:
+            return result
+        bar_ref = self._bars_release_ref(manifest)
+        candidates, _ = self._market_inputs(manifest, bar_ref, self.release_provider_factory(bar_ref.artifact_id))
+        for ref in manifest.dataset_releases:
+            provider = self.release_provider_factory(ref.artifact_id)
+            if isinstance(provider, FrozenReleaseProvider) and (
+                provider.release.dataset_kind is ReleaseDatasetKind.FINANCIAL_INDICATORS
+            ):
+                periods = await _prepare_financial_observations(provider, candidates, decision_ats, progress)
+                result.update(((ref.artifact_id, at), period)
+                              for at, period in zip(decision_ats, periods, strict=True))
+        return result
+
     async def load_context(
         self,
         manifest: ResearchRunManifest,
         *,
         decision_at: datetime,
         execution_at: datetime,
+        financial_batch: Mapping[tuple[str, datetime], Mapping[str, FinancialObservation]] | None = None,
     ) -> LoadedDecisionContext:
         """加载单个决策时点的机械字段。
 
@@ -872,6 +909,7 @@ class FrozenInputLoader:
             included_candidates,
             execution_at=execution_at,
             want_open=_wants_execution_open(manifest),
+            require_session=manifest.requires_execution_session_bar,
         )
         # issue #360 双轨:声明 series 时 u_ 因子观测优先从 series.values 取
         # (按决策日索引),同因子的快照观测让位;未声明走纯快照路径。
@@ -886,7 +924,7 @@ class FrozenInputLoader:
         )
         features = (*series_features, *features)
         research_features, research_missing = await self._load_research_features(
-            manifest, included_candidates, decision_at
+            manifest, included_candidates, decision_at, financial_batch=financial_batch,
         )
         features = (*features, *research_features)
         if research_missing:
@@ -917,6 +955,13 @@ class FrozenInputLoader:
             if self.suspension_view is not None
             else frozenset()
         )
+        from finboard_backtest.research_run.fee_schedule import STAMP_DUTY_SCHEDULE_KEY
+
+        fee_instruments = (
+            {item.code: (item.market, item.instrument_type) for item in provider.release.instruments
+             if item.code in lot_info_by_symbol}
+            if STAMP_DUTY_SCHEDULE_KEY in manifest.fee_config else {}
+        )
         return LoadedDecisionContext(
             business_date=decision_at.date(),
             decision_at=decision_at,
@@ -931,6 +976,7 @@ class FrozenInputLoader:
             research_release_missing_symbols=research_missing,
             decision_suspended=decision_suspended,
             execution_suspended=execution_suspended,
+            fee_instruments=fee_instruments,
         )
 
     async def load_resume_stub(
@@ -988,7 +1034,8 @@ class FrozenInputLoader:
         )
         prices = await self._load_close_prices(provider, candidates, decision_at)
         execution_prices = await self._load_execution_prices(
-            provider, candidates, execution_at=execution_at, want_open=want_open
+            provider, candidates, execution_at=execution_at, want_open=want_open,
+            require_session=manifest.requires_execution_session_bar,
         )
         return ResumeInputStub(
             business_date=decision_at.date(),
@@ -1154,6 +1201,7 @@ class FrozenInputLoader:
         *,
         execution_at: datetime,
         want_open: bool,
+        require_session: bool = False,
     ) -> dict[str, float]:
         """按执行假设读取各标的的执行价(issue #336)。
 
@@ -1170,8 +1218,8 @@ class FrozenInputLoader:
         「``read_as_of`` 无可见 bar」(未上市 / 数据缺口)的**权威回答**:
         对象路径在同一门控下必然同样为空(#439 切片等值),不再回退读盘——
         r11 实测全市场发布下未上市标的每期 ~600 只 x 75 期 ≈ 4.65 万次
-        全文件回退读 / 2.13GB,即此项纯浪费。执行日无 bar 但**存在**更早
-        可见 bar 的标的(停牌降级)仍取最后可见 bar 的价格(语义不变)。
+        全文件回退读 / 2.13GB,即此项纯浪费。``require_session`` 要求执行日
+        bar,旧清单在执行日无 bar 时仍取最后可见价格。
         """
         read_as_of = _end_of_day(execution_at)
         await self._ensure_close_histories(provider, candidates, include_open=want_open)
@@ -1182,17 +1230,14 @@ class FrozenInputLoader:
             if history is None:
                 fallback.append(candidate)
                 continue
-            if want_open and history.opens is None:
+            values = history.opens if want_open else history.closes
+            if values is None:
                 # close-only 矩阵遇到 open 请求 → 该标的回退对象路径读取。
                 fallback.append(candidate)
                 continue
-            value = (
-                history.open_at(read_as_of)
-                if want_open
-                else history.close_at(read_as_of)
-            )
-            if value is not None:
-                prices[candidate.symbol] = value
+            index = history.visible_index(read_as_of, same_session=require_session)
+            if index >= 0:
+                prices[candidate.symbol] = float(values[index])
             # else:矩阵对「无可见 bar」的权威 None,不回退(issue #454)。
         if fallback:
             logger.debug(
@@ -1203,7 +1248,8 @@ class FrozenInputLoader:
             )
             prices.update(
                 await _load_execution_prices_from_bars(
-                    provider, fallback, read_as_of, want_open=want_open
+                    provider, fallback, read_as_of, want_open=want_open,
+                    require_session=require_session,
                 )
             )
         return prices
@@ -1234,6 +1280,48 @@ class FrozenInputLoader:
             prices.update(await _load_close_prices(provider, fallback, as_of))
         return prices
 
+    async def decision_history_coverage(
+        self,
+        provider: FrozenReleaseProvider,
+        candidates: Sequence[UniverseCandidate],
+        decision_at: datetime,
+        sessions: Sequence[date],
+    ) -> dict[str, float]:
+        """近 60 个已到交易日内,按上市日起算的 PIT 日线覆盖率。"""
+        days = tuple(day for day in sessions if day <= decision_at.date())[-60:]
+        if not days:
+            return {}
+        dates = np.asarray([day.toordinal() - _EPOCH_ORDINAL for day in days])
+        listed = {item.code: item.list_date for item in provider.release.instruments}
+        semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
+
+        async def coverage(candidate: UniverseCandidate) -> float:
+            first = listed.get(candidate.symbol) or days[0]
+            expected = dates[np.searchsorted(dates, first.toordinal() - _EPOCH_ORDINAL):]
+            if not expected.size:
+                return 0.0
+            history = self._close_histories.get(candidate.symbol)
+            if history is not None:
+                end = history.visible_index(decision_at) + 1
+                start = int(np.searchsorted(history.date_days, expected[0]))
+                observed = history.date_days[start:end]
+            else:
+                from finboard_shared.models import Symbol
+
+                async with semaphore:
+                    bars = await provider.fetch_point_in_time_bars(
+                        Symbol(code=candidate.symbol, market=_market_from_value(candidate.market)),
+                        provider.release.period, max(first, days[0]), days[-1],
+                        decision_at=decision_at, adjust=provider.release.adjustment,
+                    )
+                observed = np.asarray([
+                    item.bar.timestamp.date().toordinal() - _EPOCH_ORDINAL for item in bars
+                ])
+            return float(np.intersect1d(expected, observed).size / expected.size)
+
+        results = await asyncio.gather(*(coverage(candidate) for candidate in candidates))
+        return dict(zip((candidate.symbol for candidate in candidates), results, strict=True))
+
     def _bars_release_ref(self, manifest: ResearchRunManifest) -> FrozenArtifactRef:
         """取 bars 主发布引用;缺少或存在多个时 fail-closed。"""
         from finboard_data.releases import ReleaseDatasetKind
@@ -1255,6 +1343,8 @@ class FrozenInputLoader:
         manifest: ResearchRunManifest,
         candidates: Sequence[UniverseCandidate],
         decision_at: datetime,
+        *,
+        financial_batch: Mapping[tuple[str, datetime], Mapping[str, FinancialObservation]] | None = None,
     ) -> tuple[tuple[FeatureValue, ...], dict[str, tuple[str, ...]]]:
         """从研究数据发布(daily_metrics / financial_indicators)加载 PIT 观测。
 
@@ -1284,7 +1374,8 @@ class FrozenInputLoader:
                 values.extend(metrics)
             elif kind is ReleaseDatasetKind.FINANCIAL_INDICATORS:
                 financials, missing = await _load_financial_features(
-                    provider, candidates, decision_at, release_ref.artifact_id
+                    provider, candidates, decision_at, release_ref.artifact_id,
+                    precomputed=(financial_batch or {}).get((release_ref.artifact_id, decision_at)),
                 )
                 values.extend(financials)
             else:
@@ -1876,11 +1967,52 @@ async def _build_daily_metrics_precompute(
     )
 
 
+async def _prepare_financial_observations(
+    provider: FrozenReleaseProvider,
+    candidates: Sequence[UniverseCandidate],
+    decision_ats: Sequence[datetime],
+    progress: PrecomputeProgressReporter | None,
+) -> tuple[dict[str, FinancialObservation], ...]:
+    from finboard_data.releases import ReleaseCapabilityError
+    from finboard_shared.models import Symbol
+
+    semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
+    periods: tuple[dict[str, FinancialObservation], ...] = tuple({} for _ in decision_ats)
+
+    async def load(candidate: UniverseCandidate) -> tuple[FinancialIndicator | None, ...]:
+        symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+        async with semaphore:
+            return await provider.fetch_latest_financial_indicators(symbol, decision_ats=decision_ats)
+
+    for offset in range(0, len(candidates), 256):
+        chunk = candidates[offset:offset + 256]
+        results = await asyncio.gather(*(load(candidate) for candidate in chunk), return_exceptions=True)
+        for candidate, result in zip(chunk, results, strict=True):
+            if isinstance(result, ReleaseCapabilityError):
+                for period in periods:
+                    period[candidate.symbol] = result
+            elif isinstance(result, Exception):
+                # 在原逐期路径等待到标的入选再校验,保留首个失败决策与 PIT 边界。
+                continue
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                for period, observation in zip(periods, result, strict=True):
+                    period[candidate.symbol] = observation
+        if progress is not None:
+            with contextlib.suppress(Exception):
+                await progress(f"research_run:decision_load financial "
+                               f"{decision_ats[0].date()} {offset + len(chunk)}/{len(candidates)}")
+    return periods
+
+
 async def _load_financial_features(
     provider: FrozenReleaseProvider,
     candidates: Sequence[UniverseCandidate],
     decision_at: datetime,
     release_id: str,
+    *,
+    precomputed: Mapping[str, FinancialObservation] | None = None,
 ) -> tuple[list[FeatureValue], tuple[str, ...]]:
     """把 financial_indicators 发布观测映射为因子值(PIT 门控)。
 
@@ -1888,35 +2020,39 @@ async def _load_financial_features(
     缺失并计入返回的 missing 元组,不回退外部数据源、不 fail-closed。
     """
     from finboard_data.factors import FactorInputBatch, FactorInputRecord
-    from finboard_data.releases import ReleaseCapabilityError
-    from finboard_data.research import FinancialIndicator
+    from finboard_data.releases import FrozenReleaseProvider, ReleaseCapabilityError
     from finboard_shared.models import Symbol
 
     semaphore = asyncio.Semaphore(_LOAD_CONCURRENCY)
 
-    async def _one(
-        candidate: UniverseCandidate,
-    ) -> tuple[FactorInputRecord | None, bool]:
-        async with semaphore:
-            symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
-            try:
-                records = await provider.fetch_financial_indicators(
-                    symbol,
-                    decision_at=decision_at,
-                )
-            except ReleaseCapabilityError:
-                # 标的不在该研究发布中:计入缺失,继续其余标的( bars 主发布缺
-                # 标的仍由候选构建 fail-closed,语义见 factor_lab #212 注释)。
-                return None, True
-        if not records:
-            return None, False
-        # 同一 report_period 保留公告修订(update_flag);跨期取最新公告的一期。
+    async def _latest(symbol: Symbol) -> FinancialIndicator | None:
+        if isinstance(provider, FrozenReleaseProvider):
+            return await provider.fetch_latest_financial_indicator(symbol, decision_at=decision_at)
+        records = await provider.fetch_financial_indicators(symbol, decision_at=decision_at)
         by_period: dict[date, FinancialIndicator] = {}
         for item in records:
             previous = by_period.get(item.report_period)
             if previous is None or item.available_at > previous.available_at:
                 by_period[item.report_period] = item
-        latest = max(by_period.values(), key=lambda item: item.available_at)
+        return max(by_period.values(), key=lambda item: item.available_at, default=None)
+
+    async def _one(
+        candidate: UniverseCandidate,
+    ) -> tuple[FactorInputRecord | None, bool]:
+        if precomputed is not None and candidate.symbol in precomputed:
+            observation = precomputed[candidate.symbol]
+            if isinstance(observation, ReleaseCapabilityError):
+                return None, True
+            latest = observation
+        else:
+            async with semaphore:
+                symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+                try:
+                    latest = await _latest(symbol)
+                except ReleaseCapabilityError:
+                    return None, True
+        if latest is None:
+            return None, False
         return (
             FactorInputRecord(
                 symbol=candidate.symbol,
@@ -2998,12 +3134,12 @@ async def _load_execution_prices_from_bars(
     read_as_of: datetime,
     *,
     want_open: bool,
+    require_session: bool = False,
 ) -> dict[str, float]:
     """逐期对象路径读取执行价(issue #336;矩阵未覆盖 / 未携带 opens 的回退)。
 
     与 :func:`_load_close_prices` 同一 PIT 门控与并发语义,取最后可见 bar 的
-    open(next_open)或 close(next_close);执行日无 bar 的标的沿用最后
-    可见 bar 的价格(与矩阵路径同一降级语义)。
+    open(next_open)或 close(next_close)。要求执行日 bar 时,拒绝用历史价替代。
     """
     from finboard_shared.models import Symbol
 
@@ -3017,7 +3153,7 @@ async def _load_execution_prices_from_bars(
                     market=_market_from_value(candidate.market),
                 ),
                 provider.release.period,
-                provider.release.start_date,
+                read_as_of.date() if require_session else provider.release.start_date,
                 read_as_of.date(),
                 decision_at=read_as_of,
                 adjust=provider.release.adjustment,
@@ -3025,6 +3161,8 @@ async def _load_execution_prices_from_bars(
         if not bars:
             return None
         last = bars[-1].bar
+        if require_session and last.timestamp.date() != read_as_of.date():
+            return None
         return float(last.open if want_open else last.close)
 
     results = await asyncio.gather(

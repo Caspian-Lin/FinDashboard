@@ -28,12 +28,13 @@ from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from finboard_api.routes.data_backfill import (
     BackfillPreviewRequest,
@@ -77,6 +78,7 @@ from finboard_backtest.data_scope.contracts import (
 )
 from finboard_backtest.research_run.contracts import ResearchActorType
 from finboard_data.datasets import CatalogDataset
+from finboard_mcp.tools.data_backfill import data_backfill_preview
 from finboard_persistence import session_factory
 from finboard_persistence.background_job_repo import BackgroundJobRepository
 from finboard_persistence.models import (
@@ -90,6 +92,7 @@ from finboard_persistence.models import (
     TradeCalModel,
 )
 from finboard_persistence.trade_calendar_repo import TradeCalRepository
+from tests.integration.test_report_export_mcp_e2e import _make_app
 
 pytestmark = pytest.mark.asyncio
 
@@ -685,6 +688,58 @@ class TestDedupe:
 
 
 class TestSourceIsolation:
+    async def test_mcp_preview_reuses_covered_tushare_raw_bars(
+        self, db_session: AsyncSession, calendar: None,
+    ) -> None:
+        await _seed_release(
+            db_session, release_id="DR-tushare-none", dataset="bars", kind="bars",
+            source="tushare", adjustment="none", start=_SEED_START, end=_SEED_END,
+            symbols=_SYMBOLS,
+        )
+        await db_session.commit()
+        spec = _spec(dataset=CatalogDataset.BARS, source="tushare", adjustment="none")
+        engine = db_session.bind
+        assert isinstance(engine, AsyncEngine)
+        preview = await data_backfill_preview(_make_app(engine), spec=spec.model_dump(mode="json"))
+        assert preview.data is not None, preview.error
+        assert preview.data["blockers"] == []
+        item = preview.data["items"][0]
+        assert item["action"] == "noop"
+        assert item["missing_ranges"] == []
+        assert [release["id"] for release in item["covered_by"]] == ["DR-tushare-none"]
+
+    async def test_tushare_raw_bars_publish_uses_the_frozen_gap_and_distinct_identity(
+        self, db_session: AsyncSession, calendar: None,
+        maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        spec = _spec(dataset=CatalogDataset.BARS, source="tushare", adjustment="none")
+        result = await _submit(db_session, spec, key="tushare-raw-bars")
+        assert result.plan.blockers == ()
+        item = result.plan.items[0]
+        update_cache = AsyncMock(return_value=True)
+        create_provider = Mock(return_value=Mock(update_cache=update_cache))
+        monkeypatch.setattr(
+            "finboard_backtest.background_jobs.executors._providers.build_bar_provider",
+            create_provider,
+        )
+        harness = _StrictHarness(maker)
+        outcome, error = await _execute(maker, result.request_id, harness=harness)
+        assert error is None, error
+        assert outcome is not None
+        assert outcome.status == "succeeded"
+        assert create_provider.call_args.kwargs["allow_foreign_cache"] is False
+        calls = [(call.args[0].code, *call.args[2:], call.kwargs["adjust"])
+                 for call in update_cache.await_args_list]
+        assert calls == [(code, start, end, "none") for start, end in item.missing_ranges
+                         for code in item.symbols]
+        assert not harness.calls["bulk_download"]
+        published = harness.calls["dataset_publish"][0]
+        assert published["adjustment"] == "none"
+        assert published["release_id"] == release_id_for("bars", result.request_id, "none", "tushare")
+        assert published["release_id"] != release_id_for("bars", result.request_id, "qfq", "tushare")
+        retry = await _submit(db_session, spec, key="tushare-raw-bars")
+        assert retry.request_id == result.request_id
+
     @pytest.mark.parametrize("source", ["tushare", "Tushare"])
     async def test_tushare_bars_reuses_only_same_source_coverage(
         self, db_session: AsyncSession, calendar: None, source: str

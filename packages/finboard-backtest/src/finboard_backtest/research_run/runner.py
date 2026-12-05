@@ -23,6 +23,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
 from finboard_backtest.research_run.contracts import (
     REPLAYABLE_SOURCE_STATUSES,
     RESEARCH_PORTFOLIO_PIPELINE_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     ConstraintOutcome,
     DecisionBundle,
     DecisionLedgerRecord,
@@ -105,21 +106,13 @@ _DECISION_STAGES = (
     ResearchRunStage.LEDGER,
 )
 
-#: 单个 decision 内按 _DECISION_STAGES 逐一持久化的工件阶段数(13),与 REPORT
-#: 工件一起构成「stage x decision」进度计量单位(issue #188)。决策总数 N 在执行
-#: 期才得知,故 total 采用「随新决策被发现而递增」的自修正语义(worker 侧
-#: ``update_progress`` 对 total 只增不减,二者兼容)。
-#:
-#: phase 编码(issue #188 + #308):done/total 数值保持 #188 的
-#: 「stage x decision」口径不变;决策执行期的 phase 在 stage 名后追加决策级
-#: 上下文 ``research_run:<stage>#<序号>@<YYYY-MM-DD>``(序号 1-based、日期为
-#: decision business_date),job 视图(MCP ``finboard_job_get`` / REST
-#: ``GET /api/jobs/{id}`` / 前端任务中心)不必再靠 ``(done-1)//13`` 反推;
-#: REPORT 段与终态 phase 保持 ``research_run:report`` / ``research_run:<status>``
-#: 原样(#188 终态兼容不变)。加载期 phase 由 signal_engine 的分块探针
-#: (#306/#308)以 ``research_run:decision_load k/N`` 上报,与本地数值口径无耦合
-#: (probe 只写 phase,不写 done/total,避免与 #188 数值口径冲突)。
+#: 整次任务按已落库的决策工件、报告工件和任务成功收口计量。
 DECISION_STAGE_COUNT = len(_DECISION_STAGES)
+RESEARCH_RUN_COMPLETION_STEPS = 2
+
+
+def research_run_work_total(decision_count: int) -> int:
+    return decision_count * DECISION_STAGE_COUNT + RESEARCH_RUN_COMPLETION_STEPS
 
 #: 进度回调钩子:(done, total, phase) → None,与 background_jobs 的
 #: ``ProgressCallback`` 结构同构;None 表示不对外上报(内存 / 直连 REST 调用)。
@@ -245,6 +238,11 @@ class ResearchRunCoordinator:
         resume_spool: ResumeCheckpointSpool | None = None
         try:
             adapter.validate_manifest(manifest)
+            planned_decisions = getattr(adapter, "planned_decision_count", None)
+            work_total = (
+                research_run_work_total(planned_decisions)
+                if isinstance(planned_decisions, int) else None
+            )
             try:
                 await self._transition(
                     manifest.run_id,
@@ -385,7 +383,6 @@ class ResearchRunCoordinator:
                             )
                         ):
                             reused_checkpoints += 1
-                            await _report_decision_progress(progress, len(decisions), decision)
                         else:
                             if resume_spool is not None:
                                 # 普通前缀的账本校验不消费 features。若二次复查失败,
@@ -399,10 +396,10 @@ class ResearchRunCoordinator:
                                 manifest.run_id,
                                 len(decisions),
                                 decision,
-                                progress=progress,
                                 failure_ctx=failure_ctx,
                             )
                         await self._store.checkpoint()
+                        await _report_decision_progress(progress, len(decisions), decision, work_total)
                         # issue #473(#463 下半场续):持久化完成后决策列表改存
                         # 账本级记录 —— 消费面(build_report / _validate_report /
                         # 权益曲线)只读 ledger/constraints/orders/fills/
@@ -427,6 +424,10 @@ class ResearchRunCoordinator:
 
             failure_ctx.stage = "report"
             report_started = time.monotonic()
+            work_done = len(decisions) * DECISION_STAGE_COUNT
+            work_total = research_run_work_total(len(decisions))
+            if progress is not None:
+                await _report_progress(progress, work_done, work_total, "research_run:report")
             # 报告构建是纯 CPU 段(指标聚合 / 会计恒等式前置计算),经
             # asyncio.to_thread 卸载(issue #286),不阻塞事件循环线程;
             # 协作式取消检查在随后的 DB 持久化路径上照常进行。
@@ -436,11 +437,12 @@ class ResearchRunCoordinator:
                 manifest.run_id,
                 len(decisions),
                 report,
-                progress=progress,
                 failure_ctx=failure_ctx,
             )
             report_elapsed = time.monotonic() - report_started
             await self._store.checkpoint()
+            if progress is not None:
+                await _report_progress(progress, work_done + 1, work_total, "research_run:report")
             # #470 前半场:result_checksum 只消费 stage/decision_id/checksum,
             # 走瘦指纹读取 —— 不再把全量 artifact payload(556 期全历史 run
             # ≈5GB JSON)在 run 收尾物化一遍。指纹行序 = sequence 升序,与
@@ -706,16 +708,19 @@ class ResearchRunCoordinator:
         if marker is not None:
             try:
                 report = await asyncio.to_thread(adapter.build_report, manifest, decisions)
-                self._validate_report(manifest, decisions, report)
+                self._validate_report(manifest, decisions, report, partial=True)
                 await self._persist_report(
                     manifest.run_id,
                     len(decisions),
                     report,
-                    progress=progress,
                     failure_ctx=failure_ctx,
                     partial_failure=marker,
                 )
                 await self._store.checkpoint()
+                if progress is not None:
+                    await _report_progress(
+                        progress, len(decisions) * DECISION_STAGE_COUNT, None, "research_run:report_partial"
+                    )
                 digests = await self._store.list_artifact_digests(manifest.run_id)
                 # partial run 不参与确定性重放(重放只允许 completed 源),
                 # 无 expected_result_checksum 可比,直接归档 artifact 指纹
@@ -900,7 +905,6 @@ class ResearchRunCoordinator:
         decision_index: int,
         decision: DecisionBundle,
         *,
-        progress: ProgressHook | None = None,
         failure_ctx: FailureContext | None = None,
     ) -> None:
         # 2026-09-14 决策段性能(py-spy 实证:序列化占决策墙钟 ~45%,其中
@@ -945,7 +949,6 @@ class ResearchRunCoordinator:
             artifacts.append(artifact)
             parent = (trace_id,)
         await self._store.append_artifacts(artifacts)
-        await _report_decision_progress(progress, decision_index, decision)
 
     async def _persist_report(
         self,
@@ -953,7 +956,6 @@ class ResearchRunCoordinator:
         decision_count: int,
         report: object,
         *,
-        progress: ProgressHook | None = None,
         failure_ctx: FailureContext | None = None,
         partial_failure: dict[str, JsonValue] | None = None,
     ) -> None:
@@ -987,9 +989,6 @@ class ResearchRunCoordinator:
                 checksum=report_checksum,
             )
         )
-        if progress is not None:
-            done = decision_count * DECISION_STAGE_COUNT + 1
-            await _report_progress(progress, done, done, "research_run:report")
 
     @staticmethod
     def _with_decision_id(
@@ -1073,16 +1072,22 @@ class ResearchRunCoordinator:
         # band_retained 的并集;既无信号又无带保留记录的目标仍 fail-closed
         # 拒绝(防线收窄而非取消)。
         unexplained = target_symbols - signal_symbols
-        if unexplained - _band_retained_symbols(decision.constraints):
+        band_retained = unexplained & _band_retained_symbols(decision.constraints)
+        turnover_retained = (
+            _turnover_retained_symbols(decision, position_quantities)
+            if unexplained and manifest.parameters.get("turnover_projection_policy_version")
+            == TURNOVER_PROJECTION_POLICY_VERSION else frozenset()
+        )
+        if unexplained - band_retained - turnover_retained:
             raise ResearchConstraintViolationError(
                 "目标仓位包含没有标准化信号的标的"
             )
-        if unexplained:
+        if band_retained:
             logger.warning(
                 "research_run.band_retained_without_signal",
                 run_id=manifest.run_id,
                 business_date=decision.business_date.isoformat(),
-                symbols=sorted(unexplained),
+                symbols=sorted(band_retained),
                 message="目标仓位含再平衡带保留的无信号持仓,校验按 #452 豁免",
             )
 
@@ -1111,6 +1116,11 @@ class ResearchRunCoordinator:
             )
         if any(len(items) != 1 for items in orders_by_instruction.values()):
             raise ResearchRunConflictError("第一阶段每条调仓指令必须对应唯一研究订单")
+        for symbol, credited in decision.ledger.corporate_action_share_credits.items():
+            key = (symbol, ResearchPositionSide.LONG)
+            if manifest.parameters.get("execution_price_mode") != "verified_raw" or key not in position_quantities:
+                raise ResearchRunConflictError(f"{symbol} 公司行动到账缺少历史研究持仓")
+            position_quantities[key] += credited
         fill_quantities: dict[str, Decimal] = defaultdict(Decimal)
         for fill in decision.fills:
             if fill.research_fill_id in seen_fill_ids:
@@ -1158,7 +1168,8 @@ class ResearchRunCoordinator:
         }
         if reported != expected:
             raise ResearchRunConflictError(
-                f"持仓必须由成交驱动: expected={expected}, reported={reported}"
+                "持仓必须由成交驱动。已验证到账的公司行动可以更新股份: "
+                f"expected={expected}, reported={reported}"
             )
         market_value = sum((item.market_value for item in decision.positions), Decimal())
         if abs(market_value - decision.ledger.market_value) > Decimal("0.01"):
@@ -1177,6 +1188,8 @@ class ResearchRunCoordinator:
         manifest: ResearchRunManifest,
         decisions: Sequence[DecisionLedgerView],
         report: object,
+        *,
+        partial: bool = False,
     ) -> None:
         from finboard_backtest.research_run.contracts import ResearchRunReport
 
@@ -1201,7 +1214,13 @@ class ResearchRunCoordinator:
                     raise ResearchRunConflictError("报告期末权益与权益曲线不一致")
             elif report.final_equity != last.equity:
                 raise ResearchRunConflictError("报告期末权益与账本不一致")
-            if report.final_cash != last.cash:
+            expected_cash = last.cash
+            if manifest.parameters.get("execution_price_mode") == "verified_raw":
+                if report.equity_curve and report.equity_curve[-1].cash is not None:
+                    expected_cash = report.equity_curve[-1].cash
+                elif not partial or report.equity_curve:
+                    raise ResearchRunConflictError("未复权账本缺少期末现金证据")
+            if report.final_cash != expected_cash:
                 raise ResearchRunConflictError("报告期末现金与账本不一致")
             if report.commission_paid != last.fees_paid:
                 raise ResearchRunConflictError("报告佣金与账本不一致")
@@ -1325,15 +1344,15 @@ def _checkpoint_matches(
 
 
 async def _report_decision_progress(
-    progress: ProgressHook | None, decision_index: int, decision: DecisionBundle
+    progress: ProgressHook | None, decision_index: int, decision: DecisionBundle,
+    work_total: int | None,
 ) -> None:
     if progress is None:
         return
-    total = (decision_index + 1) * DECISION_STAGE_COUNT
     for offset, stage in enumerate(_DECISION_STAGES):
         done = decision_index * DECISION_STAGE_COUNT + offset + 1
         phase = _decision_phase(stage.value, decision_index, decision.business_date)
-        await _report_progress(progress, done, total, phase)
+        await _report_progress(progress, done, work_total, phase)
 
 
 def _decision_stage_payloads(
@@ -1397,6 +1416,35 @@ def _band_retained_symbols(
         and outcome.symbol is not None
         and (outcome.after_value or 0.0) > MAX_WEIGHT_EPSILON
     )
+
+
+def _turnover_retained_symbols(
+    decision: DecisionBundle,
+    positions: dict[tuple[str, ResearchPositionSide], Decimal],
+) -> frozenset[str]:
+    caps = {
+        outcome.symbol: outcome.before_value
+        for outcome in decision.constraints
+        if outcome.constraint == "turnover_retained_position" and outcome.passed
+        and outcome.symbol is not None and outcome.before_value is not None
+        and 0 < (outcome.after_value or 0) <= outcome.before_value + MAX_WEIGHT_EPSILON
+        and positions.get((outcome.symbol, ResearchPositionSide.LONG), Decimal()) > 0
+    }
+    unverified = {target.symbol for target in decision.targets_before_constraints}
+    unverified.update(
+        target.symbol
+        for target in (*decision.targets_after_constraints, *decision.targets_after_risk)
+        if target.weight > caps.get(target.symbol, 0.0) + MAX_WEIGHT_EPSILON
+    )
+    unverified.update(
+        item.symbol for item in decision.rebalance_plan
+        if item.action is ResearchFillAction.OPEN_LONG
+    )
+    unverified.update(
+        item.symbol for item in decision.orders
+        if item.action is ResearchFillAction.OPEN_LONG
+    )
+    return frozenset(caps.keys() - unverified)
 
 
 def _decision_phase(stage_value: str, decision_index: int, business_date: object) -> str:

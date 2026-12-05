@@ -71,6 +71,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
     ResumeLedgerSeed,
     replay_resume_bundles,
 )
+from finboard_backtest.research_run.config_overrides import rank_buffer_rule, section_overrides
 from finboard_backtest.research_run.contracts import (
     DecisionBundle,
     DecisionLedgerRecord,
@@ -96,6 +97,7 @@ from finboard_backtest.research_run.failure_context import (
 from finboard_backtest.research_run.frozen_loader import (
     FactorSeriesProvider,
     FeatureSnapshotProvider,
+    FinancialBatch,
     FrozenInputLoader,
     LoadedDecisionContext,
     PriceFeaturePrecompute,
@@ -108,9 +110,11 @@ from finboard_backtest.research_run.portfolio_pipeline import (
     DeferredCovariance,
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
+    RankSignalResolver,
     _ResumeReplayStub,
 )
-from finboard_backtest.research_run.stage_timing import record_stage_timing
+from finboard_backtest.research_run.runner import research_run_work_total
+from finboard_backtest.research_run.stage_timing import job_load_progress, record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     ExecutionTiming,
     FeatureNode,
@@ -131,8 +135,10 @@ from finboard_backtest.strategy_spec.universe_precheck import (
     explicit_symbol_domain,
     is_benchmark_only_instrument,
     is_st_at_decision,
+    name_at_decision,
     research_release_derived_features,
     resolvable_feature_names,
+    stock_name_history_missing,
     universe_filter_warnings,
 )
 
@@ -487,6 +493,7 @@ def evaluate_signal_rules(
     node_series: Mapping[str, NodeSeries],
     included_symbols: frozenset[str],
     factor_snapshot_id: str | None,
+    rank_buy: tuple[SignalRule, Mapping[str, str]] | None = None,
 ) -> tuple[NormalizedSignal, ...]:
     """求值信号规则并消解冲突,产出 ``NormalizedSignal`` 元组。
 
@@ -520,6 +527,10 @@ def evaluate_signal_rules(
         for rule in rules:
             value = node_finals.get(rule.feature_id, {}).get(symbol)
             if value is None or not math.isfinite(value):
+                continue
+            if rank_buy is not None and rule is rank_buy[0]:
+                if symbol in rank_buy[1]:
+                    hits.setdefault(symbol, []).append((rule, value))
                 continue
             if _rule_matches(
                 rule,
@@ -560,6 +571,10 @@ def evaluate_signal_rules(
                 continue
             # BUY 恒为正分、SELL 恒为负分(方向语义由动作决定,与特征值符号无关)。
             score = abs(value) if rule.action is SignalAction.BUY else -abs(value)
+            rationale = rule.rationale
+            if rank_buy is not None and rule is rank_buy[0]:
+                score = max(score, 1e-12)
+                rationale = rank_buy[1][symbol]
             signals.append(
                 NormalizedSignal(
                     symbol=symbol,
@@ -567,7 +582,7 @@ def evaluate_signal_rules(
                     action=rule.action.value,
                     rule_id=rule.rule_id,
                     factor_snapshot_id=factor_snapshot_id,
-                    rationale=rule.rationale,
+                    rationale=rationale,
                 )
             )
     if default_action is not SignalAction.NEUTRAL:
@@ -594,21 +609,70 @@ def build_normalized_signals(
     included_symbols: frozenset[str],
     factor_snapshot_id: str | None,
     price_series: Mapping[str, Sequence[float]] | None = None,
+    position_scores: dict[str, float] | None = None,
 ) -> tuple[NormalizedSignal, ...]:
     """单个决策时点的完整信号求值(特征重组 → 特征图 → 规则)。"""
+    signals, _ = _prepare_normalized_signals(
+        spec, features=features, prices=prices, included_symbols=included_symbols,
+        factor_snapshot_id=factor_snapshot_id, price_series=price_series,
+        position_scores=position_scores, rank_buffer=False,
+    )
+    return signals
+
+
+def _prepare_normalized_signals(
+    spec: ResearchStrategySpec,
+    *,
+    features: Sequence[FeatureValue],
+    prices: Mapping[str, float],
+    included_symbols: frozenset[str],
+    factor_snapshot_id: str | None,
+    price_series: Mapping[str, Sequence[float]] | None,
+    position_scores: dict[str, float] | None,
+    rank_buffer: bool,
+) -> tuple[tuple[NormalizedSignal, ...], RankSignalResolver | None]:
     node_series, node_finals = evaluate_feature_graph(
         spec,
         features_by_source=_features_by_source(features),
         prices=prices,
         price_series=price_series,
     )
+    if position_scores is not None:
+        buy_rules = [rule for rule in spec.signal_rules.rules if rule.action is SignalAction.BUY]
+        if len(buy_rules) == 1 and buy_rules[0].comparator in (
+            SignalComparator.RANK_TOP, SignalComparator.RANK_BOTTOM
+        ):
+            rule = buy_rules[0]
+            direction = 1 if rule.comparator is SignalComparator.RANK_TOP else -1
+            position_scores.update(
+                (symbol, direction * value)
+                for symbol, value in node_finals.get(rule.feature_id, {}).items()
+                if symbol in included_symbols and math.isfinite(value)
+            )
+    if rank_buffer and included_symbols:
+        rule = rank_buffer_rule(spec)
+
+        def resolve(eligible: Mapping[str, str]) -> tuple[NormalizedSignal, ...]:
+            return evaluate_signal_rules(
+                spec, node_finals=node_finals, node_series=node_series,
+                included_symbols=included_symbols, factor_snapshot_id=factor_snapshot_id,
+                rank_buy=(rule, eligible),
+            )
+
+        placeholder = NormalizedSignal(
+            symbol=min(position_scores or included_symbols),
+            score=0.0, action="neutral", rule_id="rank_buffer_input",
+            factor_snapshot_id=factor_snapshot_id,
+            rationale="排名缓冲-等候实际持仓选择",
+        )
+        return (placeholder,), resolve
     return evaluate_signal_rules(
         spec,
         node_finals=node_finals,
         node_series=node_series,
         included_symbols=included_symbols,
         factor_snapshot_id=factor_snapshot_id,
-    )
+    ), None
 
 
 # ---------------------------------------------------------------------------
@@ -679,6 +743,23 @@ async def _load_price_series(
     return series
 
 
+async def load_benchmark_closes(
+    provider: FrozenReleaseProvider, code: str, start: date, end: date,
+) -> list[tuple[date, Decimal]]:
+    """读取预检和研究报告共用的冻结基准收盘价。"""
+    bars = await provider.fetch_point_in_time_bars(
+        _symbol_from_release(provider, code),
+        provider.release.period,
+        start,
+        end,
+        decision_at=datetime.combine(
+            provider.release.end_date, time(hour=17, tzinfo=ZoneInfo("Asia/Shanghai"))
+        ),
+        adjust=provider.release.adjustment,
+    )
+    return [(item.bar.timestamp.date(), item.bar.close) for item in bars]
+
+
 async def _load_benchmark_curve(
     manifest: ResearchRunManifest,
     release_provider_factory: ReleaseProviderFactory,
@@ -705,17 +786,11 @@ async def _load_benchmark_curve(
     for release_ref in refs:
         try:
             provider = release_provider_factory(release_ref.artifact_id)
-            symbol = _symbol_from_release(provider, configured)
-            bars = await provider.fetch_point_in_time_bars(
-                symbol,
-                provider.release.period,
+            closes = await load_benchmark_closes(
+                provider,
+                configured,
                 window["decision_start"] if window else provider.release.start_date,
                 window["valuation_end"] if window else provider.release.end_date,
-                decision_at=datetime.combine(
-                    provider.release.end_date,
-                    time(hour=17, tzinfo=ZoneInfo("Asia/Shanghai")),
-                ),
-                adjust=provider.release.adjustment,
             )
         except Exception:
             logger.warning(
@@ -724,13 +799,8 @@ async def _load_benchmark_curve(
                 release=release_ref.artifact_id,
             )
             continue
-        if bars:
-            return tuple(
-                buy_and_hold_return(
-                    [(item.bar.timestamp.date(), item.bar.close) for item in bars],
-                    manifest.initial_capital,
-                )
-            )
+        if closes:
+            return tuple(buy_and_hold_return(closes, manifest.initial_capital))
     return ()
 
 
@@ -900,7 +970,8 @@ async def _resolve_decision_days(
     schedule = resolve_decision_schedule(manifest.parameters)
     if schedule is not None:
         decision_days = await _derive_schedule_decision_days(
-            provider, schedule, trading_days_loader=trading_days_loader
+            provider, schedule, trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         if not decision_days:
             # issue #203:区分根因 —— 日历声明已给出(multi_period)但发布日历
@@ -932,7 +1003,8 @@ async def _resolve_decision_days(
         if not decision_days:
             raise ValueError("research_window_no_decisions")
         execution = await _next_execution_at(provider, decision_days[-1][0],
-                                            trading_days_loader=trading_days_loader)
+                                            trading_days_loader=trading_days_loader,
+                                            market_session_policy=manifest.uses_market_session_policy)
         if execution.date() > window["valuation_end"]:
             raise ValueError("research_window_execution_tail_missing")
     return decision_days
@@ -944,6 +1016,7 @@ async def _next_execution_at(
     *,
     timing: ExecutionTiming | None = None,
     trading_days_loader: TradingDaysLoader | None = None,
+    market_session_policy: bool = False,
 ) -> datetime:
     """推断决策时点之后最近的交易日(#396 起 DB 优先,超限 fail-closed)。
 
@@ -960,6 +1033,8 @@ async def _next_execution_at(
     fill_time = time(9, 30) if timing is ExecutionTiming.NEXT_OPEN else time(15, 0)
     for day in calendar:
         if day > decision_at.date():
+            if market_session_policy:
+                return datetime.combine(day, fill_time, ZoneInfo("Asia/Shanghai")).astimezone(UTC)
             return datetime.combine(day, fill_time, tzinfo=decision_at.tzinfo)
     raise ValueError(
         f"决策时点 {decision_at.date().isoformat()} 之后无可用成交日"
@@ -1395,11 +1470,12 @@ async def _derive_schedule_decision_days(
     schedule: DecisionSchedule,
     *,
     trading_days_loader: TradingDaysLoader | None = None,
+    market_session_policy: bool = False,
 ) -> list[tuple[datetime, str | None]]:
     """从发布交易日历推导多期回放的决策时点(issue #361 泛化)。
 
     决策日推导全部委托 :func:`_derive_decision_dates`(四频 + custom 同一
-    实现);每个决策日收盘后 15:00 决策,``factor_snapshot_id`` 恒为
+    实现);新版在日线发布的上海时间 15:30 截止,``factor_snapshot_id`` 恒为
     ``None``(决策日与 features 由管线按冻结发布重算,不绑定单一快照)。
     成交发生在决策后的下一交易日,因此发布末尾没有后续交易日的期次不产生
     决策(该期无法成交,fail-closed 语义下直接排除)。
@@ -1409,10 +1485,13 @@ async def _derive_schedule_decision_days(
     )
     if not calendar:
         raise ValueError("发布无可用行情,无法推导多期决策时点")
-    return [
-        (datetime.combine(day, time(15, 0), tzinfo=UTC), None)
-        for day in _derive_decision_dates(calendar, schedule)
-    ]
+    days = _derive_decision_dates(calendar, schedule)
+    if market_session_policy:
+        from finboard_data.releases import d1_available_at
+        from finboard_shared.types import Market
+
+        return [(d1_available_at(Market.A_SHARE, day), None) for day in days]
+    return [(datetime.combine(day, time(15, 0), tzinfo=UTC), None) for day in days]
 
 
 async def enqueue_trading_days(
@@ -1539,9 +1618,11 @@ def _exclude_benchmark_only_features(
     """
     exempt = frozenset(manifest.strategy_spec.universe.explicit_symbols or ())
     banned = _benchmark_only_symbols(provider, exempt)
-    if not banned:
+    scope = manifest.scoped_execution_symbols
+    if not banned and scope is None:
         return features
-    kept = tuple(item for item in features if item.symbol not in banned)
+    kept = tuple(item for item in features
+                 if item.symbol not in banned and (scope is None or item.symbol in scope))
     excluded = sorted({item.symbol for item in features} & banned)
     if excluded:
         logger.debug(
@@ -1632,6 +1713,9 @@ async def _compute_period_features(
             for inst in provider.release.instruments
             if not is_benchmark_only_instrument(inst)
         )
+    scope = manifest.scoped_execution_symbols
+    if scope is not None and symbols_argument is not None:
+        symbols_argument = tuple(symbol for symbol in symbols_argument if symbol in scope)
     if close_histories:
         # issue #450 追续:close 矩阵已构建时直接切片算价格特征,跳过进程池
         # 逐标的整文件重读(全市场 x 多期的主要加载成本);矩阵缺失标的在
@@ -1848,6 +1932,9 @@ def _spec_universe_candidates(
     instruments: Sequence[ReleasedInstrument],
     context: LoadedDecisionContext,
     features_by_source: Mapping[str, Mapping[str, float]],
+    *,
+    decision_session_only: bool = False,
+    history_coverage: Mapping[str, float] | None = None,
 ) -> tuple[SpecUniverseCandidate, ...]:
     """把发布标的映射为 ``UniverseSpec`` 候选(近似字段见函数体)。
 
@@ -1856,9 +1943,8 @@ def _spec_universe_candidates(
     (issue #213,无覆盖区间回退当前名称近似);``market_cap`` 来自
     daily_metrics 的特征观测。
 
-    issue #396:``suspended`` 在发布快照静态近似(``suspended_sessions``)
-    之上叠加决策日全天停牌标注(research_suspensions,PIT=当日)—— 决策
-    日停牌的标的标注不可撮合;无停牌数据时维持静态近似(信息缺失不阻塞)。
+    新清单按决策日可见的全天停牌记录判定。历史清单保留 #396 的发布期
+    静态近似口径,以便重放。
 
     ``instruments`` 由调用方按 ``explicit_symbols`` 收窄(issue #254)。
     """
@@ -1889,12 +1975,15 @@ def _spec_universe_candidates(
                 price=price,
                 market_cap=(float(market_cap) if isinstance(market_cap, (int, float)) else None),
                 suspended=(
-                    instrument.suspended_sessions > 0
+                    (not decision_session_only and instrument.suspended_sessions > 0)
                     or instrument.code in context.decision_suspended
                 ),
                 delisted=delisted,
                 is_st=is_st_at_decision(instrument, decision_date),
-                data_completeness=float(instrument.coverage_pct),
+                data_completeness=(
+                    float(instrument.coverage_pct)
+                    if history_coverage is None else history_coverage.get(instrument.code, 0.0)
+                ),
                 fields=fields,
             )
         )
@@ -1906,6 +1995,11 @@ def _apply_universe_filter(
     provider: FrozenReleaseProvider,
     context: LoadedDecisionContext,
     features_by_source: Mapping[str, Mapping[str, float]],
+    *,
+    annotate_st_coverage: bool = False,
+    decision_session_only: bool = False,
+    history_coverage: Mapping[str, float] | None = None,
+    require_historical_st: bool = False,
 ) -> tuple[UniverseCandidate, ...]:
     """``UniverseSpec`` 过滤候选池(ranking / selection_limit / 排除规则)。
 
@@ -1922,20 +2016,43 @@ def _apply_universe_filter(
             missing_symbols=missing_explicit[:20],
             message="explicit_symbols 声明的标的不在发布 instruments 中,已按缺失处理",
         )
+    pool = _spec_universe_candidates(
+        domain, context, features_by_source, decision_session_only=decision_session_only,
+        history_coverage=history_coverage,
+    )
+    if require_historical_st:
+        eligible_for_context = {item.symbol for item in context.candidates}
+        pool = tuple(item for item in pool if item.symbol in eligible_for_context)
+    st_coverage: dict[str, str] = {}
+    missing_st: set[str] = set()
+    if (annotate_st_coverage or require_historical_st) and spec.universe.exclude_st:
+        for instrument in domain:
+            name, exact = name_at_decision(instrument, context.business_date)
+            if not exact:
+                st_coverage[instrument.code] = (
+                    "st_name_pit_approximate" if name is not None else "st_name_missing"
+                )
+                if require_historical_st and stock_name_history_missing(instrument, context.business_date):
+                    missing_st.add(instrument.code)
+                    st_coverage[instrument.code] = "st_history_unavailable"
     decisions = explain_universe(
-        spec.universe, _spec_universe_candidates(domain, context, features_by_source)
+        spec.universe, tuple(item for item in pool if item.symbol not in missing_st)
     )
     by_symbol = {item.symbol: item for item in decisions}
     out: list[UniverseCandidate] = []
     for candidate in context.candidates:
+        if candidate.symbol in missing_st:
+            out.append(replace(candidate, included=False, reasons=("st_history_unavailable",)))
+            continue
         decision = by_symbol.get(candidate.symbol)
         if decision is None:
             continue
+        coverage = st_coverage.get(candidate.symbol)
         out.append(
             UniverseCandidate(
                 symbol=candidate.symbol,
                 included=decision.included,
-                reasons=decision.reasons,
+                reasons=(*decision.reasons, coverage) if coverage else decision.reasons,
                 asset_class=candidate.asset_class,
                 market=candidate.market,
             )
@@ -1961,6 +2078,8 @@ def _emit_universe_degradation_warnings(
     provider: FrozenReleaseProvider,
     features_by_source: Mapping[str, Mapping[str, float]],
     decision_at: datetime,
+    *,
+    market_session_policy: bool = False,
 ) -> None:
     """逐条声明「该过滤因缺元数据/特征未生效」的运行时 warning(issue #186)。"""
     for warning in universe_filter_warnings(
@@ -1968,6 +2087,7 @@ def _emit_universe_degradation_warnings(
         provider.release.instruments,
         available_features=_runtime_available_features(spec, features_by_source),
         decision_date=decision_at.date(),
+        market_session_policy=market_session_policy,
     ):
         logger.warning(
             "research_run.universe_filter_degraded",
@@ -2010,6 +2130,8 @@ def _empty_pool_error_message(
             missing.add("list_date")
         elif reason == "delisted":
             missing.add("delist_date")
+        elif reason == "st_history_unavailable":
+            missing.add("name_history (universe_st_history_missing)")
     missing_text = "、".join(sorted(missing)) if missing else "无"
     explicit_note = ""
     if spec.universe.explicit_symbols:
@@ -2067,9 +2189,8 @@ _DECISION_LOAD_CHUNK = 4
 #: 会话)承担两件事:(1) 轮询 run status 与 job cancel_requested,发现外部
 #: 打断即抛 :class:`ResearchRunInterruptedError`(coordinator 走既有
 #: INTERRUPTED → job retry_waiting 自动重试路径);(2) 尽力而为把加载进度
-#: ``research_run:decision_load k/N`` 写入 background_jobs 的 **phase 字段**
-#: (不写 done/total 数值 —— #188 的数值口径是「stage x decision」计数,
-#: 混写两种口径会被 ``update_progress`` 的单调/夹紧规则互相污染),让
+#: ``research_run:decision_load k/N`` 写入 background_jobs 的 phase 字段。
+#: 这里同时公布根据总期数算出的整次任务总量,保持已落库工件计数不动,让
 #: worker 维护路径的「无进展检测」在加载期也有进展可判,正常长加载不被
 #: 误杀,job 视图实时可见 k/N 推进。
 LoadChunkProbe = Callable[[int, int], Awaitable[None]]
@@ -2127,8 +2248,8 @@ def build_run_interrupt_probe(
     心跳照常续租,job 永不回收。本探针在每个分块边界做毫秒级一次的只读
     轮询:run 非 RUNNING(被打断/取消)或 job 被 request_cancel 即抛
     :class:`ResearchRunInterruptedError`。存活时尽力把加载进度以
-    ``research_run:decision_load k/N``(**k/N 只进 phase 字段**,done/total
-    数值列保持 #188 决策执行口径不被污染,#308)写入 background_jobs
+    ``research_run:decision_load k/N`` 写入 background_jobs,同时公布由 N
+    确定的整次任务工件总量(join 后可以区分加载进度与执行进度)。
     (单条 UPDATE,失败静默 —— 可观测性不阻断执行)。DB 会话按次开关,
     不跨块持有。
     """
@@ -2160,8 +2281,8 @@ def build_run_interrupt_probe(
             )
         if job_id is None:
             return
-        # 加载进度上报(尽力而为,issue #306/#308):k/N 编码进 phase,
-        # done/total 数值列不动(避免 #188 口径被加载期数值占位)。僵尸无
+        # 加载期用 k/N 编码 phase,并公布由完整决策日历推导的整次任务总量。
+        # 已落库进度仍由 Coordinator 上报。僵尸无
         # 进展检测(#306)由此在加载期获得判定依据;update_progress 顺带
         # 刷新 heartbeat_at,长加载期间心跳与进度同源推进。
         with contextlib.suppress(Exception):
@@ -2170,7 +2291,7 @@ def build_run_interrupt_probe(
                 await repo.update_progress(
                     job_id,
                     done=0,
-                    total=None,
+                    total=research_run_work_total(total) if total else None,
                     phase=f"research_run:decision_load {done}/{total}",
                 )
                 await repo.checkpoint()
@@ -2198,17 +2319,21 @@ def build_run_phase_reporter(
     """
 
     async def _report(phase: str) -> None:
+        if (progress := job_load_progress.get()) is not None:
+            await progress(0, None, phase)
+            return
+
         from finboard_persistence import (
             BackgroundJobRepository,
             ResearchRunRepository,
         )
 
-        async with session_maker() as session:
-            row = await ResearchRunRepository(session).get(run_id)
-            job_id = None if row is None else row.job_id
-        if job_id is None:
-            return
         with contextlib.suppress(Exception):
+            async with session_maker() as session:
+                row = await ResearchRunRepository(session).get(run_id)
+                job_id = None if row is None else row.job_id
+            if job_id is None:
+                return
             async with session_maker() as session:
                 repo = BackgroundJobRepository(session)
                 await repo.update_progress(job_id, done=0, total=None, phase=phase)
@@ -2459,19 +2584,28 @@ async def iter_decision_load_contexts(
             release_id=release_ref.artifact_id,
         )
 
-    async def _load_one(decision_at: datetime, snapshot_id: str | None) -> DecisionLoadContext:
+    async def _load_one(
+        decision_at: datetime, snapshot_id: str | None, *, financial_batch: FinancialBatch,
+    ) -> DecisionLoadContext:
+        if precompute_phase_reporter is not None and manifest.strategy_kind == "user_code":
+            await precompute_phase_reporter(
+                f"research_run:user_code candidate_data {decision_at.date().isoformat()}"
+            )
         started = perf_counter()
         execution_at = await _next_execution_at(
             provider,
             decision_at,
             timing=manifest.strategy_spec.execution_model.timing,
             trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         phase_started = perf_counter()
-        context = await loader.load_context(
-            manifest, decision_at=decision_at, execution_at=execution_at
-        )
+        load_context = partial(loader.load_context, financial_batch=financial_batch) if financial_batch else loader.load_context
+        context = await load_context(manifest, decision_at=decision_at, execution_at=execution_at)
         record_stage_timing("decision_frozen_input_context", phase_started)
+        if precompute_phase_reporter is not None and job_load_progress.get() is not None:
+            with contextlib.suppress(Exception):
+                await precompute_phase_reporter(f"research_run:decision_load frozen_inputs {decision_at.date()}")
         phase_started = perf_counter()
         if schedule is not None:
             period_features = await _compute_period_features(
@@ -2492,8 +2626,21 @@ async def iter_decision_load_contexts(
         # 源头收窄,这里对快照 / 研究发布观测兜底,single_shot 同样覆盖)。
         features = _exclude_benchmark_only_features(features, provider, manifest)
         features_by_source = _features_by_source(features)
+        history_coverage = None
+        if (
+            manifest.uses_market_session_policy
+            and manifest.strategy_spec.universe.min_data_completeness > 0
+        ):
+            sessions = await _release_trading_days(provider, trading_days_loader=trading_days_loader)
+            history_coverage = await loader.decision_history_coverage(
+                provider, context.candidates, decision_at, sessions
+            )
         candidates = _apply_universe_filter(
-            manifest.strategy_spec, provider, context, features_by_source
+            manifest.strategy_spec, provider, context, features_by_source,
+            annotate_st_coverage=manifest.max_positions is not None,
+            decision_session_only=manifest.requires_execution_session_bar,
+            history_coverage=history_coverage,
+            require_historical_st=manifest.uses_market_session_policy,
         )
         included = frozenset(item.symbol for item in candidates if item.included)
         # issue #186:运行时降级 warning —— 元数据/特征缺失时声明该过滤未生效,
@@ -2503,6 +2650,7 @@ async def iter_decision_load_contexts(
             provider,
             features_by_source,
             decision_at,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         if not included:
             # issue #186:执行期空池错误附根因(缺失字段名 + 排除统计),
@@ -2516,16 +2664,11 @@ async def iter_decision_load_contexts(
                     decision_at,
                 )
             )
-        # 信号标的必须同时具备决策价、成交价、执行元数据与可估计收益的历史。
-        signalable = (
-            included
-            & frozenset(context.prices)
-            & frozenset(context.execution_prices)
-            & frozenset(context.lot_info)
-        )
-        # issue #396:执行日全天停牌的标的不可撮合,不产出新信号(卖出由
-        # 组合管线按停牌拒单 fail-visible 处理,持仓保留)。
-        signalable -= context.execution_suspended
+        signalable = included.intersection(context.prices, context.lot_info)
+        if not manifest.requires_execution_session_bar:
+            # 历史清单在信号前即滤掉不可执行标的,新清单由成交层拒单。
+            signalable = signalable.intersection(context.execution_prices)
+            signalable -= context.execution_suspended
         record_stage_timing("decision_universe_evaluation", phase_started)
         phase_started = perf_counter()
         price_series = await _load_price_series(
@@ -2585,8 +2728,18 @@ async def iter_decision_load_contexts(
         try:
             # gather 也必须位于 finally 内:预取 task 在任一子任务尚未完成时
             # 被取消,仍需释放本批已占用的 price/daily 预计算槽位。
+            financial_started = perf_counter()
+            try:
+                financial_batch = await loader.prepare_financial_batch(
+                    manifest, tuple(at for at, _ in build), precompute_phase_reporter,
+                )
+            except Exception as exc:
+                attach_decision_load_context(exc, decision_at=build[0][0], release_id=release_ref.artifact_id)
+                raise
+            if financial_batch:
+                record_stage_timing("decision_financial_batch", financial_started)
             results = await asyncio.gather(
-                *(_load_one(decision_at, snapshot_id) for decision_at, snapshot_id in build),
+                *(_load_one(at, snapshot_id, financial_batch=financial_batch) for at, snapshot_id in build),
                 return_exceptions=True,
             )
             # issue #263:按原始期序收集 —— 第一个失败期(与串行首个失败一致)
@@ -2780,8 +2933,8 @@ async def iter_decision_inputs(
       四频 + custom)按冻结发布
       交易日历推导,每期由管线重算 price features → 合并冻结快照 PIT 观测
       → 同样的 universe 过滤 / 信号求值;
-    * 信号只对「included 且决策 / 成交价格齐备」的标的产出(组合流水线要求
-      信号标的必须有价格与执行元数据)。
+    * 新清单用决策价、可见历史和执行元数据确定信号域。成交行情及执行日
+      停牌状态只供组合成交消费。旧清单保留其信号域约束。
 
     ``process_workers``(issue #288)> 0 且 multi_period 时,逐期价格特征
     经常驻 spawn 进程池计算;结果与进程内路径逐值相等。
@@ -2792,9 +2945,10 @@ async def iter_decision_inputs(
     :func:`_resolve_decision_days` 的同一期次序列。
     """
     schedule = resolve_decision_schedule(manifest.parameters)
+    rank_buffer = "rank_buffer" in section_overrides(manifest.portfolio_config)
     # 信号求值(特征图 + 规则)是逐决策的纯 CPU 密集段,经 asyncio.to_thread
     # 卸载(issue #286):长计算不再阻塞事件循环线程,worker 心跳可续约。
-    # build_normalized_signals 为模块级纯函数,普通数据入参,线程间无共享可变态。
+    # 特征图在该线程内完成,排名缓冲随后使用本期特征和账户实际仓位裁决。
     source = iter_decision_load_contexts(
         manifest,
         release_provider_factory=release_provider_factory,
@@ -2812,14 +2966,17 @@ async def iter_decision_inputs(
     )
     try:
         async for loaded in source:
-            signals = await asyncio.to_thread(
-                build_normalized_signals,
+            position_scores: dict[str, float] | None = {} if manifest.max_positions is not None else None
+            signals, rank_signal_resolver = await asyncio.to_thread(
+                _prepare_normalized_signals,
                 manifest.strategy_spec,
                 features=loaded.features,
                 prices=loaded.context.prices,
                 included_symbols=loaded.signalable,
                 factor_snapshot_id=None if schedule is not None else loaded.snapshot_id,
                 price_series=loaded.price_series,
+                position_scores=position_scores,
+                rank_buffer=rank_buffer,
             )
             yield PortfolioDecisionInput(
                 business_date=loaded.context.business_date,
@@ -2834,7 +2991,11 @@ async def iter_decision_inputs(
                 input_artifact_ids=loaded.context.input_artifact_ids,
                 covariance=loaded.covariance,
                 deferred_covariance=loaded.deferred_covariance,
+                position_scores=position_scores or {},
+                rank_signal_resolver=rank_signal_resolver,
+                fee_instruments=loaded.context.fee_instruments,
                 suspended_symbols=loaded.context.execution_suspended,
+                allow_execution_bar_gap=manifest.requires_execution_session_bar,
                 # 2026-09-13 事故修复:组合阶段协方差覆盖回退的 close 序列
                 # 来源(close 矩阵切片;None = 矩阵未启用,不启用回退)。
                 close_series_provider=loaded.close_series_provider,
@@ -2936,6 +3097,7 @@ async def iter_resume_stub_inputs(
             decision_at,
             timing=timing,
             trading_days_loader=trading_days_loader,
+            market_session_policy=manifest.uses_market_session_policy,
         )
         yield await loader.load_resume_stub(
             manifest,
@@ -3119,7 +3281,10 @@ class SignalEnginePipelineAdapter:
         resume_from` 一致 —— 拒绝 / 异常时零突变,coordinator 回退全量重算。
         """
 
-        if self._input_iterator is not None or self._resume_bundles is not None:
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
+        if (uses_verified_raw(self._manifest.parameters)
+                or self._input_iterator is not None or self._resume_bundles is not None):
             return False
         if not completed:
             return False
@@ -3127,15 +3292,21 @@ class SignalEnginePipelineAdapter:
         return True
 
     def resume_from_checkpoint_spool(self, source: ResumeCheckpointSpool) -> bool:
-        if self._input_iterator is not None or self._resume_bundles is not None or not source:
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
+        if (uses_verified_raw(self._manifest.parameters)
+                or self._input_iterator is not None or self._resume_bundles is not None or not source):
             return False
         self._resume_bundles = source
         return True
 
     def can_defer_resume_features(self) -> bool:
         """只为可能进入普通 stub 回放的前缀拆分临时特征截面。"""
+        from finboard_backtest.research_run.raw_execution import uses_verified_raw
+
         return (
             not self._cross_section_series_capture
+            and not uses_verified_raw(self._manifest.parameters)
             and getattr(self.decisions, "__func__", None) is SignalEnginePipelineAdapter.decisions
         )
 
@@ -3175,6 +3346,7 @@ class SignalEnginePipelineAdapter:
                         provider,
                         schedule,
                         trading_days_loader=self._trading_days_loader,
+                        market_session_policy=self._manifest.uses_market_session_policy,
                     )
                 )
             return len(await _snapshot_decision_days(self._manifest, self._snapshot_provider))
@@ -3374,9 +3546,32 @@ class SignalEnginePipelineAdapter:
         (消费审计见 ``_iter_resume_stub_inputs``)。
         """
 
+        from finboard_backtest.research_run.raw_execution import (
+            VerifiedExecutionMarket,
+            uses_verified_raw,
+        )
+        from finboard_backtest.research_run.window import research_window
+
+        manifest = self._manifest
+        verified = uses_verified_raw(manifest.parameters)
+        verified_market = None
+        if verified:
+            ref = _bars_release_ref(manifest, self._release_provider_factory)
+            provider = self._release_provider_factory(ref.artifact_id)
+            days = await _release_trading_days(provider, trading_days_loader=self._trading_days_loader)
+            window = research_window(manifest.parameters)
+            if window:
+                days = [day for day in days if window["decision_start"] <= day <= window["valuation_end"]]
+            verified_market = await asyncio.to_thread(
+                VerifiedExecutionMarket, self._release_provider_factory, manifest.parameters, days,
+            )
         if self._input_iterator is None:
             if not self._suspension_loaded:
-                self._suspension_view = await self._load_suspension_view()
+                if verified_market is not None:
+                    records = await asyncio.to_thread(verified_market.full_session_halts)
+                    self._suspension_view = SuspensionView(records)
+                else:
+                    self._suspension_view = await self._load_suspension_view()
                 self._suspension_loaded = True
             skip_prefix = 0
             if resume and not self._resume_prefix_needs_full_load(resume):
@@ -3391,6 +3586,8 @@ class SignalEnginePipelineAdapter:
             strategy_kind=self.strategy_kind,
             decision_inputs=self._input_iterator,
             resume_stub_inputs=self._stub_input_iterator,
+            resume_mark_from_decision=self._manifest.requires_execution_session_bar,
+            verified_market=verified_market,
         )
 
     async def _reset_input_stream(self) -> None:
@@ -3504,12 +3701,16 @@ class SignalEnginePipelineAdapter:
                 is ResearchExecutionMode.MULTI_PERIOD
                 and collected
             ):
-                release_ref = _bars_release_ref(manifest, self._release_provider_factory)
-                provider = self._release_provider_factory(release_ref.artifact_id)
-                self._equity_curve = await build_daily_equity_curve(
-                    provider, manifest, collected,
-                    trading_days_loader=self._trading_days_loader,
-                )
+                verified_curve = pipeline.verified_equity_curve if pipeline is not None else ()
+                if verified_curve:
+                    self._equity_curve = verified_curve
+                else:
+                    release_ref = _bars_release_ref(manifest, self._release_provider_factory)
+                    provider = self._release_provider_factory(release_ref.artifact_id)
+                    self._equity_curve = await build_daily_equity_curve(
+                        provider, manifest, collected,
+                        trading_days_loader=self._trading_days_loader,
+                    )
             # 基准曲线(issue #184):两种执行模式都按 benchmark_config.symbol
             # 从冻结发布取行情;缺失落空曲线,由 build_report 记 warning。
             self._benchmark_curve = await _load_benchmark_curve(
@@ -3700,6 +3901,7 @@ def build_signal_engine_adapter_factory(
     """
 
     def _factory(manifest: ResearchRunManifest) -> ResearchStrategyAdapter:
+        from finboard_backtest.research_run.raw_execution import frozen_execution_refs
         from finboard_data.releases import FrozenReleaseProvider
         from finboard_persistence import FeatureSnapshotRepository
 
@@ -3712,6 +3914,9 @@ def build_signal_engine_adapter_factory(
         # manifest 冻结的 release checksum 即 DB release_checksum(issue #202):
         # 锚定校验替代代码版本敏感的整清单重算,worker 与发布端代码漂移不误伤。
         release_checksums = {ref.artifact_id: ref.checksum for ref in manifest.dataset_releases}
+        for release_id, checksum in frozen_execution_refs(manifest.parameters).values():
+            if release_checksums.setdefault(release_id, checksum) != checksum:
+                raise ValueError(f"raw_execution_release_checksum_conflict: {release_id}")
 
         # issue #287:provider 按 release_id 在本 run(工厂闭包)内 memoize。
         # 发布不可变且 checksum 已由 manifest 锚定,实例复用使逐文件 SHA256
@@ -3878,6 +4083,7 @@ def build_signal_engine_adapter_factory(
                 precompute_phase_reporter=precompute_phase_reporter,
                 precompute_cancel_probe=precompute_cancel_probe,
                 trading_days_loader=_trading_days_loader,
+                suspension_view_factory=_suspension_view_factory,
             )
 
         if manifest.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:

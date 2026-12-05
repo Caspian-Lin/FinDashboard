@@ -150,7 +150,23 @@ async def test_bundle_recovers_if_interrupted_after_file_activation(
     # 模拟进程死亡:直接保留移动记录及目标目录, 跳过进程内清理。
     root, staging = bundle_service._staging_directory(target)
     bundle = unpack_release_bundle(archive, staging)
-    activate(root, staging, bundle)
+    rename = type(staging).rename
+    blocked = False
+
+    class SharingViolationError(PermissionError):
+        winerror = 32
+
+    def rename_after_scan(source: Path, destination: Path) -> Path:
+        nonlocal blocked
+        if source == staging / release.release_id and not blocked:
+            blocked = True
+            raise SharingViolationError("simulated Windows file scan")
+        return rename(source, destination)
+
+    with monkeypatch.context() as scanning:
+        scanning.setattr(type(staging), "rename", rename_after_scan)
+        activate(root, staging, bundle)
+    assert blocked
     assert (target / release.release_id / "manifest.json").is_file()
     await bundle_service.recover_private_bundle_imports(sessions, root=target)
     assert not (target / release.release_id).exists()

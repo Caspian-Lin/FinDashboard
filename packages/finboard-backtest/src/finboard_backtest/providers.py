@@ -14,12 +14,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from finboard_backtest.background_jobs.executors._providers import SUPPORTED_BAR_PROVIDERS
+
 if TYPE_CHECKING:
     from finboard_app.config import Settings
     from finboard_data.base import HistoricalDataProvider
 
 #: 回测可用行情源白名单(与 ``background_jobs.executors._providers`` 一致)。
-BACKTEST_BAR_PROVIDERS: frozenset[str] = frozenset({"akshare", "tushare", "yfinance"})
+BACKTEST_BAR_PROVIDERS = SUPPORTED_BAR_PROVIDERS
 
 
 def build_backtest_bar_provider(
@@ -45,6 +47,8 @@ def _resolve_fallback_name(
     settings: Settings | None,
     primary_name: str,
 ) -> str | None:
+    if primary_name == "baostock":
+        return None
     configured = (settings.data_fallback_provider if settings is not None else "") or ""
     fallback = configured.strip().lower()
     if fallback not in BACKTEST_BAR_PROVIDERS or fallback == primary_name:
@@ -56,8 +60,15 @@ def _build_primary(
     provider_name: str,
     settings: Settings | None,
 ) -> HistoricalDataProvider:
-    from finboard_data import AkShareProvider, TushareBarProvider, YFinanceProvider
+    from finboard_data import (
+        AkShareProvider,
+        BaoStockProvider,
+        TushareBarProvider,
+        YFinanceProvider,
+    )
 
+    if provider_name == "baostock":
+        return BaoStockProvider()
     if provider_name == "tushare":
         return TushareBarProvider(
             token=settings.tushare_token if settings is not None else None,

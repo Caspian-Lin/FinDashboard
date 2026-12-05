@@ -132,6 +132,7 @@ class FakeSandboxCaller:
         symbols: tuple[str, ...],
         current_weights: Any,
         strategy_constraints: Any,
+        progress: Any = None,
     ) -> StrategyDecisionOutcome:
         self.calls.append(
             {

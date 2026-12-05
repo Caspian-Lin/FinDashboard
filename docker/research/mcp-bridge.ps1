@@ -1,11 +1,14 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
     [Parameter(Mandatory=$true)][ValidatePattern('^(codex|opencode|dsh|claude|gemini|generic-[a-z0-9][a-z0-9_-]{0,31})$')][string]$Client,
-    [switch]$PrintToken
+    [switch]$PrintToken,
+    [switch]$Status
 )
 $ErrorActionPreference = "Stop"
+if ($Status -and $PrintToken) { throw "Choose only one bridge command." }
 
 function Get-McpEndpoint {
+    $catalog = $null
     $state = Get-Content -LiteralPath (Join-Path $InstallRoot "state.json") -Raw | ConvertFrom-Json
     if ("$($state.port)" -cnotmatch '^\d{4,5}$' -or [int]$state.port -lt 1024 -or [int]$state.port -gt 65535) {
         throw "desktop_native_runtime_unavailable"
@@ -14,7 +17,7 @@ function Get-McpEndpoint {
     if ($state.PSObject.Properties["phase"]) {
         if ($state.phase -cne "ready" -or $state.runtime.backend -cne "windows-native" -or
             $state.runtime.channel -cnotin @("preview", "release") -or
-            $state.runtime.version -cnotmatch '^\d+\.\d+\.\d+$' -or
+            $state.runtime.version -cnotmatch '^\d+\.\d+\.\d+(-alpha\.[1-9]\d*)?$' -or
             $state.runtime.source_revision -cnotmatch '^[0-9a-f]{40}$') {
             throw "desktop_native_runtime_unavailable"
         }
@@ -34,8 +37,16 @@ function Get-McpEndpoint {
             $health.runtime.source_revision -cne $state.runtime.source_revision) {
             throw "desktop_native_runtime_mismatch"
         }
+        $catalog = $health.mcp_catalog
     }
-    return "$base/mcp"
+    return @{ Base = $base; Runtime = $state.runtime; Catalog = $catalog }
+}
+
+function Assert-McpCredentialCurrent {
+    $current = Get-Content -LiteralPath $credentialPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    if (!$current -or $current.client_id -cne $credential.client_id -or $current.sealed -cne $credential.sealed) {
+        throw "desktop_mcp_credential_changed"
+    }
 }
 
 try {
@@ -49,7 +60,11 @@ try {
         [Convert]::FromBase64String($credential.sealed), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
     $token = [Text.Encoding]::UTF8.GetString($bytes)
 } catch {
-    [Console]::Error.WriteLine("FinDashboard credential unavailable. Run finboard setup again.")
+    if ($Status) {
+        [Console]::WriteLine('{"connection":"unchecked","authorization":"credential_unavailable"}')
+    } else {
+        [Console]::Error.WriteLine("FinDashboard credential unavailable. Run finboard setup again.")
+    }
     exit 1
 }
 
@@ -69,15 +84,37 @@ try {
     }
     [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
     [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+    if ($Status) {
+        Assert-McpCredentialCurrent
+        $endpoint = Get-McpEndpoint
+        $message = New-Object System.Net.Http.HttpRequestMessage(
+            [System.Net.Http.HttpMethod]::Get, "$($endpoint.Base)/api/research-edition/mcp-status")
+        $deadline = New-Object System.Threading.CancellationTokenSource([TimeSpan]::FromSeconds(5))
+        try {
+            $message.Headers.Add("Authorization", "Bearer $token")
+            $response = $http.SendAsync($message, $deadline.Token).GetAwaiter().GetResult()
+            try {
+                if ($response.IsSuccessStatusCode -or [int]$response.StatusCode -eq 401) {
+                    [Console]::WriteLine($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+                    if (!$response.IsSuccessStatusCode) { exit 1 }
+                    exit 0
+                }
+                [Console]::WriteLine((@{
+                    connection = "reachable"; authorization = "unchecked"; code = "mcp_status_unavailable"
+                    runtime = $endpoint.Runtime; catalog = $endpoint.Catalog
+                } | ConvertTo-Json -Depth 10 -Compress))
+                exit 1
+            } finally { $response.Dispose() }
+        } finally { $deadline.Dispose(); $message.Dispose() }
+    }
+    $catalogVersion = $null
     while ($null -ne ($line = [Console]::ReadLine())) {
         $request = $line | ConvertFrom-Json
         try {
-            $current = Get-Content -LiteralPath $credentialPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
-            if (!$current -or $current.client_id -cne $credential.client_id -or $current.sealed -cne $credential.sealed) {
-                throw "desktop_mcp_credential_changed"
-            }
+            Assert-McpCredentialCurrent
             $endpoint = Get-McpEndpoint
-            $message = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, $endpoint)
+            $message = New-Object System.Net.Http.HttpRequestMessage(
+                [System.Net.Http.HttpMethod]::Post, "$($endpoint.Base)/mcp")
             try {
                 $message.Headers.Add("Authorization", "Bearer $token")
                 $message.Content = New-Object System.Net.Http.StringContent($line, [Text.Encoding]::UTF8, "application/json")
@@ -85,6 +122,30 @@ try {
                 try {
                     if ($response.IsSuccessStatusCode) {
                         $result = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                        if ($Client -ceq "codex") {
+                            $currentVersion = $endpoint.Catalog.version
+                            if ($request.method -ceq "initialize" -and $result) {
+                                $handshake = $result | ConvertFrom-Json
+                                if ($handshake.result) {
+                                    # Codex gets the shared workflow through the installed skill.
+                                    $handshake.result.PSObject.Properties.Remove("instructions")
+                                    if ($currentVersion -and $handshake.result.capabilities.tools) {
+                                        $handshake.result.capabilities.tools | Add-Member -Force NoteProperty listChanged $true
+                                        $metadata = $handshake.result._meta
+                                        if (!$metadata) {
+                                            $metadata = [pscustomobject]@{}
+                                            $handshake.result | Add-Member -Force NoteProperty _meta $metadata
+                                        }
+                                        $metadata | Add-Member -Force NoteProperty 'finboard/catalog' $endpoint.Catalog
+                                        $catalogVersion = $currentVersion
+                                    }
+                                    $result = $handshake | ConvertTo-Json -Depth 30 -Compress
+                                }
+                            } elseif ($catalogVersion -and $currentVersion -and $catalogVersion -cne $currentVersion) {
+                                [Console]::WriteLine('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}')
+                                $catalogVersion = $currentVersion
+                            }
+                        }
                         if ($result) { [Console]::WriteLine($result) }
                         continue
                     }
@@ -107,7 +168,16 @@ try {
         }
     }
 } catch {
-    [Console]::Error.WriteLine("FinDashboard MCP runtime unavailable. Start FinDashboard Research in the management console.")
+    if ($Status) {
+        $code = $_.Exception.Message
+        if ($code -cnotin @("desktop_native_runtime_mismatch", "desktop_native_runtime_unavailable", "desktop_mcp_credential_changed")) {
+            $code = "mcp_unreachable"
+        }
+        [Console]::WriteLine((@{connection = "unavailable"; authorization = "unchecked"; code = $code} |
+            ConvertTo-Json -Compress))
+    } else {
+        [Console]::Error.WriteLine("FinDashboard MCP runtime unavailable. Start FinDashboard Research in the management console.")
+    }
     exit 1
 } finally {
     if ($http) { $http.Dispose() }

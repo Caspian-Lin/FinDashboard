@@ -42,7 +42,7 @@ export interface JobOut {
   payload: Record<string, unknown>;
   payload_checksum: string;
   idempotency_key: string;
-  progress_total: number;
+  progress_total: number | null;
   progress_done: number;
   phase: string | null;
   result_ref: string | null;
@@ -65,6 +65,20 @@ export interface JobOut {
   run_status: string | null;
   // job 级耗时/IO 聚合(issue #383):列表与单查都带;null 兼容旧行/测试桩。
   timing: JobTiming | null;
+  research_progress?: {
+    decisions_done: number;
+    decisions_total: number | null;
+    decision_index: number | null;
+    decision_date: string | null;
+    decision_stage: string | null;
+    stages_per_decision: number;
+  } | null;
+}
+
+export function jobProgressPercent(job: JobOut | undefined): number | null {
+  if (!job?.progress_total) return null;
+  const maximum = job.kind === "research_run" && job.status !== "succeeded" ? 99 : 100;
+  return Math.min(maximum, Math.round((job.progress_done / job.progress_total) * 100));
 }
 
 export function isJobRunning(job: Pick<JobOut, "status"> | undefined | null): boolean {

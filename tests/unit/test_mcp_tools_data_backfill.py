@@ -204,7 +204,7 @@ class TestRegister:
             "finboard_data_backfill_cancel",
         ):
             assert "写" in fake.tools[name]
-            assert "只读模式拒绝" in fake.tools[name] or "需写权限" in fake.tools[name]
+            assert any(marker in fake.tools[name] for marker in ("只读模式拒绝", "需写权限", "data.write"))
 
     def test_reads_marked_readonly(self) -> None:
         fake = _FakeMCPServer()
@@ -214,6 +214,17 @@ class TestRegister:
             "finboard_data_backfill_list",
         ):
             assert "只读" in fake.tools[name]
+
+    def test_preview_registers_raw_bars_support_and_outcomes(self) -> None:
+        fake = _FakeMCPServer()
+        backfill_tools.register(cast("MCPServer", fake))
+        description = fake.tools["finboard_data_backfill_preview"]
+        for field in (
+            "source=tushare + adjustment=none", "沪深北", "AkShare", "qfq",
+            "action=noop", "covered_by", "missing_ranges", "missing_symbols",
+            "blockers", "research.read", "data.write",
+        ):
+            assert field in description
 
 
 class TestArguments:

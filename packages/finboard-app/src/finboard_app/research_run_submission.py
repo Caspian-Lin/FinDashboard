@@ -25,6 +25,7 @@ REST(``finboard_api.routes.research_runs``)与 MCP(``finboard_mcp.tools.runs``)
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from collections.abc import Mapping
@@ -55,12 +56,14 @@ from finboard_backtest.data_scope import (
     apply_scope_to_parameters,
     resolve_data_scope,
 )
+from finboard_backtest.data_scope.calendar import ScopeCalendarError, load_union_calendar
 from finboard_backtest.data_scope.contracts import (
     DataScopeSpec,
     ScopeDatasets,
     ScopeDecisionWindow,
     ScopeFilters,
     ScopeUniverse,
+    scope_checksum,
 )
 from finboard_backtest.research_code import (
     active_user_factor_names,
@@ -99,23 +102,34 @@ from finboard_backtest.research_run import (
 )
 from finboard_backtest.research_run.config_overrides import (
     FEE_POLICY_VERSION,
+    rank_buffer_from_overrides,
     research_policy_gate_error,
     research_portfolio_gate_error,
 )
 from finboard_backtest.research_run.contracts import (
+    DECISION_EXECUTION_POLICY_VERSION,
+    POSITION_LIMIT_POLICY_VERSION,
+    TURNOVER_PROJECTION_POLICY_VERSION,
     JsonValue,
     stable_checksum,
     validate_covariance_policy_version,
 )
+from finboard_backtest.research_run.fee_schedule import (
+    STAMP_DUTY_SCHEDULE_KEY,
+    freeze_stamp_duty_schedule,
+)
 from finboard_backtest.research_run.signal_engine import (
+    SIGNAL_ENGINE_STRATEGY_KINDS,
     decision_schedule_dates_gate_error,
     enqueue_decision_dates,
     enqueue_trading_days,
+    load_benchmark_closes,
     multi_period_feature_gate_error,
     single_shot_snapshot_gate_error,
 )
+from finboard_backtest.research_run.window import research_window
 from finboard_backtest.strategy_spec import ResearchStrategySpec
-from finboard_backtest.strategy_spec.contracts import FeatureKind
+from finboard_backtest.strategy_spec.contracts import ConstraintName, FeatureKind
 from finboard_backtest.strategy_spec.universe_precheck import (
     describe_empty_pool,
     preview_universe_pool,
@@ -124,6 +138,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
 from finboard_data.releases import (
+    FrozenReleaseProvider,
     ReleaseCapabilityError,
     ReleaseDatasetKind,
     ResearchDatasetRelease,
@@ -216,6 +231,8 @@ class ResearchRunSubmitInput(BaseModel):
         resolve_decision_schedule(value)
         if value.get("fee_policy_version", FEE_POLICY_VERSION) != FEE_POLICY_VERSION:
             raise ValueError(f"fee_policy_version 仅支持 {FEE_POLICY_VERSION}")
+        if value.get("execution_price_mode", "estimate") not in ("estimate", "verified_raw"):
+            raise ValueError("execution_price_mode 仅支持 estimate 或 verified_raw")
         return value
 
     @classmethod
@@ -321,6 +338,7 @@ class ResearchRunSubmissionService:
         spec: ResearchStrategySpec,
         releases: list[ResearchDatasetRelease],
         window: ResearchRunWindowPreview,
+        benchmark_symbol: str,
     ) -> ResearchRunSubmitInput:
         if payload.data_scope is not None:
             raise ResearchInvalidInputError(
@@ -350,7 +368,7 @@ class ResearchRunSubmissionService:
                 ),
                 warmup_sessions=window.warmup_sessions,
                 tail_sessions=window.tail_sessions,
-                benchmarks=(str(payload.benchmark_config.get("symbol") or spec.validation_plan.benchmark_symbol),),
+                benchmarks=(benchmark_symbol,),
                 datasets=ScopeDatasets(required=kinds),
                 bars_adjustment=cast(Literal["qfq", "hqfq", "none"], bars.adjustment),
                 release_selection="locked",
@@ -425,11 +443,56 @@ class ResearchRunSubmissionService:
         # 得到合并了 ``research_window`` 的参数副本:只在构造 manifest 时使用,
         # **不**改写 ``payload.parameters``——#361 的因子序列反查把 run parameters
         # 当 series_key 输入,凭空多一个窗口键会让合法 run 报「未构建 series」。
+        existing = await ResearchRunRepository(session).get_by_idempotency_key(payload.idempotency_key)
+        stored_benchmark = existing.manifest.get("benchmark_config") if existing is not None else None
+        stored_symbol = (
+            stored_benchmark.get("symbol")
+            if isinstance(stored_benchmark, dict)
+            and stored_benchmark.get("overrides") == payload.benchmark_config
+            else None
+        )
+        requested_symbol = payload.benchmark_config.get("symbol", spec.validation_plan.benchmark_symbol)
+        if not isinstance(requested_symbol, str) or not 1 <= len(requested_symbol.strip()) <= 32:
+            if not isinstance(stored_symbol, str):
+                raise ResearchInvalidInputError(
+                    "benchmark_config.symbol 须为非空标的代码", code="benchmark_symbol_invalid",
+                )
+            requested_symbol = stored_symbol
+        benchmark_symbol = (
+            requested_symbol.strip().upper()
+            if "symbol" in payload.benchmark_config or payload.data_scope is not None or window is not None
+            else requested_symbol
+        )
         if window is not None:
-            payload = await self._resolve_preview_window(payload, spec, releases, window)
+            payload = await self._resolve_preview_window(payload, spec, releases, window, benchmark_symbol)
+        scoped_benchmarks = payload.data_scope.benchmarks if payload.data_scope is not None else ()
+        if isinstance(stored_symbol, str):
+            # 同键重试继续使用原冻结值。旧运行的覆盖取值与重放结果保持可复核。
+            benchmark_symbol = stored_symbol
+        elif scoped_benchmarks and benchmark_symbol not in scoped_benchmarks:
+            raise ResearchInvalidInputError(
+                f"生效基准 {benchmark_symbol} 未纳入 data_scope.benchmarks",
+                code="scope_benchmark_mismatch",
+                details={"benchmark_symbol": benchmark_symbol, "scope_benchmarks": list(scoped_benchmarks)},
+            )
         scope_parameters: dict[str, Any] | None = None
         scope_manifest: dict[str, Any] | None = None
-        if payload.data_scope is not None:
+        frozen_scope = existing.manifest.get("data_scope") if existing is not None else None
+        if (
+            payload.data_scope is not None
+            and isinstance(frozen_scope, dict)
+            and frozen_scope.get("resolution_id") == payload.data_scope_resolution_id
+            and frozen_scope.get("scope_checksum") == scope_checksum(payload.data_scope)
+        ):
+            assert existing is not None
+            prior_parameters = existing.manifest.get("parameters")
+            assert isinstance(prior_parameters, dict)
+            prior_window = prior_parameters["research_window"]
+            if payload.parameters.get("research_window", prior_window) != prior_window:
+                raise ResearchConflictError("提交窗口与同幂等键冻结窗口不一致", code="run_conflict")
+            scope_parameters = {**payload.parameters, "research_window": prior_window}
+            scope_manifest = frozen_scope
+        elif payload.data_scope is not None:
             try:
                 scope_parameters, scope_manifest = await apply_scope_to_parameters(
                     session,
@@ -512,7 +575,57 @@ class ResearchRunSubmissionService:
         # kind / 形状 / 升序去重已由输入 schema 拦截(与 MCP 同一 schema、同一
         # 门控函数,两口径一致)。
         primary = _bars_release(releases)
+        # 相同幂等键须按原 manifest 的政策比较,升级只为新键添加冻结字段。
+        versioned_parameters: dict[str, object] = {
+            "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+            "execution_price_adjustment": primary.adjustment,
+        }
+        if payload.parameters.get("execution_price_mode") == "verified_raw" and any(
+            ref.name is ConstraintName.TURNOVER for ref in spec.portfolio_policy.constraint_refs
+        ):
+            versioned_parameters["turnover_projection_policy_version"] = TURNOVER_PROJECTION_POLICY_VERSION
+        if existing is not None:
+            frozen_parameters = existing.manifest.get("parameters", {})
+            if not isinstance(frozen_parameters, dict):
+                raise ResearchConflictError("既有运行的冻结参数无效", code="run_conflict")
+            versioned_parameters = {
+                key: frozen_parameters[key]
+                for key in versioned_parameters
+                if key in frozen_parameters
+            }
+        # 策略政策由服务端冻结,旧运行重试时也忽略请求中同名值。
+        submitted_parameters = {
+            key: value
+            for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
+            if key not in {
+                "decision_execution_policy_version", "raw_execution_inputs", "turnover_projection_policy_version",
+            }
+        }
+        if not isinstance(stored_symbol, str) and (scoped_benchmarks or "symbol" in payload.benchmark_config):
+            await self._require_benchmark_bars(
+                primary, benchmark_symbol, submitted_parameters, scoped=payload.data_scope is not None,
+            )
         schedule = resolve_decision_schedule(payload.parameters)
+        if submitted_parameters.get("execution_price_mode") == "verified_raw":
+            versioned_parameters["raw_execution_inputs"] = await _bind_raw_execution_releases(
+                ResearchDatasetReleaseRepository(session), submitted_parameters, primary
+            )
+            if schedule is None or spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
+                raise ResearchInvalidInputError(
+                    "未复权撮合需要声明决策日历的 A 股多因子规格",
+                    code="raw_execution_strategy_unsupported",
+                )
+            versioned_parameters["execution_price_adjustment"] = "none"
+        try:
+            rank_buffer_from_overrides(
+                payload.portfolio_config, spec,
+                verified_raw=submitted_parameters.get("execution_price_mode") == "verified_raw",
+                max_positions=spec.portfolio_policy.max_positions
+                if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION else None,
+            )
+        except ValueError as exc:
+            raise ResearchInvalidInputError(str(exc), code="rank_buffer_invalid") from exc
         trading_days: list[date] | None = None
         if schedule is not None and schedule.kind == "custom":
             trading_days = await self._enqueue_trading_days(primary)
@@ -681,10 +794,23 @@ class ResearchRunSubmissionService:
         # issue #187:联合发布中研究数据 release(daily_metrics/financial_indicators)
         # 只提供因子观测,候选池评估必须落在 bars 主发布上。
         # (issue #361:``primary`` 已在 decision_schedule / u_ 因子门控段前置取得。)
+        modern = versioned_parameters.get("decision_execution_policy_version") == DECISION_EXECUTION_POLICY_VERSION
+        preview_instruments = primary.instruments
+        if modern and scope_manifest is not None:
+            scope_symbols = frozenset(scope_manifest.get("execution_symbols", ()))
+            if scope_symbols:
+                preview_instruments = tuple(item for item in preview_instruments if item.code in scope_symbols)
+        preview_day = primary.end_date
+        if modern and scope_parameters is not None:
+            preview_day = date.fromisoformat(scope_parameters["research_window"]["decision_start"])
+        if modern and schedule is not None and schedule.kind == "custom" and schedule.dates:
+            preview_day = schedule.dates[0]
         preview = preview_universe_pool(
             spec.universe,
-            primary.instruments,
-            decision_date=primary.end_date,
+            preview_instruments,
+            decision_date=preview_day,
+            market_session_policy=modern,
+            legacy_suspension_count="decision_execution_policy_version" not in versioned_parameters,
             available_features=resolvable_feature_names(
                 feature_graph_sources=[
                     node.source
@@ -703,8 +829,9 @@ class ResearchRunSubmissionService:
         if preview.is_empty:
             raise ResearchInvalidInputError(
                 "运行数据发布候选池为空,拒绝入队: "
-                f"{describe_empty_pool(preview, decision_date=primary.end_date)}",
-                code="universe_empty",
+                f"{describe_empty_pool(preview, decision_date=preview_day)}",
+                code=("universe_st_history_missing" if "st_history_unavailable" in preview.excluded_by_condition
+                      else "universe_empty"),
             )
 
         # issue #303:入队组合可行性预检(与 MCP 共用同一门控函数)—— 解析生效
@@ -720,6 +847,11 @@ class ResearchRunSubmissionService:
             portfolio_overrides=payload.portfolio_config,
             risk_overrides=payload.risk_config,
             decision_date=primary.end_date,
+            max_positions=(
+                spec.portfolio_policy.max_positions
+                if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION
+                else None
+            ),
         )
         if portfolio_gate_error is not None:
             raise ResearchInvalidInputError(
@@ -739,6 +871,14 @@ class ResearchRunSubmissionService:
         if policy_gate_error is not None:
             raise ResearchInvalidInputError(
                 policy_gate_error, code="policy_override_invalid"
+            )
+
+        stamp_duty_schedule = freeze_stamp_duty_schedule(payload.fee_config)
+        if stamp_duty_schedule is not None and (
+            spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS or schedule is None
+        ):
+            raise ResearchInvalidInputError(
+                "历史印花税规则需要带决策日历的内置信号策略", code="stamp_duty_schedule_unsupported",
             )
 
         run_id = research_run_id_for(payload.idempotency_key)
@@ -784,8 +924,9 @@ class ResearchRunSubmissionService:
                 parameters=cast(
                     dict[str, JsonValue],
                     {
-                        **(scope_parameters if scope_parameters is not None else payload.parameters),
+                        **submitted_parameters,
                         "fee_policy_version": FEE_POLICY_VERSION,
+                        **versioned_parameters,
                     },
                 ),
                 validation_config=cast(
@@ -824,12 +965,14 @@ class ResearchRunSubmissionService:
                         "sell_tax_rate": spec.execution_model.sell_tax_rate,
                         "slippage_bps": spec.execution_model.slippage_bps,
                         "overrides": payload.fee_config,
+                        **({STAMP_DUTY_SCHEDULE_KEY: stamp_duty_schedule}
+                           if stamp_duty_schedule is not None else {}),
                     },
                 ),
                 benchmark_config=cast(
                     dict[str, JsonValue],
                     {
-                        "symbol": spec.validation_plan.benchmark_symbol,
+                        "symbol": benchmark_symbol,
                         "overrides": payload.benchmark_config,
                     },
                 ),
@@ -1152,6 +1295,51 @@ class ResearchRunSubmissionService:
                 code="release_calendar_unreadable",
             ) from exc
 
+    async def _require_benchmark_bars(
+        self,
+        primary: ResearchDatasetRelease,
+        code: str,
+        parameters: dict[str, Any],
+        *,
+        scoped: bool,
+    ) -> None:
+        try:
+            instrument = primary.instrument(code)
+        except ReleaseCapabilityError as exc:
+            raise ResearchInvalidInputError(str(exc), code="benchmark_not_in_bars") from exc
+        try:
+            window = research_window(parameters)
+            start = window["decision_start"] if window else primary.start_date
+            end = window["valuation_end"] if window else primary.end_date
+            provider = await asyncio.to_thread(
+                FrozenReleaseProvider, release_root=self._release_root,
+                release_id=primary.release_id, expected_checksum=primary.release_checksum,
+            )
+            closes = await load_benchmark_closes(provider, code, start, end)
+        except Exception as exc:
+            raise ResearchInvalidInputError(
+                f"无法读取基准 {code} 的冻结行情 ({primary.release_id}, {type(exc).__name__})",
+                code="benchmark_bars_unavailable",
+            ) from exc
+        valid_days = {day for day, close in closes if close.is_finite() and close > 0}
+        missing: list[date] = []
+        if scoped:
+            try:
+                days, _ = await load_union_calendar(self._session, (instrument.market,))
+            except ScopeCalendarError as exc:
+                raise ResearchInvalidInputError(exc.message, code=exc.code) from exc
+            missing = [day for day in days if start <= day <= end and day not in valid_days]
+        if len(valid_days) < 2 or missing or len(valid_days) != len(closes):
+            raise ResearchInvalidInputError(
+                f"基准 {code} 在 {primary.release_id} 的估值窗口行情不完整",
+                code="benchmark_missing_bars",
+                details={
+                    "start": start.isoformat(), "end": end.isoformat(),
+                    "available_days": len(valid_days), "missing_days": len(missing),
+                    "missing_dates_preview": [day.isoformat() for day in missing[:10]],
+                },
+            )
+
 
 def _scope_gate_error(exc: ScopeGateError) -> ResearchOperationError:
     """把 #510 的 ``ScopeGateError`` 映射进统一错误家族。
@@ -1166,6 +1354,50 @@ def _scope_gate_error(exc: ScopeGateError) -> ResearchOperationError:
             exc.message, code=exc.code, details=exc.detail
         )
     return ResearchInvalidInputError(exc.message, code=exc.code, details=exc.detail)
+
+
+async def _bind_raw_execution_releases(
+    repository: ResearchDatasetReleaseRepository,
+    parameters: dict[str, Any],
+    primary: ResearchDatasetRelease,
+) -> dict[str, dict[str, str]]:
+    from finboard_backtest.research_run.raw_execution import RAW_EXECUTION_KINDS
+    from finboard_backtest.research_run.window import research_window
+    from finboard_shared.types import BarPeriod
+
+    refs = parameters.get("execution_release_ids")
+    if not isinstance(refs, dict) or set(refs) != set(RAW_EXECUTION_KINDS):
+        raise ResearchInvalidInputError(
+            "execution_release_ids 需要提供 raw_bars、daily_constraints、corporate_actions",
+            code="unadjusted_execution_inputs_unavailable",
+        )
+    try:
+        window = research_window(parameters)
+    except ValueError as exc:
+        raise ResearchInvalidInputError(str(exc), code="raw_execution_window_invalid") from exc
+    start = window["decision_start"] if window else primary.start_date
+    end = window["valuation_end"] if window else primary.end_date
+    if primary.release_id == refs["raw_bars"] or primary.period != BarPeriod.D1:
+        raise ResearchInvalidInputError(
+            "未复权撮合需要独立于信号日线的原价发布", code="raw_execution_release_mismatch",
+        )
+    bound = {}
+    for role, kind in RAW_EXECUTION_KINDS.items():
+        release_id = refs[role]
+        if not isinstance(release_id, str) or not release_id:
+            raise ResearchInvalidInputError(f"{role} 发布 ID 无效", code="raw_execution_release_mismatch")
+        try:
+            release = await repository.require_usable(release_id)
+        except ReleaseCapabilityError as exc:
+            raise ResearchInvalidInputError(str(exc), code="raw_execution_release_unusable") from exc
+        if (release.dataset_kind != kind or not release.release_checksum
+                or (role == "raw_bars" and (release.adjustment != "none"
+                                           or release.period != BarPeriod.D1))):
+            raise ResearchInvalidInputError(f"{role} 发布种类或口径不匹配", code="raw_execution_release_mismatch")
+        if release.start_date > start or release.end_date < end:
+            raise ResearchInvalidInputError(f"{role} 未覆盖研究估值窗口", code="raw_execution_window_uncovered")
+        bound[role] = {"release_id": release.release_id, "checksum": release.release_checksum}
+    return bound
 
 
 def _bars_release(releases: list[ResearchDatasetRelease]) -> ResearchDatasetRelease:

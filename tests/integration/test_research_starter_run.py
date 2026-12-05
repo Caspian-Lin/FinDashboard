@@ -90,6 +90,7 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
         )
         assert template.status_code == 200, template.text
         spec = template.json()
+        spec["universe"]["exclude_st"] = False  # 合成标的没有真实风险警示。
         spec["validation_plan"]["benchmark_symbol"] = STARTER_BENCHMARK
         graph = spec["feature_graph"]
         graph["nodes"] = [node for node in graph["nodes"] if node["node_id"] in {

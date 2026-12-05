@@ -6,10 +6,16 @@ API 只负责创建 / 查询 / 请求取消,不在 HTTP 请求内执行任务(�
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from finboard_backtest.research_run.runner import DECISION_STAGE_COUNT, research_run_work_total
+
+_DECISION_PHASE = re.compile(r"research_run:([a-z_]+)#(\d+)@(\d{4}-\d{2}-\d{2})")
+_LOAD_PHASE = re.compile(r"research_run:decision_load \d+/(\d+)")
 
 
 class JobIn(BaseModel):
@@ -26,6 +32,15 @@ class JobIn(BaseModel):
     requested_by: str = Field(min_length=1, max_length=128)
 
 
+class ResearchJobProgress(BaseModel):
+    decisions_done: int
+    decisions_total: int | None
+    decision_index: int | None = None
+    decision_date: str | None = None
+    decision_stage: str | None = None
+    stages_per_decision: int = DECISION_STAGE_COUNT
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -37,7 +52,7 @@ class JobOut(BaseModel):
     payload: dict[str, Any]
     payload_checksum: str
     idempotency_key: str
-    progress_total: int
+    progress_total: int | None
     progress_done: int
     phase: str | None
     result_ref: str | None
@@ -64,6 +79,34 @@ class JobOut(BaseModel):
     # 端点不 join,恒为 None。让「run interrupted 但 job 仍 running」的两表
     # 不一致一眼可见。
     run_status: str | None = None
+    research_progress: ResearchJobProgress | None = None
+
+    @model_validator(mode="after")
+    def _attach_research_progress(self) -> JobOut:
+        if self.kind != "research_run":
+            return self
+        units = self.progress_total or 0
+        decisions, remainder = divmod(units, DECISION_STAGE_COUNT)
+        current = self.phase or ""
+        load = _LOAD_PHASE.fullmatch(current)
+        # 旧任务的阶段总数随着执行增长,不能用来估计计划期数。已成功的旧报告
+        # 总量为 13N+1。处于旧加载阶段的行仍可从完整日历的 N 恢复总量。
+        decisions_total = None
+        if units == research_run_work_total(decisions) or (self.status == "succeeded" and remainder == 1):
+            decisions_total = decisions
+        elif load is not None:
+            decisions_total = int(load[1])
+            units = research_run_work_total(decisions_total)
+        self.progress_total = units if decisions_total is not None else None
+        step = _DECISION_PHASE.fullmatch(current)
+        self.research_progress = ResearchJobProgress(
+            decisions_done=self.progress_done // DECISION_STAGE_COUNT,
+            decisions_total=decisions_total,
+            decision_index=int(step[2]) if step else None,
+            decision_date=step[3] if step else None,
+            decision_stage=step[1] if step else None,
+        )
+        return self
 
 
 class JobUpdate(BaseModel):

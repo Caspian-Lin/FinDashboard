@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -169,6 +169,11 @@ class FrozenArtifactRef:
 
 
 LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
+POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
+LEGACY_SESSION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
+DECISION_EXECUTION_POLICY_VERSION = "market_session_v2"
+LEGACY_TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v1"
+TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v2"
 
 
 def validate_covariance_policy_version(value: object) -> None:
@@ -260,6 +265,18 @@ class ResearchRunManifest:
         if not MIN_RESEARCH_CAPITAL <= self.initial_capital <= MAX_RESEARCH_CAPITAL:
             raise ValueError("研究资金必须位于 10 万至 50 万元")
         validate_covariance_policy_version(self.parameters.get("covariance_policy_version"))
+        if self.parameters.get("position_limit_policy_version") not in (
+            None, POSITION_LIMIT_POLICY_VERSION
+        ):
+            raise ValueError("未知 position_limit_policy_version")
+        if self.parameters.get("decision_execution_policy_version") not in (
+            None, LEGACY_SESSION_EXECUTION_POLICY_VERSION, DECISION_EXECUTION_POLICY_VERSION
+        ):
+            raise ValueError("未知 decision_execution_policy_version")
+        if self.parameters.get("turnover_projection_policy_version") not in (
+            None, LEGACY_TURNOVER_PROJECTION_POLICY_VERSION, TURNOVER_PROJECTION_POLICY_VERSION
+        ):
+            raise ValueError("未知 turnover_projection_policy_version")
         reject_executable_payload(self.parameters, path="$.parameters")
         reject_executable_payload(self.validation_config, path="$.validation_config")
         reject_executable_payload(self.portfolio_config, path="$.portfolio_config")
@@ -271,6 +288,35 @@ class ResearchRunManifest:
     @property
     def uses_lazy_effective_covariance(self) -> bool:
         return self.parameters.get("covariance_policy_version") == LAZY_COVARIANCE_POLICY_VERSION
+
+    @property
+    def requires_execution_session_bar(self) -> bool:
+        return self.parameters.get("decision_execution_policy_version") in (
+            LEGACY_SESSION_EXECUTION_POLICY_VERSION, DECISION_EXECUTION_POLICY_VERSION
+        )
+
+    @property
+    def uses_market_session_policy(self) -> bool:
+        return self.parameters.get("decision_execution_policy_version") == (
+            DECISION_EXECUTION_POLICY_VERSION
+        )
+
+    @property
+    def scoped_execution_symbols(self) -> frozenset[str] | None:
+        if self.data_scope is None or "execution_symbols" not in self.data_scope:
+            return None
+        symbols = self.data_scope["execution_symbols"]
+        if not isinstance(symbols, list) or not symbols:
+            raise ValueError("scope_execution_symbols_invalid")
+        if any(not isinstance(symbol, str) or not symbol for symbol in symbols):
+            raise ValueError("scope_execution_symbols_invalid")
+        return frozenset(symbol for symbol in symbols if isinstance(symbol, str))
+
+    @property
+    def max_positions(self) -> int | None:
+        if self.parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION:
+            return self.strategy_spec.portfolio_policy.max_positions
+        return None
 
     @property
     def checksum(self) -> str:
@@ -607,8 +653,16 @@ class LedgerSnapshot:
     tax_paid: Decimal
     slippage_paid: Decimal
     fill_shortfall: Decimal = Decimal("0")
+    corporate_action_receivable: Decimal = Decimal("0")
+    corporate_action_share_credits: dict[str, Decimal] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if any(
+            not symbol or not quantity.is_finite() or quantity <= 0
+            or quantity != quantity.to_integral_value()
+            for symbol, quantity in self.corporate_action_share_credits.items()
+        ):
+            raise ValueError("公司行动到账股份必须为正整数")
         if (
             min(
                 self.margin_used,
@@ -616,15 +670,17 @@ class LedgerSnapshot:
                 self.tax_paid,
                 self.slippage_paid,
                 self.fill_shortfall,
+                self.corporate_action_receivable,
             )
             < 0
         ):
             raise ValueError("保证金、费用和未成交缺口不能为负")
-        expected = self.cash + self.market_value
+        expected = self.cash + self.market_value + self.corporate_action_receivable
         if abs(expected - self.equity) > MONEY_EPSILON:
             raise ValueError(
                 f"权益恒等式失败: cash({self.cash}) + market_value"
-                f"({self.market_value}) != equity({self.equity})"
+                f"({self.market_value}) + receivable({self.corporate_action_receivable})"
+                f" != equity({self.equity})"
             )
 
 
@@ -634,6 +690,9 @@ class EquityPoint:
 
     trade_date: date
     equity: Decimal
+    cash: Decimal | None = None
+    corporate_action_receivable: Decimal | None = None
+    corporate_action_events: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.equity < 0:
@@ -922,6 +981,7 @@ class ResearchRunReport:
     # 0.0,口径 rf=0 / 样本标准差 ddof=1 / √252 年化)。与引擎报告同屏比较
     # 时,引擎侧用 sharpe_rf0(同口径),不用引擎主口径 sharpe_ratio(rf=3%)。
     risk_free_annual: float = 0.0
+    stamp_duty_schedule: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         metrics = (
@@ -1182,14 +1242,14 @@ def canonical_json_list_text(
     return "[" + ",".join(parts) + "]"
 
 
-def canonical_json_parts(
+def iter_canonical_json_parts(
     payload: Mapping[str, object],
     *,
-    fragments: Mapping[str, str] | None = None,
+    fragments: Mapping[str, str | Iterable[str]] | None = None,
     capture: dict[str, str] | None = None,
     chunk_size: int = CANONICAL_CHUNK_SIZE,
-) -> list[str]:
-    """canonical JSON 文本的分片列表(``"".join(...)`` 即全文,见下函数)。
+) -> Iterator[str]:
+    """canonical JSON 文本的分片流(``"".join(...)`` 即全文,见下函数)。
 
     输出与 ``canonical_json_normalized(to_json_value(payload))`` **逐字节一致**
     —— 键排序 / 紧凑分隔符 / ``ensure_ascii=False`` / ``allow_nan=False``
@@ -1208,26 +1268,40 @@ def canonical_json_parts(
     """
 
     reuse = fragments or {}
-    parts: list[str] = ["{"]
+    yield "{"
     for index, key in enumerate(sorted(payload)):
         if index:
-            parts.append(",")
-        parts.append(json.dumps(key, ensure_ascii=False))
-        parts.append(":")
+            yield ","
+        yield json.dumps(key, ensure_ascii=False)
+        yield ":"
         fragment = reuse.get(key)
         if fragment is not None:
-            parts.append(fragment)
+            if isinstance(fragment, str):
+                yield fragment
+            else:
+                yield from fragment
             continue
         value = payload[key]
         if key in CANONICAL_SECTION_KEYS and isinstance(value, tuple | list):
             text = canonical_json_list_text(value, chunk_size=chunk_size)
             if capture is not None:
                 capture[key] = text
-            parts.append(text)
+            yield text
             continue
-        parts.append(canonical_json_normalized(to_json_value(value)))
-    parts.append("}")
-    return parts
+        yield canonical_json_normalized(to_json_value(value))
+    yield "}"
+
+
+def canonical_json_parts(
+    payload: Mapping[str, object],
+    *,
+    fragments: Mapping[str, str] | None = None,
+    capture: dict[str, str] | None = None,
+    chunk_size: int = CANONICAL_CHUNK_SIZE,
+) -> list[str]:
+    return list(iter_canonical_json_parts(
+        payload, fragments=fragments, capture=capture, chunk_size=chunk_size,
+    ))
 
 
 def canonical_json_text(
@@ -1249,7 +1323,7 @@ def canonical_json_text(
 def canonical_json_digest(
     payload: Mapping[str, object],
     *,
-    fragments: Mapping[str, str] | None = None,
+    fragments: Mapping[str, str | Iterable[str]] | None = None,
     capture: dict[str, str] | None = None,
     chunk_size: int = CANONICAL_CHUNK_SIZE,
 ) -> str:
@@ -1260,7 +1334,7 @@ def canonical_json_digest(
     """
 
     digest = hashlib.sha256()
-    for part in canonical_json_parts(
+    for part in iter_canonical_json_parts(
         payload, fragments=fragments, capture=capture, chunk_size=chunk_size
     ):
         digest.update(part.encode("utf-8"))
@@ -1358,6 +1432,14 @@ def report_from_json(payload: dict[str, object]) -> ResearchRunReport:
         EquityPoint(
             trade_date=date.fromisoformat(str(item["trade_date"])),
             equity=Decimal(str(item["equity"])),
+            cash=Decimal(str(item["cash"])) if item.get("cash") is not None else None,
+            corporate_action_receivable=(
+                Decimal(str(item["corporate_action_receivable"]))
+                if item.get("corporate_action_receivable") is not None else None
+            ),
+            corporate_action_events=tuple(str(event) for event in cast(
+                list[object], item.get("corporate_action_events", [])
+            )),
         )
         for item in cast(list[dict[str, object]], raw_curve)
     )
@@ -1399,6 +1481,7 @@ def report_from_json(payload: dict[str, object]) -> ResearchRunReport:
         sandbox_provenance=_optional_json_dict(payload.get("sandbox_provenance")),
         # issue #262:历史 report 无该字段 → 默认 0.0(历史口径即 rf=0)。
         risk_free_annual=float(str(payload.get("risk_free_annual", 0.0))),
+        stamp_duty_schedule=_optional_json_dict(payload.get("stamp_duty_schedule")),
     )
 
 
@@ -1451,6 +1534,16 @@ def _to_json_value(value: object) -> JsonValue:
         # 与历史一致(None 与空 dict 两种形态都剔除键)。
         if isinstance(value, DecisionBundle):
             payload.pop("canonical_fragments", None)
+        if isinstance(value, ResearchRunReport) and value.stamp_duty_schedule is None:
+            payload.pop("stamp_duty_schedule", None)
+        if isinstance(value, LedgerSnapshot):
+            if not value.corporate_action_receivable:
+                payload.pop("corporate_action_receivable", None)
+            if not value.corporate_action_share_credits:
+                payload.pop("corporate_action_share_credits", None)
+        if isinstance(value, EquityPoint) and value.cash is None:
+            for key in ("cash", "corporate_action_receivable", "corporate_action_events"):
+                payload.pop(key, None)
         return payload
     if isinstance(value, tuple | list):
         return [_to_json_value(item) for item in value]

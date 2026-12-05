@@ -137,7 +137,7 @@ async def _seed_environment(
     tmp_path: Path,
 ) -> None:
     """instrument 行 + bars cache + research_* 行,构成真实发布输入。"""
-    from finboard_persistence import ResearchSyncBatchModel
+    from finboard_persistence import InstrumentRepository, ResearchSyncBatchModel
 
     db_session.add(
         InstrumentModel(
@@ -184,6 +184,9 @@ async def _seed_environment(
     )
     db_session.add(batch)
     await db_session.flush()
+    await InstrumentRepository(db_session).import_name_history([
+        (_CODE, "issue187 联合发布样本", date(2020, 1, 1), None),
+    ])
 
     for trade_date in _trade_days():
         db_session.add(

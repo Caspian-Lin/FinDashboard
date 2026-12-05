@@ -48,7 +48,7 @@ from finboard_app.research_audit import (
 from finboard_data.trading_calendar import install_calendar_store
 from finboard_mcp.auth import DatabaseIdentityResolver, wrap_with_bearer_auth
 from finboard_mcp.scopes import arm_scope_enforcement
-from finboard_mcp.server import build_mcp_server
+from finboard_mcp.server import build_mcp_server, tool_catalog_summary
 from finboard_persistence import PgTradingCalendarStore, create_async_engine, session_factory
 from finboard_shared.exceptions import FinboardError
 
@@ -60,7 +60,9 @@ def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
     sessions = session_factory(engine)
     # 单机分发只通过 loopback 端口进入。独立 MCP 入口仍走原远程门禁。
     server_version = runtime_identity["version"] if runtime_identity else ""
-    mcp = build_mcp_server(version=server_version).streamable_http_app(json_response=True, stateless_http=True)
+    mcp_server = build_mcp_server(version=server_version)
+    mcp = mcp_server.streamable_http_app(json_response=True, stateless_http=True)
+    catalog: dict[str, str | int] = {}
     resolve_identity = DatabaseIdentityResolver(sessions)
     authenticated_mcp = wrap_with_bearer_auth(mcp, resolver=resolve_identity, public_paths=())
 
@@ -71,6 +73,7 @@ def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
         configure_research_audit_recorder(ResearchAuditRecorder(session_maker=sessions))
         arm_scope_enforcement()
         try:
+            catalog.update(await tool_catalog_summary(mcp_server))
             async with mcp.router.lifespan_context(mcp):
                 yield
         finally:
@@ -128,20 +131,38 @@ def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
 
     app.router.routes.append(Route("/mcp", endpoint=authenticated_mcp))
 
+    @app.get("/api/research-edition/mcp-status")
+    async def mcp_status(request: Request) -> JSONResponse:
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        identity = await resolve_identity(token.strip()) if scheme.lower() == "bearer" and token.strip() else None
+        headers = {"Cache-Control": "no-store"}
+        if identity is None:
+            headers["WWW-Authenticate"] = "Bearer"
+            return JSONResponse({
+                "connection": "reachable", "authorization": "unauthorized",
+                "runtime": runtime_identity, "catalog": catalog,
+            }, status_code=401, headers=headers)
+        return JSONResponse({
+            "connection": "reachable", "authorization": "authorized",
+            "runtime": runtime_identity, "catalog": catalog,
+            "scopes": sorted(identity.scopes),
+        }, headers=headers)
+
     @app.get("/api/research-edition/health")
-    async def health(response: Response) -> dict[str, str | bool | dict[str, str]]:
+    async def health(response: Response) -> dict[str, str | bool | dict[str, str | int]]:
         async with sessions() as session:
             await session.execute(text("SELECT 1"))
         response.headers["Cache-Control"] = "no-store"
-        payload: dict[str, str | bool | dict[str, str]] = {
+        payload: dict[str, str | bool | dict[str, str | int]] = {
             "status": "ready",
+            "mcp_catalog": catalog,
             "edition": "research",
             "sandbox_enabled": settings.research_sandbox_enabled,
             "sandbox_driver": settings.research_sandbox_driver,
             "tushare_configured": bool(settings.tushare_token),
         }
         if runtime_identity is not None:
-            payload["runtime"] = runtime_identity
+            payload["runtime"] = dict(runtime_identity)
         return payload
 
     @app.get("/{resource:path}", include_in_schema=False)

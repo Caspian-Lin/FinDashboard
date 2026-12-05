@@ -977,7 +977,7 @@ def register(mcp: MCPServer) -> None:
             "指针,不阻塞等待完成;其余入队字段"
             "经 queue_payload 传入(与 finboard_run_queue 同构,不含 "
             "strategy_id/strategy_version)。"
-            "同步与异步共用 BacktestEngine + 数据源(akshare/tushare/yfinance);"
+            "同步与异步共用 BacktestEngine + 数据源(akshare/baostock/tushare/yfinance);"
             "异步任务用 finboard_job_get 轮询(result_ref=str(run_id)),完成后"
             "用 finboard_backtest_history_get(run_id) 查询完整结果。"
             "Sharpe 口径(issue #262):metrics.sharpe_ratio 为主口径"

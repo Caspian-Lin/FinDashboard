@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -306,6 +307,35 @@ async def test_running_checkpoint_is_recovered_after_new_session(
     assert interrupted
     assert resumed.status is ResearchRunStatus.COMPLETED
     assert len(await store.list_artifacts(manifest.run_id)) == 14
+
+
+@pytest.mark.parametrize("same_tick", [True, False])
+async def test_worker_store_reads_timestamp_after_status_flush(
+    db_session: AsyncSession, same_tick: bool,
+) -> None:
+    manifest = _manifest("ma_cross", f"status-timestamp-{int(same_tick)}")
+    repo = ResearchRunRepository(db_session)
+    store = SqlAlchemyResearchRunStore(repo)
+    created = await store.create_or_get(manifest)
+    initial, _ = created
+    fixed = initial.updated_at if same_tick else initial.updated_at.replace(year=2001)
+    with patch("finboard_persistence.research_run_repo.datetime") as clock:
+        clock.now.return_value = fixed
+        running = await store.transition(
+            manifest.run_id,
+            expected=frozenset({ResearchRunStatus.QUEUED}),
+            target=ResearchRunStatus.RUNNING,
+        )
+        row = await repo.save_result(
+            manifest.run_id, result={}, result_checksum="a" * 64,
+        )
+        assert row.updated_at == fixed
+    assert running.status is ResearchRunStatus.RUNNING
+    assert running.updated_at == running.started_at == fixed
+    await store.checkpoint()
+    persisted = await repo.get(manifest.run_id)
+    assert persisted is not None
+    assert (persisted.status, persisted.updated_at) == (running.status.value, fixed)
 
 
 async def test_interrupted_run_replay_recovers_with_frozen_inputs(

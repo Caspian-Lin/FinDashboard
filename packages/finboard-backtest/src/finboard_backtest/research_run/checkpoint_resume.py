@@ -1030,6 +1030,8 @@ def _rebuild_position(value: object, label: str) -> ResearchPosition:
 
 def _rebuild_ledger(value: object, label: str) -> LedgerSnapshot:
     item = _mapping(value, label)
+    credits_label = f"{label}.corporate_action_share_credits"
+    credits = _mapping(item.get("corporate_action_share_credits", {}), credits_label)
     return LedgerSnapshot(
         cash=_as_decimal(_field(item, "cash", label), f"{label}.cash"),
         market_value=_as_decimal(
@@ -1053,6 +1055,13 @@ def _rebuild_ledger(value: object, label: str) -> LedgerSnapshot:
         fill_shortfall=_as_decimal(
             _field(item, "fill_shortfall", label), f"{label}.fill_shortfall"
         ),
+        corporate_action_receivable=_as_decimal(
+            item.get("corporate_action_receivable", "0"), f"{label}.corporate_action_receivable"
+        ),
+        corporate_action_share_credits={
+            symbol: _as_decimal(quantity, f"{credits_label}.{symbol}")
+            for symbol, quantity in credits.items()
+        },
     )
 
 

@@ -76,6 +76,7 @@ class PersistResult:
 
     accepted_rows: int | None = None
     note: str | None = None
+    quality_rejected: bool = False
 
 
 type FetchFn = Callable[[ResearchDataProvider, SliceQuery], Awaitable[list[Any]]]

@@ -55,7 +55,7 @@ function Read-MsixIdentity([string]$Path) {
         $identity = $manifest.Package.Identity
         if ($identity.Name -cnotin @('FinDashboard.Research', 'FinDashboard.Research.Preview') -or
             $identity.ProcessorArchitecture -cne 'x64' -or
-            $identity.Version -notmatch '^\d+\.\d+\.\d+\.0$') {
+            $identity.Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
             throw 'Expected a FinDashboard Research x64 MSIX.'
         }
         return @{
@@ -73,7 +73,11 @@ $preview = $current.Name -eq 'FinDashboard.Research.Preview'
 $channel = if ($preview) { 'preview' } else { 'release' }
 $stateName = if ($preview) { 'ResearchDesktopPreview' } else { 'ResearchDesktop' }
 $instance = Join-Path $localRoot $stateName
-$runtimeVersion = $current.Version -replace '\.0$', ''
+$runtimeVersion = if ($current.Version -match '^(\d+\.\d+\.\d+)\.([1-9]\d*)$') {
+    "$($Matches[1])-alpha.$($Matches[2])"
+} else {
+    $current.Version -replace '\.0$', ''
+}
 
 function Install-Candidate {
     if ($current.Signed) { Add-AppxPackage -Path $Msix }

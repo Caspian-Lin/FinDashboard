@@ -617,9 +617,9 @@ class TestIssue314CheckpointResumeIntegration:
             job_row = await BackgroundJobRepository(session).get(run_row.job_id)
             assert job_row is not None
             assert job_row.status == BackgroundJobStatus.SUCCEEDED.value
-            # 进度列覆盖全部决策 + report(3*13 + 1),#188 口径兼容
-            assert job_row.progress_done == _DECISION_COUNT * _STAGE_COUNT + 1
-            assert job_row.progress_total == _DECISION_COUNT * _STAGE_COUNT + 1
+            # 进度包含全部决策、报告工件和成功收口。
+            assert job_row.progress_done == _DECISION_COUNT * _STAGE_COUNT + 2
+            assert job_row.progress_total == _DECISION_COUNT * _STAGE_COUNT + 2
             assert job_row.phase == "research_run:completed"
 
         # artifact 指纹逐位一致(跨 run_id 可比)

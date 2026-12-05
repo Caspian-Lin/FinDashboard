@@ -1,5 +1,5 @@
 import { Progress } from "@/components/ui/progress";
-import { isJobRunning, type JobOut } from "@/lib/api";
+import { isJobRunning, jobProgressPercent, type JobOut } from "@/lib/api";
 import { formatJobElapsed, parseJobPhase } from "@/lib/jobs";
 import { useT } from "@/i18n";
 import { timeAgo } from "@/lib/utils";
@@ -48,8 +48,7 @@ export function ProgressLine({ job, variant = "row" }: ProgressLineProps) {
   const { t, lang } = useT();
   const active = isJobRunning(job);
   const total = job.progress_total;
-  const percent =
-    total > 0 ? Math.min(100, Math.round((job.progress_done / total) * 100)) : null;
+  const percent = jobProgressPercent(job);
   const phaseText = phaseTextOf(job.phase, t);
   const endMs = active
     ? Date.now()

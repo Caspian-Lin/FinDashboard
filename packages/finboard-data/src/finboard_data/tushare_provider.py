@@ -20,6 +20,7 @@ import math
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol, cast
@@ -324,17 +325,29 @@ def _announced_available_at(announcement_date: date) -> datetime:
         tzinfo=_SHANGHAI,
     )
 
-def _statement_sort_key(item: object) -> tuple[date, date, str, str, str]:
+type _Statement = IncomeStatement | BalanceSheet | CashflowStatement
+
+
+def _statement_sort_key(item: _Statement) -> tuple[date, date, str, str, str]:
     """三表修订行的稳定排序(与 fina_indicator 同风格,多两列报告口径)。"""
     return (
-        item.report_period,  # type: ignore[attr-defined]
-        item.announcement_date,  # type: ignore[attr-defined]
-        item.update_flag or "",  # type: ignore[attr-defined]
-        item.report_type or "",  # type: ignore[attr-defined]
-        item.comp_type or "",  # type: ignore[attr-defined]
+        item.report_period,
+        item.announcement_date,
+        item.update_flag or "",
+        item.report_type or "",
+        item.comp_type or "",
     )
 
-def _parse_announced_statement[T](
+
+def normalize_tushare_statement_date[T: _Statement](item: T) -> T:
+    """同一期重新披露的数据从实际公告次日可见。"""
+    actual = item.formal_announcement_date
+    if actual is None or actual <= item.announcement_date:
+        return item
+    return replace(item, announcement_date=actual, available_at=_announced_available_at(actual))
+
+
+def _parse_announced_statement[T: _Statement](
     row: Mapping[str, object],
     index: int,
     observed_at: datetime,
@@ -368,7 +381,7 @@ def _parse_announced_statement[T](
         if name in {"ts_code", "ann_date", "f_ann_date", "end_date", "report_type", "comp_type", "update_flag"}:
             continue
         kwargs[name] = _optional_decimal(row, name, endpoint, index)
-    return build(kwargs)
+    return normalize_tushare_statement_date(build(kwargs))
 
 
 class TushareResearchDataProvider:
@@ -1210,7 +1223,7 @@ class TushareResearchDataProvider:
         ]
         if any(item.symbol != normalized_symbol for item in parsed):
             raise ResearchDataContractError("Tushare income 返回了请求标的之外的记录")
-        return sorted(parsed, key=_statement_sort_key)
+        return sorted(dict.fromkeys(parsed), key=_statement_sort_key)
 
     async def fetch_balance_sheets(
         self,
@@ -1249,7 +1262,7 @@ class TushareResearchDataProvider:
             raise ResearchDataContractError(
                 "Tushare balancesheet 返回了请求标的之外的记录"
             )
-        return sorted(parsed, key=_statement_sort_key)
+        return sorted(dict.fromkeys(parsed), key=_statement_sort_key)
 
     async def fetch_cashflow_statements(
         self,
@@ -1286,7 +1299,7 @@ class TushareResearchDataProvider:
         ]
         if any(item.symbol != normalized_symbol for item in parsed):
             raise ResearchDataContractError("Tushare cashflow 返回了请求标的之外的记录")
-        return sorted(parsed, key=_statement_sort_key)
+        return sorted(dict.fromkeys(parsed), key=_statement_sort_key)
 
     async def fetch_dividends(
         self,

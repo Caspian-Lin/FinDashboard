@@ -42,6 +42,7 @@ from finboard_data.releases import (
     ReleaseDatasetKind,
     ResearchDatasetRelease,
 )
+from finboard_mcp.tools.data_scope import data_scope_preview
 from finboard_persistence import (
     ResearchRunRepository,
     ResearchStrategySpecRepository,
@@ -57,6 +58,7 @@ from finboard_shared.types import (
     Market,
 )
 from tests.integration.test_issue_355_snapshot_anchor_hint import _instrument
+from tests.integration.test_report_export_mcp_e2e import _make_app
 from tests.integration.test_research_run_signal_engine_worker import SYMBOLS
 
 pytestmark = pytest.mark.asyncio
@@ -178,7 +180,8 @@ async def _publish_daily(
 
 
 async def _publish_bars(
-    session: AsyncSession, release_id: str, *, published_at: datetime
+    session: AsyncSession, release_id: str, *, published_at: datetime,
+    symbols: tuple[str, ...] = SYMBOLS,
 ) -> None:
     release = ResearchDatasetRelease(
         release_id=release_id,
@@ -194,13 +197,13 @@ async def _publish_bars(
         availability_rules=(("instrument_metadata", "available_at <= decision_at"),),
         code_version="abcdef0123456789",
         published_at=published_at,
-        instruments=tuple(_instrument(code) for code in SYMBOLS),
+        instruments=tuple(_instrument(code) for code in symbols),
         capabilities=(
             AssetCapability(
                 key="stock",
                 status=CapabilityStatus.READY,
-                symbol_count=len(SYMBOLS),
-                ready_count=len(SYMBOLS),
+                symbol_count=len(symbols),
+                ready_count=len(symbols),
             ),
         ),
         quality_status=DatasetQualityStatus.PASSED,
@@ -408,6 +411,36 @@ class TestResolvePreview:
             item.code == "scope_asset_class_unmapped" for item in resolution.blockers
         )
 
+    @pytest.mark.parametrize("include_known", [False, True])
+    async def test_mcp_scope_reports_partial_catalog_coverage(
+        self, seeded: AsyncEngine, include_known: bool,
+    ) -> None:
+        unknown = ["510300.SH", "511010.SH", "513100.SH", "518880.SH"]
+        requested = [*unknown, *([SYMBOLS[0]] if include_known else [])]
+        result = await data_scope_preview(
+            _make_app(seeded),
+            scope=_scope(
+                universe={"explicit_symbols": requested},
+                release_selection="locked", locked_release_ids=[BARS_V1],
+            ),
+        )
+        assert result.data is not None, result.error
+        data = result.data
+        assert data["universe"]["requested_count"] == len(requested)
+        assert data["universe"]["resolved_count"] == int(include_known)
+        assert data["universe"]["preview_count"] == int(include_known)
+        assert data["gaps"]["missing_from_catalog_count"] == len(unknown)
+        assert sorted(data["gaps"]["missing_from_catalog"]) == unknown
+        assert data["gaps"]["missing_in_bars"] == []
+        coverage = "resolved_only" if include_known else "not_checked"
+        release = data["releases"][0]
+        assert data["gaps"]["bars_symbol_coverage"] == release["symbol_coverage"] == coverage
+        assert "标的齐全" not in release["reason"]
+        assert ("未检查标的覆盖" in release["reason"]) is not include_known
+        blockers = {item["code"] for item in data["blockers"]}
+        assert "scope_symbol_not_found" in blockers
+        assert ("scope_universe_empty" in blockers) is not include_known
+
     async def test_bars_missing_symbol_is_blocking(
         self, seeded: AsyncEngine
     ) -> None:
@@ -432,7 +465,7 @@ class TestResolvePreview:
                 resolution = await resolve_data_scope(
                     session,
                     DataScopeSpec.model_validate(
-                        _scope(universe={"explicit_symbols": [*SYMBOLS, "G.SH"]})
+                        _scope(universe={"explicit_symbols": [*SYMBOLS, "G.SH", "510300.SH"]})
                     ),
                 )
         finally:
@@ -442,8 +475,50 @@ class TestResolvePreview:
                 )
                 await session.commit()
         codes = {item.code for item in resolution.blockers}
-        assert "scope_release_no_match" in codes
+        assert {"scope_release_no_match", "scope_symbol_not_found"} <= codes
         assert resolution.releases == ()
+        assert resolution.gaps.bars_symbol_coverage == "resolved_only"
+        assert resolution.gaps.missing_in_bars == ("G.SH",)
+        assert resolution.gaps.missing_from_catalog == ("510300.SH",)
+
+    async def test_release_selection_checks_symbols_beyond_the_preview(
+        self, seeded: AsyncEngine,
+    ) -> None:
+        codes = tuple(f"Z{n:06d}.SH" for n in range(2001))
+        spec = DataScopeSpec.model_validate(_scope(universe={
+            "asset_classes": ["equity"], "selection_limit": 3,
+        }))
+        async with session_factory(seeded)() as session:
+            session.add_all([
+                InstrumentModel(
+                    code=code, name=code, market=Market.A_SHARE.value,
+                    instrument_type=InstrumentType.STOCK.value, exchange="SSE",
+                    listing_board="main", status="active", list_date=date(2020, 1, 1),
+                )
+                for code in codes
+            ])
+            await session.commit()
+            try:
+                await _publish_bars(
+                    session, BARS_V2, published_at=datetime(2024, 2, 1, tzinfo=UTC),
+                    symbols=(*SYMBOLS, *codes[:-1]),
+                )
+                incomplete = await resolve_data_scope(session, spec)
+                assert incomplete.blockers
+                assert any(item.code == "scope_release_no_match" for item in incomplete.blockers)
+                assert incomplete.gaps.missing_in_bars == (codes[-1],)
+                await _publish_bars(
+                    session, "DR-bars-510-complete", published_at=datetime(2024, 2, 2, tzinfo=UTC),
+                    symbols=(*SYMBOLS, *codes),
+                )
+                complete = await resolve_data_scope(session, spec)
+                assert complete.blockers == ()
+                assert complete.universe.preview_count == 3
+                assert complete.universe.resolved_count == len(SYMBOLS) + len(codes)
+                assert codes[-1] in complete.execution_symbols
+            finally:
+                await session.execute(delete(InstrumentModel).where(InstrumentModel.code.in_(codes)))
+                await session.commit()
 
     async def test_research_release_missing_symbols_is_tolerated(
         self, seeded: AsyncEngine

@@ -44,6 +44,7 @@ from finboard_persistence import (
     InstrumentModel,
     ResearchDatasetReleaseService,
     ResearchIncomeStatementModel,
+    ResearchSyncBatchModel,
     create_async_engine,
     session_factory,
 )
@@ -126,13 +127,11 @@ class _FakeClient:
         )
         revision = {
             **base,
-            "ann_date": "20260420",
             "f_ann_date": "20260420",
-            "update_flag": "1",
             "total_revenue": 1210.0,
             "basic_eps": 2.5,
         }
-        return [base, revision]
+        return [base, base.copy(), revision]
 
     def balancesheet(self, **kwargs: str) -> list[dict[str, object]]:
         return [
@@ -197,10 +196,11 @@ class _FakeClient:
         return [plan, impl]
 
 
-def _provider() -> TushareResearchDataProvider:
+def _provider(client: _FakeClient | None = None) -> TushareResearchDataProvider:
     return TushareResearchDataProvider(
-        client=_FakeClient(),  # type: ignore[arg-type]
+        client=client or _FakeClient(),  # type: ignore[arg-type]
         now=lambda: _NOW,
+        budget=_FakeBudget(),
     )
 
 
@@ -344,8 +344,10 @@ class TestThreeStatementsChain:
         )
         assert [(r.update_flag, r.total_revenue) for r in all_rows] == [
             ("0", Decimal("1200.5")),
-            ("1", Decimal("1210.0")),
+            ("0", Decimal("1210.0")),
         ]
+        assert all_rows[1].announcement_date == date(2026, 4, 20)
+        assert all_rows[1].available_at == datetime(2026, 4, 21, tzinfo=_SHANGHAI)
 
         # dividends 发布 + div_proc 进展行全保留,ex_date 随实施公告可见。
         dividend_release = await _publish(
@@ -378,6 +380,32 @@ class TestThreeStatementsChain:
             ("预案", Decimal("3.0"), None),
             ("实施", Decimal("3.0"), date(2026, 6, 26)),
         ]
+
+    async def test_real_statement_key_conflict_fails_job(self, engine: AsyncEngine) -> None:
+        class ConflictingClient(_FakeClient):
+            def income(self, **kwargs: str) -> list[dict[str, object]]:
+                rows = super().income(**kwargs)
+                return [*rows, {**rows[0], "total_revenue": 5.0}]
+
+        await _seed_instrument(engine)
+        executor = DatasetSyncExecutor(
+            session_maker=session_factory(engine),
+            provider_factory=lambda: _provider(ConflictingClient()),
+        )
+        result = await executor.execute(_job(), _noop_progress)
+
+        assert result.status == "failed"
+        assert result.error_code == "dataset_sync_quality_rejected"
+        async with session_factory(engine)() as session:
+            rows = (await session.execute(select(
+                ResearchSyncBatchModel.dataset, ResearchSyncBatchModel.status,
+            ))).all()
+        assert {row.dataset: row.status for row in rows} == {
+            "income_statements": "failed",
+            "balance_sheets": "published",
+            "cashflow_statements": "published",
+            "dividends": "published",
+        }
 
     async def test_idempotent_rerun_same_version(
         self, engine: AsyncEngine

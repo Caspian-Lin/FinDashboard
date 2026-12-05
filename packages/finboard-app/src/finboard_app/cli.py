@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from finboard_backtest.background_jobs import JobExecutorRegistry
     from finboard_data import (
         AkShareProvider,
+        BaoStockProvider,
         ResearchDatasetRelease,
         TushareBarProvider,
         YFinanceProvider,
@@ -1816,7 +1817,7 @@ def _cli_bar_provider(
     *,
     max_concurrency: int | None = None,
     request_interval: float | None = None,
-) -> AkShareProvider | TushareBarProvider | YFinanceProvider:
+) -> AkShareProvider | BaoStockProvider | TushareBarProvider | YFinanceProvider:
     """CLI 数据命令的行情 provider 构造(issue #393:默认主源 tushare)。
 
     复用 executor 侧 ``build_bar_provider`` 作为单一事实源:三源路由、

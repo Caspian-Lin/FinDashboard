@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.deps import get_db_session
 from finboard_api.routes.data_catalog import router
+from finboard_data.datasets import CatalogDataset
 from finboard_data.releases import (
     ReleaseDatasetKind,
     ReleasedInstrument,
@@ -105,10 +106,11 @@ async def test_catalog_list_and_detail(client: AsyncClient) -> None:
     resp = await client.get("/api/data/catalog")
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["total"] == 10
+    assert payload["total"] == len(CatalogDataset)
     keys = {item["key"] for item in payload["items"]}
     assert "bars" in keys
     assert "daily_metrics" in keys
+    assert {"equity_execution_daily", "corporate_actions"} <= keys
     daily = next(
         item for item in payload["items"] if item["key"] == "daily_metrics"
     )

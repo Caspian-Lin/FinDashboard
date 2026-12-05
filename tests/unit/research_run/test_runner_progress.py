@@ -3,12 +3,11 @@
 不依赖 PostgreSQL:用 InMemoryResearchRunStore + 固定样本 DecisionSequenceAdapter
 验证 Coordinator 在 ``stage x decision`` 粒度回调 ``progress(done, total, phase)``:
 
-* 每次 decision 回调 13 次(每个 stage 一次),再加 REPORT 1 次;
+* 每次决策落库后回调 13 个阶段,报告开始和工件落库后各回调一次;
 * phase 命名:决策执行期 ``research_run:<stage>#<序号>@<YYYY-MM-DD>``(issue
   #308 的决策级编码,序号 1-based);REPORT 段保持 ``research_run:report``,
   终态 phase 仍由执行器/协调器按 status 收口;
-* done/total 按「stage x decision」计数:单决策 total=13;双决策第 1 段 total=13、
-  第 2 段 total=26,REPORT 段 total=27(#188 数值口径不变);
+* 已知计划期数时,total 固定为 13N+2,最后一个单元由 worker 成功收口;
 * 进度回调抛错不影响运行状态机(尽力而为可观测性)。
 """
 
@@ -30,11 +29,12 @@ from finboard_backtest.research_run import (
     ResearchRunCoordinator,
     ResearchRunStatus,
 )
+from finboard_backtest.research_run.runner import research_run_work_total
 
 from .conftest import fixed_report
 
-_SINGLE_TOTAL = DECISION_STAGE_COUNT
-_TWO_TOTAL = DECISION_STAGE_COUNT * 2 + 1  # 2 decisions + report
+_SINGLE_TOTAL = research_run_work_total(1)
+_TWO_TOTAL = research_run_work_total(2)
 
 #: 固定样本 decision_factory 的 business_date(index=0 → 2024-01-02)。
 _DECISION_DATE = "2024-01-02"
@@ -142,11 +142,10 @@ async def test_single_decision_reports_each_stage_once(
 
     await _run_with_progress(manifest, adapter, reporter)
 
-    # 13 stages + 1 report。
-    assert len(reporter.calls) == DECISION_STAGE_COUNT + 1
+    assert len(reporter.calls) == DECISION_STAGE_COUNT + 2
     phases = [phase for _, _, phase in reporter.calls]
     # 决策执行期 phase 携带决策级上下文(#308:#序号@日期);REPORT 段原样。
-    assert phases == [*_expected_stage_phases(1, _DECISION_DATE), "research_run:report"]
+    assert phases == [*_expected_stage_phases(1, _DECISION_DATE), *(["research_run:report"] * 2)]
 
 
 @pytest.mark.asyncio
@@ -160,19 +159,19 @@ async def test_single_decision_done_total_counts(
 
     await _run_with_progress(manifest, adapter, reporter)
 
-    for index, (done, total, phase) in enumerate(reporter.calls[:-1]):
+    for index, (done, total, phase) in enumerate(reporter.calls[:-2]):
         assert done == index + 1
         assert total == _SINGLE_TOTAL
         assert phase is not None
         assert phase.startswith("research_run:")
-    done, total, phase = reporter.calls[-1]
-    assert done == _SINGLE_TOTAL + 1
-    assert total == _SINGLE_TOTAL + 1
-    assert phase == "research_run:report"
+    assert reporter.calls[-2:] == [
+        (_SINGLE_TOTAL - 2, _SINGLE_TOTAL, "research_run:report"),
+        (_SINGLE_TOTAL - 1, _SINGLE_TOTAL, "research_run:report"),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_two_decisions_grow_total_and_done(
+async def test_two_decisions_keep_planned_total(
     manifest_factory, decision_factory
 ) -> None:
     manifest = manifest_factory()
@@ -190,10 +189,10 @@ async def test_two_decisions_grow_total_and_done(
     ]
     for index, (done, total, _) in enumerate(first_segment):
         assert done == index + 1
-        assert total == DECISION_STAGE_COUNT
+        assert total == _TWO_TOTAL
     for index, (done, total, _) in enumerate(second_segment):
         assert done == DECISION_STAGE_COUNT + index + 1
-        assert total == DECISION_STAGE_COUNT * 2
+        assert total == _TWO_TOTAL
     # phase 序号随决策递增(#308):第 1 段 #1,第 2 段 #2(日期 2024-01-03)。
     assert [phase for _, _, phase in first_segment] == _expected_stage_phases(
         1, "2024-01-02"
@@ -202,7 +201,7 @@ async def test_two_decisions_grow_total_and_done(
         2, "2024-01-03"
     )
     done, total, phase = reporter.calls[-1]
-    assert (done, total) == (_TWO_TOTAL, _TWO_TOTAL)
+    assert (done, total) == (_TWO_TOTAL - 1, _TWO_TOTAL)
     assert phase == "research_run:report"
 
 

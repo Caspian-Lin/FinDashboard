@@ -40,6 +40,7 @@ _SYNC_MODE_BY_STORAGE: dict[CatalogStorage, str] = {
     CatalogStorage.INSTRUMENT_TABLE: "dataset_sync",
     CatalogStorage.EVENT_TABLE: "dataset_sync",
     CatalogStorage.DERIVED_CACHE: "derived",
+    CatalogStorage.IMPORTED_RELEASE: "import_only",
 }
 
 #: 研究数据发布执行器的 A 股股票 scope 门(与 ``DatasetPublishExecutor``
@@ -62,7 +63,7 @@ class BackfillSupport:
 
     dataset: CatalogDataset
     title: str
-    #: bulk_download / dataset_sync / derived
+    #: bulk_download / dataset_sync / derived / import_only
     sync_mode: str
     #: ``dataset_sync`` 的 SyncSpec 名;非 dataset_sync 为 None。
     sync_dataset: str | None
@@ -83,7 +84,7 @@ class BackfillSupport:
     def syncable(self) -> bool:
         """能否从上游同步(派生数据集为 False,只能发布)。"""
 
-        return self.sync_mode != "derived"
+        return self.sync_mode in {"bulk_download", "dataset_sync"}
 
     @property
     def has_sync_dataset(self) -> bool:
@@ -118,6 +119,8 @@ def _support_from_spec(spec: CatalogDatasetSpec) -> BackfillSupport:
 
 
 def _notes_for(spec: CatalogDatasetSpec) -> str:
+    if spec.storage is CatalogStorage.IMPORTED_RELEASE:
+        return "通过冻结发布包导入"
     if spec.key is CatalogDataset.BARS:
         return "缓存同步(bulk_download);质量修复可选,质量门在发布执行器"
     if spec.key is CatalogDataset.CONVERTIBLE_METRICS:

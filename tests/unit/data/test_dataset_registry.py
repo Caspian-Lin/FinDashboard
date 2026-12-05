@@ -21,12 +21,12 @@ def test_registry_covers_all_release_kinds() -> None:
     for kind in ReleaseDatasetKind:
         spec = catalog_spec_by_release_kind(kind)
         assert spec.release_kind is kind
-        assert spec.publishable is True
+        assert spec.publishable is (spec.storage is not CatalogStorage.IMPORTED_RELEASE)
 
 
 def test_registry_keys_and_sync_names_unique() -> None:
     keys = [spec.key for spec in catalog_specs()]
-    assert len(keys) == len(set(keys)) == len(CATALOG_DATASETS) == 10
+    assert len(keys) == len(set(keys)) == len(CATALOG_DATASETS) == len(CatalogDataset)
     sync_names = [spec.sync_dataset for spec in catalog_specs() if spec.sync_dataset]
     assert len(sync_names) == len(set(sync_names))
     assert catalog_spec_by_sync_dataset("daily_metrics").key is CatalogDataset.DAILY_METRICS
@@ -43,6 +43,10 @@ def test_bars_uses_release_fields_and_multi_source() -> None:
 def test_research_releases_are_tushare_none_adjustment() -> None:
     for spec in catalog_specs():
         if spec.release_kind is None or spec.release_kind is ReleaseDatasetKind.BARS:
+            continue
+        if spec.storage is CatalogStorage.IMPORTED_RELEASE:
+            assert spec.adjustment == "none", spec.key
+            assert spec.sync_dataset is None, spec.key
             continue
         assert spec.source == "tushare", spec.key
         assert spec.adjustment is None, spec.key

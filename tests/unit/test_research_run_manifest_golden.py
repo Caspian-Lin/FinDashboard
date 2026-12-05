@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import finboard_app.research_run_submission as submission
-from finboard_app.research_operation import ResearchOperationContext
+from finboard_app.research_operation import ResearchInvalidInputError, ResearchOperationContext
 from finboard_app.research_run_submission import (
     ResearchRunReplayInput,
     ResearchRunSubmissionService,
@@ -83,7 +84,7 @@ def _instrument(code: str) -> ReleasedInstrument:
     return ReleasedInstrument(
         code=code,
         name=code,
-        name_history=(),
+        name_history=((code, date(2020, 1, 1), None),),
         market=Market.A_SHARE,
         instrument_type=InstrumentType.STOCK,
         asset_class=AssetClass.EQUITY,
@@ -306,6 +307,10 @@ class _FakeRunRepo:
         del run_id
         return SimpleNamespace(job_id="BJ-golden")
 
+    async def get_by_idempotency_key(self, idempotency_key: str) -> object | None:
+        del idempotency_key
+        return None
+
 
 class _FakeStore:
     def __init__(self, repository: object) -> None:
@@ -415,7 +420,7 @@ HISTORICAL_GOLDEN_CHECKSUMS = {
 }
 
 
-NEW_GOLDEN_CHECKSUMS = {
+ALPHA_GOLDEN_CHECKSUMS = {
     "minimal": "16996e2cafb63a5f6b50291f9c70e1c6997d689dac836400b9d8fef024e9e2ed",
     "full": "27fb229d26d9d570aff8ea93428022633b751ede1fa2551f9dab1d0aa815d59f",
     "data_scope": "11fd12bd050eaf2f38629406cd46c1ec8333afd650745d2014f7d0a24327d7c8",
@@ -426,11 +431,47 @@ NEW_GOLDEN_CHECKSUMS = {
 }
 
 
+ALPHA2_GOLDEN_CHECKSUMS = {
+    "minimal": "9181dceb7e21c2f863508c0228f946d92a2a08051f99c2b0f4a0517e2aced544",
+    "full": "9f73000ed58d0d5f29fd641a03c7a6298d4a08f73e22f606e91b8c9d209b369a",
+    "data_scope": "eb98b3b17cfbe602a2e42ec5521b6418d3a5fffb235e75e4ca72c9e7b83897f0",
+    "user_code": "bf3eaf2c0b9523c103bf697710ab99345a444672dcf2755a6f77e092add82433",
+    "factor_series": "77087842b1640aa7dc994719b1268bd6591f9cf6b52ca2226f42444c6406a238",
+    "factor_snapshot": "af84bc4b863c505969fa4c3b29109e90a088b88603d2bb6ba2bdb102ab4d41d1",
+    "replay": "630b863017179814766970643810faf753c9c6a5aa3ef9a604eb828890e7ad44",
+}
+
+ALPHA3_GOLDEN_CHECKSUMS = {
+    "minimal": "cce81d2ba16f9180449f6795b2b6b958a6973cbe5e6a1a14e0d7f402d3275e38",
+    "full": "17388d94e0ebed90bf83d52c62dec81d2ca0264820eb544c64da3f7eaec92736",
+    "data_scope": "2da0095af36bf90c812d2e7b915ac9fa3eebaef40c546f4637ce1d0b577135a4",
+    "user_code": "07be4a1e6030458596b2fabc0f7eba9c4c331cc09a18d0366ca9caefcf99bec0",
+    "factor_series": "c1eaba9485f4551d607eeb6190c94262cb72e1a6be71dddcf03858c1d352be4b",
+    "factor_snapshot": "ddcda6f56e8138fb49116d3e25df56f886a9581fe92f813443d3c4bb7770b833",
+    "replay": "3098d4403d82c605b3cd7f47fd306fe8425f687b79d1663e043c568c12e69b1c",
+}
+
+
+def _as_alpha2(manifest: ResearchRunManifest) -> ResearchRunManifest:
+    wire = cast(dict[str, Any], to_json_value(manifest))
+    wire["parameters"].pop("decision_execution_policy_version")
+    return manifest_from_json(wire)
+
+
+def _as_alpha3(manifest: ResearchRunManifest) -> ResearchRunManifest:
+    wire = cast(dict[str, Any], to_json_value(manifest))
+    wire["parameters"]["decision_execution_policy_version"] = "session_aligned_v1"
+    return manifest_from_json(wire)
+
+
 def _read_historical_manifest(
     manifest: ResearchRunManifest, *, fee_policy: str | None = None
 ) -> ResearchRunManifest:
     wire = cast(dict[str, Any], to_json_value(manifest))
     wire["parameters"].pop("fee_policy_version")
+    wire["parameters"].pop("position_limit_policy_version", None)
+    wire["parameters"].pop("execution_price_adjustment", None)
+    wire["parameters"].pop("decision_execution_policy_version", None)
     if fee_policy is not None:
         wire["parameters"]["fee_policy_version"] = fee_policy
     return manifest_from_json(wire)
@@ -438,10 +479,16 @@ def _read_historical_manifest(
 
 def _assert_golden(manifest: ResearchRunManifest, sample: str) -> None:
     assert manifest.parameters["fee_policy_version"] == "explicit_overrides_v2"
-    assert manifest.checksum == NEW_GOLDEN_CHECKSUMS[sample]
+    assert manifest.parameters["position_limit_policy_version"] == "ranked_targets_and_fills_v1"
+    assert manifest.parameters["execution_price_adjustment"] == "qfq"
+    assert manifest.parameters["decision_execution_policy_version"] == "market_session_v2"
+    alpha = _read_historical_manifest(manifest, fee_policy="explicit_overrides_v2")
+    assert alpha.checksum == ALPHA_GOLDEN_CHECKSUMS[sample]
     historical = _read_historical_manifest(manifest)
     assert "fee_policy_version" not in historical.parameters
     assert historical.checksum == HISTORICAL_GOLDEN_CHECKSUMS[sample]
+    assert _as_alpha2(manifest).checksum == ALPHA2_GOLDEN_CHECKSUMS[sample]
+    assert _as_alpha3(manifest).checksum == ALPHA3_GOLDEN_CHECKSUMS[sample]
 
 @pytest.mark.asyncio
 async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -454,8 +501,66 @@ async def test_golden_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_verified_raw_preflight_discloses_missing_execution_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     service = _service(monkeypatch, _ma_cross_spec())
+    payload = _payload("golden-verified-raw")
+    payload["parameters"] = {"execution_price_mode": "verified_raw"}
+    with pytest.raises(ResearchInvalidInputError) as rejected:
+        await service.preflight(ResearchRunSubmitInput.model_validate(payload), REST_AGENT)
+    assert rejected.value.code == "unadjusted_execution_inputs_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alpha", [1, 2, 3])
+async def test_alpha_idempotency_keeps_frozen_manifest(
+    monkeypatch: pytest.MonkeyPatch, alpha: int
+) -> None:
+    service = _service(monkeypatch, _ma_cross_spec())
+    body = ResearchRunSubmitInput.model_validate(_payload("golden-minimal-key"))
+    new = await service.preflight(body, REST_AGENT)
+    if alpha == 3:
+        original = _as_alpha3(new.manifest)
+    elif alpha == 2:
+        original = _as_alpha2(new.manifest)
+    else:
+        original = _read_historical_manifest(new.manifest, fee_policy="explicit_overrides_v2")
+
+    class _ExistingRepo(_FakeRunRepo):
+        async def get_by_idempotency_key(self, idempotency_key: str) -> object:
+            assert idempotency_key == body.idempotency_key
+            return SimpleNamespace(manifest=to_json_value(original))
+
+    monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
+    retry = await service.preflight(body, REST_AGENT)
+    expected = (ALPHA_GOLDEN_CHECKSUMS, ALPHA2_GOLDEN_CHECKSUMS, ALPHA3_GOLDEN_CHECKSUMS)[alpha - 1]
+    assert retry.manifest_checksum == expected["minimal"]
+
+
+@pytest.mark.asyncio
+async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _ma_cross_spec()
+    service = _service(monkeypatch, spec)
+    benchmark = "000300.SH"
+    release = _release()
+    index = replace(
+        _instrument(benchmark),
+        instrument_type=InstrumentType.INDEX,
+        category="index",
+        execution=default_execution_metadata(
+            market=Market.A_SHARE, instrument_type=InstrumentType.INDEX,
+        ),
+    )
+    monkeypatch.setattr(
+        _FakeReleaseRepo, "require_usable",
+        AsyncMock(return_value=replace(release, instruments=(*release.instruments, index))),
+    )
+    monkeypatch.setattr(submission, "FrozenReleaseProvider", Mock())
+    monkeypatch.setattr(
+        submission, "load_benchmark_closes",
+        AsyncMock(return_value=[(date(2024, 1, day), Decimal("10")) for day in (2, 3)]),
+    )
     body = ResearchRunSubmitInput.model_validate(
         _payload(
             "golden-full-key",
@@ -477,13 +582,26 @@ async def test_golden_full(monkeypatch: pytest.MonkeyPatch) -> None:
                 "sell_tax_rate": 0.001,
                 "slippage_bps": 10,
             },
-            benchmark_config={"symbol": "000300.SH"},
+            benchmark_config={"symbol": benchmark},
         )
     )
     report = await service.preflight(body, REST_AGENT)
     assert report.run_id == GOLDEN_RUN_IDS["full"]
     assert report.manifest_checksum == report.manifest.checksum
-    _assert_golden(report.manifest, "full")
+    assert report.manifest.benchmark_config == {"symbol": benchmark, "overrides": {"symbol": benchmark}}
+    legacy = replace(report.manifest, benchmark_config={
+        **report.manifest.benchmark_config, "symbol": spec.validation_plan.benchmark_symbol,
+    })
+    _assert_golden(legacy, "full")
+
+    class _ExistingRepo(_FakeRunRepo):
+        async def get_by_idempotency_key(self, idempotency_key: str) -> object:
+            assert idempotency_key == body.idempotency_key
+            return SimpleNamespace(manifest=to_json_value(legacy))
+
+    monkeypatch.setattr(submission, "ResearchRunRepository", _ExistingRepo)
+    retry = await service.preflight(body, REST_AGENT)
+    assert retry.manifest_checksum == legacy.checksum
     # 覆盖只进 manifest 的对应分区,不串区。
     assert report.manifest.fee_config["overrides"]["commission_rate"] == 0.0006
     assert report.manifest.portfolio_config["overrides"] == {

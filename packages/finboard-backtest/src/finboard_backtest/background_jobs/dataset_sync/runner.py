@@ -292,6 +292,7 @@ class DatasetSyncExecutor:
         current_dataset: ResearchDataset | None = None
         current_version = ""
         done = 0
+        quality_rejected: list[str] = []
         try:
             for spec in selected:
                 queries = slices_for_spec(
@@ -347,6 +348,8 @@ class DatasetSyncExecutor:
                         query=query,
                     )
                     outcome = await spec.persist(persist_context, records)
+                    if outcome.quality_rejected:
+                        quality_rejected.append(current_version)
                     logger.info(
                         "dataset_sync.slice_done",
                         dataset=spec.name,
@@ -356,6 +359,16 @@ class DatasetSyncExecutor:
                     )
                     done += 1
 
+            if quality_rejected:
+                await progress(done, done, "dataset_sync:quality_rejected")
+                return JobResult(
+                    status="failed",
+                    error_code="dataset_sync_quality_rejected",
+                    error_summary=(
+                        f"{len(quality_rejected)} 个财务切片未通过质量校验: "
+                        + ", ".join(quality_rejected[:5])
+                    ),
+                )
             await progress(1, 1, "dataset_sync:done")
             return JobResult(status="succeeded", result_ref=None)
         except TushareRequestLimitError as exc:

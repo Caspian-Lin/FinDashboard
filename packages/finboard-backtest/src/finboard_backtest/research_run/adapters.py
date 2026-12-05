@@ -122,6 +122,10 @@ class DecisionSequenceAdapter:
                 "报告策略类型与适配器不一致"
             )
 
+    @property
+    def planned_decision_count(self) -> int:
+        return len(self.decision_sequence)
+
     async def decisions(
         self,
         manifest: ResearchRunManifest,

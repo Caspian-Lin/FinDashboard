@@ -356,6 +356,7 @@ class TestProgressBridge:
         )
 
         received: list[tuple[int, int | None, str | None]] = []
+        final_received = asyncio.Event()
         in_flight = 0
         max_in_flight = 0
 
@@ -366,6 +367,8 @@ class TestProgressBridge:
             await asyncio.sleep(0.001)  # 模拟一次 DB 写的耗时
             received.append((done, total, phase))
             in_flight -= 1
+            if done == 199:
+                final_received.set()
 
         async def _driver() -> None:
             sync_cb = make_sync_progress(cb, phase_prefix="test")
@@ -376,8 +379,7 @@ class TestProgressBridge:
                 sync_cb(f"00000{i}.SZ", i, 200)
                 sync_cb(f"0000{i + 1}.SZ", i + 1, 200)
                 await asyncio.sleep(0)  # 让 drain 与生产交错
-            for _ in range(400):
-                await asyncio.sleep(0)
+            await asyncio.wait_for(final_received.wait(), timeout=2)
             assert max_in_flight == 1  # 任意时刻至多一个在途上报
             assert received  # 有帧送达
             assert received[-1][0] == 199  # 最终帧必达

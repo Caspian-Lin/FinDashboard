@@ -99,6 +99,7 @@ _JOB_POLL_FIELDS: tuple[str, ...] = (
     "phase",
     "progress_done",
     "progress_total",
+    "research_progress",
     "result_ref",
     "error_code",
     "error_summary",
@@ -684,9 +685,13 @@ def register(mcp: MCPServer) -> None:
             " `research_run:decision_load k/N`(k=已完成期数,N=决策期总数,"
             "multi_period/single_shot 同机制),决策执行期为"
             " `research_run:<stage>#<序号>@<YYYY-MM-DD>`(序号 1-based),"
-            "REPORT/终态保持 `research_run:report` / `research_run:<status>`;"
-            "done/total 数值恒为「stage x decision」工件计数(issue #188 口径)。"
+            "REPORT/终态保持 `research_run:report` / `research_run:<status>`。"
+            "research_progress 返回已完成和计划期数、决策序号/日期/阶段。"
+            "总量为 13N+2,未知时 progress_total=null。"
+            "报告工件落库占一单元,作业成功收口才记最后一单元。"
+            "研究任务重试耗尽时 run_status=interrupted;detail.timing 含 attempt_history 与 checkpoint。"
             "成功后 result_ref 携带产物引用(如特征快照的 snapshot_id)。"
+            "三表摄取遇到质量拒绝时返回 dataset_sync_quality_rejected,可按切片回查。"
             "未找到返回 not_found。只读。"
         ),
     )

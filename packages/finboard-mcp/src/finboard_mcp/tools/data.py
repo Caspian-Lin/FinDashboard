@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
@@ -613,6 +615,8 @@ async def tushare_quota(app: McpAppContext) -> ToolEnvelope:
         )
         snapshot = await budget.snapshot()
         return {
+            "quota_source": "local_request_budget",
+            "upstream_entitlements_checked": False,
             "date": snapshot.date,
             "requests_per_minute": snapshot.requests_per_minute,
             "daily_limit": snapshot.daily_limit,
@@ -624,6 +628,45 @@ async def tushare_quota(app: McpAppContext) -> ToolEnvelope:
         audit=app.audit,
         tool_name="finboard.tushare.quota",
         arguments={},
+        handler=_do,
+    )
+
+
+async def tushare_probe(
+    app: McpAppContext,
+    *,
+    endpoint: Literal["daily", "adj_factor", "namechange"],
+    symbol: str,
+    trade_date: date,
+) -> ToolEnvelope:
+    async def _do() -> dict[str, Any]:
+        from finboard_data.tushare_bar_provider import TushareBarProvider
+
+        if re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", symbol) is None:
+            raise McpToolError("invalid_argument", "symbol 须为带市场后缀的 A 股代码")
+        settings = app.settings
+        if not settings.tushare_token.strip():
+            result: dict[str, str | int] = {"status": "token_not_configured"}
+        else:
+            provider = TushareBarProvider(
+                token=settings.tushare_token,
+                use_cache=False,
+                requests_per_minute=settings.tushare_requests_per_minute,
+                daily_request_limit=settings.tushare_daily_request_limit,
+                usage_file=settings.tushare_usage_file,
+            )
+            result = await provider.probe_endpoint(endpoint, symbol=symbol, trade_date=trade_date)
+        return {
+            "endpoint": endpoint,
+            "symbol": symbol,
+            "trade_date": None if endpoint == "namechange" else trade_date.isoformat(),
+            **result,
+        }
+
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.tushare.probe",
+        arguments={"endpoint": endpoint, "symbol": symbol, "trade_date": trade_date.isoformat()},
         handler=_do,
     )
 
@@ -842,15 +885,31 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_tushare_quota",
         description=(
-            "查询 Tushare API 配额状态(RPM / 每日限额 / 已用 / 剩余)。"
-            "无参数。返回 date/requests_per_minute/daily_limit/used/remaining。"
-            "用于判断是否还能拉取数据。"
+            "查询 FinDashboard 本地 Tushare 请求预算(RPM / 每日限额 / 已用 / 剩余)。"
+            "上游接口实测使用 finboard_tushare_probe。"
         ),
     )
     async def _tushare_quota(
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await tushare_quota(app_context(ctx))
+
+    @mcp.tool(
+        name="finboard_tushare_probe",
+        description=(
+            "用当前 Tushare 账号探测 daily、adj_factor 或 namechange。"
+            "每次单接口、单标的、最多一次上游请求,消耗本地请求预算,需要 data.write。"
+            "daily 和 adj_factor 使用指定交易日,namechange 查询该标的的曾用名。"
+            "返回脱敏状态与行数,不写行情缓存,不返回账号积分或上游配额。"
+        ),
+    )
+    async def _tushare_probe(
+        endpoint: Literal["daily", "adj_factor", "namechange"],
+        symbol: str = "000001.SZ",
+        trade_date: date = date(2022, 4, 1),
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await tushare_probe(app_context(ctx), endpoint=endpoint, symbol=symbol, trade_date=trade_date)
 
 
 __all__ = [

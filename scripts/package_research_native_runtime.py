@@ -249,8 +249,8 @@ def _write_manifest(edition: Path, *, preview: bool, revision: str, version: str
 def package(args: argparse.Namespace) -> None:
     if sys.platform != "win32" or platform.machine().upper() != "AMD64":
         raise RuntimeError("The native desktop runtime must be built on Windows x64")
-    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", args.version)
-    if version is None or any(int(part) > 65535 for part in version.groups()):
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-alpha\.([1-9]\d*))?", args.version)
+    if version is None or any(int(part) > 65535 for part in version.groups() if part is not None):
         raise ValueError("Invalid MSIX version. All components must be at most 65535.")
     output = args.output.resolve()
     config = args.config.resolve()

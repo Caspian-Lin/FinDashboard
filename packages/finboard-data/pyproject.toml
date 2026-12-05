@@ -8,6 +8,7 @@ license = { text = "Proprietary" }
 dependencies = [
   "finboard-shared",
   "akshare>=1.12",
+  "baostock>=0.8.9,<0.9",
   "exchange-calendars>=4.5",
   "yfinance>=1.5",
   "structlog>=24.1",

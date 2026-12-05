@@ -216,7 +216,7 @@ def _release_312() -> ResearchDatasetRelease:
         ReleasedInstrument(
             code=code,
             name=code,
-            name_history=(),
+            name_history=((code, date(2020, 1, 1), None),),
             market=Market.A_SHARE,
             instrument_type=InstrumentType.STOCK,
             asset_class=AssetClass.EQUITY,
@@ -350,6 +350,8 @@ async def test_mcp_queue_manifest_actor_is_agent(
     _patch_queue_repos(monkeypatch)
     body = ResearchRunQueueIn.model_validate(_queue_payload())
     session = AsyncMock()
+    session.execute.return_value = MagicMock()
+    session.execute.return_value.scalar_one_or_none.return_value = None
 
     report = await ResearchRunSubmissionService(session).preflight(
         body, ResearchOperationContext.for_mcp()

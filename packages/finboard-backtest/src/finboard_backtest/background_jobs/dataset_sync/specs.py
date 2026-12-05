@@ -404,7 +404,7 @@ async def _persist_income_statements(
         raw_payload=None,
         records=list(records),
     )
-    return PersistResult(accepted_rows=batch.accepted_rows)
+    return PersistResult(accepted_rows=batch.accepted_rows, quality_rejected=batch.status != "published")
 
 
 async def _fetch_balance_sheets(
@@ -435,7 +435,7 @@ async def _persist_balance_sheets(
         raw_payload=None,
         records=list(records),
     )
-    return PersistResult(accepted_rows=batch.accepted_rows)
+    return PersistResult(accepted_rows=batch.accepted_rows, quality_rejected=batch.status != "published")
 
 
 async def _fetch_cashflow_statements(
@@ -466,7 +466,7 @@ async def _persist_cashflow_statements(
         raw_payload=None,
         records=list(records),
     )
-    return PersistResult(accepted_rows=batch.accepted_rows)
+    return PersistResult(accepted_rows=batch.accepted_rows, quality_rejected=batch.status != "published")
 
 
 async def _fetch_dividends(

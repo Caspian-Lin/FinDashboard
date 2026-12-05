@@ -339,6 +339,35 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
     assert before == []
     after = await provider.fetch_financial_indicators(symbol, decision_at=anchor)
     assert [item.report_period for item in after] == [date(2024, 3, 31)]
+    assert await provider.fetch_latest_financial_indicator(
+        symbol, decision_at=anchor - timedelta(minutes=1),
+    ) is None
+    assert await provider.fetch_latest_financial_indicator(symbol, decision_at=anchor) == after[0]
+    assert await provider.fetch_latest_financial_indicators(symbol, decision_ats=(
+        anchor - timedelta(minutes=1), anchor, anchor + timedelta(days=10),
+    )) == (None, after[0], after[0])
+
+
+def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from finboard_data.releases import _read_latest_financial_indicators
+
+    path = tmp_path / "financials.parquet"
+    first, later = datetime(2024, 5, 1, tzinfo=UTC), datetime(2024, 8, 1, tzinfo=UTC)
+    pq.write_table(pa.table({
+        "report_period": ["2024-03-31", "invalid_later_period"],
+        "announcement_date": ["2024-04-30", "2024-07-31"],
+        "available_at": [first, later],
+        "observed_at": [first, later],
+    }), path)
+
+    selected, = _read_latest_financial_indicators(path, "600001.SH", (first,))
+    assert selected is not None
+    assert selected.report_period == date(2024, 3, 31)
+    with pytest.raises(ValueError, match="invalid_later_period"):
+        _read_latest_financial_indicators(path, "600001.SH", (first, later))
 
 
 @pytest.mark.asyncio

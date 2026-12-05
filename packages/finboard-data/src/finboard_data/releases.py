@@ -93,9 +93,41 @@ class ReleaseDatasetKind(StrEnum):
     BALANCE_SHEETS = "balance_sheets"
     CASHFLOW_STATEMENTS = "cashflow_statements"
     DIVIDENDS = "dividends"
+    EQUITY_EXECUTION_DAILY = "equity_execution_daily"
+    CORPORATE_ACTIONS = "corporate_actions"
 
 
 RELEASE_KINDS = frozenset(kind.value for kind in ReleaseDatasetKind)
+
+EQUITY_EXECUTION_DAILY_FIELDS = (
+    "trade_date",
+    "up_limit",
+    "down_limit",
+    "limit_status",
+    "suspension_events",
+    "adj_factor",
+)
+CORPORATE_ACTION_FIELDS = (
+    "action_type",
+    "announcement_date",
+    "record_date",
+    "ex_date",
+    "pay_date",
+    "listing_date",
+    "cash_per_share_pre_tax",
+    "bonus_per_share",
+    "capitalization_per_share",
+    "subscription_start",
+    "subscription_end",
+    "subscription_price",
+    "rights_per_share",
+    "evidence_status",
+    "evidence_url",
+)
+EXECUTION_INPUT_KINDS = frozenset({
+    ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
+    ReleaseDatasetKind.CORPORATE_ACTIONS,
+})
 
 # 各数据集类型的字段白名单(fields 只能是白名单子集)。列名与
 # ``research_daily_metrics`` / ``research_financial_indicators`` 表一致,
@@ -945,6 +977,10 @@ def _fields_whitelist(kind: ReleaseDatasetKind) -> frozenset[str]:
         return frozenset(CASHFLOW_STATEMENTS_FIELDS)
     if kind is ReleaseDatasetKind.DIVIDENDS:
         return frozenset(DIVIDENDS_FIELDS)
+    if kind is ReleaseDatasetKind.EQUITY_EXECUTION_DAILY:
+        return frozenset(EQUITY_EXECUTION_DAILY_FIELDS)
+    if kind is ReleaseDatasetKind.CORPORATE_ACTIONS:
+        return frozenset(CORPORATE_ACTION_FIELDS)
     return frozenset(RELEASE_FIELDS)
 
 
@@ -1642,6 +1678,8 @@ class FrozenDatasetReleaseBuilder:
         _validate_schema_compatibility(previous_release, spec)
         if not instruments:
             raise DatasetReleaseQualityError("发布标的不能为空")
+        if spec.dataset_kind in EXECUTION_INPUT_KINDS:
+            raise DatasetReleaseQualityError("执行数据集请使用经过校验的冻结发布包导入")
         codes = [item.code for item in instruments]
         if len(codes) != len(set(codes)):
             raise DatasetReleaseQualityError("发布标的代码重复")
@@ -2707,6 +2745,45 @@ def _read_research_records(
     return rows
 
 
+def _read_latest_financial_indicators(
+    path: Path, symbol: str, decision_ats: Sequence[datetime],
+) -> tuple[FinancialIndicator | None, ...]:
+    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(path, use_threads=False, pre_buffer=False)
+    keys = [key for key in ("report_period", "announcement_date", "available_at", "observed_at")
+            if key in table.column_names]
+    last_decision_at = max(decision_ats)
+    keys_rows: list[tuple[int, datetime, date]] = []
+    for index, row in enumerate(table.select(keys).to_pylist()):
+        available_at = _research_record_available_at(row)
+        if available_at > last_decision_at:
+            continue
+        period = _coerce_date(row.get("report_period"))
+        if period is None or _coerce_date(row.get("announcement_date")) is None:
+            raise DatasetReleaseQualityError("研究数据记录缺少公告日或报告期")
+        keys_rows.append((index, available_at, period))
+    decoded: dict[int, FinancialIndicator] = {}
+    selected: list[FinancialIndicator | None] = []
+    for decision_at in decision_ats:
+        by_period: dict[date, tuple[datetime, int]] = {}
+        for index, available_at, period in keys_rows:
+            if available_at > decision_at:
+                continue
+            previous = by_period.get(period)
+            if previous is None or available_at > previous[0]:
+                by_period[period] = (available_at, index)
+        if not by_period:
+            selected.append(None)
+            continue
+        _, index = max(by_period.values(), key=lambda item: item[0])
+        if index not in decoded:
+            row = table.slice(index, 1).to_pylist()[0]
+            decoded[index] = _financial_indicator_from_release_row(row, symbol=symbol)
+        selected.append(decoded[index])
+    return tuple(selected)
+
 #: daily_metrics 发布行中 :func:`_daily_metrics_from_release_row` 消费的
 #: float payload 列(逐字段对应;#438 预计算矩阵按此抽取 float64)。
 _DAILY_METRICS_FLOAT_PAYLOAD_FIELDS: tuple[str, ...] = (
@@ -3323,9 +3400,15 @@ class FrozenReleaseProvider:
         return item
 
     async def _verified_artifact(self, item: ReleasedInstrument) -> Path:
+        if self._verify_files and item.code not in self._verified:
+            return await asyncio.to_thread(self.verified_artifact_path, item)
+        return _safe_release_artifact(self._release_dir, item.artifact_path)
+
+    def verified_artifact_path(self, item: ReleasedInstrument) -> Path:
+        """Resolve a frozen artifact for synchronous research workers."""
         artifact = _safe_release_artifact(self._release_dir, item.artifact_path)
         if self._verify_files and item.code not in self._verified:
-            actual = await asyncio.to_thread(_sha256_file, artifact)
+            actual = _sha256_file(artifact)
             if actual != item.artifact_checksum:
                 raise ReleaseIntegrityError(
                     f"{item.code} 文件校验和不一致: expected="
@@ -3613,6 +3696,24 @@ class FrozenReleaseProvider:
             for row in rows
         ]
 
+    async def fetch_latest_financial_indicator(
+        self, symbol: Symbol, *, decision_at: datetime,
+    ) -> FinancialIndicator | None:
+        """加载决策时点的最新财务截面观测,保留旧版同日修订选取顺序。"""
+        return (await self.fetch_latest_financial_indicators(symbol, decision_ats=(decision_at,)))[0]
+
+    async def fetch_latest_financial_indicators(
+        self, symbol: Symbol, *, decision_ats: Sequence[datetime],
+    ) -> tuple[FinancialIndicator | None, ...]:
+        if not decision_ats:
+            return ()
+        if any(at.utcoffset() is None for at in decision_ats):
+            raise ValueError("decision_at 必须带时区")
+        artifact = await self._research_artifact(
+            ReleaseDatasetKind.FINANCIAL_INDICATORS, symbol, decision_ats[0],
+        )
+        return await asyncio.to_thread(_read_latest_financial_indicators, artifact, symbol.code, decision_ats)
+
     async def fetch_income_statements(
         self,
         symbol: Symbol,
@@ -3710,6 +3811,18 @@ class FrozenReleaseProvider:
             for row in rows
         ]
 
+    async def _research_artifact(
+        self, kind: ReleaseDatasetKind, symbol: Symbol, decision_at: datetime,
+    ) -> Path:
+        if decision_at.tzinfo is None:
+            raise ValueError("decision_at 必须带时区")
+        if self._release.dataset_kind is not kind:
+            raise ReleaseCapabilityError(
+                f"发布 {self._release.release_id} 是 {self._release.dataset_kind.value} "
+                f"数据集,不能按 {kind.value} 读取"
+            )
+        return await self._verified_artifact(self._release.instrument(symbol.code))
+
     async def _fetch_research_records(
         self,
         kind: ReleaseDatasetKind,
@@ -3720,15 +3833,7 @@ class FrozenReleaseProvider:
         decision_at: datetime,
     ) -> list[dict[str, object]]:
         """按 kind 读取研究数据发布记录;非对应 kind 的发布 fail-closed。"""
-        if decision_at.tzinfo is None:
-            raise ValueError("decision_at 必须带时区")
-        if self._release.dataset_kind is not kind:
-            raise ReleaseCapabilityError(
-                f"发布 {self._release.release_id} 是 {self._release.dataset_kind.value} "
-                f"数据集,不能按 {kind.value} 读取"
-            )
-        item = self._release.instrument(symbol.code)
-        artifact = await self._verified_artifact(item)
+        artifact = await self._research_artifact(kind, symbol, decision_at)
         rows = await asyncio.to_thread(
             _read_research_records,
             artifact,

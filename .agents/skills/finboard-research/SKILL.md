@@ -72,7 +72,7 @@ description 为准。工具名一律是真实注册名 `finboard_<family>_<opera
 | 报告聚合与导出 | `finboard_report_*`(export 会落盘,需 write) | read / write |
 | 研究代码提交 / 晋级 / 沙箱执行 | `finboard_research_code_*` / `finboard_research_code_run*` | write / run |
 | 因子序列工件(#360) | `finboard_factor_series_build`(run)/ `finboard_factor_series_get`(read) | run / read |
-| 确定性复核 / 诊断 / 压力(#501-#504) | `finboard_run_diagnostics` / `finboard_run_compare` / `finboard_decision_projection` / `finboard_research_stress` | read(+run) |
+| 确定性复核 / 诊断 / 压力(#501-#504, #624) | `finboard_run_diagnostics` / `finboard_run_compare` / `finboard_decision_projection` / `finboard_run_daily_ledger` / `finboard_research_stress` | read(+run) |
 | 研究操作审计(#518,运维专用) | `finboard_audit_query` | audit.read |
 
 > 详细工具契约见 `references/tools.md`;扩展计划见

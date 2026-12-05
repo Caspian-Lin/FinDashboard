@@ -36,7 +36,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finboard_backtest.data_scope.contracts import DataScopeSpec, scope_checksum
-from finboard_data.datasets import CatalogDataset
+from finboard_data.datasets import CatalogDataset, CatalogStorage, catalog_spec
 
 #: 契约版本:字段语义变化时递增(与 #510 的 ``SCOPE_VERSION`` 同精神)。
 BACKFILL_VERSION: Literal["v1"] = "v1"
@@ -151,6 +151,8 @@ class BackfillDatasetSpec(_Frozen):
 
     @model_validator(mode="after")
     def _validate(self) -> BackfillDatasetSpec:
+        if catalog_spec(self.dataset).storage is CatalogStorage.IMPORTED_RELEASE:
+            raise ValueError("该数据集通过冻结发布包导入")
         if self.start is not None and self.end is not None and self.start > self.end:
             raise ValueError("datasets.start 不能晚于 end")
         if len(set(self.symbols)) != len(self.symbols):

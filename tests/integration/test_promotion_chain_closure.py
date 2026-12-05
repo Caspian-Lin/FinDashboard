@@ -226,7 +226,7 @@ def _instrument(code: str) -> ReleasedInstrument:
     return ReleasedInstrument(
         code=code,
         name=code,
-        name_history=(),
+        name_history=((code, date(2020, 1, 1), None),),
         market=Market.A_SHARE,
         instrument_type=InstrumentType.STOCK,
         asset_class=AssetClass.EQUITY,
@@ -930,6 +930,7 @@ async def _publish_native_release(
                 code=code,
                 name=code,
                 market=instrument.market,
+                name_history=instrument.name_history,
                 instrument_type=instrument.instrument_type,
                 asset_class=instrument.asset_class,
                 available_at=datetime(2023, 1, 1, tzinfo=UTC),

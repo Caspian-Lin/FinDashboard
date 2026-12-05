@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from finboard_app.research_diagnostics import decision_projection, interval_report
+from finboard_app.research_diagnostics import compare_runs, decision_projection, interval_report
 from finboard_persistence.models import ResearchRunArtifactModel, ResearchRunModel
 from tests.integration.test_research_workspace_500 import add_evidence
 
@@ -40,6 +40,27 @@ async def test_single_decision_guard_before_materializing_rows(db_session):
         assert not any(s.lstrip().startswith("SELECT a.decision_id") for s in statements)
 
 
+async def test_comparison_reports_unknown_values_and_normalizes_capital_alias(db_session):
+    run_ids = ["RR-compare-base", "RR-compare-other"]
+    with pytest.raises(ValueError, match=r"unknown comparison dimension: 'cash'.*datasets.*capital"):
+        await compare_runs(db_session, run_ids=run_ids, allowed_differences=["cash"])
+    for run_id, capital in zip(run_ids, ("300000", "500000"), strict=True):
+        db_session.add(ResearchRunModel(
+            run_id=run_id, idempotency_key=run_id, strategy_id="compare",
+            strategy_kind="multi_factor", status="completed", schema_version="v2",
+            manifest_checksum="a" * 64, requested_by="test",
+            manifest={"strategy_spec": {}, "initial_capital": capital},
+        ))
+    await db_session.commit()
+    with patch("finboard_app.research_diagnostics.explain", return_value={
+        "gaps": [], "effective_policies": {"portfolio_constraints": {}},
+    }):
+        result = await compare_runs(db_session, run_ids=run_ids, allowed_differences=["initial_capital", "capital"])
+    assert result["allowed_differences"] == ["capital"]
+    assert result["comparisons"][0]["changed_dimensions"] == ["capital"]
+    assert result["comparisons"][0]["status"] == "controlled_difference"
+
+
 async def test_year_and_fill_boundary_report(db_session):
     run = ResearchRunModel(run_id="RR-period", idempotency_key="period", strategy_id="fixture",
         strategy_kind="multi_factor", status="completed", schema_version="v2", manifest_checksum="a"*64,
@@ -69,3 +90,55 @@ async def test_year_and_fill_boundary_report(db_session):
     mcp = await mcp_call(_make_app(async_sessionmaker(db_session.bind, expire_on_commit=False)), "interval", args)
     assert mcp.status == "ok"
     assert mcp.data == rest
+
+
+async def test_mcp_daily_ledger_pages_non_decision_corporate_actions(db_session):
+    from finboard_mcp.tools.diagnostics import call as mcp_call
+    from tests.unit.test_mcp_tools_reports import _make_app
+
+    registration = "002014.SZ record_qty=1800 shares_due=360"
+    distribution = [
+        "002014.SZ cash_or_stock_distribution ex=2022-04-14 cash=900 shares=360",
+        "002014.SZ shares_listed=360",
+        "002014.SZ gross_cash_paid=900",
+    ]
+    run = ResearchRunModel(
+        run_id="RR-alpha9-daily-ledger", idempotency_key="alpha9-daily-ledger", strategy_id="fixture",
+        strategy_kind="multi_factor", status="completed", schema_version="v2", manifest_checksum="a" * 64,
+        result_checksum="b" * 64, manifest={}, requested_by="test", result={"equity_curve": [
+            {"trade_date": "2022-04-12", "equity": "200000"},
+            {"trade_date": "2022-04-13", "equity": "201000", "cash": "70000",
+             "corporate_action_receivable": "0", "corporate_action_events": [registration]},
+            {"trade_date": "2022-04-14", "equity": "201400", "cash": "70900",
+             "corporate_action_receivable": "0", "corporate_action_events": distribution},
+            {"trade_date": "2022-04-15", "equity": "202000", "corporate_action_events": ["x" * 270000]},
+        ]},
+    )
+    db_session.add(run)
+    await db_session.commit()
+    app = _make_app(async_sessionmaker(db_session.bind, expire_on_commit=False))
+    args = {"run_id": run.run_id, "start": "2022-04-13", "end": "2022-04-14", "limit": 1}
+    first = await mcp_call(app, "daily_ledger", args)
+    assert first.status == "ok", first.error
+    assert first.data["ledger_available"] is True
+    assert first.data["result_checksum"] == run.result_checksum
+    assert first.data["total"] == 2
+    assert first.data["next_offset"] == 1
+    assert first.data["items"] == [{
+        "trade_date": "2022-04-13", "equity": "201000", "cash": "70000",
+        "corporate_action_receivable": "0", "corporate_action_events": [registration],
+    }]
+    second = await mcp_call(app, "daily_ledger", {**args, "offset": 1})
+    assert second.status == "ok", second.error
+    assert second.data["next_offset"] is None
+    assert second.data["items"] == [{
+        "trade_date": "2022-04-14", "equity": "201400", "cash": "70900",
+        "corporate_action_receivable": "0", "corporate_action_events": distribution,
+    }]
+    legacy = await mcp_call(app, "daily_ledger", {**args, "start": "2022-04-12", "end": "2022-04-12"})
+    assert legacy.status == "ok", legacy.error
+    assert legacy.data["items"][0]["cash"] is None
+    assert legacy.data["items"][0]["corporate_action_events"] == []
+    oversized = await mcp_call(app, "daily_ledger", {**args, "start": "2022-04-15", "end": "2022-04-15"})
+    assert oversized.error is not None
+    assert oversized.error.kind == "payload_too_large"

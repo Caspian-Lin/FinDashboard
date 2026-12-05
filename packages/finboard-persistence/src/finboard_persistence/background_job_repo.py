@@ -4,8 +4,7 @@
 核心扩展是 ``claim_next`` —— 用 PostgreSQL ``FOR UPDATE SKIP LOCKED`` 让
 多个 worker 进程安全地从同一队列领取任务而不重复执行。
 
-边界:本仓储只读写 ``background_jobs`` 表(独立调度表,不建任何外键),
-绝不触碰实盘 orders / fills / positions / audit_logs。
+仓储管理独立调度表,并对账关联的研究运行。实盘订单、成交、持仓和审计表在研究域之外。
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finboard_persistence.models import (
     BackgroundJobModel,
     ResearchAuditEventModel,
+    ResearchRunArtifactModel,
     ResearchRunModel,
     ResearchTopicLinkModel,
 )
@@ -44,6 +44,30 @@ _CLAIM_ADVISORY_LOCK_KEY = 0x46696E44  # "FinD"
 #: ``finboard_backtest.background_jobs.contracts.truncate_summary``(#263,
 #: persistence 不反向依赖 backtest,故不共用)。
 _PHASE_MAX_LENGTH = 256
+_ACTIVE_RUN_STATUSES = ("queued", "running", "interrupted")
+_MAX_ATTEMPT_HISTORY = 20
+
+
+def _record_research_attempt(
+    row: BackgroundJobModel, now: datetime, *, timing: dict[str, object] | None = None,
+) -> None:
+    if row.kind != "research_run" or row.attempt < 1:
+        return
+    previous = (row.timing or {}).get("attempt_history")
+    history = [
+        item for item in previous if isinstance(item, dict) and item.get("attempt") != row.attempt
+    ] if isinstance(previous, list) else []
+    history.append({
+        "attempt": row.attempt,
+        "status": row.status,
+        "error_code": row.error_code,
+        "error_summary": row.error_summary,
+        "phase": row.phase,
+        "progress_done": row.progress_done,
+        "finished_at": now.isoformat(),
+        "timing": timing,
+    })
+    row.timing = {**(timing or row.timing or {}), "attempt_history": history[-_MAX_ATTEMPT_HISTORY:]}
 
 
 class BackgroundJobPersistenceConflictError(RuntimeError):
@@ -305,6 +329,7 @@ class BackgroundJobRepository:
                 f"任务 {job_id} 当前状态 {row.status} 不在 {sorted(expected)}"
             )
         now = datetime.now(UTC)
+        was_executing = row.status in (BackgroundJobStatus.RUNNING.value, BackgroundJobStatus.CANCEL_REQUESTED.value)
         row.status = target
         row.error_code = error_code
         row.error_summary = error_summary
@@ -318,6 +343,8 @@ class BackgroundJobRepository:
             BackgroundJobStatus.INTERRUPTED.value,
         }:
             row.finished_at = now
+        if was_executing and target not in (BackgroundJobStatus.RUNNING.value, BackgroundJobStatus.CANCEL_REQUESTED.value):
+            _record_research_attempt(row, now)
         await self._session.flush()
         return row
 
@@ -554,6 +581,7 @@ class BackgroundJobRepository:
             row.lease_until = None
             row.finished_at = now
             row.updated_at = now
+            _record_research_attempt(row, now)
         await self._session.flush()
         return rows
 
@@ -581,7 +609,7 @@ class BackgroundJobRepository:
             update(ResearchRunModel)
             .where(
                 ResearchRunModel.job_id.in_(cancelled),
-                ResearchRunModel.status.in_(("queued", "running", "interrupted")),
+                ResearchRunModel.status.in_(_ACTIVE_RUN_STATUSES),
             )
             .values(status="cancelled", completed_at=now, updated_at=now,
                     error_code=None, error_summary=None)
@@ -747,9 +775,6 @@ class BackgroundJobRepository:
             if completed is not None:
                 target = BackgroundJobStatus.SUCCEEDED.value
                 result_ref = completed
-                row.progress_done = row.progress_total
-                row.phase = "research_run:completed"
-                await self._session.flush()
             else:
                 target = BackgroundJobStatus.CANCELLED.value
             error_code = error_summary = None
@@ -765,11 +790,16 @@ class BackgroundJobRepository:
         )
         if result_ref is not None:
             row.result_ref = result_ref
+        if row.kind == "research_run" and target == BackgroundJobStatus.SUCCEEDED.value:
+            row.progress_done = row.progress_total
+            row.phase = "research_run:completed"
         if target == BackgroundJobStatus.CANCELLED.value:
             row.lease_until = None
         if timing is not None:
-            # job 级耗时/IO 聚合(issue #383);成功与失败路径都可携带。
-            row.timing = timing
+            if row.kind == "research_run":
+                _record_research_attempt(row, row.updated_at, timing=timing)
+            else:
+                row.timing = timing
         await self._session.flush()
         return row
 
@@ -786,6 +816,66 @@ class BackgroundJobRepository:
             ),
             target=BackgroundJobStatus.QUEUED.value,
         )
+
+    async def _converge_exhausted_research_run(self, row: BackgroundJobModel, now: datetime) -> bool:
+        run = ResearchRunModel
+        updated = await self._session.execute(
+            update(run)
+            .where(
+                run.job_id == row.job_id,
+                or_(
+                    run.status.in_(("queued", "running")),
+                    (run.status == "interrupted") & run.error_code.is_distinct_from(row.error_code),
+                ),
+            )
+            .values(status="interrupted", error_code=row.error_code, error_summary=row.error_summary,
+                    updated_at=now)
+            .returning(run.run_id)
+        )
+        run_ids = updated.scalars().all()
+        if not run_ids:
+            completed = await self._completed_run_id(row.job_id)
+            if completed is not None:
+                row.status = BackgroundJobStatus.SUCCEEDED.value
+                row.result_ref = completed
+                row.progress_done = row.progress_total
+                row.phase = "research_run:completed"
+                row.error_code = row.error_summary = None
+                return True
+            return False
+        artifact = ResearchRunArtifactModel
+        checkpoint = (await self._session.execute(
+            select(artifact.run_id, artifact.decision_id, artifact.checksum)
+            .where(artifact.run_id.in_(run_ids), artifact.stage == "ledger", artifact.decision_id.is_not(None))
+            .order_by(artifact.created_at.desc(), artifact.sequence.desc(), artifact.run_id)
+            .limit(1)
+        )).first()
+        row.timing = {
+            **(row.timing or {}),
+            "checkpoint": (
+                {"run_id": checkpoint.run_id, "decision_id": checkpoint.decision_id,
+                 "ledger_checksum": checkpoint.checksum}
+                if checkpoint is not None else None
+            ),
+        }
+        return False
+
+    async def reconcile_exhausted_research_runs(self, now: datetime, *, limit: int = 50) -> None:
+        """补齐旧版已耗尽任务留下的活跃运行,每轮限定对账数量。"""
+        job = BackgroundJobModel
+        run = ResearchRunModel
+        rows = (await self._session.scalars(
+            select(job).where(
+                job.kind == "research_run",
+                job.status == BackgroundJobStatus.FAILED.value,
+                job.error_code == "max_retries_exceeded",
+                select(run.id).where(
+                    run.job_id == job.job_id, run.status.in_(("queued", "running")),
+                ).exists(),
+            ).order_by(job.updated_at, job.job_id).with_for_update(skip_locked=True).limit(limit)
+        )).all()
+        for row in rows:
+            await self._converge_exhausted_research_run(row, now)
 
     async def requeue_due(
         self,
@@ -818,7 +908,11 @@ class BackgroundJobRepository:
             .where(
                 BackgroundJobModel.status.in_(statuses),
                 BackgroundJobModel.archived_at.is_(None),
-                BackgroundJobModel.updated_at <= cutoff,
+                or_(
+                    BackgroundJobModel.updated_at <= cutoff,
+                    (BackgroundJobModel.kind == "research_run")
+                    & (BackgroundJobModel.attempt >= BackgroundJobModel.max_attempts),
+                ),
             )
             .order_by(BackgroundJobModel.updated_at.asc())
             .with_for_update(skip_locked=True)
@@ -830,10 +924,17 @@ class BackgroundJobRepository:
         for row in rows:
             row.updated_at = now
             if row.attempt >= row.max_attempts:
+                cause = row.error_code
                 row.status = BackgroundJobStatus.FAILED.value
                 row.error_code = "max_retries_exceeded"
                 row.error_summary = f"重试次数已达上限({row.max_attempts})"
                 row.finished_at = now
+                row.lease_until = None
+                if row.kind == "research_run":
+                    if cause:
+                        row.error_summary += f",末次原因 {cause}"
+                    if await self._converge_exhausted_research_run(row, now):
+                        continue
                 exhausted.append(row)
             else:
                 row.status = BackgroundJobStatus.QUEUED.value

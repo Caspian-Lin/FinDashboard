@@ -69,6 +69,39 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 从原 manifest 读取政策。新版仅在目标覆盖需要时计算首次协方差，输入摘要记录
 组合阶段采用的矩阵，各版本分别验证摘要，跨版本比较实际业务轨迹。
 
+新运行由服务端冻结 `parameters.decision_execution_policy_version=market_session_v2`。
+沪深多期研究按北京时间 15:30 的日线可得时间决策，次交易日 09:30 开盘或 15:00
+收盘撮合，工件使用 UTC。执行日停牌和价格只影响成交。执行日无行情时以
+`execution_bar_missing` 拒单，已有持仓按决策时最新可见价格估值。
+完整性分母取最近 60 个交易日与上市日起的交集，分子取决策时已可见的日线日期。
+启用 `exclude_st` 时，决策日历史名称无法确认的股票以 `st_history_unavailable` 排除。
+科创板竞价研究订单自 2019-07-22 起最低申报 200 股，递增单位为 1 股，允许全量卖出不足 200 股的持仓。
+
+`turnover.limit` 计为权重差绝对值之和除以 2。成交阶段按自主买卖名义金额
+之和除以决策前权益的两倍核验。首期建仓豁免，强制风控卖出豁免成交换手限制。
+新建未复权运行在清单冻结 `turnover_projection_policy_version=reserve_for_constraints_v2`。
+当常规权重调整耗尽预算时，组合管线尝试为约束投影预留部分换手，再逐项核验最终权重。
+合法目标须同时通过硬约束与换手限制。因换手保留的无信号标的须有已成交持仓，仅可减仓，
+并用 `turnover_retained_position` 记录。所有候选都未通过时拒绝该期。运行工件记录目标与成交换手。
+未复权执行在账本以 `corporate_action_share_credits` 记录本期上市到账的股份，持仓校验同时核对成交和股份到账。
+中途拒绝时，部分报告用最后决策已落库的现金。完整报告仍须通过逐日权益最后一日的现金核验。
+
+同键重试、重放和断点续算遵循源清单的执行政策。新口径复验使用新幂等键。
+`data_scope` 冻结完整执行域，回执分别报告预览条数与完整核验条数。
+成交复权口径由 `execution_price_adjustment` 披露。A 股多期规格可选
+`parameters.execution_price_mode=verified_raw`。请求在 `parameters.execution_release_ids`
+提供 `raw_bars`（独立未复权日线）、`daily_constraints`（每日交易约束）和
+`corporate_actions`（已实施公司行动）的发布 ID。三个发布均须可用并覆盖估值窗口。
+服务端将发布 ID 与校验和写入 `parameters.raw_execution_inputs`。策略的
+`dataset_release_ids` 保持验证计划的 bars 主发布及因子发布绑定。
+
+原价账本使用次日开盘或收盘成交。涨跌停证据无法核实、停牌、缺当日原价或买入触及涨停、
+卖出触及跌停会拒单。成交量上限采用成交前最多 20 个有成交交易日的日均股数乘以规格参与率。
+现金分红含税前应收和到账，送转在登记日收盘锁定权益，上市日起可卖。送转零股按整数股向下取整。
+配股默认放弃认购并记录事件。已持仓标的出现无法解释的复权变化时停止该运行。每日权益工件保留
+可用现金、应收与事件，含最后一次调仓后的估值尾段。中断后从冻结输入重算公司行动账本，并用
+原已持久化工件核对前缀。该模型的执行证据为日频价量和规则，逐笔排队和成交还原需要独立行情。
+
 **身份只来自服务端上下文**（`ResearchOperationContext`）：
 
 - REST：`for_web(request_id, actor_type=body.actor_type)`，默认 `human`；

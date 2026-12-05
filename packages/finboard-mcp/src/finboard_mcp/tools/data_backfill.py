@@ -379,7 +379,13 @@ def register(mcp: MCPServer) -> None:
             "estimated_requests, publish_preview, blockers}] + quota + "
             "overlaps + publish_impact + blockers。纯读:不建请求、不触发同步"
             "或发布;显式 start/end 必须落在 scope 窗口内(否则 422 语义的 "
-            "invalid_argument);bars 缓存只支持 adjustment=qfq,非 qfq 预检即 blocker。"
+            "invalid_argument)。bars 缺口支持单市场 qfq 批量补数。A 股股票、可转债、"
+            "指数和期货用 Tushare 或 AkShare。沪深股票也可用 yfinance。"
+            "ETF 支持 AkShare 或 yfinance。"
+            "source=tushare + adjustment=none 支持可冻结枚举的已登记沪深北 A 股股票日线。"
+            "覆盖命中查看 action=noop 和 covered_by。待补区间及标的见 missing_ranges 和 "
+            "missing_symbols。超出支持范围、来源未配置或配额不足见具名 blockers。"
+            "预检需 research.read。实际补数须以 data.write 调用 submit。"
         ),
     )
     async def _preview(
@@ -392,7 +398,7 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_data_backfill_submit",
         description=(
-            "写:显式提交补数请求(需写权限,只读模式拒绝)。入参 spec 同 "
+            "写:显式提交补数请求(需 data.write)。入参 spec 同 "
             "preview;可选 expected_plan_checksum(提交前复算,不一致 → conflict "
             "backfill_plan_drift,必须重新预览)与 idempotency_key(缺省按 "
             "fingerprint 生成 mcp:<fingerprint>,等价重试回同一请求)。返回 "

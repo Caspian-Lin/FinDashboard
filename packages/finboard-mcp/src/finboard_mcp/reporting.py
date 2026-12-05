@@ -108,6 +108,7 @@ def aggregate_run_report(
     view: str = "summary",
     decision_id: str | None = None,
     artifact_summary: ResearchRunArtifactSummary | None = None,
+    total_artifact_count: int | None = None,
 ) -> dict[str, Any]:
     """聚合 ResearchRun:run 元信息 + result(ResearchRunReport 扁平字段)+ 全部 artifacts。
 
@@ -119,12 +120,12 @@ def aggregate_run_report(
     13 stage 产物 —— 大 run 的诊断下钻通道;summary 视图传 ``decision_id``
     抛 ``ValueError``(调用方映射为 invalid_argument,不静默忽略)。过滤时
     ``artifact_count`` 保持 run 全量计数,新增 ``decision_id`` 与
-    ``filtered_artifact_count`` 两个键;不过滤时输出与旧版本逐键一致。
+    ``filtered_artifact_count`` 两个键。SQL 已筛选时由调用方传全次运行的计数。
 
     issue #478:``view=summary`` 可传 ``artifact_summary``(数据库侧聚合,
     ``ResearchRunRepository.summarize_artifacts`` 的返回)替代全量
-    ``artifacts`` —— 输出与传 artifacts 的 Python 聚合逐字段一致;detail
-    视图仍必须传全量 artifacts。两者都缺省抛 ``ValueError``。
+    ``artifacts`` —— 输出与传 artifacts 的 Python 聚合逐字段一致。detail
+    视图传所请求范围的 artifacts。两者都缺省抛 ``ValueError``。
     """
     if view not in ("summary", "detail"):
         raise ValueError(f"未知视图: {view}")
@@ -135,7 +136,7 @@ def aggregate_run_report(
     ):
         raise ValueError("仅 view=summary 支持数据库侧聚合(detail 需全量 artifacts)")
     if artifacts is not None:
-        artifact_count: int = len(artifacts)
+        artifact_count = len(artifacts) if total_artifact_count is None else total_artifact_count
     elif artifact_summary is not None:
         artifact_count = artifact_summary.artifact_count
     else:
@@ -162,7 +163,7 @@ def aggregate_run_report(
             base.update(summarize_run_artifacts(artifacts or []))
         return base
     if artifacts is None:
-        raise ValueError("detail 视图需要全量 artifacts(数据库侧聚合仅限 summary)")
+        raise ValueError("detail 视图需要所选 artifacts")
     selected = artifacts
     if decision_id is not None:
         selected = [

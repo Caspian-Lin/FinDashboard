@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from finboard_backtest.research_code import (
@@ -215,11 +216,24 @@ class StrategySandboxCaller:
         symbols: tuple[str, ...],
         current_weights: Mapping[str, float],
         strategy_constraints: Mapping[str, Any],
+        progress: Callable[[str], Awaitable[None]] | None = None,
     ) -> StrategyDecisionOutcome:
         """单决策日:物化挂载(PIT + 权重回显 + 约束视图)→ 容器 decide。"""
         decision_dir = self.run_dir / f"D{decision_index:04d}"
+        phase = f"research_run:user_code decision={decision_index + 1}"
+        last_report = monotonic()
+
+        async def report_mount(done: int, total: int) -> None:
+            nonlocal last_report
+            now = monotonic()
+            if progress is not None and (now - last_report >= 3 or done == total):
+                await progress(f"{phase} sandbox_mount {done}/{total} batches")
+                last_report = now
+
         async with use_mount(decision_dir / "data"):
             try:
+                if progress is not None:
+                    await progress(f"{phase} sandbox_mount")
                 mount = await build_data_mount(
                     providers=self.providers,
                     decision_at=decision_at,
@@ -227,10 +241,13 @@ class StrategySandboxCaller:
                     symbols=symbols,
                     current_weights=current_weights,
                     strategy_constraints=strategy_constraints,
+                    on_batch=report_mount if progress is not None else None,
                 )
             except SandboxMountError as exc:
                 raise UserCodeExecutionError("sandbox_mount_failed", str(exc)) from exc
             try:
+                if progress is not None:
+                    await progress(f"{phase} sandbox_execute")
                 result = await self.runner.run(
                     SandboxRunSpec(
                         image=self.image,

@@ -92,6 +92,21 @@ def portfolio_volatility(
     return vol
 
 
+def risk_contribution_ratios(
+    vector: npt.NDArray[np.float64], covariance: CovarianceEstimate
+) -> npt.NDArray[np.float64]:
+    """组合方差为有限正值时,计算各资产的归一化风险贡献。"""
+    variance = float(vector @ covariance.matrix @ vector)
+    if not np.isfinite(variance):
+        raise RiskBudgetError(f"组合方差为非有限值: variance={variance}")
+    if variance <= 0.0:
+        raise RiskBudgetError(f"组合方差必须大于零: variance={variance}, limit=0")
+    ratios = np.asarray(vector * (covariance.matrix @ vector) / variance, dtype=np.float64)
+    if not np.isfinite(ratios).all():
+        raise RiskBudgetError("风险贡献包含非有限值")
+    return ratios
+
+
 def scale_to_target_volatility(
     target: TargetWeight,
     covariance: CovarianceEstimate,
@@ -324,15 +339,7 @@ def enforce_risk_contribution_cap(
         vector = np.zeros(len(covariance.tickers), dtype=np.float64)
         for symbol, weight in candidate.items():
             vector[index[symbol]] = weight
-        variance = float(vector @ covariance.matrix @ vector)
-        if not np.isfinite(variance) or variance <= MAX_WEIGHT_EPSILON:
-            raise RiskBudgetError(
-                f"组合方差必须为正且有限,实际为 {variance}"
-            )
-        raw = vector * (covariance.matrix @ vector)
-        ratios = np.asarray(raw / variance, dtype=np.float64)
-        if not np.isfinite(ratios).all():
-            raise RiskBudgetError("风险贡献包含非有限值")
+        ratios = risk_contribution_ratios(vector, covariance)
         active_symbols = sorted(candidate)
         argmax = max(active_symbols, key=lambda symbol: float(ratios[index[symbol]]))
         return float(ratios[index[argmax]]), argmax, ratios

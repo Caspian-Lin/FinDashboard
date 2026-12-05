@@ -135,8 +135,8 @@ class FinancialIndicator:
 class _AnnouncedStatement:
     """三表(利润表/资产负债表/现金流量表)共用的身份与 PIT 语义基类(issue #397)。
 
-    PIT=ann_date(#212 已核实 ann_date+1 无前视):``available_at`` = 公告日
-    次日零点(上海)。同一报告期的修订版本以 ``(announcement_date,
+    ``available_at`` 为公告次日零点(上海)。Tushare 三表存在更晚的实际公告日时,
+    将其作为 ``announcement_date``。同一报告期的修订版本以 ``(announcement_date,
     update_flag, report_type, comp_type)`` 区分,不互相覆盖(fina_indicator
     先例);``report_type``/``comp_type`` 进身份是三表特有的——income 等
     接口对同一报告期可能返回合并/单季/母公司等多口径行,缺了会撞修订键。
