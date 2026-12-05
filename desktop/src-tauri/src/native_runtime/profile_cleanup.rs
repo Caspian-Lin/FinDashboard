@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use windows::Management::Deployment::RemovalOptions;
 use windows_sys::core::GUID;
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -125,16 +126,19 @@ pub(crate) fn run_if_requested() -> Option<i32> {
         }
         let _guard = cleanup_lock(&root)?;
         wait_for_manager(parent)?;
-        if purge {
+        let options = if purge {
             finish(&root)?;
+            RemovalOptions::DeferRemovalWhenPackagesAreInUse
         } else {
             check_directory(&root)?;
             let state = load_saved_state(&root.join("state")).map_err(io::Error::other)?;
             if state.is_some_and(|state| state.phase != Phase::Retained) {
                 return Err(io::Error::other("Research instance is no longer retained"));
             }
-        }
-        msix::remove_current()?;
+            // A deferred request can remain blocked by the helper's own package identity.
+            RemovalOptions::None
+        };
+        msix::remove_current(options)?;
         Ok(())
     };
     Some(if complete().is_ok() { 0 } else { 1 })

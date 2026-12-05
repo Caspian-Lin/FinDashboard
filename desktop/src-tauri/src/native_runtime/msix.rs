@@ -52,14 +52,14 @@ pub(crate) fn package_full_name() -> Option<HSTRING> {
     .then_some(full_name)
 }
 
-pub(crate) fn remove_current() -> io::Result<bool> {
+pub(super) fn remove_current(options: RemovalOptions) -> io::Result<bool> {
     let Some(name) = package_full_name() else {
         return Ok(false);
     };
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(io::Error::other)?;
     let result = (|| {
         let deployment = PackageManager::new()?
-            .RemovePackageWithOptionsAsync(&name, RemovalOptions::DeferRemovalWhenPackagesAreInUse)?
+            .RemovePackageWithOptionsAsync(&name, options)?
             .join()?;
         deployment.ExtendedErrorCode()?.ok()
     })();
