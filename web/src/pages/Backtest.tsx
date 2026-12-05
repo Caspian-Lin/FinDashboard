@@ -20,7 +20,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
-import { EmptyState } from "@/components/ui/states";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -210,11 +210,12 @@ export default function Backtest() {
     strategyParams,
   ]);
 
-  const { data: history } = useQuery({
+  const historyQuery = useQuery({
     queryKey: ["backtest-history"],
     queryFn: () => api.getBacktestHistory(30),
     refetchInterval: false,
   });
+  const history = historyQuery.data;
 
   // 标的列表(搜索 + 筛选统一走分页端点)
   const hasSearch = searchQuery.length >= 2;
@@ -904,19 +905,27 @@ export default function Backtest() {
               </p>
             }
           >
-            {history && history.length === 0 && (
-              <p className="text-xs text-muted-foreground/70">{tl({ zh: "暂无历史记录", en: "No history yet" })}</p>
-            )}
-            {history?.map((h) => (
-              <HistoryCard
-                key={h.id}
-                item={h}
-                active={h.id === activeHistoryId}
-                loading={loadHistory.isPending && loadHistory.variables === h.id}
-                onClick={() => loadHistory.mutate(h.id)}
-                onDelete={() => setDeleteTarget(h)}
+            {historyQuery.isLoading ? (
+              <LoadingState rows={3} />
+            ) : historyQuery.isError && !history ? (
+              <ErrorState
+                message={tl({ zh: "无法加载回测历史", en: "Could not load backtest history" })}
+                onRetry={() => void historyQuery.refetch()}
               />
-            ))}
+            ) : history?.length ? (
+              history.map((h) => (
+                <HistoryCard
+                  key={h.id}
+                  item={h}
+                  active={h.id === activeHistoryId}
+                  loading={loadHistory.isPending && loadHistory.variables === h.id}
+                  onClick={() => loadHistory.mutate(h.id)}
+                  onDelete={() => setDeleteTarget(h)}
+                />
+              ))
+            ) : (
+              <EmptyState title={tl({ zh: "暂无历史记录", en: "No history yet" })} />
+            )}
           </MasterList>
       }>
         <div className="flex min-w-0 flex-col gap-6">

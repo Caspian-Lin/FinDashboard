@@ -16,8 +16,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/ui/states";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -326,10 +325,11 @@ export default function StrategyStudio() {
   const [showRollbackDialog, setShowRollbackDialog] = React.useState(false);
   const [templateError, setTemplateError] = React.useState<string | null>(null);
 
-  const { data: registry, isLoading: registryLoading } = useQuery({
+  const registryQuery = useQuery({
     queryKey: ["spec-registry"],
     queryFn: strategySpecApi.registry,
   });
+  const registry = registryQuery.data;
 
   const releasesQuery = useQuery({
     queryKey: ["dataset-releases", "studio"],
@@ -477,13 +477,15 @@ export default function StrategyStudio() {
               </HintLabel>
             }
           >
-            {registryLoading ? (
-              <div className="space-y-2 p-2">
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
-              </div>
-            ) : (
-              registry?.strategies.map((s) => {
+            {registryQuery.isLoading ? (
+              <LoadingState rows={2} />
+            ) : registryQuery.isError && !registry ? (
+              <ErrorState
+                message={tl({ zh: "无法加载策略类型", en: "Could not load strategy types" })}
+                onRetry={() => void registryQuery.refetch()}
+              />
+            ) : registry?.strategies.length ? (
+              registry.strategies.map((s) => {
                 const kind = s.kind as string;
                 const name = (s.name ?? kind) as string;
                 const desc = (s.description ?? "") as string;
@@ -505,15 +507,24 @@ export default function StrategyStudio() {
                   </MasterListItem>
                 );
               })
+            ) : (
+              <EmptyState title={tl({ zh: "暂无策略类型", en: "No strategy types yet" })} />
             )}
           </MasterList>
 
-          {strategies && strategies.length > 0 && (
-            <MasterList listKey="saved-strategies"
-              title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
-              count={strategies.length}
-            >
-              {strategies.map((s) => (
+          <MasterList listKey="saved-strategies"
+            title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
+            count={strategies?.length}
+          >
+            {strategiesQuery.isLoading ? (
+              <LoadingState rows={2} />
+            ) : strategiesQuery.isError && !strategies ? (
+              <ErrorState
+                message={tl({ zh: "无法加载已保存策略", en: "Could not load saved strategies" })}
+                onRetry={() => void strategiesQuery.refetch()}
+              />
+            ) : strategies?.length ? (
+              strategies.map((s) => (
                 <MasterListItem
                   key={`${s.strategy_id}@${s.version}`}
                   selected={selectedKind === s.strategy_id && !showSetup}
@@ -533,9 +544,11 @@ export default function StrategyStudio() {
                     </span>
                   </div>
                 </MasterListItem>
-              ))}
-            </MasterList>
-          )}
+              ))
+            ) : (
+              <EmptyState title={tl({ zh: "暂无已保存策略", en: "No saved strategies yet" })} />
+            )}
+          </MasterList>
         </div>
       }>
         <div className="min-w-0">
@@ -608,18 +621,6 @@ export default function StrategyStudio() {
                 {tl({
                   zh: "已发布当前策略版本。发布不会自动启动研究运行，请前往研究运行页面显式排队。",
                   en: "The current strategy version has been published. Publishing does not automatically start a research run; queue one explicitly on the research runs page.",
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-          {strategiesQuery.isError && (
-            <Alert variant="warning" className="mb-4">
-              <AlertTitle>{tl({ zh: "已保存策略列表暂时不可用", en: "Saved Strategy List Temporarily Unavailable" })}</AlertTitle>
-              <AlertDescription>
-                {errorMessage(strategiesQuery.error, tl({ zh: "无法读取策略版本历史", en: "Could not read strategy version history" }))}
-                {tl({
-                  zh: "；新模板仍可编辑，但保存后的版本可能需要刷新或后端恢复后才能显示。",
-                  en: "; New templates remain editable, but saved versions may only appear after a refresh or once the backend recovers.",
                 })}
               </AlertDescription>
             </Alert>
