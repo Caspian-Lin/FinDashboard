@@ -38,3 +38,19 @@ def test_original_financial_sample_applies_next_day_pit() -> None:
     assert original["field_units"] == {"basic_eps": "yuan_per_share"}
     assert missed_deadline["status"] == "qualifying_annual_report_missing_at_deadline"
     assert unresolved["status"] == "original_disclosure_unverified"
+
+
+def test_original_financial_source_preserves_actual_disclosure_and_archive_dates() -> None:
+    coverage = {"original_financial_statements": {"datasets": {"balance_sheets": {"missing_report_periods": {
+        "600190.SH": ["2024-06-30"],
+    }}}}}
+    receipt = {"url": "https://example.test/source", "sha256": "0" * 64}
+    receipts = {"sh-600190-2024-h1.pdf": receipt}
+    archive_only = _statement_gaps(coverage, receipts)[0]["statements"][0]
+    assert archive_only["available_at"] == "2024-11-02T00:00:00+08:00"
+
+    receipts["sh-600190-resume.pdf"] = receipt
+    confirmed = _statement_gaps(coverage, receipts)[0]["statements"][0]
+    assert confirmed["announcement_date"] == "2024-10-31"
+    assert confirmed["announcement"]["archive_date"] == "2024-11-01"
+    assert confirmed["available_at"] == "2024-11-01T00:00:00+08:00"
