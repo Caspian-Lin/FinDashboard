@@ -1272,6 +1272,8 @@ research_run 管线轻路由(#174)。
   `strategy_version: int`、`validation_run_id: str`(RR-)、`data_release_id: str`、
   `source_mode: str`、`actor: str`、`matching?: dict`、`risk?: dict`、`clock_speed: str = "1"`、
   `forward_decisions?: bool`、`schema_version?: "v1" | "v2"`
+- v2 撮合可通过 `matching.etf_exchange_fee_rate` 配置全佣内含经手费率。
+  模拟成交账本按委托累计展示费用估算，现金按全佣增量扣款。
 - 返回:`SimulationSessionOut`
 - 错误:`invalid_argument`、`conflict`(账户非 active / 已有活动会话 / 策略未发布)
 

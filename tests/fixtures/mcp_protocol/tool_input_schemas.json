@@ -173,6 +173,7 @@
             }
           ],
           "default": null,
+          "description": "v2 可用 etf_exchange_fee_rate 记录全佣内含经手费率。",
           "title": "Matching"
         },
         "risk": {

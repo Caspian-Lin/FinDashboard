@@ -98,8 +98,13 @@ created ── start ──> running <── resume ── paused
 前瞻决策报告保存日历日期、版本、价格事件及校验和。报告中的 `market_close` 账本行
 记录收盘后的当时权益。多标的每日以 `sequence` 最大的收盘记录复核收盘权益。
 `iopv` 与 `iopv_available_at` 同时提供，按场内价格除以参考净值再减一计算
-`premium_fraction`，缺失记录为 `iopv_status=missing`。逐日权益可以在三个月
+`premium_fraction`，保留 12 位小数。缺失记录为 `iopv_status=missing`。前瞻双 ETF
+的 `market_close` 账本同时记录收盘持仓数量 `position_quantity`。逐日权益可以在三个月
 收盘数据齐备后按月导出并复算。
+
+v2 ETF 的成交账本行用触发该笔成交的同一行情事件记录 IOPV 和发布时间，并以
+实际模拟成交价计算折溢价。成交证据包括 `source_event_id`、`trade_date`、
+买卖方向 `side` 和 `signed_quantity`。买入数量为正，卖出数量为负。
 
 ### v2 行情事件
 
@@ -156,7 +161,10 @@ GFD/IOC/FOK、部分成交、最大成交量参与率、最小手数、滑点、
 `matching.max_prior_turnover_share=0.0025` 和 `matching.slippage_bps=20`。
 ETF 佣金按同一订单累计成交额和最低佣金计算，四舍五入至分，只追加费用差额。
 `matching.etf_commission_rate` 和 `matching.etf_commission_min` 成对覆盖费表。
-经手费等分项需要实际券商费表核对。启用 `matching.defer_sale_proceeds` 后卖款
+可填 `matching.etf_exchange_fee_rate` 估算全佣内含的经手费。`fee_breakdown` 保存
+该委托截至本笔的全佣、经手费及剩余佣金，三项均按分记录，状态为
+`configured_estimate`。现金沿用全佣增量扣款。缺费率时账本记录
+`missing_exchange_fee_rate`。实际规费分项由券商费表复核。启用 `matching.defer_sale_proceeds` 后卖款
 当日计入现金与权益，下一交易日才进入可买资金。
 
 会计恒等式为：

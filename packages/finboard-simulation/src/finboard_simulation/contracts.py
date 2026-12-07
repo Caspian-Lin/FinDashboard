@@ -164,6 +164,7 @@ class SimulationMatchingConfig:
     defer_sale_proceeds: bool = False
     etf_commission_rate: Decimal | None = None
     etf_commission_min: Decimal | None = None
+    etf_exchange_fee_rate: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not Decimal("0") < self.max_participation <= Decimal("1"):
@@ -184,11 +185,20 @@ class SimulationMatchingConfig:
             self.minimum_slippage_ticks,
             self.etf_commission_rate,
             self.etf_commission_min,
+            self.etf_exchange_fee_rate,
         ):
             if value is not None and (not value.is_finite() or value < 0):
                 raise ValueError("模拟滑点与佣金参数必须是非负有限值")
         if (self.etf_commission_rate is None) != (self.etf_commission_min is None):
             raise ValueError("ETF 费表必须同时声明佣金费率与每笔最低佣金")
+        if self.etf_exchange_fee_rate is not None and (
+            self.etf_exchange_fee_rate > Decimal("1")
+            or (
+                self.etf_commission_rate is not None
+                and self.etf_exchange_fee_rate > self.etf_commission_rate
+            )
+        ):
+            raise ValueError("ETF 经手费率不能超过生效全佣费率或 1")
 
     @property
     def uses_event_rules(self) -> bool:
@@ -199,6 +209,7 @@ class SimulationMatchingConfig:
                 self.max_open_trading_days,
                 self.minimum_slippage_ticks,
                 self.etf_commission_rate,
+                self.etf_exchange_fee_rate,
             )
         )
 
@@ -238,6 +249,11 @@ class SimulationMatchingConfig:
                 if self.etf_commission_rate is not None
                 else {}
             ),
+            **(
+                {"etf_exchange_fee_rate": str(self.etf_exchange_fee_rate)}
+                if self.etf_exchange_fee_rate is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -263,6 +279,7 @@ class SimulationMatchingConfig:
             defer_sale_proceeds=raw.get("defer_sale_proceeds") is True,
             etf_commission_rate=_optional_decimal(raw, "etf_commission_rate"),
             etf_commission_min=_optional_decimal(raw, "etf_commission_min"),
+            etf_exchange_fee_rate=_optional_decimal(raw, "etf_exchange_fee_rate"),
         )
 
 

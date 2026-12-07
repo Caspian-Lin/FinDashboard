@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
+from pydantic import Field
 
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
@@ -940,7 +941,10 @@ def register(mcp: MCPServer) -> None:
         data_release_id: str,
         source_mode: str,
         actor: str,
-        matching: dict[str, Any] | None = None,
+        matching: Annotated[
+            dict[str, Any] | None,
+            Field(description="v2 可用 etf_exchange_fee_rate 记录全佣内含经手费率。"),
+        ] = None,
         risk: dict[str, Any] | None = None,
         clock_speed: str = "1",
         forward_decisions: bool = False,

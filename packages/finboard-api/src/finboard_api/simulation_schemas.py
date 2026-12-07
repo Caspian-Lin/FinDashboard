@@ -94,6 +94,9 @@ class SimulationMatchingIn(StrictModel):
     defer_sale_proceeds: bool = False
     etf_commission_rate: Decimal | None = Field(default=None, ge=0)
     etf_commission_min: Decimal | None = Field(default=None, ge=0)
+    etf_exchange_fee_rate: Decimal | None = Field(
+        default=None, ge=0, le=1, description="ETF 全佣内含经手费率。用于估算累计费用分项"
+    )
 
     @model_validator(mode="after")
     def validate_next_bar(self) -> SimulationMatchingIn:
@@ -125,6 +128,7 @@ class SimulationMatchingIn(StrictModel):
             defer_sale_proceeds=self.defer_sale_proceeds,
             etf_commission_rate=self.etf_commission_rate,
             etf_commission_min=self.etf_commission_min,
+            etf_exchange_fee_rate=self.etf_exchange_fee_rate,
         )
 
 

@@ -94,6 +94,23 @@ def test_config_forces_next_bar_and_valid_reservation_buffer() -> None:
     assert SimulationConfig().matching.fill_timing is FillTiming.NEXT_BAR_OPEN
 
 
+def test_exchange_fee_rate_is_optional_v2_metadata_and_capped_by_commission() -> None:
+    legacy = SimulationMatchingConfig().as_dict()
+    assert "etf_exchange_fee_rate" not in legacy
+    assert SimulationMatchingConfig.from_dict(legacy).as_dict() == legacy
+    fee_rate = Decimal("0.00004")
+    matching = SimulationMatchingConfig(etf_exchange_fee_rate=fee_rate)
+    assert SimulationMatchingConfig.from_dict(matching.as_dict()).etf_exchange_fee_rate == fee_rate
+    with pytest.raises(ValueError, match="配置 v2"):
+        SimulationConfig(matching=matching)
+    with pytest.raises(ValueError, match="全佣费率"):
+        SimulationMatchingConfig(
+            etf_commission_rate=Decimal("0.00003"),
+            etf_commission_min=Decimal("5"),
+            etf_exchange_fee_rate=fee_rate,
+        )
+
+
 def test_bar_event_is_timezone_safe_and_content_addressed() -> None:
     now = datetime(2025, 1, 2, tzinfo=UTC)
     event = SimulationBarEvent("bar-1", _bar(now))

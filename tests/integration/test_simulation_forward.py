@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_api.simulation_schemas import SimulationDecisionOut
+from finboard_api.simulation_schemas import SimulationDecisionOut, SimulationMatchingIn
 from finboard_backtest.research_run.contracts import stable_checksum as research_checksum
 from finboard_persistence.models import (
     ResearchDatasetReleaseModel,
@@ -245,12 +246,13 @@ async def test_forward_caps_observable_volume_and_order_fee_across_five_trading_
 ) -> None:
     service, sid = await _create_forward_session(
         db_session,
-        SimulationMatchingConfig(
+        SimulationMatchingIn(
             max_participation=Decimal("1"),
             max_prior_turnover_share=Decimal("0.01"),
             minimum_slippage_ticks=Decimal("0.5"),
             max_open_trading_days=5,
-        ),
+            etf_exchange_fee_rate=Decimal("0.00004"),
+        ).to_domain(),
     )
     dates = [
         date(2024, 7, 1) + timedelta(days=i)
@@ -308,19 +310,72 @@ async def test_forward_caps_observable_volume_and_order_fee_across_five_trading_
             SimulationMarketPhase.OPEN,
             tradable=not suspended,
             observable_volume=None if suspended else "1000",
+            iopv="1.0005" if not suspended else None,
         )
         result = await service.process_bar(sid, first)
         assert bool(result.fill_ids) is not suspended
         if suspended:
             assert (await service.process_bar(sid, first)).duplicate
+            gold_result = await service.process_bar(
+                sid,
+                _observation(
+                    GOLD, day, SimulationMarketPhase.OPEN, tradable=True, observable_volume="1000"
+                ),
+            )
+            assert len(gold_result.fill_ids) == 1
         for symbol in (CROSS_BORDER, GOLD):
             await service.process_bar(sid, _observation(symbol, day, SimulationMarketPhase.CLOSE))
 
-    fills = await service.repo.list_fills(sid)
+    fills = [row for row in await service.repo.list_fills(sid) if row.symbol == CROSS_BORDER]
     assert len(fills) == 4
     assert {row.quantity for row in fills} == {Decimal("100")}
     assert {row.price for row in fills} == {Decimal("1.001")}
     assert sum(row.commission for row in fills) == Decimal("5.00")
+
+    ledger = await service.repo.list_ledger(sid)
+    entries = [row.payload for row in ledger if row.event_type == "fill"]
+    cross_entries = [entry for entry in entries if entry["symbol"] == CROSS_BORDER]
+    assert len(cross_entries) == 4
+    assert all(entry["side"] == "buy" for entry in cross_entries)
+    assert all(Decimal(str(entry["signed_quantity"])) == 100 for entry in cross_entries)
+    assert {entry["trade_date"] for entry in cross_entries} == {
+        day.isoformat() for day in after[1:]
+    }
+    assert {entry["iopv_status"] for entry in cross_entries} == {"observed"}
+    assert {entry["iopv"] for entry in cross_entries} == {"1.0005"}
+    assert {entry["premium_fraction"] for entry in cross_entries} == {"0.000499750125"}
+    first_cross = cross_entries[0]
+    first_open = _observation(
+        CROSS_BORDER,
+        after[1],
+        SimulationMarketPhase.OPEN,
+        tradable=True,
+        observable_volume="1000",
+        iopv="1.0005",
+    )
+    assert first_cross["source_event_id"] == first_open.source_event_id
+    assert first_open.iopv_available_at is not None
+    assert first_cross["iopv_available_at"] == first_open.iopv_available_at.isoformat()
+    fees = [cast(dict[str, str], entry["fee_breakdown"]) for entry in cross_entries]
+    assert [fee["exchange_fee_to_date"] for fee in fees] == ["0.00", "0.01", "0.01", "0.02"]
+    final_fee = fees[-1]
+    assert final_fee["status"] == "configured_estimate"
+    assert Decimal(final_fee["order_turnover_cny"]) == Decimal("400.4")
+    assert final_fee["exchange_fee_rate"] == "0.00004"
+    assert final_fee["commission_to_date"] == "5.00"
+    assert final_fee["exchange_fee_to_date"] == "0.02"
+    assert final_fee["remaining_commission_to_date"] == "4.98"
+    gold_entry = next(entry for entry in entries if entry["symbol"] == GOLD)
+    assert gold_entry["side"] == "buy"
+    assert gold_entry["iopv_status"] == "missing"
+    assert "premium_fraction" not in gold_entry
+    cross_closes = [
+        row.payload
+        for row in ledger
+        if row.event_type == "market_close" and row.payload["symbol"] == CROSS_BORDER
+    ]
+    assert cross_closes[0]["position_quantity"] == "0"
+    assert Decimal(str(cross_closes[-1]["position_quantity"])) == 400
     waiting = [
         row
         for row in await service.repo.list_audit(sid, limit=1000)
@@ -450,6 +505,7 @@ async def test_etf_actions_preserve_entitlement_and_sale_proceeds_release_next_d
             tradable=True,
             observable_volume="80000",
             price_text="0.800",
+            iopv="0.7994",
         ),
     )
     assert len(result.fill_ids) == 1
@@ -474,6 +530,15 @@ async def test_etf_actions_preserve_entitlement_and_sale_proceeds_release_next_d
     assert not posted.duplicate
     assert (await service.process_corporate_action(sid, pay)).duplicate
     ledger = await service.repo.list_ledger(sid)
+    sale = next(
+        row.payload for row in ledger if row.event_type == "fill" and row.payload["side"] == "sell"
+    )
+    assert Decimal(str(sale["signed_quantity"])) == -61250
+    assert sale["price"] == "0.799"
+    assert sale["trade_date"] == split_day.isoformat()
+    assert sale["iopv"] == "0.7994"
+    assert sale["premium_fraction"] == "-0.000500375281"
+    assert sale["fee_breakdown"] == {"status": "missing_exchange_fee_rate"}
     payouts = [row for row in ledger if row.event_type == "cash_payment"]
     assert len(payouts) == 1
     assert payouts[0].cash_delta == Decimal("4900")

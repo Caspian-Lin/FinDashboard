@@ -27,6 +27,7 @@ from finboard_backtest.research_code import is_promoted_artifact, promotion_stat
 from finboard_backtest.research_run.contracts import stable_checksum as research_checksum
 from finboard_backtest.strategy_spec import compile_registered_strategy_spec
 from finboard_backtest.strategy_spec.contracts import ResearchStrategySpec
+from finboard_backtest.strategy_spec.registry import FIXED_ETF_SYMBOLS
 from finboard_data.futures_inputs import FuturesExecutionDaily, FuturesTradingStatus
 from finboard_data.releases import DatasetReleaseError, ExecutionMetadata, FrozenReleaseProvider
 from finboard_persistence.models import (
@@ -94,6 +95,8 @@ _TERMINAL_SESSION_STATUSES = (
 )
 _ZERO = Decimal("0")
 _MONEY_QUANT = Decimal("0.00000001")
+_FEE_CENT = Decimal("0.01")
+_PREMIUM_QUANT = Decimal("0.000000000001")
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
@@ -831,16 +834,17 @@ class SimulationService:
             commission_rate=metadata.commission_rate,
             commission_min=metadata.commission_min,
         )
-        if (
-            instrument_type is InstrumentType.ETF
-            and config.matching.etf_commission_rate is not None
-        ):
-            assert config.matching.etf_commission_min is not None
-            rule = replace(
-                rule,
-                commission_rate=config.matching.etf_commission_rate,
-                commission_min=config.matching.etf_commission_min,
-            )
+        if instrument_type is InstrumentType.ETF:
+            if config.matching.etf_commission_rate is not None:
+                assert config.matching.etf_commission_min is not None
+                rule = replace(
+                    rule,
+                    commission_rate=config.matching.etf_commission_rate,
+                    commission_min=config.matching.etf_commission_min,
+                )
+            exchange_fee_rate = config.matching.etf_exchange_fee_rate
+            if exchange_fee_rate is not None and exchange_fee_rate > rule.commission_rate:
+                raise SimulationIsolationError(f"{symbol} 配置经手费率超过生效全佣费率")
         return replace(result, rule=rule)
 
     async def _futures_rule(
@@ -1196,9 +1200,7 @@ class SimulationService:
                     quantity=outcome.quantity,
                     fill_price=outcome.fill_price,
                     raw_price=outcome.raw_price,
-                    filled_at=event.market_at,
-                    source_event_id=event.source_event_id,
-                    trade_date=event.business_date,
+                    event=event,
                     config=config,
                     asset_rule=asset_rule,
                     futures_daily=futures_daily,
@@ -2123,13 +2125,14 @@ class SimulationService:
         quantity: Decimal,
         fill_price: Decimal,
         raw_price: Decimal,
-        filled_at: datetime,
-        source_event_id: str,
-        trade_date: date,
+        event: SimulationBarEvent,
         config: SimulationConfig,
         asset_rule: SimulationAssetRule,
         futures_daily: FuturesExecutionDaily | None,
     ) -> SimulationFillModel:
+        filled_at = event.market_at
+        source_event_id = event.source_event_id
+        trade_date = event.business_date
         before_remaining = order.quantity - order.filled_quantity
         event_key = (
             f"{session.simulation_session_id}:{source_event_id}:"
@@ -2145,15 +2148,28 @@ class SimulationService:
             for_update=True,
         )
         turnover = quantity * fill_price * asset_rule.multiplier
+        etf_evidence: dict[str, object] = {}
         if futures_daily is not None:
             commission = _futures_fee(futures_daily, order, position, quantity, fill_price)
         elif config.schema_version == "v2" and asset_rule.instrument_type is InstrumentType.ETF:
             prior_turnover, paid_fees = await self.repo.order_fees(order.simulation_order_id)
+            order_turnover = prior_turnover + turnover
             total_fee = max(
-                (prior_turnover + turnover) * asset_rule.rule.commission_rate,
+                order_turnover * asset_rule.rule.commission_rate,
                 asset_rule.rule.commission_min,
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ).quantize(_FEE_CENT, rounding=ROUND_HALF_UP)
             commission = _money(total_fee - paid_fees)
+            side = Side(order.side)
+            etf_evidence = {
+                "source_event_id": source_event_id,
+                "trade_date": trade_date.isoformat(),
+                "side": side.value,
+                "signed_quantity": str(quantity if side is Side.BUY else -quantity),
+                **_premium_evidence(event.as_dict(), fill_price),
+                "fee_breakdown": _etf_fee_breakdown(
+                    order_turnover, total_fee, config.matching.etf_exchange_fee_rate
+                ),
+            }
         else:
             commission = _money(
                 max(turnover * asset_rule.rule.commission_rate, asset_rule.rule.commission_min)
@@ -2368,6 +2384,7 @@ class SimulationService:
                 "quantity": str(quantity),
                 "price": str(fill_price),
                 "slippage_cost": str(slippage_cost),
+                **etf_evidence,
             },
         )
         await self._audit(
@@ -2509,6 +2526,13 @@ class SimulationService:
                 )
                 position.updated_at = datetime.now(UTC)
         if config.schema_version == "v2" and event.phase is SimulationMarketPhase.CLOSE:
+            holding: dict[str, object] = {}
+            if config.forward_decisions and bar.symbol.code in FIXED_ETF_SYMBOLS:
+                quantity = sum(
+                    (row.total_quantity for row in positions if row.symbol == bar.symbol.code),
+                    _ZERO,
+                )
+                holding["position_quantity"] = str(quantity) if quantity else "0"
             await self._revalue_account(account)
             await self._ledger(
                 session,
@@ -2526,6 +2550,7 @@ class SimulationService:
                     "trade_date": event.business_date.isoformat(),
                     "close": str(bar.close),
                     **_premium_evidence(event.as_dict(), bar.close),
+                    **holding,
                 },
             )
 
@@ -2754,16 +2779,33 @@ class SimulationService:
             raise SimulationTransitionError("模拟账户已归档, 只允许查询")
 
 
+def _etf_fee_breakdown(
+    order_turnover: Decimal, total_fee: Decimal, exchange_fee_rate: Decimal | None
+) -> dict[str, object]:
+    if exchange_fee_rate is None:
+        return {"status": "missing_exchange_fee_rate"}
+    exchange_fee = (order_turnover * exchange_fee_rate).quantize(_FEE_CENT, rounding=ROUND_HALF_UP)
+    return {
+        "status": "configured_estimate",
+        "order_turnover_cny": str(order_turnover),
+        "exchange_fee_rate": str(exchange_fee_rate),
+        "commission_to_date": str(total_fee),
+        "exchange_fee_to_date": str(exchange_fee),
+        "remaining_commission_to_date": str(total_fee - exchange_fee),
+    }
+
+
 def _premium_evidence(payload: dict[str, object], price: Decimal) -> dict[str, object]:
     iopv = payload.get("iopv")
     if iopv is None:
         return {"iopv_status": "missing"}
-    premium = price / Decimal(str(iopv)) - 1
+    reference = Decimal(str(iopv))
+    premium = (price - reference) / reference
     return {
         "iopv_status": "observed",
         "iopv": str(iopv),
         "iopv_available_at": payload["iopv_available_at"],
-        "premium_fraction": str(_money(premium)),
+        "premium_fraction": str(premium.quantize(_PREMIUM_QUANT, rounding=ROUND_HALF_UP)),
     }
 
 
