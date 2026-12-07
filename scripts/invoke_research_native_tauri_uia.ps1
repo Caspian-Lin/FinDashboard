@@ -229,6 +229,8 @@ function Get-StartupLogEvidence {
         runtime_log_bytes = if ($runtimeExists) { $runtimeItem.Length } else { $null }
         runtime_stages = @($runtimeStages)
         postgres_errors = @(if ($runtimeExists -and $runtimeItem.Length -gt 0) { Get-PostgresErrorLines $runtime })
+        pg_refused_admin = [bool]($runtimeExists -and
+            (Select-String -LiteralPath $runtime -SimpleMatch -Quiet -Pattern 'Execution of PostgreSQL by a user with administrative permissions is not permitted'))
         pg_ready = [bool]($runtimeExists -and (Select-String -LiteralPath $runtime -Pattern 'database system is ready to accept connections' -SimpleMatch -Quiet))
         gateway_log = $gatewayExists
         gateway_log_bytes = if ($gatewayExists) { $gatewayItem.Length } else { $null }
