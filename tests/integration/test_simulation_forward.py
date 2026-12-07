@@ -22,6 +22,8 @@ from finboard_shared.types import BarPeriod, InstrumentType, Market, PositionSid
 from finboard_simulation import (
     SimulationBarEvent,
     SimulationConfig,
+    SimulationCorporateAction,
+    SimulationCorporateActionKind,
     SimulationDecision,
     SimulationIsolationError,
     SimulationMarketPhase,
@@ -52,9 +54,10 @@ def _observation(
     tradable: bool | None = None,
     observable_volume: str | None = None,
     iopv: str | None = None,
+    price_text: str = "1",
 ) -> SimulationBarEvent:
     when = _at(day, 15) if phase is SimulationMarketPhase.CLOSE else _at(day, 9, 30)
-    price = Decimal("1")
+    price = Decimal(price_text)
     return SimulationBarEvent(
         source_event_id=f"{symbol}-{day}-{phase}",
         trade_date=day,
@@ -81,6 +84,8 @@ def _observation(
 async def _create_forward_session(
     db: AsyncSession,
     matching: SimulationMatchingConfig,
+    *,
+    forward: bool = True,
 ) -> tuple[SimulationService, str]:
     validation_id = "RR-simulation-validation-v2"
     release_id = "sim-etf-raw-fixture-v2"
@@ -223,7 +228,7 @@ async def _create_forward_session(
         data_release_id=release_id,
         source_mode=SimulationSourceMode.READONLY_MARKET,
         actor="tester",
-        config=SimulationConfig(schema_version="v2", forward_decisions=True, matching=matching),
+        config=SimulationConfig(schema_version="v2", forward_decisions=forward, matching=matching),
     )
     sid = row.simulation_session_id
     await service.transition_session(sid, target=SimulationSessionStatus.RUNNING, actor="tester")
@@ -341,3 +346,130 @@ async def test_forward_caps_observable_volume_and_order_fee_across_five_trading_
                 ),
             ),
         )
+
+
+async def test_etf_actions_preserve_entitlement_and_sale_proceeds_release_next_day(
+    db_session: AsyncSession,
+) -> None:
+    service, sid = await _create_forward_session(
+        db_session,
+        SimulationMatchingConfig(max_participation=Decimal("1"), defer_sale_proceeds=True),
+        forward=False,
+    )
+    days = [date(2024, 7, 31) + timedelta(days=i) for i in range(3)]
+    await TradeCalRepository(db_session).upsert_trading_days(set(days), source="fixture")
+    first, record_day, split_day = days
+    for symbol in (CROSS_BORDER, GOLD):
+        await service.process_bar(sid, _observation(symbol, first, SimulationMarketPhase.CLOSE))
+
+    async def submit(symbol: str, target: Decimal, intent: str) -> str:
+        _, orders, _ = await service.submit_decision(
+            sid,
+            SimulationDecision(
+                decision_id=intent,
+                source_run_id="RR-simulation-validation-v2",
+                source_decision_id="historical-friday",
+                actor="tester",
+                targets=(
+                    SimulationTarget(
+                        symbol=symbol,
+                        market=Market.A_SHARE,
+                        instrument_type=InstrumentType.ETF,
+                        asset_rule_key="commodity_etf" if symbol == GOLD else "cross_border_etf",
+                        position_side=PositionSide.LONG,
+                        target_quantity=target,
+                        signal_trace_id="validation-signals",
+                        reason="fixture",
+                    ),
+                ),
+            ),
+        )
+        assert len(orders) == 1
+        return orders[0].status
+
+    assert await submit(CROSS_BORDER, Decimal("49000"), "buy-etf") == "acknowledged"
+    await service.process_bar(
+        sid,
+        _observation(
+            CROSS_BORDER,
+            record_day,
+            SimulationMarketPhase.OPEN,
+            tradable=True,
+            observable_volume="60000",
+        ),
+    )
+    for symbol in (CROSS_BORDER, GOLD):
+        await service.process_bar(
+            sid, _observation(symbol, record_day, SimulationMarketPhase.CLOSE)
+        )
+
+    record = SimulationCorporateAction(
+        symbol=CROSS_BORDER,
+        action_id="issuer-announcement-1",
+        source="fixture_exchange",
+        actor="tester",
+        kind=SimulationCorporateActionKind.CASH_RECORD,
+        trade_date=record_day,
+        available_at=_at(record_day, 15, 1),
+    )
+    await service.process_corporate_action(sid, record)
+    assert (await service.process_corporate_action(sid, record)).duplicate
+
+    ordinary_equity = (await service.build_report(sid))["final_equity"]
+    split = SimulationCorporateAction(
+        symbol=CROSS_BORDER,
+        action_id="issuer-announcement-2",
+        source="fixture_exchange",
+        actor="tester",
+        kind=SimulationCorporateActionKind.SPLIT,
+        trade_date=split_day,
+        available_at=_at(split_day, 8),
+        split_ratio=Decimal("1.25"),
+    )
+    await service.process_corporate_action(sid, split)
+    report = await service.build_report(sid)
+    assert report["final_equity"] == ordinary_equity
+    account_id = str(report["account_id"])
+    position = await service.repo.get_position(account_id, CROSS_BORDER, "long")
+    assert position is not None
+    assert position.total_quantity == Decimal("61250")
+    assert position.available_quantity == position.total_quantity
+
+    assert await submit(CROSS_BORDER, Decimal("0"), "sell-etf") == "acknowledged"
+    result = await service.process_bar(
+        sid,
+        _observation(
+            CROSS_BORDER,
+            split_day,
+            SimulationMarketPhase.OPEN,
+            tradable=True,
+            observable_volume="80000",
+            price_text="0.800",
+        ),
+    )
+    assert len(result.fill_ids) == 1
+    assert position.total_quantity == Decimal("0")
+    assert await submit(GOLD, Decimal("10000"), "premature-buy") == "rejected"
+    orders = await service.repo.list_orders(sid, decision_id="premature-buy")
+    assert orders[0].reject_reason == "insufficient_cash"
+
+    payment_day = date(2024, 8, 5)
+    await TradeCalRepository(db_session).upsert_trading_days({payment_day}, source="fixture")
+    pay = SimulationCorporateAction(
+        symbol=CROSS_BORDER,
+        action_id=record.action_id,
+        source=record.source,
+        actor=record.actor,
+        kind=SimulationCorporateActionKind.CASH_PAYMENT,
+        trade_date=payment_day,
+        available_at=_at(payment_day, 8),
+        net_cash_per_unit=Decimal("0.1"),
+    )
+    posted = await service.process_corporate_action(sid, pay)
+    assert not posted.duplicate
+    assert (await service.process_corporate_action(sid, pay)).duplicate
+    ledger = await service.repo.list_ledger(sid)
+    payouts = [row for row in ledger if row.event_type == "cash_payment"]
+    assert len(payouts) == 1
+    assert payouts[0].cash_delta == Decimal("4900")
+    assert await submit(GOLD, Decimal("10000"), "available-buy") == "acknowledged"

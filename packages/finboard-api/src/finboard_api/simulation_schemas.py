@@ -20,6 +20,8 @@ from finboard_shared.types import (
 from finboard_simulation import (
     SimulationBarEvent,
     SimulationConfig,
+    SimulationCorporateAction,
+    SimulationCorporateActionKind,
     SimulationDecision,
     SimulationMarketPhase,
     SimulationMatchingConfig,
@@ -349,6 +351,26 @@ class SimulationBarIn(StrictModel):
         )
 
 
+class SimulationCorporateActionIn(StrictModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    action_id: str = Field(min_length=1, max_length=128)
+    kind: SimulationCorporateActionKind
+    trade_date: date
+    available_at: datetime
+    source: str = Field(min_length=1, max_length=128)
+    actor: str = Field(min_length=1, max_length=128)
+    net_cash_per_unit: Decimal | None = Field(default=None, gt=0)
+    split_ratio: Decimal | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_action(self) -> SimulationCorporateActionIn:
+        self.to_domain()
+        return self
+
+    def to_domain(self) -> SimulationCorporateAction:
+        return SimulationCorporateAction(**self.model_dump())
+
+
 class SimulationProcessOut(BaseModel):
     source_event_id: str
     duplicate: bool
@@ -440,6 +462,7 @@ __all__ = [
     "SimulationActorIn",
     "SimulationAuditOut",
     "SimulationBarIn",
+    "SimulationCorporateActionIn",
     "SimulationDecisionIn",
     "SimulationDecisionOut",
     "SimulationDecisionResultOut",

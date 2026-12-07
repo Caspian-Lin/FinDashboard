@@ -93,6 +93,12 @@ class SimulationMarketPhase(StrEnum):
     SETTLEMENT = "settlement"
 
 
+class SimulationCorporateActionKind(StrEnum):
+    CASH_RECORD = "cash_record"
+    CASH_PAYMENT = "cash_payment"
+    SPLIT = "split"
+
+
 class SimulationMarketEventStatus(StrEnum):
     PROCESSING = "processing"
     PROCESSED = "processed"
@@ -534,6 +540,66 @@ class SimulationBarEvent:
     @property
     def checksum(self) -> str:
         return stable_checksum(self.as_dict())
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationCorporateAction:
+    symbol: str
+    action_id: str
+    kind: SimulationCorporateActionKind
+    trade_date: date
+    available_at: datetime
+    source: str
+    actor: str
+    net_cash_per_unit: Decimal | None = None
+    split_ratio: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        if not all(text.strip() for text in (self.symbol, self.action_id, self.source, self.actor)):
+            raise ValueError("公司行为缺少标的、公告流水或来源")
+        if self.available_at.utcoffset() is None:
+            raise ValueError("公司行为可用时间必须带时区")
+        if self.kind is SimulationCorporateActionKind.CASH_PAYMENT:
+            if (
+                self.net_cash_per_unit is None
+                or not self.net_cash_per_unit.is_finite()
+                or self.net_cash_per_unit <= 0
+            ):
+                raise ValueError("现金到账事件需要正的每份净到账金额")
+        elif self.net_cash_per_unit is not None:
+            raise ValueError("每份净到账金额仅用于现金到账事件")
+        if self.kind is SimulationCorporateActionKind.SPLIT:
+            if (
+                self.split_ratio is None
+                or not self.split_ratio.is_finite()
+                or self.split_ratio <= 0
+                or self.split_ratio == Decimal("1")
+            ):
+                raise ValueError("份额拆分必须声明拆分后的每份份额数")
+        elif self.split_ratio is not None:
+            raise ValueError("拆分比例仅用于份额拆分事件")
+
+    def event_id(self, kind: SimulationCorporateActionKind | None = None) -> str:
+        return f"corporate-{stable_checksum((self.symbol, self.action_id, kind or self.kind))[:48]}"
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "event_version": "v2",
+            "source_event_id": self.event_id(),
+            "phase": self.kind.value,
+            "symbol": self.symbol,
+            "action_id": self.action_id,
+            "trade_date": self.trade_date.isoformat(),
+            "available_at": self.available_at.isoformat(),
+            "source": self.source,
+            "actor": self.actor,
+            **(
+                {"net_cash_per_unit": str(self.net_cash_per_unit)}
+                if self.net_cash_per_unit is not None
+                else {}
+            ),
+            **({"split_ratio": str(self.split_ratio)} if self.split_ratio is not None else {}),
+        }
 
 
 @dataclass(frozen=True, slots=True)

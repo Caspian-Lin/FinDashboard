@@ -1327,6 +1327,14 @@ research_run 管线轻路由(#174)。
 - 幂等:同 source_event_id + 同内容 → duplicate=true;同 id 不同内容 → conflict
 - 错误:`conflict`(非 running 会话 / 市场时钟倒退 / checksum 冲突)、`invalid_argument`(bar 校验失败)
 
+### finboard_sim_corporate_action **[写]** ⭐
+
+向运行中的 v2 ETF 模拟会话投递公司行为。事件包含 \`symbol\`、公告
+\`action_id\`、\`source\`、调用者 \`actor\`、\`trade_date\`、\`available_at\` 与 \`kind\`。
+现金权益登记用 \`cash_record\`；实际到账用 \`cash_payment\` 并传
+\`net_cash_per_unit\`，沿用相同公告 ID 与来源。拆分用 \`split\` 并传
+\`split_ratio\`，应在生效日首条行情之前处理。
+
 ### finboard_sim_session_evaluate **[写]**
 模拟晋级评估(仅 stopped 会话)。对应 `POST /api/simulation/sessions/:id/evaluate`。
 - 参数:`session_id: str`、`actor: str`、`minimum_trading_days: int = 2`(≥2)

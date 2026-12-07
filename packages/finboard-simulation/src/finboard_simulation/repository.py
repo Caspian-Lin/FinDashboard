@@ -265,7 +265,9 @@ class SimulationRepository:
             )
             .order_by(events.timestamp, events.id)
         )
-        amounts = {str(day): str(amount) for day, amount in (await self.session.execute(stmt)).all()}
+        amounts = {
+            str(day): str(amount) for day, amount in (await self.session.execute(stmt)).all()
+        }
         return [Decimal(amounts[day.isoformat()]) for day in dates if day.isoformat() in amounts]
 
     async def order_fees(self, order_id: str) -> tuple[Decimal, Decimal]:
@@ -482,6 +484,7 @@ class SimulationRepository:
             SimulationMarketEventModel.simulation_session_id == session_id,
             SimulationMarketEventModel.symbol == symbol,
             SimulationMarketEventModel.status == "processed",
+            SimulationMarketEventModel.payload["open"].as_string().is_not(None),
         )
         if before is not None:
             stmt = stmt.where(SimulationMarketEventModel.timestamp < before)

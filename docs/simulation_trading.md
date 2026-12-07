@@ -37,7 +37,7 @@
 `finboard-simulation` 不依赖 `finboard-broker`、QMT/CTP、实盘
 `OrderManager`、`PositionManager` 或 `RiskManager`。模拟 API 没有直接创建订单
 端点，也没有 Broker 类型、账户凭证、模块路径或 Python 字段。它只接受目标仓位；
-订单 ID 由后端生成，持仓只能由模拟成交改变。
+订单 ID 由后端生成，持仓由模拟成交和生效的公司行为更新。
 
 模拟域只读查询已发布的 `ResearchStrategySpec`、completed `ResearchRun` 及其
 signal artifact。创建会话时，策略 checksum、策略 ID 和数据发布 ID 必须与
@@ -118,6 +118,16 @@ created ── start ──> running <── resume ── paused
 从日记录读取时段、涨跌停、保证金、乘数和开仓、平仓、平今两种费用成分（按比
 例与按每手）。正式结算事件必须在结算证据可见后投送。遇到交割或最后交易日仍有
 持仓时暂停模拟会话，供操作者复核。
+
+### ETF 公司行为
+
+使用 \`POST /api/simulation/sessions/{id}/corporate-actions\` 或
+\`finboard_sim_corporate_action\` 投递数据方核实的公告。三类事件都记录来源、公告 ID、
+交易日和实际可用时点。现金登记 \`cash_record\` 保存该 ETF 收盘后的权益数量；
+实际到账 \`cash_payment\` 使用同一公告 ID、来源和 \`net_cash_per_unit\`，权益登记
+后卖出的份额仍计入到账。拆分 \`split\` 使用每份旧份额对应的 \`split_ratio\`，
+在生效日首条行情前生效，同时撤销旧份额口径的未成交订单。若拆分会产生部分
+份额，需补齐数据方的现金补偿规则后另行验收。
 
 ## 撮合、资产和会计假设
 

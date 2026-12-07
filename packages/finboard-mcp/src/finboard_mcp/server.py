@@ -427,6 +427,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   sim_session list/get/create(写)/start/pause/stop/archive(写)/reset(写)、
   sim_decision_submit(写,历史目标仓位 → 生成订单)、
   sim_decision_forward(写,只读行情 v2 会话由服务端生成目标和 trace)、
+  sim_corporate_action(写,v2 模拟的 ETF 分红登记、到账及拆分)、
   sim_market_event(写,投递行情事件驱动撮合,仅 running 会话,source_event_id
   幂等)、sim_session_evaluate(写,晋级评估,仅 stopped 会话,automatic_live_promotion
   恒 false)、sim_order_cancel(写)、sim_orders/fills/positions/ledger/audit/report

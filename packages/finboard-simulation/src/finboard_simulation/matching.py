@@ -39,6 +39,7 @@ class PendingOrder:
     remaining_quantity: Decimal
     limit_price: Decimal | None
     eligible_after: datetime
+    full_liquidation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +178,9 @@ def _match_observation(
         available = min(available, quantity_cap)
     if turnover_cap is not None:
         available = min(available, turnover_cap // (fill_price * asset_rule.multiplier))
-    if config.enforce_lot_rounding:
+    if config.enforce_lot_rounding and (
+        not order.full_liquidation or available < order.remaining_quantity
+    ):
         available = rule.round_to_lot(available)
     if available < order.remaining_quantity and (
         order.time_in_force is TimeInForce.FOK or not config.allow_partial_fill

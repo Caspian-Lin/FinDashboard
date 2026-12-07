@@ -575,6 +575,43 @@ async def sim_market_event(
     )
 
 
+async def sim_corporate_action(
+    app: McpAppContext,
+    session_id: str,
+    *,
+    event: dict[str, Any],
+) -> ToolEnvelope:
+    async def _do() -> dict[str, Any]:
+        from finboard_api.simulation_schemas import (
+            SimulationCorporateActionIn,
+            SimulationProcessOut,
+        )
+        from finboard_simulation import SimulationRepository, SimulationService
+
+        _validate_id("session", session_id)
+        try:
+            body = SimulationCorporateActionIn.model_validate(event)
+            async with app.session_maker() as session:
+                try:
+                    service = SimulationService(SimulationRepository(session))
+                    result = await service.process_corporate_action(session_id, body.to_domain())
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+        except Exception as exc:
+            raise _map_sim_error(exc) from exc
+        out = SimulationProcessOut.model_validate(result, from_attributes=True)
+        return cast(dict[str, Any], to_jsonable(out.model_dump(mode="json")))
+
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.sim.corporate_action",
+        arguments={"session_id": session_id, "event": event},
+        handler=_do,
+    )
+
+
 async def sim_session_evaluate(
     app: McpAppContext,
     session_id: str,
@@ -1049,6 +1086,22 @@ def register(mcp: MCPServer) -> None:
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await sim_market_event(app_context(ctx), session_id, bar=bar)
+
+    @mcp.tool(
+        name="finboard_sim_corporate_action",
+        description=(
+            "向运行中的 v2 模拟会话投递 ETF 权益登记、现金到账或拆分。"
+            "event 必填 symbol、action_id、source、actor、trade_date、available_at、kind。"
+            "kind 为 cash_record、cash_payment 或 split。现金到账带 net_cash_per_unit,"
+            "拆分带 split_ratio。现金到账沿用登记事件的公告 ID 和来源。"
+        ),
+    )
+    async def _corporate_action(
+        session_id: str,
+        event: dict[str, Any],
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await sim_corporate_action(app_context(ctx), session_id, event=event)
 
     @mcp.tool(
         name="finboard_sim_session_evaluate",

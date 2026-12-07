@@ -19,6 +19,7 @@ from finboard_api.simulation_schemas import (
     SimulationActorIn,
     SimulationAuditOut,
     SimulationBarIn,
+    SimulationCorporateActionIn,
     SimulationDecisionIn,
     SimulationDecisionOut,
     SimulationDecisionResultOut,
@@ -351,6 +352,31 @@ async def process_simulation_market_event(
             "source_event_id": result.source_event_id,
             "fill_ids": list(result.fill_ids),
             "rejected_order_ids": list(result.rejected_order_ids),
+            "equity": str(result.equity),
+            "duplicate": result.duplicate,
+        },
+    )
+    return SimulationProcessOut.model_validate(result, from_attributes=True)
+
+
+@router.post(
+    "/sessions/{session_id}/corporate-actions",
+    response_model=SimulationProcessOut,
+)
+async def process_simulation_corporate_action(
+    session_id: str,
+    body: SimulationCorporateActionIn,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> SimulationProcessOut:
+    service = SimulationService(SimulationRepository(session))
+    result = await _write(session, service.process_corporate_action(session_id, body.to_domain()))
+    await _notify(
+        request,
+        session_id,
+        {
+            "type": "corporate_action_processed",
+            "source_event_id": result.source_event_id,
             "equity": str(result.equity),
             "duplicate": result.duplicate,
         },
