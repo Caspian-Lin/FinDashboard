@@ -80,52 +80,52 @@ created ── start ──> running <── resume ── paused
 
 ### 前瞻会话
 
-1. 创建会话时传 \`source_mode=readonly_market\`、\`forward_decisions=true\`，绑定已发布
+1. 创建会话时传 `source_mode=readonly_market`、`forward_decisions=true`，绑定已发布
    固定双 ETF 策略版本、完成的月末验证运行及其未复权数据发布。等权策略以
-   \`513100.SH\` 和 \`518880.SH\` 为标的。50 万元模拟账户需要显式设置可容纳每条腿的
-   \`max_order_value\` 和 \`max_symbol_position_value\`。
+   `513100.SH` 和 `518880.SH` 为标的。50 万元模拟账户需要显式设置可容纳每条腿的
+   `max_order_value` 和 `max_symbol_position_value`。
 2. 启动会话。行情导入方按可用时间顺序向
-   \`POST /api/simulation/sessions/{id}/market-events\` 推送事件。日历需要覆盖当前交易月
+   `POST /api/simulation/sessions/{id}/market-events` 推送事件。日历需要覆盖当前交易月
    和下一开市日。启用成交额容量时预先送入两只 ETF 最近 20 个交易日的原价收盘与
    当日成交额，金额单位为人民币元。
-3. 月末两个收盘证据可用后，调用 \`POST /api/simulation/sessions/{id}/forward-decisions\`
-   或 \`finboard_sim_decision_forward\`。传 \`actor\`，可附 \`trade_date\` 以便重试。
+3. 月末两个收盘证据可用后，调用 `POST /api/simulation/sessions/{id}/forward-decisions`
+   或 `finboard_sim_decision_forward`。传 `actor`，可附 `trade_date` 以便重试。
    服务端读取冻结策略和盘内收盘证据，生成目标、追溯标识和模拟订单。以另一份
-   已完成研究运行作为信号来源时则成对传 \`source_run_id\`、\`source_decision_id\`。
+   已完成研究运行作为信号来源时则成对传 `source_run_id`、`source_decision_id`。
 4. 次一交易日投送盘初开市证据。盘初停牌会留下等待记录，撮合只使用当时可见的
    数量；补投时重复使用原事件 ID。数据连接与定时触发由行情导入方提供。
 
-前瞻决策报告保存日历日期、版本、价格事件及校验和。报告中的 \`market_close\` 账本行
-记录收盘后的当时权益。多标的每日以 \`sequence\` 最大的收盘记录复核收盘权益。
-\`iopv\` 与 \`iopv_available_at\` 同时提供，按场内价格除以参考净值再减一计算
-\`premium_fraction\`，缺失记录为 \`iopv_status=missing\`。逐日权益可以在三个月
+前瞻决策报告保存日历日期、版本、价格事件及校验和。报告中的 `market_close` 账本行
+记录收盘后的当时权益。多标的每日以 `sequence` 最大的收盘记录复核收盘权益。
+`iopv` 与 `iopv_available_at` 同时提供，按场内价格除以参考净值再减一计算
+`premium_fraction`，缺失记录为 `iopv_status=missing`。逐日权益可以在三个月
 收盘数据齐备后按月导出并复算。
 
 ### v2 行情事件
 
-\`schema_version=v2\` 也可用于历史回放。旧会话继续接收原 OHLCV 格式。
-新行情提供带时区的 \`timestamp\` 和 \`available_at\` 及 \`trade_date\`，期货夜盘
-按交易所的显式交易日归属。日线周期传 \`1d\`。
+`schema_version=v2` 也可用于历史回放。旧会话继续接收原 OHLCV 格式。
+新行情提供带时区的 `timestamp` 和 `available_at` 及 `trade_date`，期货夜盘
+按交易所的显式交易日归属。日线周期传 `1d`。
 
-| \`phase\` | 用途 | 专用字段 |
+| `phase` | 用途 | 专用字段 |
 |---|---|---|
-| \`open\` | 执行开盘委托 | \`tradable\`、\`observable_volume\` |
-| \`continuous\` | 连续交易时点快照 | \`tradable\`、\`observable_volume\` |
-| \`close\` | 收盘估值及后续成交额容量 | 日线 \`close\`、人民币 \`amount\` |
-| \`settlement\` | 期货逐日结算 | \`contract_id\`、正式 \`settlement_price\` |
+| `open` | 执行开盘委托 | `tradable`、`observable_volume` |
+| `continuous` | 连续交易时点快照 | `tradable`、`observable_volume` |
+| `close` | 收盘估值及后续成交额容量 | 日线 `close`、人民币 `amount` |
+| `settlement` | 期货逐日结算 | `contract_id`、正式 `settlement_price` |
 
-期货 v2 会话的验证运行须冻结 \`futures_execution_daily\` 发布和具体合约。服务端
+期货 v2 会话的验证运行须冻结 `futures_execution_daily` 发布和具体合约。服务端
 从日记录读取时段、涨跌停、保证金、乘数和开仓、平仓、平今两种费用成分（按比
 例与按每手）。正式结算事件必须在结算证据可见后投送。遇到交割或最后交易日仍有
 持仓时暂停模拟会话，供操作者复核。
 
 ### ETF 公司行为
 
-使用 \`POST /api/simulation/sessions/{id}/corporate-actions\` 或
-\`finboard_sim_corporate_action\` 投递数据方核实的公告。三类事件都记录来源、公告 ID、
-交易日和实际可用时点。现金登记 \`cash_record\` 保存该 ETF 收盘后的权益数量；
-实际到账 \`cash_payment\` 使用同一公告 ID、来源和 \`net_cash_per_unit\`，权益登记
-后卖出的份额仍计入到账。拆分 \`split\` 使用每份旧份额对应的 \`split_ratio\`，
+使用 `POST /api/simulation/sessions/{id}/corporate-actions` 或
+`finboard_sim_corporate_action` 投递数据方核实的公告。三类事件都记录来源、公告 ID、
+交易日和实际可用时点。现金登记 `cash_record` 保存该 ETF 收盘后的权益数量；
+实际到账 `cash_payment` 使用同一公告 ID、来源和 `net_cash_per_unit`，权益登记
+后卖出的份额仍计入到账。拆分 `split` 使用每份旧份额对应的 `split_ratio`，
 在生效日首条行情前生效，同时撤销旧份额口径的未成交订单。若拆分会产生部分
 份额，需补齐数据方的现金补偿规则后另行验收。
 
@@ -153,10 +153,10 @@ GFD/IOC/FOK、部分成交、最大成交量参与率、最小手数、滑点、
 
 固定双 ETF 前瞻配置默认使用 20 个完整交易日成交额中位数的 1%，最多尝试 5 个
 交易日、每边 5 bp 且最低滑点半个报价单位。压力对照可传
-\`matching.max_prior_turnover_share=0.0025\` 和 \`matching.slippage_bps=20\`。
+`matching.max_prior_turnover_share=0.0025` 和 `matching.slippage_bps=20`。
 ETF 佣金按同一订单累计成交额和最低佣金计算，四舍五入至分，只追加费用差额。
-\`matching.etf_commission_rate\` 和 \`matching.etf_commission_min\` 成对覆盖费表。
-经手费等分项需要实际券商费表核对。启用 \`matching.defer_sale_proceeds\` 后卖款
+`matching.etf_commission_rate` 和 `matching.etf_commission_min` 成对覆盖费表。
+经手费等分项需要实际券商费表核对。启用 `matching.defer_sale_proceeds` 后卖款
 当日计入现金与权益，下一交易日才进入可买资金。
 
 会计恒等式为：

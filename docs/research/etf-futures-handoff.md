@@ -65,7 +65,7 @@ uv run finboard data bundle import futures-sample.zip
 uv run finboard data bundle export-futures-replay --execution-release futures-sample-v1-execution --intraday-release futures-sample-v1-intraday --symbol AU2508.SHFE --start 2025-06-16 --end 2025-06-16 > replay.jsonl
 ```
 
-回放导出只读冻结数据。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将月末决策和行情按证据时点交替提交。 [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
+回放导出只读冻结数据。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将月末决策和行情按证据时点交替提交。 [期货字段、单位和最小样例](futures-data-import.md) · [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
 
 ## 本轮验收的边界
 

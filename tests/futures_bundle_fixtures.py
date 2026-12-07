@@ -42,18 +42,33 @@ def write_futures_fixture(root: Path) -> tuple[Path, Path, Path, Path]:
         ("au2506.shf", "2025-06-18", "2025-06-16", 560, -1, 1000, "0.02"),
         ("AU2508.SHFE", "2025-08-15", "2025-08-14", 565, -1, 1000, "0.02"),
     )
-    write_jsonl(contracts, [
-        {
-            "symbol": symbol, "name": f"人工样本 {symbol}",
-            "list_date": "2025-05-19", "last_trade_date": last,
-            "delivery_start_date": delivery, "available_at": "2025-05-16T18:30:00+08:00",
-        }
-        for symbol, last, delivery, *_ in instruments
-    ])
-    write_jsonl(calendar, [
-        {"exchange": exchange, "cal_date": day, "is_open": day in open_days, "source": "fixture_cal"}
-        for exchange in ("CFFEX", "SHFE") for day in days
-    ])
+    write_jsonl(
+        contracts,
+        [
+            {
+                "symbol": symbol,
+                "name": f"人工样本 {symbol}",
+                "list_date": "2025-05-19",
+                "last_trade_date": last,
+                "delivery_start_date": delivery,
+                "available_at": "2025-05-16T18:30:00+08:00",
+            }
+            for symbol, last, delivery, *_ in instruments
+        ],
+    )
+    write_jsonl(
+        calendar,
+        [
+            {
+                "exchange": exchange,
+                "cal_date": day,
+                "is_open": day in open_days,
+                "source": "fixture_cal",
+            }
+            for exchange in ("CFFEX", "SHFE")
+            for day in days
+        ],
+    )
     daily_rows: list[dict[str, object]] = []
     for symbol, last, _delivery, base, trend, multiplier, tick_size in instruments:
         previous_settlement = base
@@ -66,52 +81,87 @@ def write_futures_fixture(root: Path) -> tuple[Path, Path, Path, Path]:
             reported = "no_trade" if listing_case else "trading"
             row_open_at = (
                 f"{open_previous[trade_day]}T21:00:00+08:00"
-                if is_gold else f"{trade_day}T09:30:00+08:00"
+                if is_gold
+                else f"{trade_day}T09:30:00+08:00"
             )
             rules_at = (
                 f"{open_previous[trade_day]}T20:30:00+08:00"
-                if is_gold else f"{trade_day}T08:00:00+08:00"
+                if is_gold
+                else f"{trade_day}T08:00:00+08:00"
             )
             settlement = previous_settlement if listing_case else previous_settlement + 2 * trend
             volume = 0 if listing_case else 100 + offset
-            daily_rows.append({
-                "symbol": symbol, "source": DAILY_SOURCE, "rules_source": "fixture_rules",
-                "trade_date": trade_day, "session_open_at": row_open_at,
-                "session_close_at": f"{trade_day}T15:00:00+08:00",
-                "available_at": f"{trade_day}T15:50:00+08:00", "rules_available_at": rules_at,
-                "open": None if listing_case else settlement,
-                "high": None if listing_case else settlement + 4,
-                "low": None if listing_case else settlement - 4,
-                "close": None if listing_case else settlement + trend,
-                "previous_settlement_price": previous_settlement, "settlement_price": settlement,
-                "volume": volume, "amount": volume * multiplier * settlement,
-                "open_interest": 5_000 if is_after_roll == symbol.upper().startswith(("IF2507", "AU2508")) else 1_000,
-                "upper_limit": previous_settlement + 50, "lower_limit": previous_settlement - 50,
-                "multiplier": multiplier, "tick_size": tick_size,
-                "margin_rate": "0.15" if is_after_roll else "0.12",
-                "open_fee_rate": "0.000023", "open_fee_per_lot": "0",
-                "close_fee_rate": "0.000023", "close_fee_per_lot": "0",
-                "close_today_fee_rate": "0.00023", "close_today_fee_per_lot": "0",
-                "trading_status": reported,
-            })
+            daily_rows.append(
+                {
+                    "symbol": symbol,
+                    "source": DAILY_SOURCE,
+                    "rules_source": "fixture_rules",
+                    "trade_date": trade_day,
+                    "session_open_at": row_open_at,
+                    "session_close_at": f"{trade_day}T15:00:00+08:00",
+                    "available_at": f"{trade_day}T15:50:00+08:00",
+                    "rules_available_at": rules_at,
+                    "open": None if listing_case else settlement,
+                    "high": None if listing_case else settlement + 4,
+                    "low": None if listing_case else settlement - 4,
+                    "close": None if listing_case else settlement + trend,
+                    "previous_settlement_price": previous_settlement,
+                    "settlement_price": settlement,
+                    "volume": volume,
+                    "amount": volume * multiplier * settlement,
+                    "open_interest": 5_000
+                    if is_after_roll == symbol.upper().startswith(("IF2507", "AU2508"))
+                    else 1_000,
+                    "upper_limit": previous_settlement + 50,
+                    "lower_limit": previous_settlement - 50,
+                    "multiplier": multiplier,
+                    "tick_size": tick_size,
+                    "margin_rate": "0.15" if is_after_roll else "0.12",
+                    "open_fee_rate": "0.000023",
+                    "open_fee_per_lot": "0",
+                    "close_fee_rate": "0.000023",
+                    "close_fee_per_lot": "0",
+                    "close_today_fee_rate": "0.00023",
+                    "close_today_fee_per_lot": "0",
+                    "trading_status": reported,
+                }
+            )
             previous_settlement = settlement
     write_jsonl(daily, daily_rows)
     intraday_rows: list[dict[str, object]] = [
         {
-            "symbol": "AU2508.SHFE", "source": INTRADAY_SOURCE, "trade_date": SAMPLE_DAY,
-            "kind": "minute_bar", "event_at": "2025-06-13T21:01:00+08:00",
-            "available_at": "2025-06-13T21:01:05+08:00", "sequence": 0,
-            "open": "558.04", "high": "558.14", "low": "557.44", "close": "558.04",
-            "volume": 1, "amount": "558040",
+            "symbol": "AU2508.SHFE",
+            "source": INTRADAY_SOURCE,
+            "trade_date": SAMPLE_DAY,
+            "kind": "minute_bar",
+            "event_at": "2025-06-13T21:01:00+08:00",
+            "available_at": "2025-06-13T21:01:05+08:00",
+            "sequence": 0,
+            "open": "558.04",
+            "high": "558.14",
+            "low": "557.44",
+            "close": "558.04",
+            "volume": 1,
+            "amount": "558040",
         },
     ]
     for sequence in (35, 36):
-        intraday_rows.append({
-            "symbol": "IF2507.CFFEX", "source": INTRADAY_SOURCE, "trade_date": SAMPLE_DAY,
-            "kind": "l1_snapshot", "event_at": "2025-06-16T09:31:05.100+08:00",
-            "available_at": f"2025-06-16T09:31:05.{150 + sequence}+08:00", "sequence": sequence,
-            "last_price": "3817", "cumulative_volume": sequence + 12,
-            "bid_price": "3817", "bid_size": 4, "ask_price": "3817.2", "ask_size": 6,
-        })
+        intraday_rows.append(
+            {
+                "symbol": "IF2507.CFFEX",
+                "source": INTRADAY_SOURCE,
+                "trade_date": SAMPLE_DAY,
+                "kind": "l1_snapshot",
+                "event_at": "2025-06-16T09:31:05.100+08:00",
+                "available_at": f"2025-06-16T09:31:05.{150 + sequence}+08:00",
+                "sequence": sequence,
+                "last_price": "3817",
+                "cumulative_volume": sequence + 12,
+                "bid_price": "3817",
+                "bid_size": 4,
+                "ask_price": "3817.2",
+                "ask_size": 6,
+            }
+        )
     write_jsonl(intraday, intraday_rows)
     return contracts, daily, calendar, intraday

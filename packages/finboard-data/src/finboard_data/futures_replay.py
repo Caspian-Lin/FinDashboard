@@ -32,7 +32,10 @@ async def futures_replay_events(
     for symbol in codes:
         day_rows = await daily.fetch_futures_execution_daily(symbol, start, end)
         minute_rows = await intraday.fetch_futures_intraday(
-            symbol, start, end, allow_unverified_samples=True,
+            symbol,
+            start,
+            end,
+            allow_unverified_samples=True,
         )
         if not day_rows or not minute_rows:
             raise ValueError(f"冻结发布缺少待回放合约的日表或盘中记录: {symbol}")
