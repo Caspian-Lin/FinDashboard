@@ -155,6 +155,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 )
 from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
+from finboard_data.futures_inputs import normalize_futures_exchange
 from finboard_data.index_returns import DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.releases import (
     DatasetReleaseError,
@@ -1459,9 +1460,18 @@ class ResearchRunSubmissionService:
         missing: list[date] = []
         if scoped:
             try:
-                days, _ = await load_union_calendar(self._session, (instrument.market,))
+                exchanges = (
+                    (normalize_futures_exchange(instrument.exchange),)
+                    if instrument.market is Market.FUTURE and instrument.exchange
+                    else ()
+                )
+                days, _ = await load_union_calendar(
+                    self._session, (instrument.market,), futures_exchanges=exchanges,
+                )
             except ScopeCalendarError as exc:
                 raise ResearchInvalidInputError(exc.message, code=exc.code) from exc
+            except ValueError as exc:
+                raise ResearchInvalidInputError(str(exc), code="benchmark_calendar_invalid") from exc
             missing = [day for day in days if start <= day <= end and day not in valid_days]
         if len(valid_days) < 2 or missing or len(valid_days) != len(closes):
             raise ResearchInvalidInputError(

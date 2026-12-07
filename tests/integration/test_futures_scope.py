@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import delete, update
 
+from finboard_app.cli import build_executor_registry
+from finboard_app.config import Settings
 from finboard_app.release_bundle import import_registered_bundle
 from finboard_app.research_operation import OperationSource, ResearchOperationContext
 from finboard_app.research_run_submission import (
     ResearchRunSubmissionService,
     ResearchRunSubmitInput,
 )
+from finboard_backtest.background_jobs.worker import BackgroundWorker, WorkerConfig
 from finboard_backtest.data_scope import DataScopeSpec, ScopeResolutionError, resolve_data_scope
 from finboard_backtest.research_run import ResearchActorType
 from finboard_backtest.strategy_spec import (
@@ -31,7 +35,6 @@ from tests.futures_bundle_fixtures import (
     START,
     write_futures_fixture,
 )
-from tests.integration.test_index_benchmark_chain import _build_worker
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -125,6 +128,7 @@ async def test_futures_scope_can_queue_and_complete_official_worker(
     _engine: AsyncEngine,  # noqa: PT019
     db_session: AsyncSession,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contracts, daily, calendar, _ = write_futures_fixture(tmp_path)
     archive = tmp_path / "futures.zip"
@@ -189,7 +193,7 @@ async def test_futures_scope_can_queue_and_complete_official_worker(
         strategy_version=1,
         dataset_release_ids=list(release_ids),
         code_version="fixture-data",
-        initial_capital=500000,
+        initial_capital=Decimal("500000"),
         requested_by="test",
         parameters={"decision_schedule": {"kind": "daily"}},
         benchmark_config={"symbol": "IF2507.CFFEX"},
@@ -207,7 +211,20 @@ async def test_futures_scope_can_queue_and_complete_official_worker(
     }
     outcome = await service.submit(request, ctx)
     await db_session.commit()
-    worker = _build_worker(_engine, tmp_path)
+    monkeypatch.setenv("FINBOARD_DATA_RELEASE_ROOT", str(root))
+    maker = session_factory(_engine)
+    worker = BackgroundWorker(
+        engine=_engine,
+        session_maker=maker,
+        registry=build_executor_registry(Settings(), maker),
+        config=WorkerConfig(
+            worker_id="w-futures-research",
+            poll_interval_seconds=0.05,
+            max_concurrent=1,
+            lease_timeout_seconds=60.0,
+            heartbeat_interval_seconds=10.0,
+        ),
+    )
     await worker._fill_concurrency()
     for _ in range(400):
         if not worker._inflight:
