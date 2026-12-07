@@ -56,7 +56,7 @@ flowchart LR
 | --- | --- | --- |
 | 六场所逐合约历史日线 | Tushare `fut_basic`、`fut_daily`、`fut_trade_cal`。各所日报交叉核查 | 日期覆盖、开高低收、昨结算、结算、成交量与持仓量。成交额按供应商单位只换算一次。结算报告中的费率时间不能直接当开盘前已知规则。 [期货日线](https://tushare.pro/document/2?doc_id=138) · [交易结算参数](https://tushare.pro/document/2?doc_id=141) |
 | 期货 Tick 和分钟 | 先比对天勤专业版和米筐 RQData。每个实际月份各导一份。中金所或商品交易所官方授权产品用于核验 | 区分 L1 或 L2 快照、成交明细、逐笔委托和撤单。拿到时间戳、顺序号、数量单位、盘口层数和缺口说明。 [天勤历史下载](https://doc.shinnytech.com/tqsdk/latest/reference/tqsdk.tools.download.html) · [米筐行情 API](https://rqdatad-us2.ricequant.com/doc/rqdata/python/generic-api) |
-| 交易所原始产品 | 上期所及上期能源授权商、大商所飞创、郑商所易盛、中金所行情服务和广期所 | 各所数据协议、历史可交付清单、授权存储和使用范围、补投能力。 [上期所授权信息](https://www.shfe.com.cn/services/information/namelist/) · [上期能源授权信息](https://www.ine.cn/services/information/namelist/) · [大商所飞创](https://www.dfitc.com.cn/) · [易盛交易所行情资讯](https://www.esunny.com.cn/exchange/info/134) · [广期所](https://www.gfex.com.cn/) |
+| 交易所原始产品 | 中金所的历史 Level-2 快照可对照中国投资信息（CIIS）。商品期货再向各场所授权方核样 | 历史可交付清单、授权存储和使用范围、补投能力。 [CIIS 中金所历史数据](https://www.ciis.com.hk/hongkong/sc/historicaldata1/his_introduction/index.shtml) · [上期所授权信息](https://www.shfe.com.cn/services/information/namelist/) · [上期能源授权信息](https://www.ine.cn/services/information/namelist/) · [大商所飞创](https://www.dfitc.com.cn/) · [易盛交易所行情资讯](https://www.esunny.com.cn/exchange/info/134) · [广期所](https://www.gfex.com.cn/) |
 
 交易所公开日报适合补日级结算和核对。按官网爬取六场所全历史 Tick 缺少已核实的统一公开入口、历史档案和完整性证据。需要 Tick 时，先用授权历史文件或 API 拿样本。优先索取 IF 和 AU 各两个相邻月份、普通交易日、周五夜盘归下一交易日、一次换月和一次交易状态异常。再补其他场所样本。盘口快照只记录采样当时的报价和数量，逐笔撮合或排队还需要相应的数据粒度和撮合模型。
 
