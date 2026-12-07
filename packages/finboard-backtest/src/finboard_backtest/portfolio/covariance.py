@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from time import perf_counter
 
 import numpy as np
 import numpy.typing as npt
@@ -321,10 +322,16 @@ def _has_positive_definite_margin(
     device_result = cuda_cholesky_check(shifted)
     if device_result is not None:
         return device_result
+
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
     try:
         factor_diagonal = np.linalg.cholesky(shifted).diagonal()
     except np.linalg.LinAlgError:
         return False
+    finally:
+        record_stage_timing("covariance_cholesky_cpu", started)
     return bool(np.isfinite(factor_diagonal).all() and np.all(factor_diagonal > 0))
 
 
@@ -348,21 +355,31 @@ def _repair_covariance(
     sym = (matrix + matrix.T) / 2.0
     if _has_positive_definite_margin(sym, min_eigenvalue):
         return sym, True
-    eigenvalues, eigenvectors = np.linalg.eigh(sym)
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
+    try:
+        eigenvalues, eigenvectors = np.linalg.eigh(sym)
+    finally:
+        record_stage_timing("covariance_eigh", started)
 
     if eigenvalues.min() >= min_eigenvalue:
         return sym, False
 
-    clipped = np.maximum(eigenvalues, min_eigenvalue)
-    # 乘对角矩阵只缩放各列。全为有限非零值时, 单个乘积加零
-    # 与直接缩放逐位一致。零值保留原矩阵乘法的有符号零行为。
-    scaled = eigenvectors * clipped
-    if np.count_nonzero(scaled) == scaled.size and np.isfinite(scaled).all():
-        result = scaled @ eigenvectors.T
-    else:
-        del scaled
-        result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
-    return np.array((result + result.T) / 2.0, dtype=np.float64), False
+    started = perf_counter()
+    try:
+        clipped = np.maximum(eigenvalues, min_eigenvalue)
+        # 乘对角矩阵只缩放各列。全为有限非零值时, 单个乘积加零
+        # 与直接缩放逐位一致。零值保留原矩阵乘法的有符号零行为。
+        scaled = eigenvectors * clipped
+        if np.count_nonzero(scaled) == scaled.size and np.isfinite(scaled).all():
+            result = scaled @ eigenvectors.T
+        else:
+            del scaled
+            result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
+        return np.array((result + result.T) / 2.0, dtype=np.float64), False
+    finally:
+        record_stage_timing("covariance_clip", started)
 
 
 __all__ = [

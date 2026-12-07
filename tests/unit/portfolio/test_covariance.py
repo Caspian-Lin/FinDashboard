@@ -167,10 +167,18 @@ def test_near_floor_matrix_uses_exact_cpu_repair() -> None:
     legacy = eigenvectors @ np.diag(np.maximum(eigenvalues, PSD_MIN_EIGENVALUE)) @ eigenvectors.T
     legacy = (legacy + legacy.T) / 2.0
 
-    with patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as cpu_eigh:
+    with (
+        collect_stage_timings() as timings,
+        patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as cpu_eigh,
+    ):
         result = _ensure_positive_definite(matrix)
     cpu_eigh.assert_called_once()
     assert result.tobytes() == legacy.tobytes()
+    stages = timings.as_dict()
+    for stage in ("covariance_cholesky_cpu", "covariance_eigh", "covariance_clip"):
+        measurement = stages[stage]
+        assert isinstance(measurement, dict)
+        assert measurement["calls"] == 1
 
 
 def test_proved_covariance_is_validated_again_after_mutation() -> None:

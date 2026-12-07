@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
+from time import perf_counter
 
 import numpy as np
 
@@ -54,6 +55,7 @@ from finboard_backtest.research_run.contracts import (
     ResearchPositionSide,
     TargetPosition,
 )
+from finboard_backtest.research_run.stage_timing import record_stage_timing
 
 
 class SignalConflictPolicy(StrEnum):
@@ -158,7 +160,9 @@ def _covariance_problem(
     if len(covariance.tickers) != len(covariance_tickers):
         return "协方差标的列表存在重复"
     # 估计器的正定证明使用 PSD_MIN_EIGENVALUE,高于此处的校验门槛。
+    started = perf_counter()
     if covariance._matches_positive_definite_certificate():
+        record_stage_timing("covariance_pd_certificate_reused", started)
         return None
     matrix = covariance.matrix
     if not np.isfinite(matrix).all():
@@ -182,10 +186,13 @@ def _covariance_problem(
     )
     if _has_positive_definite_margin(matrix, eigenvalue_tolerance):
         return None
+    started = perf_counter()
     try:
         min_eigenvalue = float(np.linalg.eigvalsh(matrix).min())
     except np.linalg.LinAlgError:
         return "协方差矩阵无法进行特征值分解"
+    finally:
+        record_stage_timing("covariance_eigvalsh", started)
     if min_eigenvalue <= eigenvalue_tolerance:
         return f"协方差矩阵奇异或非正定: min_eigenvalue={min_eigenvalue:.3e}"
     return None
