@@ -96,7 +96,7 @@ def write_futures_fixture(root: Path) -> tuple[Path, Path, Path, Path]:
             })
             previous_settlement = settlement
     write_jsonl(daily, daily_rows)
-    write_jsonl(intraday, [
+    intraday_rows: list[dict[str, object]] = [
         {
             "symbol": "AU2508.SHFE", "source": INTRADAY_SOURCE, "trade_date": SAMPLE_DAY,
             "kind": "minute_bar", "event_at": "2025-06-13T21:01:00+08:00",
@@ -104,15 +104,14 @@ def write_futures_fixture(root: Path) -> tuple[Path, Path, Path, Path]:
             "open": "558.04", "high": "558.14", "low": "557.44", "close": "558.04",
             "volume": 1, "amount": "558040",
         },
-        *[
-            {
-                "symbol": "IF2507.CFFEX", "source": INTRADAY_SOURCE, "trade_date": SAMPLE_DAY,
-                "kind": "l1_snapshot", "event_at": "2025-06-16T09:31:05.100+08:00",
-                "available_at": f"2025-06-16T09:31:05.{150 + sequence}+08:00", "sequence": sequence,
-                "last_price": "3817", "cumulative_volume": sequence + 12,
-                "bid_price": "3817", "bid_size": 4, "ask_price": "3817.2", "ask_size": 6,
-            }
-            for sequence in (35, 36)
-        ],
-    ])
+    ]
+    for sequence in (35, 36):
+        intraday_rows.append({
+            "symbol": "IF2507.CFFEX", "source": INTRADAY_SOURCE, "trade_date": SAMPLE_DAY,
+            "kind": "l1_snapshot", "event_at": "2025-06-16T09:31:05.100+08:00",
+            "available_at": f"2025-06-16T09:31:05.{150 + sequence}+08:00", "sequence": sequence,
+            "last_price": "3817", "cumulative_volume": sequence + 12,
+            "bid_price": "3817", "bid_size": 4, "ask_price": "3817.2", "ask_size": 6,
+        })
+    write_jsonl(intraday, intraday_rows)
     return contracts, daily, calendar, intraday

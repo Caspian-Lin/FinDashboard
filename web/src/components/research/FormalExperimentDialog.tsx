@@ -42,6 +42,7 @@ export default function FormalExperimentDialog({
   const queryClient = useQueryClient();
   const [topicId, setTopicId] = useState("");
   const [runId, setRunId] = useState("");
+  const [strategyKind, setStrategyKind] = useState("multi_factor");
   const [hypothesis, setHypothesis] = useState("");
   const [dates, setDates] = useState<Record<string, string>>({});
   const [usedWindows, setUsedWindows] = useState<{ start: string; end: string }[]>([]);
@@ -59,8 +60,8 @@ export default function FormalExperimentDialog({
   const activeTopics = topics.data?.items ?? [];
   const selectedTopic = topic ?? activeTopics.find((item) => item.topic_id === topicId);
   const bases = useQuery({
-    queryKey: ["formal-experiment-baselines"],
-    queryFn: () => researchRunApi.list({ status: ["completed"], strategy_kind: "multi_factor", limit: 100 }),
+    queryKey: ["formal-experiment-baselines", strategyKind],
+    queryFn: () => researchRunApi.list({ status: ["completed"], strategy_kind: strategyKind, limit: 100 }),
   });
   const baseline = useQuery({
     queryKey: ["reports", "run-detail", runId],
@@ -75,7 +76,7 @@ export default function FormalExperimentDialog({
     version_stamp: {
       matching_model_version: "v2",
       asset_rules_version: "v3",
-      strategy_kind: "multi_factor",
+      strategy_kind: baseline.data?.strategy_kind ?? strategyKind,
       selection_config: {
         validation_trial_runner: { kind: "research_spec", baseline_run_id: runId, used_windows: usedWindows },
       },
@@ -154,6 +155,17 @@ export default function FormalExperimentDialog({
           {!topic && topics.isSuccess && !activeTopics.length && (
             <Link className="text-sm text-primary underline" to="/research/topics">{tl({ zh: "先建题并激活", en: "Create and activate a topic first" })}</Link>
           )}
+          <label className="grid gap-1 text-sm">
+            {tl({ zh: "策略类型", en: "Strategy type" })}
+            <select className={selectStyle} value={strategyKind} onChange={(event) => {
+              setStrategyKind(event.target.value);
+              setRunId("");
+            }}>
+              <option value="multi_factor">{tl({ zh: "多因子", en: "Multi-factor" })}</option>
+              <option value="fixed_etf">{tl({ zh: "固定等权 ETF", en: "Fixed-weight ETFs" })}</option>
+              <option value="futures_tsmom">{tl({ zh: "期货动量", en: "Futures momentum" })}</option>
+            </select>
+          </label>
           <label className="grid gap-1 text-sm">
             {tl({ zh: "已完成的基线运行", en: "Completed baseline run" })}
             <select className={selectStyle} value={runId} onChange={(event) => setRunId(event.target.value)}>

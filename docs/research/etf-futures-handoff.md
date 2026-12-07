@@ -1,0 +1,73 @@
+# FinDashboard 双 ETF 模拟盘与国内期货交接
+
+2026-12-08 · [期货 #636](https://github.com/Caspian-Lin/FinDashboard/issues/636) · [双 ETF #637](https://github.com/Caspian-Lin/FinDashboard/issues/637)
+
+## 一、纳指 ETF 与黄金 ETF
+
+513100.SH 和 518880.SH 的流程从标的登记开始，经过原价研究，最后进入只读行情模拟。两只均以 100 份为一手，最小报价变动为 0.001 元。合成样本用于检验程序。原反馈单的 50 万元账户及课题等真实发布和准入运行齐备后再启动。
+
+| 环节 | 已有入口 | 真实数据到手后复核 |
+| --- | --- | --- |
+| 标的和日线 | 定向登记两只 ETF，Tushare 补未复权日线，按新 ID 冻结数据和校验和 | 两只均有全窗口覆盖，成交量用份、成交额用元 |
+| 正式研究 | fixed_etf 月末等权规格，经离线 worker 生成 RR- 和逐阶段产物 | 用实际盘初临停、限价与分红拆分记录复跑。回读每腿 50% 名义目标和实际持仓 |
+| 模拟盘 | v2 只读会话保存月末目标和对应行情证据，次交易日开始撮合 | 用实际集合竞价、时段状态、收盘金额和 IOPV 驱动。账户回读订单、成交、可用资金及权益 |
+| 成本和公司行动 | 成交按累计委托额扣佣金，分为实际到账的现金、拆分到账份额和未到账事件 | 券商费表、分配和拆分回单到手后逐笔核对 |
+
+### 从账户到第一次前瞻决策
+
+1. 用 [双 ETF 原价研究手册](fixed-etf-verified-raw.md) 定向登记、补两只原价日线，再构建日状态和公司行动证据包。历史原价研究使用日线开盘估算和一次续单。模拟盘按实际送达的时段行情推进，分别留存估算和前瞻结果。
+2. 用手册的 `fixed_etf` 模板发布策略并生成 completed 的 RR-。两腿各占 50% 时，默认风险贡献上限 0.35 在数学上无法满足。按手册显式登记等权对照的覆盖值，读回策略、参数、发布和结果校验和。
+3. 在模拟工作台选择同一策略版本和准入 RR-，填写该运行的原价信号发布 ID。选「只读行情」「使用开盘、盘中和结算行情」「固定等权 ETF 月末前瞻」。50 万元的单腿名义目标约 25 万元，单笔委托和单标的上限需显式覆盖目标。例如两项各 260,000 元。核对后启动。API 使用 `source_mode=readonly_market`、`schema_version=v2`、`forward_decisions=true`。
+4. 行情接入方先回放决策前至少 20 个完整沪市交易日的两只收盘成交额。按可用时间顺序提交开盘和收盘。月末两只收盘均可见后，在页面点「生成月末决策」，也可调用 `POST /api/simulation/sessions/{id}/forward-decisions` 或 `finboard_sim_decision_forward`。接着提交下一交易日开盘事件。行情重投沿用同一事件 ID 和内容。休市、缺收盘或缺交易所日历时按回执补证据。
+5. 基准档用前 20 日成交额中位数的 1%、每边 5 bp、最少半个价位、最多五个交易日。压力档另建会话，用 0.25% 和 20 bp。单笔委托的双边全佣假设均为万三，最低 5 元。卖出款在成交日进入权益，下一交易日才进入可买余额。未完成委托和到期原因从订单读回。
+6. 用 `decisions`、`fills`、`ledger` 和 `report` 回读。对 2026-09-17 的 513100.SH 先对照 09:30 临停、10:30 恢复的实测行情。IOPV 连同发布时间一起提交。缺参考净值的事件记 `missing`。有值时折溢价为场内价除以同期 IOPV 再减一。观察三个完整持仓月，每月导出最后一条日终账本、净收益、回撤、费用、未成交及到期原因。纳指仓的溢价分析需匹配买卖和估值时点的参考净值，缺失日单列。 [513100 盘初临停公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-09-17/513100_20260917_CVNO.pdf) · [模拟盘 API 和账本口径](../simulation_trading.md)
+
+### ETF 数据建议
+
+- 原价日线先用 Tushare 的场内基金日线。日限价单独取 ETF 专用接口。集合竞价另有接口和授权，先让账户试取两只各一个月。 [场内基金日线](https://tushare.pro/document/2?doc_id=127) · [ETF 涨跌停](https://tushare.pro/document/2?doc_id=491) · [ETF 集合竞价](https://tushare.pro/document/2?doc_id=493)
+- IOPV、集合竞价和盘中数据优先向上证所信息网络或授权商要同一批次样本。索样单写明 513100、518880、竞价成交量、交易状态、场内价格、IOPV 和各自发布时间。分红、拆分和停复牌以基金公司及上交所公告核查，现金金额以回单为准。 [上证所行情历史数据](https://www.sseinfo.com/services/assortment/historical/)
+
+## 二、期货数据、研究、模拟与回放
+
+接入按六个交易场所分别记录规则。中金所覆盖 IF、IH、IC、IM。国内商品分上期所、上期能源、大商所、郑商所和广期所，上期所先验 AU、AG，再按场所各取一个商品品种。合约交易记录使用 `IF2612.CFFEX` 或 `AU2612.SHFE` 这类真实交割月代码。主连在研究和比较中使用，交易账本只记可交易合约。
+
+| 要解决的问题 | 使用的证据和产物 |
+| --- | --- |
+| 行情能否用于研究 | 具体合约生命周期、按场所标记开闭市的日期、带可见时点的原价、昨结算和正式结算价、持仓量、有效费表、限价与保证金 |
+| 信号和换月怎么计算 | 期货动量按各日选中的活跃月份计算。换月日也只用同一个月份自身的前后价格计算变动。旧合约先平，成功后新合约才开 |
+| 怎么验成交和资金 | 日级研究用已知量约束下的次日开盘估算。整手、乘数、价位、开仓和平仓费、保证金随具体合约。成交及日结算驱动持仓和权益 |
+| 怎么用盘中数据 | 冻结分钟和一档快照。历史分钟按可见时点生成回放事件，成交以上一完整分钟价格及当时已知的分钟量为代理。L1 快照留作观测 |
+| 怎么对比和复核 | 正式 RR- 可做确定性重放。已发布基线可走研究规格验证和费用、滑点、资金压力档。样本外窗口及一次性揭盲按原流程 |
+
+### 数据源怎么选
+
+| 用途 | 推荐候选 | 采购或接入前要确认 |
+| --- | --- | --- |
+| 六场所逐合约历史日线 | Tushare `fut_basic`、`fut_daily`、`fut_trade_cal`。各所日报交叉核查 | 日期覆盖、开高低收、昨结算、结算、成交量与持仓量。成交额按供应商单位只换算一次。结算报告中的费率时间不能直接当开盘前已知规则。 [期货日线](https://tushare.pro/document/2?doc_id=138) · [交易结算参数](https://tushare.pro/document/2?doc_id=141) |
+| 期货 Tick 和分钟 | 先比对天勤专业版和米筐 RQData。每个实际月份各导一份。中金所或商品交易所官方授权产品用于核验 | 区分 L1 或 L2 快照、成交明细、逐笔委托和撤单。拿到时间戳、顺序号、数量单位、盘口层数和缺口说明。 [天勤历史下载](https://doc.shinnytech.com/tqsdk/latest/reference/tqsdk.tools.download.html) · [米筐行情 API](https://rqdatad-us2.ricequant.com/doc/rqdata/python/generic-api) |
+| 交易所原始产品 | 上期所及上期能源授权商、大商所飞创、郑商所易盛、中金所行情服务和广期所 | 各所数据协议、历史可交付清单、授权存储和使用范围、补投能力。 [上期所授权信息](https://www.shfe.com.cn/services/information/namelist/) · [上期能源授权信息](https://www.ine.cn/services/information/namelist/) · [大商所飞创](https://www.dfitc.com.cn/) · [易盛交易所行情资讯](https://www.esunny.com.cn/exchange/info/134) · [广期所](https://www.gfex.com.cn/) |
+
+交易所公开日报适合补日级结算和核对。按官网爬取六场所全历史 Tick 缺少已核实的统一公开入口、历史档案和完整性证据。需要 Tick 时，先用授权历史文件或 API 拿样本。优先索取 IF 和 AU 各两个相邻月份、普通交易日、周五夜盘归下一交易日、一次换月和一次交易状态异常。再补其他场所样本。盘口快照只记录采样当时的报价和数量，逐笔撮合或排队还需要相应的数据粒度和撮合模型。
+
+### 到手后怎么走
+
+1. 按场所把已授权数据整理成合约、日记录、交易日历三个 JSONL 文件。盘中样本单独放第四个 JSONL。限制先按明确合约和短窗口抽样，保留原始文件摘要、供应源及供应时区。夜盘日期使用交易所交易日，事件时间仍保留实际时刻。对于费率比例和每手固定费用分别填写。保证金及费表记录首次可见时间。
+2. 构包后预览再导入。`-bars` 帮助目录、候选和基准读取，`-execution` 提供信号与结算证据，`-intraday` 提供盘中样本。更新源或规则时，新建发布 ID。
+3. 用 `futures_tsmom` 发布策略，声明具体合约和月内或日级决策日历。主发布选未复权 bars，同时冻结 `futures_execution_daily`。使用 DataScope 时先取预览并提交同一个 `data_scope_resolution_id`。指定基准时确保同一 bars 主发布中有该基准的对应窗口。默认需较长预热，模板最长回看 252 个交易日。执行样本至少提供每个品种两个相邻月窗口，确保有换月证据。
+4. 读回 RR- 的三档资金可行性和订单。比如按 IF 的 300 元/点合约乘数，一手名义价值可能高于 50 万元档的单合约限制。先核对输出的手数和无法成交原因。已成交的订单复算结算时点、保证金和最终现金。历史研究默认按交易所日结算入账，压力档可单独检查费用、滑点和资金变动。
+5. 历史模拟会话绑定同一策略和准入 RR-，选择 v2。如果试验含期货空头，显式允许空头并核对模拟风控上限。先提交相应冻结策略的调仓证据，再按交易日推进行情。逐日核对旧合约平仓、新合约开仓和正式结算，回放时沿用事件 ID。分钟事件按该分钟结束后可见价和量估算，有真实开盘行情及当时数量时使用独立 `open` 事件。
+6. 选定供应商后对接其字段转换和只读行情进程。进程要按可见时点投递、保存检查点、断线补投同 ID，并在真实文件和交易所/券商证据上验收。真实资金额度、CTP 真机、交易所程序化申报和实盘风控属于独立验收。
+
+```powershell
+uv run finboard data bundle build-futures futures-sample.zip --contracts contracts.jsonl --daily daily.jsonl --calendar calendar.jsonl --intraday intraday.jsonl --source vendor_daily --intraday-source vendor_intraday --release-prefix futures-sample-v1 --start 2025-06-11 --end 2025-06-24
+uv run finboard data bundle preview futures-sample.zip
+uv run finboard data bundle import futures-sample.zip
+uv run finboard data bundle export-futures-replay --execution-release futures-sample-v1-execution --intraday-release futures-sample-v1-intraday --symbol AU2508.SHFE --start 2025-06-16 --end 2025-06-16 > replay.jsonl
+```
+
+回放导出只读冻结数据。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将月末决策和行情按证据时点交替提交。 [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
+
+## 本轮验收的边界
+
+合成行情可检查算式、交易日、临停、成交容量、换月、账本与幂等性。真实的开盘成交数量、各供应商历史完整性、实际费表以及连续三个月的前瞻结果等源接入后验证。日级开盘及分钟成交都带模型假设，证据里区分粒度。实盘准入遵守项目的研究、回测、样本外、行情回放、模拟、影子及小资金验证流程。
+

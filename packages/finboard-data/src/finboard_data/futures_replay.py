@@ -31,7 +31,9 @@ async def futures_replay_events(
     snapshot_count = 0
     for symbol in codes:
         day_rows = await daily.fetch_futures_execution_daily(symbol, start, end)
-        minute_rows = await intraday.fetch_futures_intraday(symbol, start, end)
+        minute_rows = await intraday.fetch_futures_intraday(
+            symbol, start, end, allow_unverified_samples=True,
+        )
         if not day_rows or not minute_rows:
             raise ValueError(f"冻结发布缺少待回放合约的日表或盘中记录: {symbol}")
         by_day = {row.trade_date: row for row in day_rows}
@@ -40,44 +42,44 @@ async def futures_replay_events(
             "market": Market.FUTURE.value,
             "contract_id": symbol.split(".")[0],
         }
-        for row in minute_rows:
-            expected = by_day.get(row.trade_date)
+        for sample in minute_rows:
+            expected = by_day.get(sample.trade_date)
             if (
                 expected is None
-                or not expected.session_open_at <= row.event_at <= expected.session_close_at
+                or not expected.session_open_at <= sample.event_at <= expected.session_close_at
             ):
-                raise ValueError(f"盘中数据与冻结时段不符: {symbol} {row.trade_date}")
-            if row.kind is FuturesEventKind.L1_SNAPSHOT:
+                raise ValueError(f"盘中数据与冻结时段不符: {symbol} {sample.trade_date}")
+            if sample.kind is FuturesEventKind.L1_SNAPSHOT:
                 snapshot_count += 1
                 continue
-            if row.available_at > expected.available_at:
-                raise ValueError(f"分钟数据晚于当日结算到达: {symbol} {row.trade_date}")
-            assert row.close is not None
-            assert row.volume is not None
-            assert row.amount is not None
-            reference = row.close
+            if sample.available_at > expected.available_at:
+                raise ValueError(f"分钟数据晚于当日结算到达: {symbol} {sample.trade_date}")
+            assert sample.close is not None
+            assert sample.volume is not None
+            assert sample.amount is not None
+            reference = sample.close
             # 分钟结束后才看得到整分钟成交量。以结束时最后价作为价格代理。
-            event = {
+            event: dict[str, str | bool] = {
                 **contract,
                 "source_event_id": (
                     f"futures-minute:{intraday.release.release_checksum}:"
-                    f"{symbol}:{row.trade_date}:{row.sequence}"
+                    f"{symbol}:{sample.trade_date}:{sample.sequence}"
                 ),
                 "period": BarPeriod.M1.value,
-                "timestamp": row.event_at.isoformat(),
-                "available_at": row.available_at.isoformat(),
-                "trade_date": row.trade_date.isoformat(),
+                "timestamp": sample.event_at.isoformat(),
+                "available_at": sample.available_at.isoformat(),
+                "trade_date": sample.trade_date.isoformat(),
                 "phase": "continuous",
-                "tradable": row.volume > 0,
+                "tradable": sample.volume > 0,
                 "open": str(reference),
                 "high": str(reference),
                 "low": str(reference),
                 "close": str(reference),
-                "volume": str(row.volume),
-                "amount": str(row.amount),
-                "observable_volume": str(row.volume),
+                "volume": str(sample.volume),
+                "amount": str(sample.amount),
+                "observable_volume": str(sample.volume),
             }
-            events.append((row.available_at, 0, event))
+            events.append((sample.available_at, 0, event))
         for row in day_rows:
             source_id = f"{daily.release.release_checksum}:{symbol}:{row.trade_date}"
             metadata = {
@@ -88,7 +90,7 @@ async def futures_replay_events(
                 "trade_date": row.trade_date.isoformat(),
             }
             if row.close is not None:
-                close = {
+                close: dict[str, str | bool] = {
                     **metadata,
                     "source_event_id": f"futures-close:{source_id}",
                     "phase": "close",
@@ -101,7 +103,7 @@ async def futures_replay_events(
                 }
                 events.append((row.available_at, 1, close))
             price = str(row.settlement_price)
-            settlement = {
+            settlement: dict[str, str | bool] = {
                 **metadata,
                 "source_event_id": f"futures-settlement:{source_id}",
                 "phase": "settlement",

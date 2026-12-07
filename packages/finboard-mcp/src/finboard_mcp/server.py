@@ -174,8 +174,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   新研究统一冻结fee_policy_version=explicit_overrides_v2,逐标的费率共用于可行性、手数和成交。
   显式覆盖保留免税资产,压力倍率按逐标的费率计算,滑点独立。
   压力配置≠执行证据,completed≠达到门槛;失败/不支持/未知不能称全通过。
-  validation_trial_runner.kind=research_spec 服务端从completed发布multi_factor基线冻结
-  完整manifest,同一PortfolioPipelineAdapter跑IS/WF/最终窗口;kind=registry显式传统入口。
+  validation_trial_runner.kind=research_spec 从已完成的 multi_factor、fixed_etf 或
+  futures_tsmom 已发布基线绑定完整manifest,用原正式流水线跑 IS/WF/最终窗口。
+  futures_tsmom 冻结具体月份执行日表,按交易所结算价日结;主连只供研究和基准。
+  kind=registry 是传统策略实验入口。
   正式入口只支持冻结参数单点,非空参数网格具名拒绝;需要used_windows,服务端加入基线已用
   区间,重叠最终窗口拒绝;因子覆盖/成交尾段前置检查,预热不计绩效,揭盲执行前持久化。
   默认2Bar延迟和未实现参数邻域阻断全通过,不能改名替代注册表载体OOS。操作手册:

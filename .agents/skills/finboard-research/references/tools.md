@@ -47,7 +47,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 `null`，事件未记录时返回空数组。分页使用 `next_offset`，并用 `result_checksum`
 核对冻结结果。`ledger_available=false` 表示运行无已保存日权益。超限时缩小日期窗口或页长。
 首发研究统一冻结 explicit_overrides_v2，逐标的费率贯穿可行性、手数和成交，免税资产保留零税。成本倍率独立于滑点。既有不同版本的基线须先核对 cost_x1 控制。
-validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。当前multi_factor仅支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
+validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。multi_factor、fixed_etf 与 futures_tsmom 支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
 异步任务返回job_id后统一优先finboard_job_wait；超时继续同job，终态看error_summary/result_ref，缓存命中复用。job_get仅用于按需状态检查，旧轮询表述不授权重复入队或全量载荷。
 
 `final_test_unsealed=true` 明确表示**已揭盲、最终窗口已使用，禁止重做**，不是“未揭盲”。验证实验读侧 `final_test_state` 给出同源中文解释，不改变历史状态/checksum；结论仍先看 `oos_outcome`。
@@ -116,8 +116,9 @@ validation_experiment_create 的 selection_config.validation_trial_runner 显式
 issue #170 起 `multi_factor` 已发布规格可由 worker 端到端执行
 (信号引擎 + 组合流水线 → 14 stage artifacts → COMPLETED);issue #218 起
 `user_code`(沙箱策略代码,见「用户代码策略执行」节)同样端到端;
-其余 strategy kind(etf_rotation / mean_reversion / convertible_double_low /
-futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
+`futures_tsmom` 需要同窗未复权 bars 主发布与 `futures_execution_daily`，
+用具体月份合约生成多空、换月和交易所结算产物。其余 strategy kind
+(etf_rotation / mean_reversion / convertible_double_low / ma_cross) 仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
 可见 error_code / error_summary,`research_runs` 不停留在 QUEUED。
 **多期再平衡回放**通过决策日历声明
 `parameters.decision_schedule = {"kind": daily|weekly|monthly|quarterly|custom,
