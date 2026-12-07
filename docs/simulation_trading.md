@@ -99,12 +99,18 @@ created ── start ──> running <── resume ── paused
 记录收盘后的当时权益。多标的每日以 `sequence` 最大的收盘记录复核收盘权益。
 `iopv` 与 `iopv_available_at` 同时提供，按场内价格除以参考净值再减一计算
 `premium_fraction`，保留 12 位小数。缺失记录为 `iopv_status=missing`。前瞻双 ETF
-的 `market_close` 账本同时记录收盘持仓数量 `position_quantity`。逐日权益可以在三个月
-收盘数据齐备后按月导出并复算。
+的 `market_close` 账本同时记录收盘持仓数量 `position_quantity`。
 
 v2 ETF 的成交账本行用触发该笔成交的同一行情事件记录 IOPV 和发布时间，并以
 实际模拟成交价计算折溢价。成交证据包括 `source_event_id`、`trade_date`、
 买卖方向 `side` 和 `signed_quantity`。买入数量为正，卖出数量为负。
+
+固定双 ETF 的 `report.fixed_etf_observation` 记录三个月观察进度、每月末权益、净收益、
+日终回撤、佣金税费及订单终止原因。每月检查沪市交易日历、前月末两腿收盘和当月
+逐日收盘持仓。纳指 ETF 的溢价金额为期末持有的价格与 IOPV 价差减去期初的对应价差，
+再减去月内成交带来的价差变动。计算使用各自份额数量，把已支付的全佣记在费用项。
+归因占期初账户权益的比例写入 `nasdaq_premium_return`。缺少对应的 IOPV 或成交时点
+证据时，归因为空并列出缺失日期。市场数据方应保证交易日历覆盖到当月末。
 
 ### v2 行情事件
 
@@ -213,7 +219,9 @@ equity = cash + frozen_cash + margin_used + cash_asset_market_value + futures_un
 | GET | `/api/simulation/sessions/{session_id}` | 查询配置、时钟和状态 |
 | POST | `.../{session_id}/start|pause|stop|archive|reset` | 状态迁移 |
 | POST/GET | `.../{session_id}/decisions` | runner 提交目标/查询决策血缘 |
+| POST | `.../{session_id}/forward-decisions` | 从固定双 ETF 月末收盘或冻结研究运行生成决策 |
 | POST | `.../{session_id}/market-events` | 幂等推进一条 Bar |
+| POST | `.../{session_id}/corporate-actions` | 提交 ETF 权益登记、分红到账或拆分 |
 | GET | `.../{session_id}/orders|fills|positions|ledger|audit` | 查询完整生命周期 |
 | POST | `.../{session_id}/orders/{order_id}/cancel` | 撤销活动模拟订单 |
 | GET | `.../{session_id}/report` | 与 ResearchRun 结果比较偏差 |

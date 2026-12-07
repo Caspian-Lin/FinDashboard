@@ -1209,6 +1209,7 @@ def register(mcp: MCPServer) -> None:
             "生成模拟会话绩效报告(只读)。含初始资金/最终权益/收益率/"
             "回撤/手续费/订单数/成交数,以及 simulation_is_not_return_proof="
             "true / automatic_live_promotion=false。"
+            "固定双 ETF 前瞻会话可读持仓月进度、月度权益和 IOPV 溢价贡献。"
         ),
     )
     async def _report(

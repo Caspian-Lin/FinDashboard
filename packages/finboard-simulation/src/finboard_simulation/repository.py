@@ -238,7 +238,7 @@ class SimulationRepository:
             .where(TradeCalModel.exchange == exchange, TradeCalModel.cal_date.between(start, end))
             .order_by(TradeCalModel.cal_date)
         )
-        return {day: is_open for day, is_open in (await self.session.execute(stmt)).tuples()}
+        return dict((await self.session.execute(stmt)).tuples().all())
 
     async def trading_dates(
         self, exchange: str, *, after: date | None = None, through: date, limit: int

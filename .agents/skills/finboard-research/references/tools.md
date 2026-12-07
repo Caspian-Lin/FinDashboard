@@ -1381,6 +1381,8 @@ research_run 管线轻路由(#174)。
 - 返回:`dict`(含 initial_cash/final_equity/simulation_return/max_drawdown/
   order_count/fill_count/`simulation_is_not_return_proof=true`/
   `automatic_live_promotion=false`)
+- 固定双 ETF 前瞻会话附 `fixed_etf_observation`，报告完整持仓月数、日历与收盘缺失日、
+  月度净收益、日终回撤、费用、委托终止原因以及纳指 ETF 溢价贡献。缺 IOPV 按日期列证据。
 
 ## finboard_portfolio_*(✅ #128)
 

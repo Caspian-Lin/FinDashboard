@@ -396,10 +396,14 @@ export const simulationApi = {
       orders: result.orders.map(normalizeOrder),
       duplicate: result.duplicate,
     })),
-  advanceForwardDecision: (sessionId: string, actor: string) =>
+  advanceForwardDecision: (
+    sessionId: string,
+    actor: string,
+    source?: { source_run_id: string; source_decision_id: string },
+  ) =>
     fetchJSON<{ orders: WireRecord[]; duplicate: boolean }>(
       `/simulation/sessions/${encodeURIComponent(sessionId)}/forward-decisions`,
-      { method: "POST", body: JSON.stringify({ actor }) },
+      { method: "POST", body: JSON.stringify({ actor, ...source }) },
     ),
   processMarketEvent: (sessionId: string, body: Record<string, unknown>) =>
     fetchJSON<WireRecord>(`/simulation/sessions/${sessionId}/market-events`, {

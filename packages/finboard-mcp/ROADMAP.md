@@ -790,3 +790,13 @@ HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `r
 `finboard_strategy_template(kind="fixed_etf")` 使用正式组合管线，运行继续由
 `finboard_run_queue` 提交。执行时绑定原价、日状态和公司行动的校验和。
 [输入契约与验收](../../docs/research/fixed-etf-verified-raw.md)
+
+模拟会话可提交时点行情、月末前瞻决策和公司行为。ETF 账本记录 IOPV、全佣
+和可选经手费分项。模拟报告提供完整持仓月进度和纳指 ETF 溢价贡献。
+[操作与交接](../../docs/research/etf-futures-handoff.md)
+
+### #636 具体月份期货研究与回放
+
+期货日表和盘中样本可从本地发布包导入。`futures_tsmom` 以具体合约运行正式
+研究和验证。日级回测使用已冻结的执行规则和交易所结算。历史分钟可导出为
+模拟行情事件，盘口样本留作观测。[数据与回放](../../docs/research/futures-data-import.md)

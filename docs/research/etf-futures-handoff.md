@@ -11,7 +11,7 @@
 | 标的和日线 | 定向登记两只 ETF，Tushare 补未复权日线，按新 ID 冻结数据和校验和 | 两只均有全窗口覆盖，成交量用份、成交额用元 |
 | 正式研究 | fixed_etf 月末等权规格，经离线 worker 生成 RR- 和逐阶段产物 | 用实际盘初临停、限价与分红拆分记录复跑。回读每腿 50% 名义目标和实际持仓 |
 | 模拟盘 | v2 只读会话保存月末目标和对应行情证据，次交易日开始撮合 | 用实际集合竞价、时段状态、收盘金额和 IOPV 驱动。账户回读订单、成交、可用资金及权益 |
-| 成本和公司行动 | 成交按累计委托额扣佣金，分为实际到账的现金、拆分到账份额和未到账事件 | 券商费表、分配和拆分回单到手后逐笔核对 |
+| 成本和公司行动 | 成交按累计委托额扣佣金。经手费可单列在全佣内。公司行动记录到账现金、拆分份额及尚未到账的登记 | 券商费表、分配和拆分回单到手后逐笔核对 |
 
 ### 从账户到第一次前瞻决策
 
@@ -19,8 +19,8 @@
 2. 用手册的 `fixed_etf` 模板发布策略并生成 completed 的 RR-。两腿各占 50% 时，默认风险贡献上限 0.35 在数学上无法满足。按手册显式登记等权对照的覆盖值，读回策略、参数、发布和结果校验和。
 3. 在模拟工作台选择同一策略版本和准入 RR-，填写该运行的原价信号发布 ID。选「只读行情」「使用开盘、盘中和结算行情」「固定等权 ETF 月末前瞻」。50 万元的单腿名义目标约 25 万元，单笔委托和单标的上限需显式覆盖目标。例如两项各 260,000 元。核对后启动。API 使用 `source_mode=readonly_market`、`schema_version=v2`、`forward_decisions=true`。
 4. 行情接入方先回放决策前至少 20 个完整沪市交易日的两只收盘成交额。按可用时间顺序提交开盘和收盘。月末两只收盘均可见后，在页面点「生成月末决策」，也可调用 `POST /api/simulation/sessions/{id}/forward-decisions` 或 `finboard_sim_decision_forward`。接着提交下一交易日开盘事件。行情重投沿用同一事件 ID 和内容。休市、缺收盘或缺交易所日历时按回执补证据。
-5. 基准档用前 20 日成交额中位数的 1%、每边 5 bp、最少半个价位、最多五个交易日。压力档另建会话，用 0.25% 和 20 bp。单笔委托的双边全佣假设均为万三，最低 5 元。卖出款在成交日进入权益，下一交易日才进入可买余额。未完成委托和到期原因从订单读回。
-6. 用 `decisions`、`fills`、`ledger` 和 `report` 回读。对 2026-09-17 的 513100.SH 先对照 09:30 临停、10:30 恢复的实测行情。IOPV 连同发布时间一起提交。缺参考净值的事件记 `missing`。有值时折溢价为场内价除以同期 IOPV 再减一。观察三个完整持仓月，每月导出最后一条日终账本、净收益、回撤、费用、未成交及到期原因。纳指仓的溢价分析需匹配买卖和估值时点的参考净值，缺失日单列。 [513100 盘初临停公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-09-17/513100_20260917_CVNO.pdf) · [模拟盘 API 和账本口径](../simulation_trading.md)
+5. 基准档用前 20 日成交额中位数的 1%、每边 5 bp、最少半个价位、最多五个交易日。压力档另建会话，用 0.25% 和 20 bp。默认采用双边全佣万三及每笔委托最低 5 元。拿到券商协议后，可用 `matching.etf_commission_rate` 和 `matching.etf_commission_min` 同时覆盖。知道全佣包含的经手费率时可填 `matching.etf_exchange_fee_rate`，账本单列估算分项。卖出款在成交日进入权益，下一交易日进入可买余额。
+6. 用 `decisions`、`fills`、`ledger` 和 `report` 回读。对 2026-09-17 的 513100.SH 先对照 09:30 临停、10:30 恢复的实测行情。IOPV 连同发布时间一起提交，缺值记 `missing`。Web 报告和只读 `finboard_sim_report` 汇总三个完整持仓月的末日权益、净收益、回撤、费用和纳指 ETF 溢价贡献。前月末须有双腿收盘，观察月的每个交易日须有两腿收盘且两腿均有持仓。缺失收盘、未持有和 IOPV 缺失分别列日期，未完成原因从报告与审计回读。 [513100 盘初临停公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-09-17/513100_20260917_CVNO.pdf) · [模拟盘 API 和账本口径](../simulation_trading.md)
 
 ### ETF 数据建议
 
@@ -51,21 +51,21 @@
 
 ### 到手后怎么走
 
-1. 按场所把已授权数据整理成合约、日记录、交易日历三个 JSONL 文件。盘中样本单独放第四个 JSONL。限制先按明确合约和短窗口抽样，保留原始文件摘要、供应源及供应时区。夜盘日期使用交易所交易日，事件时间仍保留实际时刻。对于费率比例和每手固定费用分别填写。保证金及费表记录首次可见时间。
+1. 按场所把已授权数据整理成合约、日记录、交易日历三个 JSONL 文件。盘中样本单独放第四个 JSONL。先按明确合约和短窗口抽样，保留原始文件摘要、供应源及供应时区。夜盘日期使用交易所交易日，事件时间保留实际时刻。对于费率比例和每手固定费用分别填写。保证金及费表记录首次可见时间。
 2. 构包后预览再导入。`-bars` 帮助目录、候选和基准读取，`-execution` 提供信号与结算证据，`-intraday` 提供盘中样本。更新源或规则时，新建发布 ID。
 3. 用 `futures_tsmom` 发布策略，声明具体合约和月内或日级决策日历。主发布选未复权 bars，同时冻结 `futures_execution_daily`。使用 DataScope 时先取预览并提交同一个 `data_scope_resolution_id`。指定基准时确保同一 bars 主发布中有该基准的对应窗口。默认需较长预热，模板最长回看 252 个交易日。执行样本至少提供每个品种两个相邻月窗口，确保有换月证据。
 4. 读回 RR- 的三档资金可行性和订单。比如按 IF 的 300 元/点合约乘数，一手名义价值可能高于 50 万元档的单合约限制。先核对输出的手数和无法成交原因。已成交的订单复算结算时点、保证金和最终现金。历史研究默认按交易所日结算入账，压力档可单独检查费用、滑点和资金变动。
 5. 历史模拟会话绑定同一策略和准入 RR-，选择 v2。如果试验含期货空头，显式允许空头并核对模拟风控上限。先提交相应冻结策略的调仓证据，再按交易日推进行情。逐日核对旧合约平仓、新合约开仓和正式结算，回放时沿用事件 ID。分钟事件按该分钟结束后可见价和量估算，有真实开盘行情及当时数量时使用独立 `open` 事件。
-6. 选定供应商后对接其字段转换和只读行情进程。进程要按可见时点投递、保存检查点、断线补投同 ID，并在真实文件和交易所/券商证据上验收。真实资金额度、CTP 真机、交易所程序化申报和实盘风控属于独立验收。
+6. 选定供应商后对接其字段转换和只读行情进程。进程要按可见时点投递、保存检查点、断线补投同 ID，并在真实文件和交易所或券商证据上验收。真实资金额度、CTP 真机、交易所程序化申报和实盘风控属于独立验收。
 
 ```powershell
 uv run finboard data bundle build-futures futures-sample.zip --contracts contracts.jsonl --daily daily.jsonl --calendar calendar.jsonl --intraday intraday.jsonl --source vendor_daily --intraday-source vendor_intraday --release-prefix futures-sample-v1 --start 2025-06-11 --end 2025-06-24
 uv run finboard data bundle preview futures-sample.zip
 uv run finboard data bundle import futures-sample.zip
-uv run finboard data bundle export-futures-replay --execution-release futures-sample-v1-execution --intraday-release futures-sample-v1-intraday --symbol AU2508.SHFE --start 2025-06-16 --end 2025-06-16 > replay.jsonl
+uv run finboard data bundle export-futures-replay --execution-release futures-sample-v1-execution --intraday-release futures-sample-v1-intraday --symbol AU2508.SHFE --start 2025-06-16 --end 2025-06-16 | Set-Content -Encoding utf8NoBOM replay.jsonl
 ```
 
-回放导出只读冻结数据。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将月末决策和行情按证据时点交替提交。 [期货字段、单位和最小样例](futures-data-import.md) · [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
+以上导出命令使用 PowerShell 7。回放多份合约可重复传 `--symbol`，输出统一按可见时间排序。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将策略决策和行情按证据时点交替提交。 [期货字段、单位和最小样例](futures-data-import.md) · [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
 
 ## 本轮验收的边界
 

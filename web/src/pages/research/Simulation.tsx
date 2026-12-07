@@ -244,6 +244,7 @@ function SessionDetail({
   const [actionActor, setActionActor] = useState("console");
   const [tab, setTab] = useState("positions");
   const [decisionOpen, setDecisionOpen] = useState(false);
+  const [replayDecisionOpen, setReplayDecisionOpen] = useState(false);
   const forwardDecisions = session.config.forward_decisions === true;
   const sessionEvidenceV2 = session.config.schema_version === "v2";
   const [marketEventOpen, setMarketEventOpen] = useState(false);
@@ -340,6 +341,21 @@ function SessionDetail({
   const status = detail.status;
   const actorInvalid = actionActor.trim() === "";
   const sourceRunId = detail.validation_run_id ?? session.validation_run_id ?? "";
+  const replayDecisionAvailable = sessionEvidenceV2 && detail.source_mode === "historical_replay";
+  const replayDecisionValid = status === "running" && !actorInvalid &&
+    /^RR-/.test(sourceRunId) && sourceDecisionId.trim() !== "";
+  const replayDecisionMutation = useMutation({
+    mutationFn: () => simulationApi.advanceForwardDecision(session.session_id, actionActor.trim(), {
+      source_run_id: sourceRunId,
+      source_decision_id: sourceDecisionId.trim(),
+    }),
+    onSuccess: (result) => {
+      setDecisionResult({ orderCount: result.orders.length, duplicate: result.duplicate });
+      setReplayDecisionOpen(false);
+      setSourceDecisionId("");
+      invalidateSession();
+    },
+  });
   const targetRule =
     SIMULATION_TARGET_RULES.find((item) => item.key === targetRuleKey) ??
     SIMULATION_TARGET_RULES[0];
@@ -571,6 +587,20 @@ function SessionDetail({
                   >
                     <Archive className="h-4 w-4" />
                     {archiveMutation.isPending ? tl({ zh: "归档中…", en: "Archiving…" }) : tl({ zh: "归档", en: "Archive" })}
+                  </Button>
+                )}
+                {replayDecisionAvailable && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid}
+                    onClick={() => {
+                      replayDecisionMutation.reset();
+                      setReplayDecisionOpen(true);
+                    }}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "回放期货决策", en: "Replay futures decision" })}
                   </Button>
                 )}
                 {forwardDecisions ? (
@@ -923,6 +953,44 @@ function SessionDetail({
               </Button>
               <Button onClick={() => decisionMutation.mutate()} disabled={!decisionValid || decisionMutation.isPending}>
                 {decisionMutation.isPending ? tl({ zh: "提交中…", en: "Submitting…" }) : tl({ zh: "提交目标仓位", en: "Submit target position" })}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+        <Dialog open={replayDecisionOpen} onOpenChange={setReplayDecisionOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{tl({ zh: "回放期货决策", en: "Replay futures decision" })}</DialogTitle>
+              <DialogDescription>
+                {tl({
+                  zh: "先提交决策当日收盘行情。服务端从绑定的期货运行提取冻结目标。",
+                  en: "Send the decision day's close first. The server reads frozen targets from the bound futures run.",
+                })}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="replay-decision-source">{tl({ zh: "来源决策 ID", en: "Source decision ID" })}</Label>
+              <Input
+                id="replay-decision-source"
+                value={sourceDecisionId}
+                onChange={(event) => setSourceDecisionId(event.target.value)}
+                className="font-mono text-xs"
+              />
+              {replayDecisionMutation.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {errorMessage(replayDecisionMutation.error, tl({ zh: "无法回放决策", en: "Unable to replay decision" }))}
+                </p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReplayDecisionOpen(false)}>
+                {tl({ zh: "取消", en: "Cancel" })}
+              </Button>
+              <Button
+                disabled={!replayDecisionValid || replayDecisionMutation.isPending}
+                onClick={() => replayDecisionMutation.mutate()}
+              >
+                {tl({ zh: "回放", en: "Replay" })}
               </Button>
             </DialogFooter>
           </DialogContent>

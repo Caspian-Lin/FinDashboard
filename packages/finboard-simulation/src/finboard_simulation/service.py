@@ -241,6 +241,7 @@ class SimulationService:
                         if matching.minimum_slippage_ticks is not None
                         else Decimal("0.5")
                     ),
+                    defer_sale_proceeds=True,
                 ),
             )
 
