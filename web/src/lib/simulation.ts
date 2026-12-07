@@ -138,6 +138,21 @@ export interface SimulationReport {
   fill_count?: number;
   promotion_status?: string;
   automatic_live_promotion?: boolean;
+  fixed_etf_observation?: {
+    status: string;
+    complete_holding_months: number;
+    target_holding_months: number;
+    months: {
+      month: string;
+      status: string;
+      closing_equity: number | null;
+      net_return: number | null;
+      max_drawdown: number | null;
+      commission_paid: number | null;
+      nasdaq_premium_return: number | null;
+      nasdaq_iopv_missing_dates: string[];
+    }[];
+  };
 }
 
 export interface SimulationProcessResult {
@@ -266,6 +281,7 @@ function normalizeLedger(row: WireRecord): SimulationLedgerEntry {
 }
 
 function normalizeReport(row: WireRecord): SimulationReport {
+  const observation = row.fixed_etf_observation as WireRecord | undefined;
   return {
     session_id: asString(row.session_id),
     total_return: asNumber(row.simulation_return ?? row.total_return),
@@ -296,6 +312,25 @@ function normalizeReport(row: WireRecord): SimulationReport {
       typeof row.automatic_live_promotion === "boolean"
         ? row.automatic_live_promotion
         : undefined,
+    fixed_etf_observation: observation
+      ? {
+          status: asString(observation.status),
+          complete_holding_months: asNumber(observation.complete_holding_months) ?? 0,
+          target_holding_months: asNumber(observation.target_holding_months) ?? 3,
+          months: Array.isArray(observation.months)
+            ? observation.months.map((month: WireRecord) => ({
+                month: asString(month.month),
+                status: asString(month.status),
+                closing_equity: asNumber(month.closing_equity),
+                net_return: asNumber(month.net_return),
+                max_drawdown: asNumber(month.max_drawdown),
+                commission_paid: asNumber(month.commission_paid),
+                nasdaq_premium_return: asNumber(month.nasdaq_premium_return),
+                nasdaq_iopv_missing_dates: asStringArray(month.nasdaq_iopv_missing_dates),
+              }))
+            : [],
+        }
+      : undefined,
   };
 }
 

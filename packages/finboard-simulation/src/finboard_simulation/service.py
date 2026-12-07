@@ -75,6 +75,7 @@ from finboard_simulation.contracts import (
     new_simulation_id,
     stable_checksum,
 )
+from finboard_simulation.etf_observation import build_etf_observation
 from finboard_simulation.matching import (
     MatchAction,
     PendingOrder,
@@ -1087,6 +1088,7 @@ class SimulationService:
                         status="cancelled",
                         reason="trading_day_expired",
                         actor=event.actor,
+                        market_event=event,
                     )
                     continue
                 if event.phase is SimulationMarketPhase.OPEN:
@@ -1116,6 +1118,7 @@ class SimulationService:
                         status="cancelled",
                         reason="futures_close_only_or_delivery_cutoff",
                         actor=event.actor,
+                        market_event=event,
                     )
                     continue
             outcome = match_order(
@@ -1167,6 +1170,7 @@ class SimulationService:
                         status="cancelled",
                         reason="trading_day_expired",
                         actor=event.actor,
+                        market_event=event,
                     )
                 continue
             if outcome.action in {MatchAction.REJECT, MatchAction.CANCEL}:
@@ -1177,6 +1181,7 @@ class SimulationService:
                     status=("rejected" if outcome.action is MatchAction.REJECT else "cancelled"),
                     reason=outcome.reason,
                     actor=event.actor,
+                    market_event=event,
                 )
                 if outcome.action is MatchAction.REJECT:
                     rejected.append(order.simulation_order_id)
@@ -1221,6 +1226,7 @@ class SimulationService:
                             status="cancelled",
                             reason="trading_day_expired",
                             actor=event.actor,
+                            market_event=event,
                         )
                     continue
                 await self._close_order(
@@ -1230,6 +1236,7 @@ class SimulationService:
                     status="rejected",
                     reason=exc.reason,
                     actor=event.actor,
+                    market_event=event,
                 )
                 rejected.append(order.simulation_order_id)
                 continue
@@ -1247,6 +1254,7 @@ class SimulationService:
                     status="cancelled",
                     reason="trading_day_expired" if expired else "ioc_remainder",
                     actor=event.actor,
+                    market_event=event,
                 )
 
         await self._mark_to_market_and_settle(session, account, event, futures_rule, config)
@@ -1650,9 +1658,10 @@ class SimulationService:
     async def build_report(self, session_id: str) -> dict[str, object]:
         session = await self._session(session_id)
         account = await self._account(session.simulation_account_id)
+        row_limit = 10000
         fills = await self.repo.list_fills(session_id)
-        orders = await self.repo.list_orders(session_id, limit=10000)
-        ledger = await self.repo.list_ledger(session_id)
+        orders = await self.repo.list_orders(session_id, limit=row_limit)
+        ledger = await self.repo.list_ledger(session_id, limit=row_limit)
         run = await self.repo.get_research_run(session.validation_run_id)
         reference_equity = None
         if run is not None and isinstance(run.result, dict):
@@ -1667,7 +1676,7 @@ class SimulationService:
             if reference_equity is not None
             else None
         )
-        return {
+        report: dict[str, object] = {
             "mode": SIMULATION_MODE,
             "session_id": session_id,
             "account_id": account.simulation_account_id,
@@ -1696,6 +1705,13 @@ class SimulationService:
             "simulation_is_not_return_proof": True,
             "automatic_live_promotion": False,
         }
+        if run is not None and run.strategy_kind == "fixed_etf" and session.config.get(
+            "forward_decisions"
+        ) is True:
+            report["fixed_etf_observation"] = await build_etf_observation(
+                self.repo, ledger=ledger, orders=orders, as_of=_clock_date(session), row_limit=row_limit,
+            )
+        return report
 
     async def _target_to_order(
         self,
@@ -2390,6 +2406,7 @@ class SimulationService:
         status: str,
         reason: str,
         actor: str,
+        market_event: SimulationBarEvent | None = None,
     ) -> None:
         position = await self.repo.get_position(
             account.simulation_account_id,
@@ -2402,13 +2419,21 @@ class SimulationService:
         if status == "rejected":
             order.reject_reason = reason
             order.reject_message = f"模拟撮合拒绝: {reason}"
+        evidence: dict[str, object] = {"reason": reason}
+        if session.config.get("forward_decisions") is True:
+            day = market_event.business_date if market_event is not None else _clock_date(session)
+            if day is not None:
+                evidence["trade_date"] = day.isoformat()
+            if market_event is not None:
+                evidence["source_event_id"] = market_event.source_event_id
+            order.rule_snapshot = {**order.rule_snapshot, "termination": evidence}
         order.updated_at = datetime.now(UTC)
         await self._audit(
             session,
             actor=actor,
             action=f"order_{status}",
             target=order.simulation_order_id,
-            payload={"reason": reason},
+            payload=evidence,
         )
 
     async def _release_residual_reservation(

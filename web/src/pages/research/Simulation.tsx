@@ -1146,6 +1146,13 @@ function LedgerTable({ rows }: { rows: SimulationLedgerEntry[] }) {
 
 function ReportView({ report }: { report: SimulationReport }) {
   const { tl } = useT();
+  const observation = report.fixed_etf_observation;
+  const monthStatus: Record<string, string> = {
+    complete: tl({ zh: "完整", en: "Complete" }),
+    incomplete: tl({ zh: "持仓或收盘缺口", en: "Position or close missing" }),
+    in_progress: tl({ zh: "进行中", en: "In progress" }),
+    calendar_missing: tl({ zh: "日历待补", en: "Calendar needed" }),
+  };
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
@@ -1178,6 +1185,59 @@ function ReportView({ report }: { report: SimulationReport }) {
           value={formatNumber(report.total_trades, 0)}
         />
       </div>
+
+      {observation && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">
+              {tl({ zh: "完整持仓月", en: "Full holding months" })}{" "}
+              {observation.complete_holding_months} / {observation.target_holding_months}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {observation.months.length > 0 ? (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tl({ zh: "月份", en: "Month" })}</TableHead>
+                    <TableHead>{tl({ zh: "状态", en: "Status" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "权益", en: "Equity" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "净收益", en: "Net return" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "回撤", en: "Drawdown" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "佣金", en: "Commission" })}</TableHead>
+                    <TableHead className="text-right">
+                      {tl({ zh: "纳指 ETF 溢价贡献", en: "Nasdaq ETF premium impact" })}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {observation.months.map((month) => (
+                    <TableRow key={month.month}>
+                      <TableCell>{month.month}</TableCell>
+                      <TableCell>{monthStatus[month.status] ?? month.status}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(month.closing_equity)}</TableCell>
+                      <TableCell className="text-right">{formatPercent(month.net_return)}</TableCell>
+                      <TableCell className="text-right">{formatPercent(month.max_drawdown)}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(month.commission_paid)}</TableCell>
+                      <TableCell className="text-right" title={month.nasdaq_iopv_missing_dates.join(", ")}>
+                        {month.nasdaq_iopv_missing_dates.length > 0
+                          ? tl({ zh: "IOPV 缺失", en: "IOPV missing" })
+                          : formatPercent(month.nasdaq_premium_return)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {observation.status === "ledger_window_limit"
+                  ? tl({ zh: "账本超过报告读取上限", en: "Ledger exceeds the report read limit" })
+                  : tl({ zh: "等待首次 ETF 持仓收盘", en: "Waiting for the first ETF holding close" })}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-3">

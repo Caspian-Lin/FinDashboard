@@ -232,6 +232,14 @@ class SimulationRepository:
         row = (await self.session.execute(stmt)).one_or_none()
         return (row[0], row[1], row[2]) if row is not None else None
 
+    async def calendar_dates(self, exchange: str, start: date, end: date) -> dict[date, bool]:
+        stmt = (
+            select(TradeCalModel.cal_date, TradeCalModel.is_open)
+            .where(TradeCalModel.exchange == exchange, TradeCalModel.cal_date.between(start, end))
+            .order_by(TradeCalModel.cal_date)
+        )
+        return {day: is_open for day, is_open in (await self.session.execute(stmt)).tuples()}
+
     async def trading_dates(
         self, exchange: str, *, after: date | None = None, through: date, limit: int
     ) -> list[date]:
