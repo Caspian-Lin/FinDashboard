@@ -434,8 +434,11 @@ def _verify_release_parquet(
 
 
 def _verify_parquet(staging: Path, bundle: ReleaseBundle, checkpoint: Callable[[], None] | None) -> None:
+    from finboard_data.futures_bundle import verify_futures_bundle_records
+
     for release in bundle.releases:
         _verify_release_parquet(staging / release.release_id, release, checkpoint)
+    verify_futures_bundle_records(staging, bundle, checkpoint)
 
 
 def unpack_release_bundle(

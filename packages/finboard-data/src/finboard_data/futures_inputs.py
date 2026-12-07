@@ -27,6 +27,7 @@ _EXCHANGE_ALIASES = {
     "GFE": "GFEX",
 }
 _CONTRACT = re.compile(r"([A-Z]{1,3})([0-9]{3,4})\.([A-Z]+)")
+_FRACTIONAL_SECONDS = re.compile(r"\d{2}:\d{2}:\d{2}[.,](\d{7,})")
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
@@ -78,6 +79,10 @@ def _source(value: object, field: str) -> str:
 
 
 def _time(value: object, field: str) -> datetime:
+    if isinstance(value, str):
+        fractional = _FRACTIONAL_SECONDS.search(value)
+        if fractional is not None and fractional.group(1)[6:].rstrip("0"):
+            raise ValueError(f"futures_timestamp_precision_unsupported: {field}")
     try:
         stamp = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
         if stamp.utcoffset() is not None:
@@ -183,9 +188,13 @@ class FuturesExecutionDaily:
             raise ValueError(f"futures_session_trade_date_mismatch: {self.symbol} {self.trade_date}")
         if self.trade_date > self.last_trade_date:
             raise ValueError(f"futures_daily_after_contract_cutoff: {self.symbol} {self.trade_date}")
-        matched = self.trading_status in {FuturesTradingStatus.TRADING, FuturesTradingStatus.CLOSE_ONLY}
-        _check_ohlc(self.open, self.high, self.low, self.close, required=matched)
-        if (matched != (self.volume > 0)) or (self.volume == 0 and self.amount != 0):
+        traded = self.volume > 0
+        _check_ohlc(self.open, self.high, self.low, self.close, required=traded)
+        if (
+            (traded and self.trading_status in {FuturesTradingStatus.SUSPENDED, FuturesTradingStatus.NO_TRADE})
+            or (not traded and self.trading_status is FuturesTradingStatus.TRADING)
+            or (not traded and self.amount != 0)
+        ):
             raise ValueError(f"futures_volume_status_mismatch: {self.symbol} {self.trade_date}")
         if (
             min(self.settlement_price, self.previous_settlement_price, self.multiplier, self.tick_size) <= 0
@@ -194,6 +203,10 @@ class FuturesExecutionDaily:
             or min(self.volume, self.open_interest) < 0 or self.amount < 0
         ):
             raise ValueError(f"futures_invalid_daily_rules: {self.symbol} {self.trade_date}")
+        if traded and self.low is not None and self.high is not None and not (
+            self.lower_limit <= self.low <= self.high <= self.upper_limit
+        ):
+            raise ValueError(f"futures_daily_price_outside_limits: {self.symbol} {self.trade_date}")
         if min(
             self.open_fee_rate,
             self.open_fee_per_lot,
@@ -360,6 +373,8 @@ def validate_futures_daily_sequence(
             or record.delivery_start_date != previous.delivery_start_date
         ):
             raise ValueError(f"futures_daily_sequence_invalid: {symbol} {record.trade_date}")
+        if previous is not None and record.previous_settlement_price != previous.settlement_price:
+            raise ValueError(f"futures_previous_settlement_mismatch: {symbol} {record.trade_date}")
         previous = record
 
 

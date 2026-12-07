@@ -54,7 +54,7 @@ from finboard_data.releases import (
 from finboard_shared.types import AssetClass, BarPeriod, InstrumentType, ListingStatus, Market
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from finboard_data.release_bundle import ReleaseBundle
 
@@ -507,3 +507,107 @@ def build_futures_bundle(
             destination, root, releases,
             [calendar[exchange][day] for exchange in sorted(calendar) for day in sorted(calendar[exchange])],
         )
+
+def verify_futures_bundle_records(
+    staging: Path, bundle: ReleaseBundle, checkpoint: Callable[[], None] | None,
+) -> None:
+    """提交登记前复验外部生成包的合约身份、交易日覆盖及记录内容。"""
+    for release in bundle.releases:
+        if release.dataset_kind not in (_DAILY, _INTRADAY):
+            continue
+        calendar: dict[str, list[BundleCalendarDay]] = {}
+        for day in bundle.calendar:
+            if release.start_date <= day.cal_date <= release.end_date:
+                calendar.setdefault(day.exchange, []).append(day)
+        for item in release.instruments:
+            try:
+                exchange = normalize_futures_symbol(item.code).rsplit(".", 1)[1]
+                days = calendar.get(exchange, [])
+                if (
+                    len(days) != (release.end_date - release.start_date).days + 1
+                    or item.exchange != exchange
+                    or item.market is not Market.FUTURE
+                    or item.instrument_type is not InstrumentType.FUTURES
+                    or item.list_date is None
+                    or item.delist_date is None
+                    or item.list_date > item.delist_date
+                ):
+                    raise ValueError("futures_manifest_identity_or_calendar_invalid")
+                expected = [
+                    day.cal_date for day in days
+                    if day.is_open and item.list_date <= day.cal_date <= item.delist_date
+                ]
+                path = staging / release.release_id / item.artifact_path
+                if release.dataset_kind is _DAILY:
+                    _verify_execution_rows(path, release, item, expected, checkpoint)
+                else:
+                    _verify_sample_rows(path, release, item, expected, checkpoint)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ReleaseBundleError(f"bundle_futures_records_invalid:{release.release_id}:{item.code}:{exc}") from exc
+
+
+def _futures_parquet_rows(
+    path: Path, schema: pa.Schema, checkpoint: Callable[[], None] | None,
+) -> Iterator[dict[str, object]]:
+    with pq.ParquetFile(path) as parquet:
+        if parquet.schema_arrow != schema:
+            raise ValueError("futures_parquet_schema_invalid")
+        for batch in parquet.iter_batches(use_threads=False):
+            if checkpoint is not None:
+                checkpoint()
+            yield from batch.to_pylist()
+
+
+def _verify_execution_rows(
+    path: Path, release: ResearchDatasetRelease, item: ReleasedInstrument, expected: list[date],
+    checkpoint: Callable[[], None] | None,
+) -> None:
+    records = [
+        FuturesExecutionDaily.from_dict(row)
+        for row in _futures_parquet_rows(path, _DAILY_SCHEMA, checkpoint)
+    ]
+    validate_futures_daily_sequence(records, symbol=item.code, source=release.source)
+    if (
+        not records
+        or [row.trade_date for row in records] != expected
+        or (records[0].trade_date, records[-1].trade_date) != (item.start_date, item.end_date)
+        or item.expected_sessions != len(expected)
+        or item.suspended_sessions != sum(record.volume == 0 for record in records)
+        or item.missing_sessions != 0
+        or not item.ready
+        or item.coverage_pct != Decimal(1)
+        or item.available_at > records[0].session_open_at
+        or any(row.last_trade_date != item.delist_date for row in records)
+    ):
+        raise ValueError("futures_execution_coverage_invalid")
+
+
+def _verify_sample_rows(
+    path: Path, release: ResearchDatasetRelease, item: ReleasedInstrument, expected: list[date],
+    checkpoint: Callable[[], None] | None,
+) -> None:
+    records = (
+        FuturesMarketEvent.from_dict(row)
+        for row in _futures_parquet_rows(path, _INTRADAY_SCHEMA, checkpoint)
+    )
+    days: list[date] = []
+    kind: FuturesEventKind | None = None
+    expected_set = set(expected)
+    for day, rows in groupby(records, key=lambda row: row.trade_date):
+        batch = list(rows)
+        validate_futures_market_sequence(batch, symbol=item.code, source=release.source)
+        if day not in expected_set or (days and day <= days[-1]) or (kind is not None and batch[0].kind != kind):
+            raise ValueError("futures_intraday_session_invalid")
+        kind = batch[0].kind
+        days.append(day)
+    if (
+        not days
+        or (days[0], days[-1]) != (item.start_date, item.end_date)
+        or item.expected_sessions != len(expected)
+        or item.missing_sessions != len(expected) - len(days)
+        or item.ready
+        or item.issues != ("sample_completeness_unverified",)
+        or item.coverage_pct != Decimal(len(days)) / Decimal(len(expected))
+    ):
+        raise ValueError("futures_intraday_coverage_invalid")
+

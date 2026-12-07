@@ -1340,13 +1340,13 @@ class ResearchDatasetRelease:
             code_version=self.code_version,
         )
 
-    def instrument(self, code: str) -> ReleasedInstrument:
+    def instrument(self, code: str, *, require_ready: bool = True) -> ReleasedInstrument:
         item = self._instruments_by_code.get(code)
         if item is None:
             raise ReleaseCapabilityError(
                 f"标的 {code} 不在发布 {self.release_id} 中,禁止回退到外部数据源"
             )
-        if not item.ready:
+        if require_ready and not item.ready:
             raise ReleaseCapabilityError(
                 f"标的 {code} 在发布 {self.release_id} 中未就绪: {item.issues}"
             )
@@ -3640,6 +3640,8 @@ class FrozenReleaseProvider:
         start: date,
         end: date,
         adjust: str,
+        *,
+        require_ready: bool = True,
     ) -> ReleasedInstrument:
         if period is not self._release.period:
             raise ReleaseCapabilityError(
@@ -3652,7 +3654,7 @@ class FrozenReleaseProvider:
                 f"请求 {start}~{end} 超出发布范围 "
                 f"{self._release.start_date}~{self._release.end_date}"
             )
-        item = self._release.instrument(symbol.code)
+        item = self._release.instrument(symbol.code, require_ready=require_ready)
         if item.market is not symbol.market:
             raise ReleaseCapabilityError(
                 f"{symbol.code} 市场应为 {item.market.value},请求 {symbol.market.value}"
@@ -4116,11 +4118,12 @@ class FrozenReleaseProvider:
 
     async def fetch_futures_intraday(
         self, symbol: str, start: date, end: date, *, decision_at: datetime | None = None,
+        allow_unverified_samples: bool = False,
     ) -> list[FuturesMarketEvent]:
-        """按交易日读取期货盘中样本。行包含分钟 Bar 或一档快照的明确标识。"""
+        """按交易日读取期货盘中样本。调用方可显式接受完整性待核的样本。"""
         code = normalize_futures_symbol(symbol)
         self._validate_futures_lookup(ReleaseDatasetKind.FUTURES_INTRADAY, decision_at)
-        raw = await self._fetch_futures_rows(code, start, end)
+        raw = await self._fetch_futures_rows(code, start, end, allow_unverified_samples=allow_unverified_samples)
         records = [FuturesMarketEvent.from_dict(row) for row in raw]
         validate_futures_market_sequence(records, symbol=code, source=self._release.source)
         if decision_at is not None:
@@ -4134,16 +4137,21 @@ class FrozenReleaseProvider:
             raise ValueError("decision_at 必须带时区")
 
     async def _fetch_futures_rows(
-        self, code: str, start: date, end: date,
+        self, code: str, start: date, end: date, *, allow_unverified_samples: bool = False,
     ) -> list[dict[str, object]]:
         if start > end:
             raise ValueError("期货数据窗口 start 必须 <= end")
-        item = self._validate_fetch_request(Symbol(code, Market.FUTURE), BarPeriod.D1, start, end, "none")
+        item = self._validate_fetch_request(
+            Symbol(code, Market.FUTURE), BarPeriod.D1, start, end, "none",
+            require_ready=not allow_unverified_samples,
+        )
         if (
             item.instrument_type is not InstrumentType.FUTURES
             or item.exchange != code.rsplit(".", 1)[1]
         ):
             raise ReleaseIntegrityError(f"期货合约属性与代码不一致: {code}")
+        if not item.ready and item.issues != ("sample_completeness_unverified",):
+            raise ReleaseCapabilityError(f"期货盘中样本不可用: {code} {item.issues}")
         path = await self._verified_artifact(item)
         return await asyncio.to_thread(_read_futures_rows, path, start, end)
 
