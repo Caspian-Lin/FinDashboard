@@ -1,12 +1,13 @@
 """Verified raw valuation reuses the suspension scan without changing its rules."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -98,3 +99,17 @@ def test_raw_halt_index_does_not_mask_duplicate_constraint_days(tmp_path: Path) 
     assert market.full_session_halts() == []
     with pytest.raises(ValueError, match=f"duplicate_raw_constraint_day: {SYMBOL}"):
         market.mark(SYMBOL, DAYS[0])
+
+
+def test_prior_volume_reads_exactly_twenty_traded_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    market = VerifiedExecutionMarket.__new__(VerifiedExecutionMarket)
+    values = [-1, *range(1, 21), 0, None, 10_000]
+    first_day = DAYS[0]
+    first_number = (first_day - date(1970, 1, 1)).days
+    dates = np.arange(first_number, first_number + len(values), dtype=np.int32)
+    monkeypatch.setattr(
+        market, "_bars", lambda _symbol: (dates, pa.table({"volume": values})), raising=False,
+    )
+    assert market.prior_volume(SYMBOL, first_day + timedelta(days=len(values) - 1)) == 10
+    with pytest.raises(ValueError, match="invalid_execution_numeric_value: -1"):
+        market.prior_volume(SYMBOL, first_day + timedelta(days=20))

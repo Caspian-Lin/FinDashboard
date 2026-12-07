@@ -124,7 +124,14 @@ def _can_index_halt_days(dates: pa.ChunkedArray) -> bool:
         return False
     if not len(dates):
         return True
-    bounds = pc.min_max(pc.cast(dates, pa.int32())).as_py()
+    numbers = pc.cast(dates, pa.int32())
+    values = numbers.to_numpy()
+    if (
+        _MIN_DAY_NUMBER <= int(values[0]) <= int(values[-1]) <= _MAX_DAY_NUMBER
+        and (values[:-1] < values[1:]).all()
+    ):
+        return True
+    bounds = pc.min_max(numbers).as_py()
     return bool(
         _MIN_DAY_NUMBER <= bounds["min"] <= bounds["max"] <= _MAX_DAY_NUMBER
         and pc.count_distinct(dates).as_py() == len(dates)
@@ -387,12 +394,16 @@ class VerifiedExecutionMarket:
         dates, bars = self._bars(symbol)
         prior = bisect_left(dates, day.toordinal() - _EPOCH_ORDINAL)
         volumes = bars["volume"]
-        observed = []
-        for index in range(prior - 1, -1, -1):
-            if volume := _decimal(volumes[index].as_py()):
-                observed.append(volume)
-            if len(observed) == 20:
-                break
+        lookback = 20
+        start = max(0, prior - lookback)
+        recent = volumes.slice(start, prior - start).to_pylist()
+        observed = [volume for value in reversed(recent) if (volume := _decimal(value))]
+        if len(observed) < lookback:
+            for index in range(start - 1, -1, -1):
+                if volume := _decimal(volumes[index].as_py()):
+                    observed.append(volume)
+                if len(observed) == lookback:
+                    break
         if not observed:
             return 0
         return int(sum(observed, Decimal()) / len(observed))
