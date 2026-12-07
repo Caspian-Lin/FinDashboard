@@ -163,30 +163,37 @@ def _ledoit_wolf_target_correlation(
     std = np.sqrt(np.diag(sample_cov))
     std_safe = np.where(std > 0, std, 1.0)
     outer_std = np.outer(std_safe, std_safe)
-    corr = sample_cov / outer_std
-    np.fill_diagonal(corr, 1.0)
+    scratch = sample_cov / outer_std
+    np.fill_diagonal(scratch, 1.0)
 
-    k_bar = corr.mean()
-    target_corr = np.full((n_assets, n_assets), k_bar)
-    np.fill_diagonal(target_corr, 1.0)
-    target = target_corr * outer_std
+    k_bar = scratch.mean()
+    target = np.full((n_assets, n_assets), k_bar)
+    np.fill_diagonal(target, 1.0)
+    np.multiply(target, outer_std, out=target)
 
-    mask = outer_std > 0
-    sum_var_diff = 0.0
-    if mask.any():
-        sum_var_diff = np.sum(
-            (sample_cov[mask] - target[mask]) ** 2
-        ) / n_samples
+    # std_safe 的正值来自方差开方, 其余取 1。乘积恒为正, 原先的
+    # outer_std > 0 选择全矩阵。按原布尔索引的行序做同一浮点归约。
+    np.subtract(sample_cov, target, out=scratch)
+    np.square(scratch, out=scratch)
+    sum_var_diff = np.sum(scratch.ravel(order="C")) / n_samples
 
-    off_diag_mask = ~np.eye(n_assets, dtype=bool)
-    prod = np.outer(std, std)
-    off_diag_valid = off_diag_mask & (prod > 0)
+    if np.all(std > 0):
+        # 相邻对角元素之间有 n 个非对角元素。按行序取这些片段,
+        # 与布尔索引去掉对角元素的次序相同。
+        segments = (n_assets - 1, n_assets + 1)
+        entries = sample_cov.ravel(order="C")[1:].reshape(segments)[:, :-1]
+        products = outer_std.ravel()[1:].reshape(segments)[:, :-1]
+        r_ij = entries / products
+    else:
+        np.multiply.outer(std, std, out=outer_std)
+        off_diag_valid = outer_std > 0
+        np.fill_diagonal(off_diag_valid, False)
+        r_ij = sample_cov[off_diag_valid]
+        r_ij /= outer_std[off_diag_valid]
 
-    sum_bar = 0.0
-    if off_diag_valid.any():
-        r_ij = sample_cov[off_diag_valid] / prod[off_diag_valid]
-        r_bar_sq = k_bar ** 2
-        sum_bar = np.sum((r_ij - r_bar_sq) ** 2) / n_samples
+    r_ij -= k_bar ** 2
+    np.square(r_ij, out=r_ij)
+    sum_bar = np.sum(r_ij.ravel(order="C")) / n_samples
 
     denom = sum_var_diff + sum_bar
     if denom <= 0:
@@ -230,22 +237,53 @@ def estimate_covariance(
 
     sample_cov = np.cov(aligned, rowvar=False, ddof=1)
     target, shrinkage = _ledoit_wolf_target_correlation(sample_cov, n_samples)
-    shrunk = shrinkage * target + (1.0 - shrinkage) * sample_cov
-
     if n_samples < min_observations * 2:
         extra = 1.0 - (n_samples - min_observations) / min_observations
         extra = float(max(0.0, min(1.0, extra)))
         shrinkage = min(1.0, shrinkage + extra * (1.0 - shrinkage))
-        shrunk = shrinkage * target + (1.0 - shrinkage) * sample_cov
 
-    shrunk = _ensure_positive_definite(shrunk)
-
+    np.multiply(target, shrinkage, out=target)
+    np.multiply(sample_cov, 1.0 - shrinkage, out=sample_cov)
+    np.add(target, sample_cov, out=target)
+    shrunk = _ensure_positive_definite(target)
     return CovarianceEstimate(
         matrix=shrunk,
         tickers=tickers,
         shrinkage=shrinkage,
         n_observations=n_samples,
     )
+
+
+def _has_positive_definite_margin(
+    matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+) -> bool:
+    """只确认最小特征值明显高于门槛。边界交给原特征值求解。"""
+    size = matrix.shape[0]
+    if size < 64 or matrix.dtype != np.float64:
+        return False
+    diagonal = matrix.diagonal()
+    if not np.isfinite(diagonal).all() or float(diagonal.min()) <= min_eigenvalue:
+        return False
+
+    # POTRF 的分量后向误差可由 gamma_(n+1) * |L| |L|.T 限住。
+    # 其谱范数不超过 gamma_(n+1) * ||L||_F², ||L||_F² 由移位矩阵
+    # 的迹和对角后向误差界控制。额外余量覆盖移位、求和和旧分解的舍入。
+    with np.errstate(over="ignore"):
+        trace = float(diagonal.sum())
+    margin = 32 * np.finfo(np.float64).eps * (size + 1) * trace
+    shift = min_eigenvalue + margin
+    if not np.isfinite(shift) or float(diagonal.min()) <= shift:
+        return False
+    if not np.isfinite(matrix).all():
+        return False
+
+    shifted = matrix.copy(order="C")
+    shifted.flat[::size + 1] -= shift
+    try:
+        factor_diagonal = np.linalg.cholesky(shifted).diagonal()
+    except np.linalg.LinAlgError:
+        return False
+    return bool(np.isfinite(factor_diagonal).all() and np.all(factor_diagonal > 0))
 
 
 def _ensure_positive_definite(
@@ -259,13 +297,22 @@ def _ensure_positive_definite(
     这里将所有 < min_eigenvalue 的特征值提升到 min_eigenvalue。
     """
     sym = (matrix + matrix.T) / 2.0
+    if _has_positive_definite_margin(sym, min_eigenvalue):
+        return sym
     eigenvalues, eigenvectors = np.linalg.eigh(sym)
 
     if eigenvalues.min() >= min_eigenvalue:
         return sym
 
     clipped = np.maximum(eigenvalues, min_eigenvalue)
-    result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
+    # 乘对角矩阵只缩放各列。全为有限非零值时, 单个乘积加零
+    # 与直接缩放逐位一致。零值保留原矩阵乘法的有符号零行为。
+    scaled = eigenvectors * clipped
+    if np.count_nonzero(scaled) == scaled.size and np.isfinite(scaled).all():
+        result = scaled @ eigenvectors.T
+    else:
+        del scaled
+        result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
     return np.array((result + result.T) / 2.0, dtype=np.float64)
 
 

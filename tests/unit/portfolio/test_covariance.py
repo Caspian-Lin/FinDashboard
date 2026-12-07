@@ -7,8 +7,13 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from finboard_backtest.portfolio.builder import _covariance_problem
 from finboard_backtest.portfolio.covariance import (
+    PSD_MIN_EIGENVALUE,
     CovarianceError,
+    CovarianceEstimate,
+    _ensure_positive_definite,
+    _has_positive_definite_margin,
     estimate_covariance,
     pairwise_aligned_returns,
 )
@@ -134,3 +139,29 @@ class TestEstimateCovariance:
         est = estimate_covariance(rets)
         assert est.n_assets == 2
         assert est.volatilities[1] >= 0.0
+
+
+
+def test_clear_positive_margin_skips_both_spectral_solves() -> None:
+    size = 96
+    matrix = np.eye(size) * 0.0004 + 0.00001
+    with patch.object(np.linalg, "eigh", side_effect=AssertionError):
+        result = _ensure_positive_definite(matrix)
+    assert result.tobytes() == matrix.tobytes()
+
+    estimate = CovarianceEstimate(matrix, [str(i) for i in range(size)], 0.5, 40)
+    with patch.object(np.linalg, "eigvalsh", side_effect=AssertionError):
+        assert _covariance_problem(estimate, {"0", "1"}) is None
+
+
+def test_near_floor_matrix_uses_exact_cpu_repair() -> None:
+    matrix = np.eye(96) * 0.0004
+    matrix[0, 1] = matrix[1, 0] = matrix[0, 0] - PSD_MIN_EIGENVALUE / 2
+    eigenvalues, eigenvectors = np.linalg.eigh(matrix)
+    legacy = eigenvectors @ np.diag(np.maximum(eigenvalues, PSD_MIN_EIGENVALUE)) @ eigenvectors.T
+    legacy = (legacy + legacy.T) / 2.0
+
+    with patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as cpu_eigh:
+        result = _ensure_positive_definite(matrix)
+    cpu_eigh.assert_called_once()
+    assert result.tobytes() == legacy.tobytes()

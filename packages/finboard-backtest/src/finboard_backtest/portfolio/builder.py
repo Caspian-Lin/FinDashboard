@@ -31,6 +31,7 @@ from finboard_backtest.portfolio.contracts import (
 from finboard_backtest.portfolio.covariance import (
     PSD_MIN_EIGENVALUE,
     CovarianceEstimate,
+    _has_positive_definite_margin,
 )
 from finboard_backtest.portfolio.neutralization import (
     NEUTRALIZATION_CONSTRAINT,
@@ -158,12 +159,10 @@ def _covariance_problem(
     matrix = covariance.matrix
     if not np.isfinite(matrix).all():
         return "协方差矩阵包含非有限值"
-    if not np.allclose(matrix, matrix.T, atol=1e-12):
+    if not (
+        np.array_equal(matrix, matrix.T) or np.allclose(matrix, matrix.T, atol=1e-12)
+    ):
         return "协方差矩阵不对称"
-    try:
-        min_eigenvalue = float(np.linalg.eigvalsh(matrix).min())
-    except np.linalg.LinAlgError:
-        return "协方差矩阵无法进行特征值分解"
     # issue #465:容差与 PD 修复下限对齐 —— 取纯数值容差与
     # PSD_MIN_EIGENVALUE / 2 的较小者。纯数值容差在大 N(N≈5000)时约
     # 1.1e-12,高于 ``_ensure_positive_definite`` 的 clip 下限 1e-12,会把
@@ -177,6 +176,12 @@ def _covariance_problem(
         ),
         PSD_MIN_EIGENVALUE / 2.0,
     )
+    if _has_positive_definite_margin(matrix, eigenvalue_tolerance):
+        return None
+    try:
+        min_eigenvalue = float(np.linalg.eigvalsh(matrix).min())
+    except np.linalg.LinAlgError:
+        return "协方差矩阵无法进行特征值分解"
     if min_eigenvalue <= eigenvalue_tolerance:
         return f"协方差矩阵奇异或非正定: min_eigenvalue={min_eigenvalue:.3e}"
     return None
