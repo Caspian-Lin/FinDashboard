@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -15,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from finboard_data import releases as release_module
 from finboard_data.releases import (
     DAILY_METRICS_FIELDS,
     FINANCIAL_INDICATORS_FIELDS,
@@ -28,6 +30,7 @@ from finboard_data.releases import (
     ImmutableReleaseError,
     ReleaseDatasetKind,
     ReleaseInstrumentSpec,
+    ReleaseIntegrityError,
 )
 from finboard_data.research import (
     BalanceSheet,
@@ -292,7 +295,7 @@ async def test_financial_indicators_release_freezes_and_reads_latest(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path) -> None:
+async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path, monkeypatch) -> None:
     """#212 PIT 回归:公告锚点 = 公告日次日 00:00(上海时区)。
 
     锚点由 ``TushareResearchDataProvider._parse_financial`` 锚定(ann_date+1);
@@ -339,6 +342,15 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
     assert before == []
     after = await provider.fetch_financial_indicators(symbol, decision_at=anchor)
     assert [item.report_period for item in after] == [date(2024, 3, 31)]
+
+    reads = []
+    read_table = release_module._read_financial_table
+
+    def _count_table_read(path, *, expected_checksum=None):
+        reads.append(path)
+        return read_table(path, expected_checksum=expected_checksum)
+
+    monkeypatch.setattr(release_module, "_read_financial_table", _count_table_read)
     assert await provider.fetch_latest_financial_indicator(
         symbol, decision_at=anchor - timedelta(minutes=1),
     ) is None
@@ -347,8 +359,52 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
         anchor - timedelta(minutes=1), anchor, anchor + timedelta(days=10),
     )) == (None, after[0], after[0])
 
+    other_run = FrozenReleaseProvider(
+        release_root=tmp_path / "releases",
+        release_id="fina-pit-v1",
+        expected_checksum=release.release_checksum,
+    )
+    observation = await other_run.fetch_latest_financial_indicator(symbol, decision_at=anchor)
+    assert observation == after[0]
+    assert len(reads) == 1
 
-def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:
+    reads[0].write_bytes(b"broken")
+    provider_after_corruption = FrozenReleaseProvider(
+        release_root=tmp_path / "releases",
+        release_id="fina-pit-v1",
+        expected_checksum=release.release_checksum,
+    )
+    with pytest.raises(ReleaseIntegrityError, match="文件校验和不一致"):
+        await provider_after_corruption.fetch_latest_financial_indicator(symbol, decision_at=anchor)
+
+
+def test_cached_financial_timeline_preserves_revision_ties(tmp_path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from finboard_data.releases import _read_latest_financial_indicators
+
+    path = tmp_path / "revisions.parquet"
+    first, later = datetime(2024, 8, 2, tzinfo=UTC), datetime(2024, 8, 3, tzinfo=UTC)
+    pq.write_table(pa.table({
+        "report_period": ["2024-03-31", "2024-06-30", "2024-03-31", "2024-06-30", "2024-03-31"],
+        "announcement_date": ["2024-08-01"] * 5,
+        "available_at": [item.isoformat() for item in (later, first, first, later, later)],
+        "return_on_equity": [1, 2, 3, 4, 5],
+    }), path)
+    checksums = {
+        "release_checksum": "test-release",
+        "artifact_checksum": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    dates = (later, first - timedelta(microseconds=1), first, later, first)
+    legacy = _read_latest_financial_indicators(path, "600001.SH", dates)
+    result = _read_latest_financial_indicators(path, "600001.SH", dates, **checksums)
+    assert result == legacy
+    assert [item.return_on_equity if item else None for item in result] == [1, None, 2, 1, 2]
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_single_financial_lookup_ignores_later_invalid_period(tmp_path, verify) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -363,11 +419,15 @@ def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:
         "observed_at": [first, later],
     }), path)
 
-    selected, = _read_latest_financial_indicators(path, "600001.SH", (first,))
+    checksums = {
+        "release_checksum": "test-release",
+        "artifact_checksum": hashlib.sha256(path.read_bytes()).hexdigest(),
+    } if verify else {}
+    selected, = _read_latest_financial_indicators(path, "600001.SH", (first,), **checksums)
     assert selected is not None
     assert selected.report_period == date(2024, 3, 31)
     with pytest.raises(ValueError, match="invalid_later_period"):
-        _read_latest_financial_indicators(path, "600001.SH", (first, later))
+        _read_latest_financial_indicators(path, "600001.SH", (first, later), **checksums)
 
 
 @pytest.mark.asyncio

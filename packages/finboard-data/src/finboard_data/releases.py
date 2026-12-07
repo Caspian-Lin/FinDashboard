@@ -23,14 +23,16 @@ import re
 import shutil
 import tempfile
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
+from itertools import groupby
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
 
@@ -1256,6 +1258,15 @@ class ResearchDatasetRelease:
     # issue #253:发布时可派生的特征名(按 kind 从 RESEARCH_RELEASE_FEATURE_NAMES
     # 推导冻结)。bars 发布为空元组。
     derived_features: tuple[str, ...] = ()
+    _instruments_by_code: dict[str, ReleasedInstrument] = field(
+        init=False, repr=False, compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        by_code: dict[str, ReleasedInstrument] = {}
+        for item in self.instruments:
+            by_code.setdefault(item.code, item)
+        object.__setattr__(self, "_instruments_by_code", by_code)
 
     @property
     def symbol_count(self) -> int:
@@ -1313,16 +1324,16 @@ class ResearchDatasetRelease:
         )
 
     def instrument(self, code: str) -> ReleasedInstrument:
-        for item in self.instruments:
-            if item.code == code:
-                if not item.ready:
-                    raise ReleaseCapabilityError(
-                        f"标的 {code} 在发布 {self.release_id} 中未就绪: {item.issues}"
-                    )
-                return item
-        raise ReleaseCapabilityError(
-            f"标的 {code} 不在发布 {self.release_id} 中,禁止回退到外部数据源"
-        )
+        item = self._instruments_by_code.get(code)
+        if item is None:
+            raise ReleaseCapabilityError(
+                f"标的 {code} 不在发布 {self.release_id} 中,禁止回退到外部数据源"
+            )
+        if not item.ready:
+            raise ReleaseCapabilityError(
+                f"标的 {code} 在发布 {self.release_id} 中未就绪: {item.issues}"
+            )
+        return item
 
     def require_capability(self, key: str) -> AssetCapability:
         for capability in self.capabilities:
@@ -2813,44 +2824,166 @@ def _read_research_records(
     return rows
 
 
-def _read_latest_financial_indicators(
-    path: Path, symbol: str, decision_ats: Sequence[datetime],
-) -> tuple[FinancialIndicator | None, ...]:
-    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
+def _read_financial_table(path: Path, *, expected_checksum: str | None = None) -> pa.Table:
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
-    table = pq.read_table(path, use_threads=False, pre_buffer=False)
-    keys = [key for key in ("report_period", "announcement_date", "available_at", "observed_at")
+    source: Path | pa.BufferReader = path
+    if expected_checksum is not None:
+        payload = path.read_bytes()
+        actual = hashlib.sha256(payload).hexdigest()
+        if actual != expected_checksum:
+            raise ReleaseIntegrityError(f"发布文件校验和不一致: {path.name}")
+        source = pa.BufferReader(payload)
+    with pq.ParquetFile(source, pre_buffer=False) as parquet:
+        return parquet.read(use_threads=False)
+
+
+type _FinancialRowKey = tuple[int, datetime, date]
+
+
+def _financial_row_keys(
+    table: pa.Table, *, last_decision_at: datetime | None = None,
+) -> list[_FinancialRowKey]:
+    keys = [key for key in ("report_period", "announcement_date", "available_at")
             if key in table.column_names]
-    last_decision_at = max(decision_ats)
-    keys_rows: list[tuple[int, datetime, date]] = []
+    rows: list[_FinancialRowKey] = []
     for index, row in enumerate(table.select(keys).to_pylist()):
         available_at = _research_record_available_at(row)
-        if available_at > last_decision_at:
+        if last_decision_at is not None and available_at > last_decision_at:
             continue
         period = _coerce_date(row.get("report_period"))
         if period is None or _coerce_date(row.get("announcement_date")) is None:
             raise DatasetReleaseQualityError("研究数据记录缺少公告日或报告期")
-        keys_rows.append((index, available_at, period))
-    decoded: dict[int, FinancialIndicator] = {}
-    selected: list[FinancialIndicator | None] = []
-    for decision_at in decision_ats:
-        by_period: dict[date, tuple[datetime, int]] = {}
-        for index, available_at, period in keys_rows:
-            if available_at > decision_at:
-                continue
-            previous = by_period.get(period)
-            if previous is None or available_at > previous[0]:
-                by_period[period] = (available_at, index)
-        if not by_period:
-            selected.append(None)
-            continue
-        _, index = max(by_period.values(), key=lambda item: item[0])
-        if index not in decoded:
-            row = table.slice(index, 1).to_pylist()[0]
-            decoded[index] = _financial_indicator_from_release_row(row, symbol=symbol)
-        selected.append(decoded[index])
-    return tuple(selected)
+        rows.append((index, available_at, period))
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class _FinancialTimeline:
+    instants: tuple[datetime, ...]
+    row_indices: tuple[int, ...]
+
+    @property
+    def estimated_bytes(self) -> int:
+        # 每项含 datetime、固定时区与偏移、行号以及两个元组槽位。
+        return 192 * len(self.instants) + 256
+
+    def index_at(self, decision_at: datetime) -> int | None:
+        index = bisect_right(self.instants, decision_at) - 1
+        return self.row_indices[index] if index >= 0 else None
+
+
+def _build_financial_timeline(table: pa.Table) -> _FinancialTimeline | None:
+    try:
+        keys = _financial_row_keys(table)
+    except (TypeError, ValueError, DatasetReleaseQualityError):
+        # 旧数据只有在可见时才校验报告期、公告日。异常数据保留按查询时点的选择路径。
+        return None
+    if any(not isinstance(available_at.tzinfo, timezone) for _, available_at, _ in keys):
+        return None
+
+    instants: list[datetime] = []
+    row_indices: list[int] = []
+    first_visible: dict[date, int] = {}
+    ordered = sorted(keys, key=lambda row: row[1])
+    for instant, rows in groupby(ordered, key=lambda row: row[1]):
+        current: dict[date, int] = {}
+        for row_index, _, period in rows:
+            first_visible[period] = min(row_index, first_visible.get(period, row_index))
+            current.setdefault(period, row_index)
+        # 同一可见时点跨报告期并列时,旧路径比较报告期在物理文件中的首次可见位置。
+        winner = min(current, key=first_visible.__getitem__)
+        instants.append(instant)
+        row_indices.append(current[winner])
+    return _FinancialTimeline(tuple(instants), tuple(row_indices))
+
+
+type _FinancialTableKey = tuple[Path, str, str, int, int, int]
+
+
+class _FinancialTableCache:
+    """复用已验证的不可变 Arrow 缓冲区。时点选择仍在每次读取时执行。"""
+
+    def __init__(self, *, max_bytes: int, max_entries: int) -> None:
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._size = 0
+        self._entries: OrderedDict[_FinancialTableKey, tuple[pa.Table, _FinancialTimeline | None, int]] = OrderedDict()
+        self._lock = Lock()
+        self._read_locks = tuple(Lock() for _ in range(64))
+
+    def read(
+        self, path: Path, *, release_checksum: str, artifact_checksum: str,
+    ) -> tuple[pa.Table, _FinancialTimeline | None]:
+        stat = path.stat()
+        key = (path, release_checksum, artifact_checksum, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        with self._read_locks[hash(key) % len(self._read_locks)]:
+            with self._lock:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    self._entries.move_to_end(key)
+                    return cached[0], cached[1]
+            # SHA 校验与 Parquet 解码消费同一份字节,防止文件在两次读取之间被替换。
+            table = _read_financial_table(path, expected_checksum=artifact_checksum)
+            timeline = _build_financial_timeline(table)
+            size = table.get_total_buffer_size() + (timeline.estimated_bytes if timeline is not None else 0)
+            if self._max_entries < 1 or size > self._max_bytes:
+                return table, timeline
+            with self._lock:
+                while len(self._entries) >= self._max_entries or self._size + size > self._max_bytes:
+                    _, (_, _, evicted_size) = self._entries.popitem(last=False)
+                    self._size -= evicted_size
+                self._entries[key] = (table, timeline, size)
+                self._size += size
+            return table, timeline
+
+
+# 约可容纳一份全市场财报发布。按 Arrow 缓冲区、时点索引和文件数限制容量。
+_FINANCIAL_TABLES = _FinancialTableCache(max_bytes=320 * 1024**2, max_entries=8192)
+
+
+def _read_latest_financial_indicators(
+    path: Path, symbol: str, decision_ats: Sequence[datetime],
+    *,
+    release_checksum: str | None = None,
+    artifact_checksum: str | None = None,
+) -> tuple[FinancialIndicator | None, ...]:
+    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
+    table, timeline = (
+        _FINANCIAL_TABLES.read(path, release_checksum=release_checksum, artifact_checksum=artifact_checksum)
+        if release_checksum is not None and artifact_checksum is not None
+        else (_read_financial_table(path), None)
+    )
+    last_decision_at = max(decision_ats)
+    if timeline is not None:
+        indices = [timeline.index_at(decision_at) for decision_at in decision_ats]
+    else:
+        keys_rows = _financial_row_keys(table, last_decision_at=last_decision_at)
+        indices = []
+        for decision_at in decision_ats:
+            by_period: dict[date, tuple[datetime, int]] = {}
+            for index, available_at, period in keys_rows:
+                if available_at > decision_at:
+                    continue
+                previous = by_period.get(period)
+                if previous is None or available_at > previous[0]:
+                    by_period[period] = (available_at, index)
+            latest = max(by_period.values(), key=lambda item: item[0], default=None)
+            indices.append(latest[1] if latest is not None else None)
+    selected = list(dict.fromkeys(row_index for row_index in indices if row_index is not None))
+    if len(selected) > 1:
+        rows = table.take(selected).to_pylist()
+    elif selected:
+        rows = table.slice(selected[0], 1).to_pylist()
+    else:
+        rows = []
+    decoded = {
+        row_index: _financial_indicator_from_release_row(row, symbol=symbol)
+        for row_index, row in zip(selected, rows, strict=True)
+    }
+    return tuple(decoded[row_index] if row_index is not None else None for row_index in indices)
+
 
 #: daily_metrics 发布行中 :func:`_daily_metrics_from_release_row` 消费的
 #: float payload 列(逐字段对应;#438 预计算矩阵按此抽取 float64)。
@@ -3824,7 +3957,16 @@ class FrozenReleaseProvider:
         artifact = await self._research_artifact(
             ReleaseDatasetKind.FINANCIAL_INDICATORS, symbol, decision_ats[0],
         )
-        return await asyncio.to_thread(_read_latest_financial_indicators, artifact, symbol.code, decision_ats)
+        return await asyncio.to_thread(
+            _read_latest_financial_indicators,
+            artifact,
+            symbol.code,
+            decision_ats,
+            release_checksum=self._release.release_checksum if self._verify_files else None,
+            artifact_checksum=(
+                self._release.instrument(symbol.code).artifact_checksum if self._verify_files else None
+            ),
+        )
 
     async def fetch_income_statements(
         self,

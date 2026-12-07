@@ -15,9 +15,13 @@ Ledoit-Wolf 收缩目标为常数相关系数矩阵,强度由样本量驱动;当
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+from time import perf_counter
 
 import numpy as np
 import numpy.typing as npt
+
+from finboard_backtest.portfolio._cuda_cholesky import cuda_cholesky_check
 
 MIN_OBS_FOR_FULL_COVARIANCE = 30
 """最少观测数:少于该值时收缩强度 → 1.0(完全使用目标矩阵)。"""
@@ -36,12 +40,21 @@ PSD_MIN_EIGENVALUE / 2)`` —— 此前纯数值容差在大 N(N≈5000)时约 1
 修复过的矩阵(最小特征值 >= 1e-12)恒过校验,真坏矩阵(最小特征值 <= 0
 或 NaN / 不对称)照旧被拦。"""
 
+_MIN_CERTIFICATE_ASSETS = 512
+
+
 class CovarianceError(RuntimeError):
     """协方差估计失败 —— 标的为空、窗口不足或矩阵非正定。"""
 
 
+class _CovarianceCertificateSlot:
+    # 证书只用于进程内复用。现有 dataclass 字段和序列化保持原样。
+    __slots__ = ("_positive_definite_digest",)
+    _positive_definite_digest: bytes
+
+
 @dataclass(frozen=True, slots=True)
-class CovarianceEstimate:
+class CovarianceEstimate(_CovarianceCertificateSlot):
     """协方差矩阵估计结果。
 
     属性:
@@ -71,6 +84,38 @@ class CovarianceEstimate:
             raise CovarianceError("shrinkage 必须落在 [0, 1]")
         if self.n_observations <= 0:
             raise CovarianceError("n_observations 必须为正")
+
+    def _matches_positive_definite_certificate(self) -> bool:
+        digest = getattr(self, "_positive_definite_digest", None)
+        matrix = self.matrix
+        return (
+            digest is not None
+            and matrix.shape == (self.n_assets, self.n_assets)
+            and matrix.dtype == np.float64
+            and matrix.flags.c_contiguous
+            and sha256(memoryview(matrix)).digest() == digest
+        )
+
+    def _validation_matrix(self) -> npt.NDArray[np.float64]:
+        matrix = self.matrix
+        if (
+            self.n_assets < _MIN_CERTIFICATE_ASSETS
+            or matrix.dtype != np.float64
+            or not matrix.flags.c_contiguous
+        ):
+            return matrix
+        # 校验后的摘要绑定被求解器实际读到的矩阵。调用者仍可修改原数组。
+        return matrix.copy(order="C")
+
+    def _remember_positive_definite_certificate(self, matrix: npt.NDArray[np.float64]) -> None:
+        if (
+            self.n_assets >= _MIN_CERTIFICATE_ASSETS
+            and matrix.shape == (self.n_assets, self.n_assets)
+            and matrix.dtype == np.float64
+            and matrix.flags.c_contiguous
+        ):
+            digest = sha256(memoryview(matrix)).digest()
+            object.__setattr__(self, "_positive_definite_digest", digest)
 
     @property
     def n_assets(self) -> int:
@@ -163,30 +208,37 @@ def _ledoit_wolf_target_correlation(
     std = np.sqrt(np.diag(sample_cov))
     std_safe = np.where(std > 0, std, 1.0)
     outer_std = np.outer(std_safe, std_safe)
-    corr = sample_cov / outer_std
-    np.fill_diagonal(corr, 1.0)
+    scratch = sample_cov / outer_std
+    np.fill_diagonal(scratch, 1.0)
 
-    k_bar = corr.mean()
-    target_corr = np.full((n_assets, n_assets), k_bar)
-    np.fill_diagonal(target_corr, 1.0)
-    target = target_corr * outer_std
+    k_bar = scratch.mean()
+    target = np.full((n_assets, n_assets), k_bar)
+    np.fill_diagonal(target, 1.0)
+    np.multiply(target, outer_std, out=target)
 
-    mask = outer_std > 0
-    sum_var_diff = 0.0
-    if mask.any():
-        sum_var_diff = np.sum(
-            (sample_cov[mask] - target[mask]) ** 2
-        ) / n_samples
+    # std_safe 的正值来自方差开方, 其余取 1。乘积恒为正, 原先的
+    # outer_std > 0 选择全矩阵。按原布尔索引的行序做同一浮点归约。
+    np.subtract(sample_cov, target, out=scratch)
+    np.square(scratch, out=scratch)
+    sum_var_diff = np.sum(scratch.ravel(order="C")) / n_samples
 
-    off_diag_mask = ~np.eye(n_assets, dtype=bool)
-    prod = np.outer(std, std)
-    off_diag_valid = off_diag_mask & (prod > 0)
+    if np.all(std > 0):
+        # 相邻对角元素之间有 n 个非对角元素。按行序取这些片段,
+        # 与布尔索引去掉对角元素的次序相同。
+        segments = (n_assets - 1, n_assets + 1)
+        entries = sample_cov.ravel(order="C")[1:].reshape(segments)[:, :-1]
+        products = outer_std.ravel()[1:].reshape(segments)[:, :-1]
+        r_ij = entries / products
+    else:
+        np.multiply.outer(std, std, out=outer_std)
+        off_diag_valid = outer_std > 0
+        np.fill_diagonal(off_diag_valid, False)
+        r_ij = sample_cov[off_diag_valid]
+        r_ij /= outer_std[off_diag_valid]
 
-    sum_bar = 0.0
-    if off_diag_valid.any():
-        r_ij = sample_cov[off_diag_valid] / prod[off_diag_valid]
-        r_bar_sq = k_bar ** 2
-        sum_bar = np.sum((r_ij - r_bar_sq) ** 2) / n_samples
+    r_ij -= k_bar ** 2
+    np.square(r_ij, out=r_ij)
+    sum_bar = np.sum(r_ij.ravel(order="C")) / n_samples
 
     denom = sum_var_diff + sum_bar
     if denom <= 0:
@@ -201,6 +253,7 @@ def estimate_covariance(
     returns_by_ticker: dict[str, npt.NDArray[np.float64]],
     *,
     min_observations: int = MIN_OBS_FOR_FULL_COVARIANCE,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate:
     """Ledoit-Wolf 收缩协方差估计。
 
@@ -230,22 +283,142 @@ def estimate_covariance(
 
     sample_cov = np.cov(aligned, rowvar=False, ddof=1)
     target, shrinkage = _ledoit_wolf_target_correlation(sample_cov, n_samples)
-    shrunk = shrinkage * target + (1.0 - shrinkage) * sample_cov
-
     if n_samples < min_observations * 2:
         extra = 1.0 - (n_samples - min_observations) / min_observations
         extra = float(max(0.0, min(1.0, extra)))
         shrinkage = min(1.0, shrinkage + extra * (1.0 - shrinkage))
-        shrunk = shrinkage * target + (1.0 - shrinkage) * sample_cov
 
-    shrunk = _ensure_positive_definite(shrunk)
-
-    return CovarianceEstimate(
-        matrix=shrunk,
+    np.multiply(target, shrinkage, out=target)
+    np.multiply(sample_cov, 1.0 - shrinkage, out=sample_cov)
+    np.add(target, sample_cov, out=target)
+    return _estimate_from_covariance_matrix(
+        target,
         tickers=tickers,
         shrinkage=shrinkage,
         n_observations=n_samples,
+        use_trace_error_bound=use_trace_error_bound,
     )
+
+
+def _estimate_from_covariance_matrix(
+    matrix: npt.NDArray[np.float64],
+    *,
+    tickers: list[str],
+    shrinkage: float,
+    n_observations: int,
+    method: str = "ledoit_wolf",
+    use_trace_error_bound: bool = False,
+) -> CovarianceEstimate:
+    repaired, certified = _repair_covariance(
+        matrix, PSD_MIN_EIGENVALUE, use_trace_error_bound=use_trace_error_bound,
+    )
+    estimate = CovarianceEstimate(repaired, tickers, shrinkage, n_observations, method)
+    if certified:
+        estimate._remember_positive_definite_certificate(repaired)
+    return estimate
+
+
+def _has_positive_definite_margin(
+    matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+    *, use_trace_error_bound: bool = False,
+) -> bool:
+    """只确认最小特征值明显高于门槛。边界交给原特征值求解。"""
+    size = matrix.shape[0]
+    if size < 64 or matrix.dtype != np.float64:
+        return False
+    diagonal = matrix.diagonal()
+    if not np.isfinite(diagonal).all() or float(diagonal.min()) <= min_eigenvalue:
+        return False
+    if use_trace_error_bound:
+        return _verify_positive_definite(matrix, diagonal, min_eigenvalue)
+    # 历史清单保留原来对移位、求和及谱分解舍入采用的余量。
+    with np.errstate(over="ignore"):
+        trace = float(diagonal.sum())
+    shift = min_eigenvalue + 32 * np.finfo(np.float64).eps * (size + 1) * trace
+    if not np.isfinite(shift) or float(diagonal.min()) <= shift:
+        return False
+    if not np.isfinite(matrix).all():
+        return False
+
+    shifted = matrix.copy(order="C")
+    shifted.flat[::size + 1] -= shift
+    return _cholesky_has_positive_pivots(shifted)
+
+
+def _trace_shifted_diagonal(
+    diagonal: npt.NDArray[np.float64], threshold: float | npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    # Rump (2006) 的推论 2.4 和第 3 节稠密界 I。单位舍入为 eps/2。
+    # eps*(n+1)*trace 上界 gamma_(n+1)/(1-gamma_(n+1))*trace 与迹的舍入
+    # (n*eps <= 1/8)。用最小正常数覆盖次正规数及设备下溢。
+    float64 = np.finfo(np.float64)
+    size = diagonal.size
+    trace_roundoff = float64.eps * (size + 1)
+    underflow = 6 * size * (2 * size + float(diagonal.max())) * float64.tiny
+    with np.errstate(over="ignore"):
+        margin = trace_roundoff * float(diagonal.sum()) + underflow
+        shift = np.nextafter(threshold + margin, np.inf)
+        return np.asarray(np.nextafter(diagonal - shift, -np.inf), dtype=np.float64)
+
+
+def _verify_positive_definite(
+    matrix: npt.NDArray[np.float64],
+    diagonal: npt.NDArray[np.float64],
+    threshold: float,
+) -> bool:
+    size = diagonal.size
+    if np.finfo(np.float64).eps * (size + 1) > 0.125 or not np.isfinite(matrix).all():
+        return False
+    shifted_diagonal = _trace_shifted_diagonal(diagonal, threshold)
+    shifted = matrix.copy(order="C")
+    if np.all(shifted_diagonal > 0.0):
+        shifted.flat[::size + 1] = shifted_diagonal
+        if _cholesky_has_positive_pivots(shifted):
+            return True
+
+    # 正对角合同缩放保留正定性。用二的幂只放大低方差坐标以避免
+    # 产生额外舍入或下溢。对角阈值也按每列的缩放平方变换。
+    _, diagonal_exponents = np.frexp(diagonal)
+    exponents = np.clip(-diagonal_exponents // 2, 0, 32)
+    if not exponents.any():
+        return False
+    scales = np.ldexp(np.ones_like(diagonal), exponents)
+    squared_scales = np.square(scales)
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled_diagonal = _trace_shifted_diagonal(
+            diagonal * squared_scales, threshold * squared_scales,
+        )
+        if not np.all(scaled_diagonal > 0.0):
+            return False
+        np.multiply(matrix, scales, out=shifted)
+        np.multiply(shifted, scales[:, np.newaxis], out=shifted)
+    if not np.isfinite(shifted).all():
+        return False
+    shifted.flat[::size + 1] = scaled_diagonal
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
+    verified = _cholesky_has_positive_pivots(shifted)
+    stage = "covariance_scaled_certified" if verified else "covariance_scaled_inconclusive"
+    record_stage_timing(stage, started)
+    return verified
+
+
+def _cholesky_has_positive_pivots(shifted: npt.NDArray[np.float64]) -> bool:
+    device_result = cuda_cholesky_check(shifted)
+    if device_result is not None:
+        return device_result
+
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
+    try:
+        factor_diagonal = np.linalg.cholesky(shifted).diagonal()
+    except np.linalg.LinAlgError:
+        return False
+    finally:
+        record_stage_timing("covariance_cholesky_cpu", started)
+    return bool(np.isfinite(factor_diagonal).all() and np.all(factor_diagonal > 0))
 
 
 def _ensure_positive_definite(
@@ -258,15 +431,42 @@ def _ensure_positive_definite(
     协方差矩阵在数值上可能因舍入误差而非正定(有微小负特征值),
     这里将所有 < min_eigenvalue 的特征值提升到 min_eigenvalue。
     """
+    return _repair_covariance(matrix, min_eigenvalue)[0]
+
+
+def _repair_covariance(
+    matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+    *, use_trace_error_bound: bool = False,
+) -> tuple[npt.NDArray[np.float64], bool]:
+    """返回对称矩阵和可复用的保守正定证明。"""
     sym = (matrix + matrix.T) / 2.0
-    eigenvalues, eigenvectors = np.linalg.eigh(sym)
+    if _has_positive_definite_margin(sym, min_eigenvalue, use_trace_error_bound=use_trace_error_bound):
+        return sym, True
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
+    try:
+        eigenvalues, eigenvectors = np.linalg.eigh(sym)
+    finally:
+        record_stage_timing("covariance_eigh", started)
 
     if eigenvalues.min() >= min_eigenvalue:
-        return sym
+        return sym, False
 
-    clipped = np.maximum(eigenvalues, min_eigenvalue)
-    result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
-    return np.array((result + result.T) / 2.0, dtype=np.float64)
+    started = perf_counter()
+    try:
+        clipped = np.maximum(eigenvalues, min_eigenvalue)
+        # 乘对角矩阵只缩放各列。全为有限非零值时, 单个乘积加零
+        # 与直接缩放逐位一致。零值保留原矩阵乘法的有符号零行为。
+        scaled = eigenvectors * clipped
+        if np.count_nonzero(scaled) == scaled.size and np.isfinite(scaled).all():
+            result = scaled @ eigenvectors.T
+        else:
+            del scaled
+            result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
+        return np.array((result + result.T) / 2.0, dtype=np.float64), False
+    finally:
+        record_stage_timing("covariance_clip", started)
 
 
 __all__ = [

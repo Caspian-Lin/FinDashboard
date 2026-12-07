@@ -34,6 +34,12 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
+_MICROSECONDS_PER_HOUR = 3_600_000_000
+_MICROSECONDS_PER_DAY = 24 * _MICROSECONDS_PER_HOUR
+_MIN_DAY_WITH_INT64_MIDNIGHT = -(2**63) // _MICROSECONDS_PER_DAY + 1
+# 保留一天余量,确保旧路径的 8 小时平移也不会溢出。
+_MAX_DAY_WITH_INT64_MIDNIGHT = (2**63 - 1) // _MICROSECONDS_PER_DAY - 1
+
 
 def _initialize_pyarrow() -> None:
     """在提交线程任务前初始化 PyArrow 原生模块。
@@ -284,6 +290,23 @@ class CloseColumns:
     opens: np.ndarray | None = None
 
 
+def utc_timestamp_days(
+    timestamps: pa.ChunkedArray, *, roll_forward_at_hour_16: bool = False,
+) -> np.ndarray | None:
+    """将无空值的 UTC 微秒时间戳转换为 Unix 日号。"""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if timestamps.type != pa.timestamp("us", "UTC") or timestamps.null_count:
+        return None
+    microseconds = pc.cast(timestamps, pa.int64()).to_numpy()
+    days: np.ndarray = microseconds // _MICROSECONDS_PER_DAY
+    if roll_forward_at_hour_16:
+        hours = microseconds % _MICROSECONDS_PER_DAY // _MICROSECONDS_PER_HOUR
+        days += hours == 16
+    return days
+
+
 def _d1_midnight_us(timestamps: pa.ChunkedArray, symbol: Symbol) -> np.ndarray:
     """timestamp 列批量归一为「当日 00:00 UTC」的 int64 微秒数组(#300)。
 
@@ -294,14 +317,23 @@ def _d1_midnight_us(timestamps: pa.ChunkedArray, symbol: Symbol) -> np.ndarray:
     import pyarrow as pa
     import pyarrow.compute as pc
 
+    roll_forward = symbol.code.endswith((".SH", ".SZ", ".BJ"))
+    days = utc_timestamp_days(timestamps, roll_forward_at_hour_16=roll_forward)
+    if days is not None and (
+        not days.size
+        or _MIN_DAY_WITH_INT64_MIDNIGHT <= int(days.min())
+        <= int(days.max()) <= _MAX_DAY_WITH_INT64_MIDNIGHT
+    ):
+        return days * _MICROSECONDS_PER_DAY
+
     if timestamps.type.tz is None:
         normalised = pc.assume_timezone(timestamps, "UTC")
     else:
         # cast 在 tz-aware 之间保持时刻不变(等价 astimezone(UTC))。
         normalised = pc.cast(timestamps, pa.timestamp("us", "UTC"))
-    if symbol.code.endswith((".SH", ".SZ", ".BJ")):
+    if roll_forward:
         hour16 = pc.equal(pc.hour(normalised), 16)
-        eight_hours = pa.scalar(8 * 3_600_000_000, type=pa.duration("us"))
+        eight_hours = pa.scalar(8 * _MICROSECONDS_PER_HOUR, type=pa.duration("us"))
         normalised = pc.if_else(hour16, pc.add(normalised, eight_hours), normalised)
     midnight = pc.floor_temporal(normalised, unit="day")
     micros: np.ndarray = pc.cast(midnight, pa.int64()).to_numpy(zero_copy_only=False)
@@ -811,7 +843,23 @@ class ParquetCache:
         同长。
         """
 
+        days, closes, opens = ParquetCache.read_close_arrays_sync(
+            path, symbol, period, start, end, include_open,
+        )
+        return CloseColumns(dates=tuple(days.astype("datetime64[D]").tolist()), closes=closes, opens=opens)
+
+    @staticmethod
+    def read_close_arrays_sync(
+        path: Path,
+        symbol: Symbol,
+        period: BarPeriod,
+        start: date | None,
+        end: date | None,
+        include_open: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """同一 D1 读取口径。为矩阵消费方直接保留 Unix 业务日序号。"""
         import numpy as np
+        import pyarrow.compute as pc
         import pyarrow.parquet as pq
 
         if period is not BarPeriod.D1:
@@ -819,32 +867,25 @@ class ParquetCache:
         columns_wanted = (
             ["timestamp", "close"] if not include_open else ["timestamp", "open", "close"]
         )
-        table = pq.read_table(
-            path,
-            columns=columns_wanted,
-            use_threads=False,
-            pre_buffer=False,
-        )
-        import pyarrow.compute as pc
-
+        with pq.ParquetFile(path, pre_buffer=False) as parquet:
+            table = parquet.read(columns=columns_wanted, use_threads=False)
         valid = pc.is_valid(table.column("close"))
         if include_open:
             valid = pc.and_(valid, pc.is_valid(table.column("open")))
         table = table.filter(valid)
         midnight_us = _d1_midnight_us(table.column("timestamp"), symbol)
-        close_arr = table.column("close").to_numpy(zero_copy_only=False)
+        if midnight_us.dtype.kind != "i":
+            raise TypeError("Parquet timestamp 含空业务日")
         # 与 read_close_points_sync / read_bars_sync 同一稳定排序口径。
         order = np.argsort(midnight_us, kind="stable")
-        day_numbers = midnight_us[order] // 86_400_000_000
-        dates_np = day_numbers.astype("datetime64[D]")
-        columns = CloseColumns(
-            dates=tuple(dates_np.tolist()),
-            closes=close_arr[order],
-            opens=None
-            if not include_open
-            else table.column("open").to_numpy(zero_copy_only=False)[order],
-        )
-        return _slice_close_columns(columns, start, end)
+        days = midnight_us[order] // _MICROSECONDS_PER_DAY
+        epoch = date(1970, 1, 1)
+        lo = 0 if start is None else int(np.searchsorted(days, (start - epoch).days))
+        hi = days.size if end is None else int(np.searchsorted(days, (end - epoch).days, side="right"))
+        selected = order[lo:hi]
+        closes = table.column("close").to_numpy(zero_copy_only=False)[selected]
+        opens = table.column("open").to_numpy(zero_copy_only=False)[selected] if include_open else None
+        return days[lo:hi], closes, opens
 
     async def write(
         self,

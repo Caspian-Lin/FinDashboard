@@ -54,7 +54,7 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 | `dataset_release_ids` | 必须与策略验证计划的 `dataset_release_ids` 完全一致 |
 | `factor_snapshot_ids` | single_shot 必须有冻结快照提供决策时点，即使因子观测由序列提供 |
 | `factor_series_ids` | 内容寻址 `FS-` 序列。冻结文件 SHA-256 和锚定发布，后者必须 ⊆ 本次冻结清单 |
-| `parameters` | `decision_schedule` 是多期运行的唯一声明。旧 `rebalance_frequency` 具名拒绝。可选 `covariance_policy_version=lazy_effective_v2` |
+| `parameters` | `decision_schedule` 是多期运行的唯一声明。旧 `rebalance_frequency` 具名拒绝。可选 `covariance_policy_version`，接受 `lazy_effective_v2` 或 `lazy_effective_v3` |
 | `validation_config` / `execution_config` | 死分区：非空即拒 |
 | `portfolio_config` / `risk_config` / `fee_config` / `benchmark_config` | 分区键位不可混 |
 | `data_scope` + `data_scope_resolution_id` | 成对出现；提交期重算比对，漂移即 409 |
@@ -63,11 +63,11 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 
 无代码规格使用现行 `schema_version=v1`。服务端按版本具名拒绝 `v0` 和未知版本。
 
-#477 的协方差政策对 REST 与 `finboard_run_queue` 共用。新提交可在请求的
-`parameters` 中显式声明 `"covariance_policy_version": "lazy_effective_v2"`。
-版本随 manifest 冻结。缺省或空值沿用首次协方差摘要契约。旧运行重放和中断续算
-从原 manifest 读取政策。新版仅在目标覆盖需要时计算首次协方差，输入摘要记录
-组合阶段采用的矩阵，各版本分别验证摘要，跨版本比较实际业务轨迹。
+协方差政策由 REST 与 `finboard_run_queue` 共用，版本随 manifest 冻结。缺省或空值沿用首次协方差摘要，
+旧运行重放和中断续算从源 manifest 取得版本。`lazy_effective_v2` 与 `lazy_effective_v3` 都按目标覆盖需要计算首次协方差，
+并绑定实际采用的矩阵。v2 按行编码矩阵 JSON。v3 对小端 float64 的行序字节计算 SHA-256，同时绑定矩阵形状、
+标的顺序与估计元数据。v3 以舍入误差上界和等价的对角缩放验证原矩阵的正定门槛，
+证明不足时由 CPU 谱分解继续检查。按版本核对摘要，跨版本核对订单、成交、持仓及净值。
 
 新运行由服务端冻结 `parameters.decision_execution_policy_version=market_session_v2`。
 沪深多期研究按北京时间 15:30 的日线可得时间决策，次交易日 09:30 开盘或 15:00

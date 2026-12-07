@@ -113,6 +113,21 @@ class TestD1MidnightUsEquivalence:
             int(ts.timestamp() * 1_000_000) for ts in normalized
         ]
 
+    def test_utc_chunks_before_epoch_keep_hour_16_rule(self) -> None:
+        import pyarrow as pa
+
+        base = datetime(1969, 12, 31, tzinfo=UTC)
+        moments = [base + timedelta(microseconds=offset) for offset in (
+            0, 16 * 3_600_000_000 - 1, 16 * 3_600_000_000, 17 * 3_600_000_000 - 1,
+            17 * 3_600_000_000, 24 * 3_600_000_000,
+        )]
+        timestamps = pa.chunked_array([moments[:3], moments[3:]], type=pa.timestamp("us", "UTC"))
+        a_share = Symbol(code="000001.SZ", market=Market.A_SHARE)
+        us = Symbol(code="AAPL", market=Market.US)
+        day = 86_400_000_000
+        assert _d1_midnight_us(timestamps, a_share).tolist() == [-day, -day, 0, 0, -day, 0]
+        assert _d1_midnight_us(timestamps, us).tolist() == [-day] * 5 + [0]
+
 
 # ---- 列式读取与 close_points 对象路径等值 ------------------------------------
 

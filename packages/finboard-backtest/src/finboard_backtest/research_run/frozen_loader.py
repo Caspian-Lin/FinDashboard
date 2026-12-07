@@ -36,6 +36,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import numpy as np
@@ -248,6 +249,22 @@ def _datetime_epoch_micros(value: datetime) -> int:
     return delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
 
 
+@lru_cache(maxsize=8)
+def _d1_available_calendar(market: Market, start: date, end: date) -> np.ndarray:
+    """用冻结发布日线口径派生 UTC 可见时点,按市场和日期范围复用。"""
+    from finboard_data.releases import d1_available_at
+
+    count = (end - start).days + 1
+    first = start.toordinal()
+    calendar = np.fromiter(
+        (_datetime_epoch_micros(d1_available_at(market, date.fromordinal(first + i))) for i in range(count)),
+        dtype=np.int64,
+        count=count,
+    )
+    calendar.flags.writeable = False
+    return calendar
+
+
 @dataclass(frozen=True, slots=True)
 class SymbolCloseHistory:
     """单标的冻结全区间 close 历史(close 矩阵切片底座,issue #287)。
@@ -319,6 +336,47 @@ class SymbolCloseHistory:
             available_tz_aware=tz_aware,
             available_tz=available_at[0].tzinfo if available_at else None,
             opens=None if opens is None else np.asarray(opens, dtype=np.float64),
+        )
+
+    @classmethod
+    def from_daily_arrays(
+        cls,
+        *,
+        day_numbers: np.ndarray,
+        closes: np.ndarray,
+        opens: np.ndarray | None,
+        market: Market,
+        start: date,
+        end: date,
+        decision_at: datetime,
+    ) -> SymbolCloseHistory:
+        """从已按日期稳定排序的 D1 列构造 PIT 矩阵。"""
+        from finboard_data.releases import d1_available_at
+
+        if day_numbers.size == 0:
+            available_us = np.empty(0, dtype=np.int64)
+        elif (end - start).days <= 366 * 60:
+            start_day = start.toordinal() - _EPOCH_ORDINAL
+            available_us = _d1_available_calendar(market, start, end)[day_numbers - start_day]
+        else:
+            available_us = np.fromiter(
+                (
+                    _datetime_epoch_micros(d1_available_at(market, date.fromordinal(int(day) + _EPOCH_ORDINAL)))
+                    for day in day_numbers
+                ),
+                dtype=np.int64,
+                count=day_numbers.size,
+            )
+        if available_us.size and decision_at.tzinfo is None:
+            raise TypeError("can't compare offset-naive and offset-aware datetimes")
+        cut = int(np.searchsorted(available_us, _datetime_epoch_micros(decision_at), side="right"))
+        return cls(
+            available_at_us=available_us[:cut],
+            date_days=day_numbers[:cut],
+            closes=np.asarray(closes[:cut], dtype=np.float64),
+            available_tz_aware=cut > 0,
+            available_tz=UTC if cut else None,
+            opens=None if opens is None else np.asarray(opens[:cut], dtype=np.float64),
         )
 
     def available_at_at(self, index: int) -> datetime:
@@ -2036,49 +2094,43 @@ async def _load_financial_features(
                 by_period[item.report_period] = item
         return max(by_period.values(), key=lambda item: item.available_at, default=None)
 
-    async def _one(
-        candidate: UniverseCandidate,
-    ) -> tuple[FactorInputRecord | None, bool]:
-        if precomputed is not None and candidate.symbol in precomputed:
-            observation = precomputed[candidate.symbol]
-            if isinstance(observation, ReleaseCapabilityError):
-                return None, True
-            latest = observation
-        else:
-            async with semaphore:
-                symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
-                try:
-                    latest = await _latest(symbol)
-                except ReleaseCapabilityError:
-                    return None, True
-        if latest is None:
-            return None, False
-        return (
-            FactorInputRecord(
-                symbol=candidate.symbol,
-                profile=None,
-                daily=None,
-                financial=latest,
-                industry=None,
-            ),
-            False,
-        )
+    async def _one(candidate: UniverseCandidate) -> FinancialObservation:
+        async with semaphore:
+            symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+            try:
+                return await _latest(symbol)
+            except ReleaseCapabilityError as exc:
+                return exc
 
-    # issue #287:逐候选并发读取(gather + 信号量);结果与异常都按候选顺序
-    # 组装/抛出,与串行实现逐值一致。
-    results = await asyncio.gather(
-        *(_one(candidate) for candidate in candidates), return_exceptions=True
+    # 仅为未预取的标的创建读取任务。按候选顺序消费结果与异常(#287)。
+    pending = [
+        candidate for candidate in candidates
+        if precomputed is None or candidate.symbol not in precomputed
+    ]
+    results = iter(
+        await asyncio.gather(*(_one(candidate) for candidate in pending), return_exceptions=True)
+        if pending else ()
     )
     factor_rows: list[FactorInputRecord] = []
     missing: list[str] = []
-    for candidate, result in zip(candidates, results, strict=True):
-        if isinstance(result, BaseException):
-            raise result
-        record, is_missing = result
-        if is_missing:
+    for candidate in candidates:
+        result = (
+            precomputed[candidate.symbol]
+            if precomputed is not None and candidate.symbol in precomputed
+            else next(results)
+        )
+        if isinstance(result, ReleaseCapabilityError):
             missing.append(candidate.symbol)
-        elif record is not None:
-            factor_rows.append(record)
+        elif isinstance(result, BaseException):
+            raise result
+        elif result is not None:
+            factor_rows.append(FactorInputRecord(
+                symbol=candidate.symbol,
+                profile=None,
+                daily=None,
+                financial=result,
+                industry=None,
+            ))
     if not factor_rows:
         return [], tuple(missing)
     batch = FactorInputBatch(records=tuple(factor_rows), source="tushare", dataset_versions={"research_release": "frozen"})
@@ -2623,35 +2675,57 @@ def _price_feature_history_for_symbol(
     ).astype(np.int64) - 1
     closes = history.closes
     returns = np.diff(closes) / closes[:-1] if n >= 2 else np.empty(0)
-    for k in range(n_periods):
-        ip = int(idx[k])
-        if ip < 0:
+    visible = idx >= 0
+    n_returns = np.minimum(idx, tail_n - 1)
+    eligible = visible & (n_returns >= lookback)
+    if eligible.any():
+        ip = idx[eligible]
+        col = column_of["momentum"]
+        values[eligible, col] = closes[ip] / closes[ip - lookback] - 1.0
+        valid[eligible, col] = True
+
+    for window in windows:
+        eligible = visible & (n_returns >= window)
+        if not eligible.any():
             continue
-        available_at_us[k] = int(history.available_at_us[ip])
-        observed_days[k] = int(history.date_days[ip])
-        lo = max(0, ip + 1 - tail_n)
-        n_ret = ip - lo
-        if ip - lo >= lookback:
-            # closes[-(lookback+1)] = c[ip-lookback](切片倒数第 lookback+1 个)
-            values[k, column_of["momentum"]] = closes[ip] / closes[ip - lookback] - 1.0
-            valid[k, column_of["momentum"]] = True
-        for window in windows:
-            if n_ret >= window:
-                name = f"volatility_{window}d"
-                values[k, column_of[name]] = np.std(returns[ip - window : ip], ddof=1)
-                valid[k, column_of[name]] = True
-        downside_window = min(60, n_ret)
-        if downside_window >= 10:
-            downside = returns[ip - downside_window : ip]
-            downside = downside[downside < 0]
+        col = column_of[f"volatility_{window}d"]
+        # 每行仍是同一段连续收益序列。沿末轴归约保留逐期的浮点运算顺序。
+        recent = np.lib.stride_tricks.sliding_window_view(returns, window)[idx[eligible] - window]
+        values[eligible, col] = np.std(recent, axis=-1, ddof=1)
+        valid[eligible, col] = True
+
+    downside_rows = np.flatnonzero(visible & (n_returns >= 10))
+    col = column_of["downside_volatility"]
+    if downside_rows.size < 8:
+        for row in downside_rows:
+            end = int(idx[row])
+            start = end - min(60, int(n_returns[row]))
+            recent = returns[start:end]
+            downside = recent[recent < 0]
             if downside.size >= 3:
-                name = "downside_volatility"
-                values[k, column_of[name]] = np.std(downside, ddof=1)
-                valid[k, column_of[name]] = True
-        if not valid[k].any():
-            # 该期无任何特征:清掉可见索引占位,``period`` 返回 None。
-            available_at_us[k] = 0
-            observed_days[k] = 0
+                values[row, col] = np.std(downside, ddof=1)
+                valid[row, col] = True
+    else:
+        ends = idx[downside_rows]
+        starts = ends - np.minimum(60, n_returns[downside_rows])
+        negative = returns < 0
+        downside_returns = returns[negative]
+        prefix = np.empty(returns.size + 1, dtype=np.intp)
+        prefix[0] = 0
+        np.cumsum(negative, out=prefix[1:])
+        starts = prefix[starts]
+        counts = prefix[ends] - starts
+        # 负收益保持时间顺序。仅在长度相同的窗口间批量计算。
+        for count in np.unique(counts[counts >= 3]):
+            eligible = counts == count
+            recent = np.lib.stride_tricks.sliding_window_view(downside_returns, int(count))[starts[eligible]]
+            rows = downside_rows[eligible]
+            values[rows, col] = np.std(recent, axis=-1, ddof=1)
+            valid[rows, col] = True
+
+    has_values = valid.any(axis=1)
+    available_at_us[has_values] = history.available_at_us[idx[has_values]]
+    observed_days[has_values] = history.date_days[idx[has_values]]
     return SymbolPriceFeatureHistory(
         columns=columns,
         values=values,
@@ -2755,10 +2829,8 @@ async def build_price_feature_precompute(
     矩阵未覆盖的标的(``None`` / 缺键)经 provider 做一次全区间列式读取
     (同 #371 门控语义)后走同一计算;产出按 ``symbols`` 顺序保留。
 
-    issue #464:主批计算分发给常驻进程池(``process_pool``,#288/#301 同
-    池)——全市场 x 全历史(周频 ~600 期 x 5215 标的)的单标的循环是
-    ~1800 次小 numpy 运算/标的,GIL 内 per-call 开销使单线程批处理实测
-    ~17 分钟;池分发后 ≈ worker_count 倍。池不可用/任务异常降级进程内
+    主批计算优先交给常驻进程池(#464)。同长度收益窗口按行批量归约(#622),
+    每行保留原窗口的采样顺序及样本标准差。池不可用或任务异常时降级进程内
     分块路径(结果逐值一致,close 矩阵预建 #301 同语义)。``progress``
     按 :func:`_make_precompute_ticker` 节流上报 ``precompute price
     k/n`` 帧——该段此前零进度帧,job phase 冻结在 daily 段最后一帧
@@ -2771,7 +2843,8 @@ async def build_price_feature_precompute(
     windows = volatility_windows if volatility_windows is not None else (20, 60, 120)
     release = provider.release
     by_code = {item.code: item for item in release.instruments}
-    scoped = tuple(code for code in by_code if code in set(symbols))
+    symbol_scope = set(symbols)
+    scoped = tuple(code for code in by_code if code in symbol_scope)
     ordered = sorted(decision_ats)
     epochs = np.array([_datetime_epoch_micros(at) for at in ordered], dtype=np.int64)
     ordinals = np.array(

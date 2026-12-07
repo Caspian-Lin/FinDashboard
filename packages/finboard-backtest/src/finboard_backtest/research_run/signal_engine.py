@@ -47,7 +47,7 @@ from decimal import Decimal
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, thread_time
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -73,6 +73,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
 )
 from finboard_backtest.research_run.config_overrides import rank_buffer_rule, section_overrides
 from finboard_backtest.research_run.contracts import (
+    MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
     DecisionBundle,
     DecisionLedgerRecord,
     DecisionLedgerView,
@@ -1156,6 +1157,8 @@ def _covariance_returns(
 
 def _estimate_covariance(
     price_series: Mapping[str, Sequence[float]],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
     """从决策日前价格序列估计协方差(Ledoit-Wolf 收缩 + PD 修复,日收益率尺度)。
 
@@ -1222,12 +1225,16 @@ def _estimate_covariance(
             samples=degenerate[:10],
             n_observations=n_obs,
         )
-    estimate = estimate_covariance(returns_by_ticker, min_observations=2)
+    estimate = estimate_covariance(
+        returns_by_ticker, min_observations=2, use_trace_error_bound=use_trace_error_bound,
+    )
     # 退化标的可能同时落在可估计组(价点足够但序列恒定):取并集去重,避免
     # tickers 出现重复行(builder 覆盖校验会把重复判为坏矩阵)。
     imputed = sorted(set(layout.short_history) | set(degenerate))
     if imputed:
-        estimate = _impute_unestimable_assets(estimate, imputed)
+        estimate = _impute_unestimable_assets(
+            estimate, imputed, use_trace_error_bound=use_trace_error_bound,
+        )
         logger.warning(
             "research_run.covariance_short_history_symbols",
             count=len(imputed),
@@ -1241,13 +1248,14 @@ def _estimate_covariance(
 
 
 def _timed_covariance(
-    price_series: Mapping[str, Sequence[float]], stage: str
+    price_series: Mapping[str, Sequence[float]], stage: str, *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
-    started = perf_counter()
+    started, cpu_started = perf_counter(), thread_time()
     try:
-        return _estimate_covariance(price_series)
+        return _estimate_covariance(price_series, use_trace_error_bound=use_trace_error_bound)
     finally:
-        record_stage_timing(stage, started)
+        record_stage_timing(stage, started, cpu_started=cpu_started)
 
 
 def _validate_skipped_covariance(
@@ -1289,13 +1297,18 @@ def _validate_skipped_covariance(
 
 def _defer_candidate_covariance(
     price_series: Mapping[str, Sequence[float]],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> DeferredCovariance | None:
     layout = _covariance_price_layout(price_series)
     if layout is None:
         return None
     return DeferredCovariance(
         frozenset((*layout.estimable, *layout.short_history)),
-        partial(_timed_covariance, price_series, "initial_covariance"),
+        partial(
+            _timed_covariance, price_series, "initial_covariance",
+            use_trace_error_bound=use_trace_error_bound,
+        ),
         partial(_validate_skipped_covariance, price_series, layout),
     )
 
@@ -1303,6 +1316,8 @@ def _defer_candidate_covariance(
 def _impute_unestimable_assets(
     estimate: CovarianceEstimate,
     symbols: Sequence[str],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate:
     """把无法估计风险的标的以「中位方差 + 零相关」并入估计(2026-09-13)。
 
@@ -1320,8 +1335,7 @@ def _impute_unestimable_assets(
     """
     import numpy as np
 
-    from finboard_backtest.portfolio import CovarianceEstimate as _CovarianceEstimate
-    from finboard_backtest.portfolio.covariance import _ensure_positive_definite
+    from finboard_backtest.portfolio.covariance import _estimate_from_covariance_matrix
 
     median_variance = float(np.median(np.diag(estimate.matrix)))
     if not np.isfinite(median_variance) or median_variance <= 0.0:
@@ -1335,12 +1349,13 @@ def _impute_unestimable_assets(
     matrix[np.ix_(source, source)] = estimate.matrix
     imputed_index = [position[ticker] for ticker in symbols]
     matrix[imputed_index, imputed_index] = median_variance
-    return _CovarianceEstimate(
-        matrix=_ensure_positive_definite(matrix),
+    return _estimate_from_covariance_matrix(
+        matrix,
         tickers=merged,
         shrinkage=estimate.shrinkage,
         n_observations=estimate.n_observations,
         method=estimate.method,
+        use_trace_error_bound=use_trace_error_bound,
     )
 
 
@@ -2751,7 +2766,13 @@ async def iter_decision_load_contexts(
         covariance = None
         deferred_covariance = None
         if manifest.uses_lazy_effective_covariance:
-            deferred_covariance = _defer_candidate_covariance(price_series)
+            deferred_covariance = _defer_candidate_covariance(
+                price_series,
+                use_trace_error_bound=(
+                    manifest.parameters.get("covariance_policy_version")
+                    == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION
+                ),
+            )
         else:
             covariance = await asyncio.to_thread(_timed_covariance, price_series, "initial_covariance")
         return DecisionLoadContext(
@@ -3680,8 +3701,10 @@ class SignalEnginePipelineAdapter:
         if self._input_iterator is None:
             if not self._suspension_loaded:
                 if verified_market is not None:
+                    halt_scan_started = perf_counter()
                     records = await asyncio.to_thread(verified_market.full_session_halts)
                     self._suspension_view = SuspensionView(records)
+                    record_stage_timing("decision_verified_halt_scan", halt_scan_started)
                 else:
                     self._suspension_view = await self._load_suspension_view()
                 self._suspension_loaded = True

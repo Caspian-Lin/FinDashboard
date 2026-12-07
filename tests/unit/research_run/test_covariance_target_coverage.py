@@ -27,6 +27,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from hashlib import sha256
+from json import loads
+from struct import pack
 from typing import Any
 
 import numpy as np
@@ -52,11 +55,15 @@ from finboard_backtest.research_run import (
 from finboard_backtest.research_run import (
     signal_engine as signal_engine_module,
 )
-from finboard_backtest.research_run.contracts import LAZY_COVARIANCE_POLICY_VERSION
+from finboard_backtest.research_run.contracts import (
+    LAZY_COVARIANCE_POLICY_VERSION,
+    MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+)
 from finboard_backtest.research_run.portfolio_pipeline import (
     DeferredCovariance,
     PortfolioDecisionInput,
     PortfolioPipelineAdapter,
+    _covariance_json_parts,
     _covariance_with_target_coverage,
 )
 from finboard_backtest.research_run.signal_engine import (
@@ -244,7 +251,12 @@ def _diagonal(symbols: tuple[str, ...], *, variance: float = 0.0004) -> Covarian
     )
 
 
-def test_covariance_version_submission_and_fingerprint_are_explicit(manifest_factory) -> None:
+@pytest.mark.parametrize("covariance_policy", [
+    LAZY_COVARIANCE_POLICY_VERSION, MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+])
+def test_covariance_version_submission_and_fingerprint_are_explicit(
+    manifest_factory, covariance_policy: str,
+) -> None:
     original = manifest_factory()
     assert not original.uses_lazy_effective_covariance
     assert "covariance_policy_version" not in original.parameters
@@ -263,7 +275,7 @@ def test_covariance_version_submission_and_fingerprint_are_explicit(manifest_fac
     })
     assert omitted.parameters == null.parameters == {}
     explicit = ResearchRunSubmitInput.model_validate({
-        **body, "parameters": {"covariance_policy_version": LAZY_COVARIANCE_POLICY_VERSION},
+        **body, "parameters": {"covariance_policy_version": covariance_policy},
     })
     updated = replace(original, parameters=explicit.parameters)
     assert updated.uses_lazy_effective_covariance
@@ -273,6 +285,29 @@ def test_covariance_version_submission_and_fingerprint_are_explicit(manifest_fac
         ResearchRunSubmitInput.model_validate({**body, "parameters": invalid})
     with pytest.raises(ValueError, match="covariance_policy_version"):
         replace(original, parameters=invalid)
+
+
+def test_covariance_matrix_digest_hashes_canonical_bytes_and_signed_zero() -> None:
+    data = np.array([[1.0, -0.0], [0.0, 2e-100]], dtype=">f8", order="F")
+    estimate = CovarianceEstimate(
+        matrix=data, tickers=["B.SH", "A.SH"], shrinkage=0.25, n_observations=40,
+    )
+    payload = loads("".join(_covariance_json_parts(estimate, use_matrix_digest=True)))
+    assert payload["tickers"] == ["B.SH", "A.SH"]
+    assert payload["shrinkage"] == 0.25
+    assert payload["n_observations"] == 40
+    assert payload["matrix"] == {
+        "encoding": "float64_le_row_major",
+        "shape": [2, 2],
+        "sha256": sha256(pack("<4d", 1.0, -0.0, 0.0, 2e-100)).hexdigest(),
+    }
+    native = replace(estimate, matrix=np.asarray(data, dtype=np.float64, order="C"))
+    assert loads("".join(_covariance_json_parts(native, use_matrix_digest=True))) == payload
+    native.matrix[0, 1] = 0.0
+    assert loads("".join(_covariance_json_parts(native, use_matrix_digest=True))) != payload
+    native.matrix[0, 1] = np.nan
+    with pytest.raises(ValueError, match="有限值"):
+        list(_covariance_json_parts(native, use_matrix_digest=True))
 
 
 def test_deferred_coverage_rebuild_skips_first_estimate() -> None:
@@ -485,13 +520,13 @@ class TestPipelineCoverageIntegration:
 
     @staticmethod
     async def _run(
-        manifest_factory, *, provider: Any, versioned: bool = False,
+        manifest_factory, *, provider: Any, covariance_policy: str | None = None,
     ) -> list[Any]:
         manifest = manifest_factory(run_id="RR-coverage", idempotency_key="idem-coverage")
         manifest = replace(
             manifest,
-            parameters={"covariance_policy_version": LAZY_COVARIANCE_POLICY_VERSION}
-            if versioned else manifest.parameters,
+            parameters={"covariance_policy_version": covariance_policy}
+            if covariance_policy is not None else manifest.parameters,
             portfolio_config={
                 "overrides": {
                     "max_weight_per_asset": 0.5,
@@ -515,7 +550,7 @@ class TestPipelineCoverageIntegration:
             provider=provider,
             day=3,
         )
-        if versioned:
+        if covariance_policy is not None:
             def unexpected() -> CovarianceEstimate:
                 pytest.fail("covered target rebuild should not require the first matrix")
 
@@ -559,8 +594,11 @@ class TestPipelineCoverageIntegration:
         assert risk_outcomes
         assert risk_outcomes[0].passed
 
+    @pytest.mark.parametrize("covariance_policy", [
+        LAZY_COVARIANCE_POLICY_VERSION, MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+    ])
     async def test_versioned_covariance_keeps_the_business_trajectory(
-        self, manifest_factory,
+        self, manifest_factory, covariance_policy: str,
     ) -> None:
         pool = ("A.SH", "B.SH", "C.SH")
         series = {symbol: _prices(40, seed=index) for index, symbol in enumerate(pool)}
@@ -573,8 +611,12 @@ class TestPipelineCoverageIntegration:
             "11029ca4f3f644326cdc0d8f3148c09a338bd8abf0965151e979c08edd7af021",
             "c22ae1bd2bc4eee69adbcdd70d54ae47f45cf875a51fb0cc799c69622ef1513e",
         ]
-        revised = await self._run(manifest_factory, provider=provider, versioned=True)
-        repeated = await self._run(manifest_factory, provider=provider, versioned=True)
+        revised = await self._run(
+            manifest_factory, provider=provider, covariance_policy=covariance_policy,
+        )
+        repeated = await self._run(
+            manifest_factory, provider=provider, covariance_policy=covariance_policy,
+        )
         for before, after, repeat in zip(legacy, revised, repeated, strict=True):
             assert before.ledger == after.ledger
             assert before.positions == after.positions

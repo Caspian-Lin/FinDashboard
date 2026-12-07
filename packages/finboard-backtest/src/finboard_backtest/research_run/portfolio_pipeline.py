@@ -20,7 +20,8 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from time import perf_counter
+from hashlib import sha256
+from time import perf_counter, thread_time
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -81,7 +82,7 @@ from finboard_backtest.research_run.config_overrides import (
     section_overrides,
 )
 from finboard_backtest.research_run.contracts import (
-    LAZY_COVARIANCE_POLICY_VERSION,
+    MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
     TURNOVER_PROJECTION_POLICY_VERSION,
     CapitalTierOutcome,
     ConstraintOutcome,
@@ -127,7 +128,7 @@ from finboard_backtest.research_run.raw_execution import (
     raw_open_policy,
     uses_verified_raw,
 )
-from finboard_backtest.research_run.stage_timing import record_stage_timing
+from finboard_backtest.research_run.stage_timing import measure_stage, record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     AllocationMethod,
     ConstraintName,
@@ -924,7 +925,9 @@ class PortfolioPipelineAdapter:
         open_policy: RawOpenPolicy | None = None,
     ) -> DecisionBundle:
         if self._raw is not None:
-            self._raw.advance(state, item.business_date)
+            with measure_stage("decision_raw_advance"):
+                self._raw.advance(state, item.business_date)
+            raw_started, raw_cpu_started = perf_counter(), thread_time()
             if rank_buffer is not None:
                 assert manifest.max_positions is not None
                 item = replace(item, signals=_rank_buffer_signals(
@@ -947,18 +950,19 @@ class PortfolioPipelineAdapter:
             execution_prices: dict[str, float] = {}
             lot_info = dict(item.lot_info)
             # Reuse each symbol's verified bars for both dates and its volume estimate.
-            for symbol in sorted(symbols):
-                if (price := market.bar_price(symbol, execution_day, price_field)) is not None:
-                    execution_prices[symbol] = float(price)
-                prices[symbol] = float(market.mark(symbol, item.business_date))
-                lot_info[symbol] = replace(
-                    lot_info[symbol],
-                    available_volume=market.prior_volume(
-                        symbol, item.business_date + timedelta(days=1)
-                        if open_policy is not None else execution_day,
-                    ),
-                    max_participation=execution_model.max_volume_participation,
-                )
+            with market.prefetch_bars(sorted(symbols)) as ordered_symbols:
+                for symbol in ordered_symbols:
+                    if (price := market.bar_price(symbol, execution_day, price_field)) is not None:
+                        execution_prices[symbol] = float(price)
+                    prices[symbol] = float(market.mark(symbol, item.business_date))
+                    lot_info[symbol] = replace(
+                        lot_info[symbol],
+                        available_volume=market.prior_volume(
+                            symbol, item.business_date + timedelta(days=1)
+                            if open_policy is not None else execution_day,
+                        ),
+                        max_participation=execution_model.max_volume_participation,
+                    )
             bound_ids = (ref[0] for ref in frozen_execution_refs(manifest.parameters).values())
             item = replace(
                 item,
@@ -970,6 +974,7 @@ class PortfolioPipelineAdapter:
                 # Sizing sees only completed volume through the decision session.
                 lot_info=lot_info,
             )
+            record_stage_timing("decision_raw_prepare", raw_started, cpu_started=raw_cpu_started)
         order_minimums = _research_order_minimums(manifest, item)
         if order_minimums:
             item = replace(item, lot_info={
@@ -1042,7 +1047,11 @@ class PortfolioPipelineAdapter:
         factor_exposures = {
             factor: values for factor, values in observations.items() if factor in declared_factors
         }
-        covariance = _covariance_with_target_coverage(item, current_weights=current_weights)
+        covariance_policy = manifest.parameters.get("covariance_policy_version")
+        covariance = _covariance_with_target_coverage(
+            item, current_weights=current_weights,
+            use_trace_error_bound=covariance_policy == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+        )
         build_input = PortfolioBuildInput(
                 signals=signals,
                 method=allocation_method,
@@ -1059,9 +1068,9 @@ class PortfolioPipelineAdapter:
                 max_positions=max_positions,
                 position_scores=item.position_scores,
         )
-        build_started = perf_counter()
+        build_started, build_cpu_started = perf_counter(), thread_time()
         built = build_portfolio(build_input)
-        record_stage_timing("decision_portfolio_build", build_started)
+        record_stage_timing("decision_portfolio_build", build_started, cpu_started=build_cpu_started)
         target_after_constraints = built.target_after_constraints
         turnover_limit = _turnover_limit(manifest)
         turnover_outcomes: tuple[ConstraintOutcome, ...] = ()
@@ -1074,14 +1083,15 @@ class PortfolioPipelineAdapter:
                     TURNOVER_PROJECTION_POLICY_VERSION
                 )
                 signal_symbols = {signal.symbol for signal in signals}
-                built_with_turnover = _build_turnover_target(
-                    build_input, target_after_constraints.weights, turnover_limit,
-                    reserve_budget=projection_version is not None,
-                    no_signal_weight_caps={
-                        symbol: current_weights[symbol]
-                        for symbol in current_weights.keys() - signal_symbols
-                    } if records_retention else None,
-                )
+                with measure_stage("decision_turnover_projection"):
+                    built_with_turnover = _build_turnover_target(
+                        build_input, target_after_constraints.weights, turnover_limit,
+                        reserve_budget=projection_version is not None,
+                        no_signal_weight_caps={
+                            symbol: current_weights[symbol]
+                            for symbol in current_weights.keys() - signal_symbols
+                        } if records_retention else None,
+                    )
                 target_after_constraints = built_with_turnover.target_after_constraints
                 built = replace(built, adjustments=built_with_turnover.adjustments)
                 if records_retention:
@@ -1230,11 +1240,12 @@ class PortfolioPipelineAdapter:
         marks: dict[str, float] | None
         if open_policy is not None:
             assert self._raw is not None
-            orders, fills, marks = _execute_raw_open_plan(
-                manifest, item, index, plan, instructions, state, execution_model,
-                timeline=self._raw, policy=open_policy, turnover_notional_cap=execution_turnover_cap,
-                forced_sales=forced_sales, historical_stamp_duty=historical_stamp_duty,
-            )
+            with measure_stage("decision_raw_open_plan"):
+                orders, fills, marks = _execute_raw_open_plan(
+                    manifest, item, index, plan, instructions, state, execution_model,
+                    timeline=self._raw, policy=open_policy, turnover_notional_cap=execution_turnover_cap,
+                    forced_sales=forced_sales, historical_stamp_duty=historical_stamp_duty,
+                )
         else:
             corporate_events = self._raw.open_day(state, item.execution_at.date()) if self._raw else []
             orders, fills = _execute_research_plan(
@@ -1307,20 +1318,23 @@ class PortfolioPipelineAdapter:
         # features/candidates 截面的 canonical 文本片段 —— 随 bundle 交给
         # persist 阶段直接拼接,artifact 落库不再对同一截面二次编码
         # (checksum 值不变:同一份文本的 sha256,回归测试逐字节钉死)。
-        encode_started = perf_counter()
+        encode_started, encode_cpu_started = perf_counter(), thread_time()
         input_fragments: dict[str, str] = {}
         checksum_payload = item._checksum_payload(None)
         checksum_covariance = item.covariance
         if manifest.uses_lazy_effective_covariance:
             checksum_covariance = covariance
-            checksum_payload["covariance_policy_version"] = LAZY_COVARIANCE_POLICY_VERSION
+            checksum_payload["covariance_policy_version"] = covariance_policy
+        covariance_fragments = None
+        if checksum_covariance is not None:
+            covariance_fragments = {"covariance": _covariance_json_parts(
+                checksum_covariance,
+                use_matrix_digest=covariance_policy == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+            )}
         input_checksum = canonical_json_digest(
-            checksum_payload,
-            fragments={"covariance": _covariance_json_parts(checksum_covariance)}
-            if checksum_covariance is not None else None,
-            capture=input_fragments,
+            checksum_payload, fragments=covariance_fragments, capture=input_fragments,
         )
-        record_stage_timing("decision_input_checksum", encode_started)
+        record_stage_timing("decision_input_checksum", encode_started, cpu_started=encode_cpu_started)
         evidence = ResearchPipelineEvidence(
             manifest_input_checksum=manifest.input_checksum,
             input_checksum=input_checksum,
@@ -1334,7 +1348,9 @@ class PortfolioPipelineAdapter:
         )
 
 
-def _covariance_json_parts(covariance: CovarianceEstimate) -> Iterator[str]:
+def _covariance_json_parts(
+    covariance: CovarianceEstimate, *, use_matrix_digest: bool = False,
+) -> Iterator[str]:
     def matrix_rows() -> Iterator[str]:
         yield "["
         for index, row in enumerate(covariance.matrix):
@@ -1345,11 +1361,28 @@ def _covariance_json_parts(covariance: CovarianceEstimate) -> Iterator[str]:
 
     return iter_canonical_json_parts({
         "tickers": covariance.tickers,
-        "matrix": None,
+        "matrix": _covariance_matrix_digest(covariance) if use_matrix_digest else None,
         "shrinkage": covariance.shrinkage,
         "n_observations": covariance.n_observations,
         "method": covariance.method,
-    }, fragments={"matrix": matrix_rows()})
+    }, fragments=None if use_matrix_digest else {"matrix": matrix_rows()})
+
+
+def _covariance_matrix_digest(covariance: CovarianceEstimate) -> dict[str, object]:
+    matrix = covariance.matrix
+    digest = sha256()
+    for start in range(0, matrix.shape[0], 128):
+        # Canonical v3 bytes use little-endian float64 in row order. Copy at
+        # most one block for a strided matrix or on a big-endian host.
+        rows = np.asarray(matrix[start : start + 128], dtype="<f8", order="C")
+        if not np.isfinite(rows).all():
+            raise ValueError("协方差矩阵必须由有限值组成")
+        digest.update(memoryview(rows).cast("B"))
+    return {
+        "encoding": "float64_le_row_major",
+        "shape": list(matrix.shape),
+        "sha256": digest.hexdigest(),
+    }
 
 
 def _rank_buffer_signals(
@@ -1651,6 +1684,7 @@ def _covariance_with_target_coverage(
     item: PortfolioDecisionInput,
     *,
     current_weights: Mapping[str, float],
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
     """按「信号标的与当前持仓」补齐协方差覆盖(2026-09-13 事故修复)。
 
@@ -1693,7 +1727,9 @@ def _covariance_with_target_coverage(
             resolved=len(series),
         )
         return deferred.evaluate() if deferred is not None else covariance
-    rebuilt = _timed_covariance(series, "target_covariance_rebuild")
+    rebuilt = _timed_covariance(
+        series, "target_covariance_rebuild", use_trace_error_bound=use_trace_error_bound,
+    )
     if rebuilt is None:
         logger.warning(
             "research_run.covariance_coverage_rebuild_failed",

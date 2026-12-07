@@ -169,6 +169,7 @@ class FrozenArtifactRef:
 
 
 LAZY_COVARIANCE_POLICY_VERSION = "lazy_effective_v2"
+MATRIX_DIGEST_COVARIANCE_POLICY_VERSION = "lazy_effective_v3"
 POSITION_LIMIT_POLICY_VERSION = "ranked_targets_and_fills_v1"
 LEGACY_SESSION_EXECUTION_POLICY_VERSION = "session_aligned_v1"
 DECISION_EXECUTION_POLICY_VERSION = "market_session_v2"
@@ -177,9 +178,12 @@ TURNOVER_PROJECTION_POLICY_VERSION = "reserve_for_constraints_v2"
 
 
 def validate_covariance_policy_version(value: object) -> None:
-    if value is not None and value != LAZY_COVARIANCE_POLICY_VERSION:
+    if value not in (
+        None, LAZY_COVARIANCE_POLICY_VERSION, MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+    ):
         raise ValueError(
-            f"parameters.covariance_policy_version 仅接受 {LAZY_COVARIANCE_POLICY_VERSION}"
+            "parameters.covariance_policy_version 仅接受 "
+            f"{LAZY_COVARIANCE_POLICY_VERSION} 或 {MATRIX_DIGEST_COVARIANCE_POLICY_VERSION}"
         )
 
 
@@ -287,7 +291,9 @@ class ResearchRunManifest:
 
     @property
     def uses_lazy_effective_covariance(self) -> bool:
-        return self.parameters.get("covariance_policy_version") == LAZY_COVARIANCE_POLICY_VERSION
+        return self.parameters.get("covariance_policy_version") in (
+            LAZY_COVARIANCE_POLICY_VERSION, MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+        )
 
     @property
     def requires_execution_session_bar(self) -> bool:

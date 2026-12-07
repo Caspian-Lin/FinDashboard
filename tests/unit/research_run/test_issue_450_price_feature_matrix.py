@@ -25,7 +25,9 @@ from finboard_backtest.factor_lab import (
 from finboard_backtest.research_run.contracts import UniverseCandidate
 from finboard_backtest.research_run.frozen_loader import (
     SymbolCloseHistory,
+    _datetime_epoch_micros,
     _load_close_histories,
+    _period_features_for_symbol,
     build_price_feature_snapshot_from_close_matrix,
 )
 from finboard_data.factor_lab import FeatureObservation
@@ -225,6 +227,48 @@ def test_tail_slice_equals_full_series_math() -> None:
     assert _observation_map(_obs(closes)) == _observation_map(_obs(closes[-130:]))
 
 
+def test_price_feature_batch_keeps_scalar_float_bits() -> None:
+    epoch = date(1970, 1, 1)
+    first = datetime(2023, 1, 2, 7, 30, tzinfo=UTC)
+    available = tuple(first + timedelta(days=index) for index in range(440))
+    closes = 10.0 + np.cumsum(np.random.default_rng(622).uniform(-0.20, 0.22, len(available)))
+    history = SymbolCloseHistory.from_sequences(
+        available_at=available, dates=tuple(item.date() for item in available), closes=closes,
+    )
+    assert history is not None
+    decisions = tuple(
+        first + timedelta(days=index, microseconds=-int(index % 2 == 0))
+        for index in range(-5, 440, 9)
+    )
+    windows = (20, 60, 120)
+    result = _period_features_for_symbol(
+        history,
+        np.array([_datetime_epoch_micros(item) for item in decisions], dtype=np.int64),
+        np.array([(item.date() - epoch).days for item in decisions], dtype=np.int64),
+        lookback=20, windows=windows, tail_n=121,
+    )
+    for decision_at, row in zip(decisions, result, strict=True):
+        last = history.visible_index(decision_at)
+        if last < 0:
+            assert row is None
+            continue
+        observed_at = available[last].replace(hour=0, minute=0)
+        expected = price_observations_from_closes(
+            source="sample", source_version="v1", symbol="600001.SH",
+            market=Market.A_SHARE, asset_class=AssetClass.EQUITY,
+            closes=closes[: last + 1], last_timestamp=observed_at, last_available_at=available[last],
+            momentum_lookback=20, volatility_windows=windows,
+        )
+        if expected:
+            assert row is not None
+            assert row.available_at == available[last]
+            assert row.observed_at == observed_at
+            assert row.names == tuple(item.feature_name for item in expected)
+            assert np.asarray(row.values).tobytes() == np.asarray([item.value for item in expected]).tobytes()
+        else:
+            assert row is None
+
+
 def test_available_at_at_roundtrip_exact() -> None:
     """epoch 微秒 + 保留时区的重建与原值逐值相等(含微秒与 +08:00)。"""
     aware = [
@@ -421,7 +465,6 @@ def test_price_precompute_process_task_matches_history_fn() -> None:
     import numpy as np
 
     from finboard_backtest.research_run.frozen_loader import (
-        _period_features_for_symbol,
         _price_precompute_process_task,
         _PricePrecomputeTask,
     )
