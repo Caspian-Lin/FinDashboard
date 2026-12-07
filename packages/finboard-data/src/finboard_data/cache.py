@@ -811,7 +811,23 @@ class ParquetCache:
         同长。
         """
 
+        days, closes, opens = ParquetCache.read_close_arrays_sync(
+            path, symbol, period, start, end, include_open,
+        )
+        return CloseColumns(dates=tuple(days.astype("datetime64[D]").tolist()), closes=closes, opens=opens)
+
+    @staticmethod
+    def read_close_arrays_sync(
+        path: Path,
+        symbol: Symbol,
+        period: BarPeriod,
+        start: date | None,
+        end: date | None,
+        include_open: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """同一 D1 读取口径。为矩阵消费方直接保留 Unix 业务日序号。"""
         import numpy as np
+        import pyarrow.compute as pc
         import pyarrow.parquet as pq
 
         if period is not BarPeriod.D1:
@@ -819,32 +835,25 @@ class ParquetCache:
         columns_wanted = (
             ["timestamp", "close"] if not include_open else ["timestamp", "open", "close"]
         )
-        table = pq.read_table(
-            path,
-            columns=columns_wanted,
-            use_threads=False,
-            pre_buffer=False,
-        )
-        import pyarrow.compute as pc
-
+        with pq.ParquetFile(path, pre_buffer=False) as parquet:
+            table = parquet.read(columns=columns_wanted, use_threads=False)
         valid = pc.is_valid(table.column("close"))
         if include_open:
             valid = pc.and_(valid, pc.is_valid(table.column("open")))
         table = table.filter(valid)
         midnight_us = _d1_midnight_us(table.column("timestamp"), symbol)
-        close_arr = table.column("close").to_numpy(zero_copy_only=False)
+        if midnight_us.dtype.kind != "i":
+            raise TypeError("Parquet timestamp 含空业务日")
         # 与 read_close_points_sync / read_bars_sync 同一稳定排序口径。
         order = np.argsort(midnight_us, kind="stable")
-        day_numbers = midnight_us[order] // 86_400_000_000
-        dates_np = day_numbers.astype("datetime64[D]")
-        columns = CloseColumns(
-            dates=tuple(dates_np.tolist()),
-            closes=close_arr[order],
-            opens=None
-            if not include_open
-            else table.column("open").to_numpy(zero_copy_only=False)[order],
-        )
-        return _slice_close_columns(columns, start, end)
+        days = midnight_us[order] // 86_400_000_000
+        epoch = date(1970, 1, 1)
+        lo = 0 if start is None else int(np.searchsorted(days, (start - epoch).days))
+        hi = days.size if end is None else int(np.searchsorted(days, (end - epoch).days, side="right"))
+        selected = order[lo:hi]
+        closes = table.column("close").to_numpy(zero_copy_only=False)[selected]
+        opens = table.column("open").to_numpy(zero_copy_only=False)[selected] if include_open else None
+        return days[lo:hi], closes, opens
 
     async def write(
         self,

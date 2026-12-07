@@ -1211,6 +1211,24 @@ def _init_price_feature_process(
     )
 
 
+def _close_worker_artifact(
+    context: _PriceFeatureProcessContext, code: str,
+) -> tuple[_PriceFeatureProcessInstrument, Path]:
+    item = context.instruments.get(code)
+    if item is None:
+        raise FactorAnalysisError(f"进程 worker 找不到标的: {code}")
+    artifact = _safe_release_artifact(context.release_dir, item.artifact_path)
+    if context.verify_files and artifact not in _WORKER_VERIFIED:
+        actual = _sha256_file(artifact)
+        if actual != item.artifact_checksum:
+            raise ReleaseIntegrityError(
+                f"{code} 文件校验和不一致: expected={item.artifact_checksum} "
+                f"actual={actual}"
+            )
+        _WORKER_VERIFIED.add(artifact)
+    return item, artifact
+
+
 def _read_close_history_in_worker(
     context: _PriceFeatureProcessContext,
     code: str,
@@ -1228,19 +1246,7 @@ def _read_close_history_in_worker(
     issue #336:``include_open=True`` 时附带 open 平行序列。
     """
 
-    item = context.instruments.get(code)
-    if item is None:
-        raise FactorAnalysisError(f"进程 worker 找不到标的: {code}")
-    artifact = _safe_release_artifact(context.release_dir, item.artifact_path)
-    if context.verify_files and artifact not in _WORKER_VERIFIED:
-        actual = _sha256_file(artifact)
-        if actual != item.artifact_checksum:
-            raise ReleaseIntegrityError(
-                f"{code} 文件校验和不一致: expected={item.artifact_checksum} "
-                f"actual={actual}"
-            )
-        _WORKER_VERIFIED.add(artifact)
-
+    item, artifact = _close_worker_artifact(context, code)
     symbol = Symbol(code, item.market)
     if context.period is BarPeriod.D1:
         return close_history_from_columns(
@@ -1287,6 +1293,25 @@ def _compute_close_history_process_task(
     context = _PRICE_FEATURE_PROCESS_CONTEXT
     if context is None:
         raise RuntimeError("特征计算进程未初始化")
+    if context.period is BarPeriod.D1:
+        item, artifact = _close_worker_artifact(context, task.code)
+        days, closes, opens = ParquetCache.read_close_arrays_sync(
+            artifact,
+            Symbol(task.code, item.market),
+            context.period,
+            task.start,
+            task.end,
+            task.include_open,
+        )
+        return task.code, SymbolCloseHistory.from_daily_arrays(
+            day_numbers=days,
+            closes=closes,
+            opens=opens,
+            market=item.market,
+            start=task.start,
+            end=task.end,
+            decision_at=task.decision_at,
+        )
     columns = _read_close_history_in_worker(
         context,
         task.code,

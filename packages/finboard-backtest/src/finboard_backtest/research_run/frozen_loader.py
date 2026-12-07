@@ -36,6 +36,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import numpy as np
@@ -248,6 +249,22 @@ def _datetime_epoch_micros(value: datetime) -> int:
     return delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
 
 
+@lru_cache(maxsize=8)
+def _d1_available_calendar(market: Market, start: date, end: date) -> np.ndarray:
+    """用冻结发布日线口径派生 UTC 可见时点,按市场和日期范围复用。"""
+    from finboard_data.releases import d1_available_at
+
+    count = (end - start).days + 1
+    first = start.toordinal()
+    calendar = np.fromiter(
+        (_datetime_epoch_micros(d1_available_at(market, date.fromordinal(first + i))) for i in range(count)),
+        dtype=np.int64,
+        count=count,
+    )
+    calendar.flags.writeable = False
+    return calendar
+
+
 @dataclass(frozen=True, slots=True)
 class SymbolCloseHistory:
     """单标的冻结全区间 close 历史(close 矩阵切片底座,issue #287)。
@@ -319,6 +336,47 @@ class SymbolCloseHistory:
             available_tz_aware=tz_aware,
             available_tz=available_at[0].tzinfo if available_at else None,
             opens=None if opens is None else np.asarray(opens, dtype=np.float64),
+        )
+
+    @classmethod
+    def from_daily_arrays(
+        cls,
+        *,
+        day_numbers: np.ndarray,
+        closes: np.ndarray,
+        opens: np.ndarray | None,
+        market: Market,
+        start: date,
+        end: date,
+        decision_at: datetime,
+    ) -> SymbolCloseHistory:
+        """从已按日期稳定排序的 D1 列构造 PIT 矩阵。"""
+        from finboard_data.releases import d1_available_at
+
+        if day_numbers.size == 0:
+            available_us = np.empty(0, dtype=np.int64)
+        elif (end - start).days <= 366 * 60:
+            start_day = start.toordinal() - _EPOCH_ORDINAL
+            available_us = _d1_available_calendar(market, start, end)[day_numbers - start_day]
+        else:
+            available_us = np.fromiter(
+                (
+                    _datetime_epoch_micros(d1_available_at(market, date.fromordinal(int(day) + _EPOCH_ORDINAL)))
+                    for day in day_numbers
+                ),
+                dtype=np.int64,
+                count=day_numbers.size,
+            )
+        if available_us.size and decision_at.tzinfo is None:
+            raise TypeError("can't compare offset-naive and offset-aware datetimes")
+        cut = int(np.searchsorted(available_us, _datetime_epoch_micros(decision_at), side="right"))
+        return cls(
+            available_at_us=available_us[:cut],
+            date_days=day_numbers[:cut],
+            closes=np.asarray(closes[:cut], dtype=np.float64),
+            available_tz_aware=cut > 0,
+            available_tz=UTC if cut else None,
+            opens=None if opens is None else np.asarray(opens[:cut], dtype=np.float64),
         )
 
     def available_at_at(self, index: int) -> datetime:

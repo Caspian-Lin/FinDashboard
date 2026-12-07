@@ -26,6 +26,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
 from finboard_backtest.research_run.contracts import UniverseCandidate
@@ -39,6 +40,7 @@ from finboard_data.releases import (
     FrozenDatasetReleaseBuilder,
     FrozenReleaseProvider,
     ReleaseInstrumentSpec,
+    d1_available_at,
     default_execution_metadata,
 )
 from finboard_shared.models import Bar, Symbol
@@ -121,6 +123,36 @@ def _assert_equivalent(
         assert history.series_until(as_of) == reference.series_until(as_of)
         if want_open:
             assert history.open_at(as_of) == reference.open_at(as_of)
+
+
+def test_native_daily_arrays_match_sequence_on_us_dst_boundaries() -> None:
+    days = (date(2024, 3, 8), date(2024, 3, 11), date(2024, 11, 1), date(2024, 11, 4))
+    epoch = date(1970, 1, 1)
+    market = Market.US
+    available = tuple(d1_available_at(market, day) for day in days)
+    closes = np.asarray([2.1, 3.2, 4.3, 5.4])
+    opens = closes - 0.1
+    date_array = np.array([(day - epoch).days for day in days], dtype=np.int64)
+    assert [item.hour for item in available] == [21, 20, 20, 21]
+
+    for anchor in available:
+        for decision_at in (anchor - timedelta(microseconds=1), anchor):
+            count = bisect_right(available, decision_at)
+            expected = SymbolCloseHistory.from_sequences(
+                available_at=available[:count], dates=days[:count],
+                closes=closes[:count], opens=opens[:count],
+            )
+            actual = SymbolCloseHistory.from_daily_arrays(
+                day_numbers=date_array, closes=closes, opens=opens, market=market,
+                start=days[0], end=days[-1], decision_at=decision_at,
+            )
+            assert expected is not None
+            np.testing.assert_array_equal(expected.available_at_us, actual.available_at_us)
+            np.testing.assert_array_equal(expected.date_days, actual.date_days)
+            np.testing.assert_array_equal(expected.closes, actual.closes)
+            np.testing.assert_array_equal(expected.opens, actual.opens)
+            assert expected.available_tz_aware == actual.available_tz_aware
+            assert expected.available_tz == actual.available_tz
 
 
 class TestTupleReferenceEquivalence:
