@@ -130,6 +130,17 @@ v2 ETF 的成交账本行用触发该笔成交的同一行情事件记录 IOPV �
 例与按每手）。正式结算事件必须在结算证据可见后投送。遇到交割或最后交易日仍有
 持仓时暂停模拟会话，供操作者复核。
 
+### 期货历史决策回放
+
+创建 `source_mode=historical_replay` 的 v2 会话，绑定期货正式策略版本和
+已完成的研究运行。回放使用同一个 `RR-` 的调仓计划。按时点提交决策当日
+的合约收盘与正式结算，直到会话时钟达到该决策的可用时点。
+
+向 `POST /api/simulation/sessions/{id}/forward-decisions` 或
+`finboard_sim_decision_forward` 提交 `actor`、`source_run_id`、`source_decision_id`。
+服务端验证决策和调仓计划，保存冻结的整数手与多空方向。空计划仅留决策证据，
+原挂单可继续撮合。然后推进下一交易日。同一决策可重试查询原回执。
+
 ### ETF 公司行为
 
 使用 `POST /api/simulation/sessions/{id}/corporate-actions` 或

@@ -30,7 +30,7 @@ flowchart LR
 2. 用手册的 `fixed_etf` 模板发布策略并生成 completed 的 RR-。两腿各占 50% 时，默认风险贡献上限 0.35 在数学上无法满足。按手册显式登记等权对照的覆盖值，读回策略、参数、发布和结果校验和。
 3. 在模拟工作台选择同一策略版本和准入 RR-，填写该运行的原价信号发布 ID。选「只读行情」「使用开盘、盘中和结算行情」「固定等权 ETF 月末前瞻」。50 万元的单腿名义目标约 25 万元，单笔委托和单标的上限需显式覆盖目标。例如两项各 260,000 元。核对后启动。API 使用 `source_mode=readonly_market`、`schema_version=v2`、`forward_decisions=true`。
 4. 行情接入方先回放决策前至少 20 个完整沪市交易日的两只收盘成交额。按可用时间顺序提交开盘和收盘。月末两只收盘均可见后，在页面点「生成月末决策」，也可调用 `POST /api/simulation/sessions/{id}/forward-decisions` 或 `finboard_sim_decision_forward`。接着提交下一交易日开盘事件。行情重投沿用同一事件 ID 和内容。休市、缺收盘或缺交易所日历时按回执补证据。
-5. 基准档用前 20 日成交额中位数的 1%、每边 5 bp、最少半个价位、最多五个交易日。压力档另建会话，用 0.25% 和 20 bp。默认采用双边全佣万三及每笔委托最低 5 元。拿到券商协议后，可用 `matching.etf_commission_rate` 和 `matching.etf_commission_min` 同时覆盖。知道全佣包含的经手费率时可填 `matching.etf_exchange_fee_rate`，账本单列估算分项。卖出款在成交日进入权益，下一交易日进入可买余额。
+5. 基准档用前 20 日成交额中位数的 1%、每边 5 bp、最少半个价位、最多五个交易日。压力档另建会话，用 0.25% 和 20 bp。默认采用双边全佣万三及每笔委托最低 5 元。单笔委托累计成交 250,000 元时扣 75 元，累计成交 10,000 元时扣 5 元。拿到券商协议后，可用 `matching.etf_commission_rate` 和 `matching.etf_commission_min` 同时覆盖。知道全佣包含的经手费率时可填 `matching.etf_exchange_fee_rate`，账本单列估算分项。卖出款在成交日进入权益，下一交易日进入可买余额。
 6. 用 `decisions`、`fills`、`ledger` 和 `report` 回读。对 2026-09-17 的 513100.SH 先对照 09:30 临停、10:30 恢复的实测行情。IOPV 连同发布时间一起提交，缺值记 `missing`。Web 报告和只读 `finboard_sim_report` 汇总三个完整持仓月的末日权益、净收益、回撤、费用和纳指 ETF 溢价贡献。前月末须有双腿收盘，观察月的每个交易日须有两腿收盘且两腿均有持仓。缺失收盘、未持有和 IOPV 缺失分别列日期，未完成原因从报告与审计回读。 [513100 盘初临停公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-09-17/513100_20260917_CVNO.pdf) · [模拟盘 API 和账本口径](../simulation_trading.md)
 
 ### ETF 数据建议
@@ -66,8 +66,9 @@ flowchart LR
 2. 构包后预览再导入。`-bars` 帮助目录、候选和基准读取，`-execution` 提供信号与结算证据，`-intraday` 提供盘中样本。更新源或规则时，新建发布 ID。
 3. 用 `futures_tsmom` 发布策略，声明具体合约和月内或日级决策日历。主发布选未复权 bars，同时冻结 `futures_execution_daily`。使用 DataScope 时先取预览并提交同一个 `data_scope_resolution_id`。指定基准时确保同一 bars 主发布中有该基准的对应窗口。默认需较长预热，模板最长回看 252 个交易日。执行样本至少提供每个品种两个相邻月窗口，确保有换月证据。
 4. 读回 RR- 的三档资金可行性和订单。比如按 IF 的 300 元/点合约乘数，一手名义价值可能高于 50 万元档的单合约限制。先核对输出的手数和无法成交原因。已成交的订单复算结算时点、保证金和最终现金。历史研究默认按交易所日结算入账，压力档可单独检查费用、滑点和资金变动。
-5. 历史模拟会话绑定同一策略和准入 RR-，选择 v2。如果试验含期货空头，显式允许空头并核对模拟风控上限。先提交相应冻结策略的调仓证据，再按交易日推进行情。逐日核对旧合约平仓、新合约开仓和正式结算，回放时沿用事件 ID。分钟事件按该分钟结束后可见价和量估算，有真实开盘行情及当时数量时使用独立 `open` 事件。
-6. 选定供应商后对接其字段转换和只读行情进程。进程要按可见时点投递、保存检查点、断线补投同 ID，并在真实文件和交易所或券商证据上验收。真实资金额度、CTP 真机、交易所程序化申报和实盘风控属于独立验收。
+5. 历史模拟会话绑定同一策略和准入 RR-，选择「历史回放」和 v2。如果试验含期货空头，显式允许空头并核对模拟风控上限。先按可见时点提交决策日的冻结收盘和正式结算。会话时钟达到该决策的 `decision_at` 后，选择「回放期货决策」，填该 RR- 的原始决策 ID。REST 可向 `POST /api/simulation/sessions/{id}/forward-decisions` 提交 `actor`、`source_run_id` 和 `source_decision_id`。服务从冻结调仓计划取多空和整数手。空计划保留原持仓与挂单。
+6. 接着推送下一交易日的开盘、分钟和结算事件，核对订单与权益。换月时旧腿未全成交，新腿等待。旧腿带剩余数量终止，新腿撤销。重投沿用原事件 ID。分钟按结束后可见的价量估算。实际开盘价和当时可见的成交量用独立 `open` 事件。
+7. 选定供应商后对接其字段转换和只读行情进程。进程要按可见时点投递、保存检查点、断线补投同 ID，并在真实文件和交易所或券商证据上验收。真实资金额度、CTP 真机、交易所程序化申报和实盘风控属于独立验收。
 
 ```powershell
 uv run finboard data bundle build-futures futures-sample.zip --contracts contracts.jsonl --daily daily.jsonl --calendar calendar.jsonl --intraday intraday.jsonl --source vendor_daily --intraday-source vendor_intraday --release-prefix futures-sample-v1 --start 2025-06-11 --end 2025-06-24
