@@ -240,6 +240,29 @@ def test_imputed_covariance_reuses_validated_matrix() -> None:
         assert _covariance_problem(expanded, {"new"}) is None
 
 
+@pytest.mark.parametrize(("distance", "needs_repair"), [(5e-14, False), (-5e-14, True)])
+def test_trace_bound_preserves_near_floor_covariance(
+    distance: float, needs_repair: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FINBOARD_COVARIANCE_CUDA_BIN", raising=False)
+    size = 512
+    matrix = np.eye(size) * (PSD_MIN_EIGENVALUE + distance) + 0.0002
+    tickers = [str(i) for i in range(size)]
+    reference = _estimate_from_covariance_matrix(
+        matrix, tickers=tickers, shrinkage=0.5, n_observations=44,
+    )
+    with patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as full_eigenvectors:
+        actual = _estimate_from_covariance_matrix(
+            matrix, tickers=tickers, shrinkage=0.5, n_observations=44,
+            use_trace_error_bound=True,
+        )
+    assert full_eigenvectors.call_count == int(needs_repair)
+    assert actual.matrix.tobytes() == reference.matrix.tobytes()
+    if not needs_repair:
+        with patch.object(np.linalg, "eigvalsh", side_effect=AssertionError):
+            assert _covariance_problem(actual, {"0"}) is None
+
+
 def test_gpu_dependency_failure_falls_back_to_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

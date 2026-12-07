@@ -253,6 +253,7 @@ def estimate_covariance(
     returns_by_ticker: dict[str, npt.NDArray[np.float64]],
     *,
     min_observations: int = MIN_OBS_FOR_FULL_COVARIANCE,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate:
     """Ledoit-Wolf 收缩协方差估计。
 
@@ -295,6 +296,7 @@ def estimate_covariance(
         tickers=tickers,
         shrinkage=shrinkage,
         n_observations=n_samples,
+        use_trace_error_bound=use_trace_error_bound,
     )
 
 
@@ -305,8 +307,11 @@ def _estimate_from_covariance_matrix(
     shrinkage: float,
     n_observations: int,
     method: str = "ledoit_wolf",
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate:
-    repaired, certified = _repair_covariance(matrix, PSD_MIN_EIGENVALUE)
+    repaired, certified = _repair_covariance(
+        matrix, PSD_MIN_EIGENVALUE, use_trace_error_bound=use_trace_error_bound,
+    )
     estimate = CovarianceEstimate(repaired, tickers, shrinkage, n_observations, method)
     if certified:
         estimate._remember_positive_definite_certificate(repaired)
@@ -315,6 +320,7 @@ def _estimate_from_covariance_matrix(
 
 def _has_positive_definite_margin(
     matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+    *, use_trace_error_bound: bool = False,
 ) -> bool:
     """只确认最小特征值明显高于门槛。边界交给原特征值求解。"""
     size = matrix.shape[0]
@@ -324,13 +330,22 @@ def _has_positive_definite_margin(
     if not np.isfinite(diagonal).all() or float(diagonal.min()) <= min_eigenvalue:
         return False
 
-    # POTRF 的分量后向误差可由 gamma_(n+1) * |L| |L|.T 限住。
-    # 其谱范数不超过 gamma_(n+1) * ||L||_F², ||L||_F² 由移位矩阵
-    # 的迹和对角后向误差界控制。额外余量覆盖移位、求和和旧分解的舍入。
     with np.errstate(over="ignore"):
         trace = float(diagonal.sum())
-    margin = 32 * np.finfo(np.float64).eps * (size + 1) * trace
-    shift = min_eigenvalue + margin
+    float64 = np.finfo(np.float64)
+    trace_roundoff = float64.eps * (size + 1)
+    if use_trace_error_bound:
+        # Rump (2006) 的推论 2.4 和第 3 节稠密界 I。单位舍入为 eps/2。
+        # eps*(n+1)*trace 同时上界 gamma_(n+1)/(1-gamma_(n+1))*trace
+        # 与迹的求和舍入。用最小正常数覆盖次正规数及设备下溢。
+        if trace_roundoff > 0.125:
+            return False
+        underflow = 6 * size * (2 * size + float(diagonal.max())) * float64.tiny
+        margin = trace_roundoff * trace + underflow
+        shift = np.nextafter(min_eigenvalue + margin, np.inf)
+    else:
+        # 历史清单保留原来对移位、求和及谱分解舍入采用的余量。
+        shift = min_eigenvalue + 32 * trace_roundoff * trace
     if not np.isfinite(shift) or float(diagonal.min()) <= shift:
         return False
     if not np.isfinite(matrix).all():
@@ -338,6 +353,9 @@ def _has_positive_definite_margin(
 
     shifted = matrix.copy(order="C")
     shifted.flat[::size + 1] -= shift
+    if use_trace_error_bound:
+        # 将对角减法向下取整以保证移位充分。
+        shifted.flat[::size + 1] = np.nextafter(shifted.diagonal(), -np.inf)
     device_result = cuda_cholesky_check(shifted)
     if device_result is not None:
         return device_result
@@ -369,10 +387,11 @@ def _ensure_positive_definite(
 
 def _repair_covariance(
     matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+    *, use_trace_error_bound: bool = False,
 ) -> tuple[npt.NDArray[np.float64], bool]:
     """返回对称矩阵和可复用的保守正定证明。"""
     sym = (matrix + matrix.T) / 2.0
-    if _has_positive_definite_margin(sym, min_eigenvalue):
+    if _has_positive_definite_margin(sym, min_eigenvalue, use_trace_error_bound=use_trace_error_bound):
         return sym, True
     from finboard_backtest.research_run.stage_timing import record_stage_timing
 

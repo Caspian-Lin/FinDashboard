@@ -73,6 +73,7 @@ from finboard_backtest.research_run.checkpoint_resume import (
 )
 from finboard_backtest.research_run.config_overrides import rank_buffer_rule, section_overrides
 from finboard_backtest.research_run.contracts import (
+    MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
     DecisionBundle,
     DecisionLedgerRecord,
     DecisionLedgerView,
@@ -1156,6 +1157,8 @@ def _covariance_returns(
 
 def _estimate_covariance(
     price_series: Mapping[str, Sequence[float]],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
     """从决策日前价格序列估计协方差(Ledoit-Wolf 收缩 + PD 修复,日收益率尺度)。
 
@@ -1222,12 +1225,16 @@ def _estimate_covariance(
             samples=degenerate[:10],
             n_observations=n_obs,
         )
-    estimate = estimate_covariance(returns_by_ticker, min_observations=2)
+    estimate = estimate_covariance(
+        returns_by_ticker, min_observations=2, use_trace_error_bound=use_trace_error_bound,
+    )
     # 退化标的可能同时落在可估计组(价点足够但序列恒定):取并集去重,避免
     # tickers 出现重复行(builder 覆盖校验会把重复判为坏矩阵)。
     imputed = sorted(set(layout.short_history) | set(degenerate))
     if imputed:
-        estimate = _impute_unestimable_assets(estimate, imputed)
+        estimate = _impute_unestimable_assets(
+            estimate, imputed, use_trace_error_bound=use_trace_error_bound,
+        )
         logger.warning(
             "research_run.covariance_short_history_symbols",
             count=len(imputed),
@@ -1241,11 +1248,12 @@ def _estimate_covariance(
 
 
 def _timed_covariance(
-    price_series: Mapping[str, Sequence[float]], stage: str
+    price_series: Mapping[str, Sequence[float]], stage: str, *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
     started, cpu_started = perf_counter(), thread_time()
     try:
-        return _estimate_covariance(price_series)
+        return _estimate_covariance(price_series, use_trace_error_bound=use_trace_error_bound)
     finally:
         record_stage_timing(stage, started, cpu_started=cpu_started)
 
@@ -1289,13 +1297,18 @@ def _validate_skipped_covariance(
 
 def _defer_candidate_covariance(
     price_series: Mapping[str, Sequence[float]],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> DeferredCovariance | None:
     layout = _covariance_price_layout(price_series)
     if layout is None:
         return None
     return DeferredCovariance(
         frozenset((*layout.estimable, *layout.short_history)),
-        partial(_timed_covariance, price_series, "initial_covariance"),
+        partial(
+            _timed_covariance, price_series, "initial_covariance",
+            use_trace_error_bound=use_trace_error_bound,
+        ),
         partial(_validate_skipped_covariance, price_series, layout),
     )
 
@@ -1303,6 +1316,8 @@ def _defer_candidate_covariance(
 def _impute_unestimable_assets(
     estimate: CovarianceEstimate,
     symbols: Sequence[str],
+    *,
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate:
     """把无法估计风险的标的以「中位方差 + 零相关」并入估计(2026-09-13)。
 
@@ -1340,6 +1355,7 @@ def _impute_unestimable_assets(
         shrinkage=estimate.shrinkage,
         n_observations=estimate.n_observations,
         method=estimate.method,
+        use_trace_error_bound=use_trace_error_bound,
     )
 
 
@@ -2750,7 +2766,13 @@ async def iter_decision_load_contexts(
         covariance = None
         deferred_covariance = None
         if manifest.uses_lazy_effective_covariance:
-            deferred_covariance = _defer_candidate_covariance(price_series)
+            deferred_covariance = _defer_candidate_covariance(
+                price_series,
+                use_trace_error_bound=(
+                    manifest.parameters.get("covariance_policy_version")
+                    == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION
+                ),
+            )
         else:
             covariance = await asyncio.to_thread(_timed_covariance, price_series, "initial_covariance")
         return DecisionLoadContext(

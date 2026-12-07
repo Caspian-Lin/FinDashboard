@@ -1047,7 +1047,11 @@ class PortfolioPipelineAdapter:
         factor_exposures = {
             factor: values for factor, values in observations.items() if factor in declared_factors
         }
-        covariance = _covariance_with_target_coverage(item, current_weights=current_weights)
+        covariance_policy = manifest.parameters.get("covariance_policy_version")
+        covariance = _covariance_with_target_coverage(
+            item, current_weights=current_weights,
+            use_trace_error_bound=covariance_policy == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+        )
         build_input = PortfolioBuildInput(
                 signals=signals,
                 method=allocation_method,
@@ -1318,7 +1322,6 @@ class PortfolioPipelineAdapter:
         input_fragments: dict[str, str] = {}
         checksum_payload = item._checksum_payload(None)
         checksum_covariance = item.covariance
-        covariance_policy = manifest.parameters.get("covariance_policy_version")
         if manifest.uses_lazy_effective_covariance:
             checksum_covariance = covariance
             checksum_payload["covariance_policy_version"] = covariance_policy
@@ -1681,6 +1684,7 @@ def _covariance_with_target_coverage(
     item: PortfolioDecisionInput,
     *,
     current_weights: Mapping[str, float],
+    use_trace_error_bound: bool = False,
 ) -> CovarianceEstimate | None:
     """按「信号标的与当前持仓」补齐协方差覆盖(2026-09-13 事故修复)。
 
@@ -1723,7 +1727,9 @@ def _covariance_with_target_coverage(
             resolved=len(series),
         )
         return deferred.evaluate() if deferred is not None else covariance
-    rebuilt = _timed_covariance(series, "target_covariance_rebuild")
+    rebuilt = _timed_covariance(
+        series, "target_covariance_rebuild", use_trace_error_bound=use_trace_error_bound,
+    )
     if rebuilt is None:
         logger.warning(
             "research_run.covariance_coverage_rebuild_failed",
