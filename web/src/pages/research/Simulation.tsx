@@ -114,6 +114,7 @@ const SIMULATION_TARGET_RULES = [
   { key: "equity_etf", label: { zh: "股票 ETF（100 份/手）", en: "Stock ETF (100 shares/lot)" }, instrumentType: "etf" },
   { key: "a_share_stock", label: { zh: "A 股股票（100 股/手）", en: "A-share stock (100 shares/lot)" }, instrumentType: "stock" },
   { key: "cross_border_etf", label: { zh: "跨境 ETF（T+0）", en: "Cross-border ETF (T+0)" }, instrumentType: "etf" },
+  { key: "commodity_etf", label: { zh: "商品 ETF（100 份/手）", en: "Commodity ETF (100 shares/lot)" }, instrumentType: "etf" },
   { key: "bond_etf", label: { zh: "债券 ETF（10 份/手）", en: "Bond ETF (10 shares/lot)" }, instrumentType: "etf" },
   { key: "money_market_etf", label: { zh: "货币 ETF（T+0）", en: "Money market ETF (T+0)" }, instrumentType: "etf" },
 ] as const;
@@ -243,6 +244,8 @@ function SessionDetail({
   const [actionActor, setActionActor] = useState("console");
   const [tab, setTab] = useState("positions");
   const [decisionOpen, setDecisionOpen] = useState(false);
+  const forwardDecisions = session.config.forward_decisions === true;
+  const sessionEvidenceV2 = session.config.schema_version === "v2";
   const [marketEventOpen, setMarketEventOpen] = useState(false);
   const [decisionId, setDecisionId] = useState("");
   const [sourceDecisionId, setSourceDecisionId] = useState("");
@@ -306,6 +309,14 @@ function SessionDetail({
       void queryClient.invalidateQueries({ queryKey });
     }
   };
+
+  const forwardMutation = useMutation({
+    mutationFn: () => simulationApi.advanceForwardDecision(session.session_id, actionActor.trim()),
+    onSuccess: (result) => {
+      setDecisionResult({ orderCount: result.orders.length, duplicate: result.duplicate });
+      invalidateSession();
+    },
+  });
 
   const startMutation = useMutation({
     mutationFn: () => simulationApi.startSession(session.session_id, actionActor),
@@ -562,24 +573,38 @@ function SessionDetail({
                     {archiveMutation.isPending ? tl({ zh: "归档中…", en: "Archiving…" }) : tl({ zh: "归档", en: "Archive" })}
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={status !== "running" || actorInvalid}
-                  onClick={openDecisionDialog}
-                >
-                  <Plus className="h-4 w-4" />
-                  {tl({ zh: "提交目标仓位", en: "Submit target position" })}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={status !== "running"}
-                  onClick={() => setMarketEventOpen(true)}
-                >
-                  <Play className="h-4 w-4" />
-                  {tl({ zh: "推进一根行情", en: "Advance one bar" })}
-                </Button>
+                {forwardDecisions ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid || forwardMutation.isPending}
+                    onClick={() => forwardMutation.mutate()}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "生成月末决策", en: "Generate month-end decision" })}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid}
+                    onClick={openDecisionDialog}
+                  >
+                    <Plus className="h-4 w-4" />
+                    {tl({ zh: "提交目标仓位", en: "Submit target position" })}
+                  </Button>
+                )}
+                {!sessionEvidenceV2 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running"}
+                    onClick={() => setMarketEventOpen(true)}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "推进一根行情", en: "Advance one bar" })}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -595,6 +620,16 @@ function SessionDetail({
                   {tl({ zh: "刷新数据", en: "Refresh data" })}
                 </Button>
               </div>
+              {sessionEvidenceV2 && (
+                <p className="text-xs text-muted-foreground">
+                  {tl({ zh: "通过行情事件 API 提交开盘、盘中、收盘或结算数据。", en: "Send open, intraday, close or settlement data through the market-events API." })}
+                </p>
+              )}
+              {forwardMutation.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {errorMessage(forwardMutation.error, tl({ zh: "无法生成月末决策", en: "Unable to generate month-end decision" }))}
+                </p>
+              )}
               {startMutation.isError && (
                 <p className="text-sm text-destructive">
                   {errorMessage(startMutation.error, tl({ zh: "启动失败", en: "Failed to start" }))}
@@ -1317,6 +1352,17 @@ function CreateSessionDialog({
   const [strategyId, setStrategyId] = useState("");
   const [strategyVersion, setStrategyVersion] = useState("1");
   const [sourceMode, setSourceMode] = useState("historical_replay");
+  const [timedEvidence, setTimedEvidence] = useState(false);
+  const [monthEnd, setMonthEnd] = useState(false);
+  const [stress, setStress] = useState(false);
+  const [allowShort, setAllowShort] = useState(false);
+  const [maxOrderValue, setMaxOrderValue] = useState("100000");
+  const [maxSymbolValue, setMaxSymbolValue] = useState("150000");
+  const forward = timedEvidence && sourceMode === "readonly_market" && monthEnd;
+  const validLimits = [maxOrderValue, maxSymbolValue].every((value) => {
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount > 0;
+  });
   const [validationRunId, setValidationRunId] = useState("");
   const [dataReleaseId, setDataReleaseId] = useState("");
   const [actor, setActor] = useState("console");
@@ -1335,6 +1381,24 @@ function CreateSessionDialog({
         data_release_id: dataReleaseId.trim(),
         source_mode: sourceMode,
         actor: actor.trim(),
+        ...(timedEvidence ? {
+          schema_version: "v2",
+          forward_decisions: forward,
+          matching: forward ? {
+            max_prior_turnover_share: stress ? 0.0025 : 0.01,
+            max_open_trading_days: 5,
+            slippage_bps: stress ? 20 : 5,
+            minimum_slippage_ticks: 0.5,
+            defer_sale_proceeds: true,
+            etf_commission_rate: 0.0003,
+            etf_commission_min: 5,
+          } : {},
+          risk: {
+            max_order_value: Number(maxOrderValue),
+            max_symbol_position_value: Number(maxSymbolValue),
+            allow_short: !forward && allowShort,
+          },
+        } : {}),
       }),
     onSuccess: (sess) => {
       void queryClient.invalidateQueries({
@@ -1356,7 +1420,8 @@ function CreateSessionDialog({
     dataReleaseId.trim() !== "" &&
     actor.trim() !== "" &&
     strategyVersion.trim() !== "" &&
-    !Number.isNaN(Number(strategyVersion));
+    !Number.isNaN(Number(strategyVersion)) &&
+    (!timedEvidence || validLimits);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1438,6 +1503,47 @@ function CreateSessionDialog({
                 className="font-mono"
               />
             </div>
+          </div>
+          <div className="space-y-3">
+            <Label className="flex items-center gap-2 leading-normal">
+              <input
+                type="checkbox"
+                checked={timedEvidence}
+                onChange={(e) => setTimedEvidence(e.target.checked)}
+              />
+              {tl({ zh: "使用开盘、盘中和结算行情", en: "Use timed market and settlement data" })}
+            </Label>
+            {timedEvidence && sourceMode === "readonly_market" && (
+              <Label className="flex items-center gap-2 leading-normal">
+                <input type="checkbox" checked={monthEnd} onChange={(e) => setMonthEnd(e.target.checked)} />
+                {tl({ zh: "固定等权 ETF 月末前瞻", en: "Forward month-end decisions for fixed-weight ETFs" })}
+              </Label>
+            )}
+            {timedEvidence && (
+              <>
+                {forward ? (
+                  <Label className="flex items-center gap-2 leading-normal">
+                    <input type="checkbox" checked={stress} onChange={(e) => setStress(e.target.checked)} />
+                    {tl({ zh: "压力档（0.25% 容量、20 bp 滑点）", en: "Stress case (0.25% capacity, 20 bp slippage)" })}
+                  </Label>
+                ) : (
+                  <Label className="flex items-center gap-2 leading-normal">
+                    <input type="checkbox" checked={allowShort} onChange={(e) => setAllowShort(e.target.checked)} />
+                    {tl({ zh: "允许期货空头", en: "Allow short futures positions" })}
+                  </Label>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="sess-max-order">{tl({ zh: "单笔委托上限（元）", en: "Max order value (CNY)" })}</Label>
+                    <Input id="sess-max-order" type="number" min="1" value={maxOrderValue} onChange={(e) => setMaxOrderValue(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="sess-max-symbol">{tl({ zh: "单标的持仓上限（元）", en: "Max position value (CNY)" })}</Label>
+                    <Input id="sess-max-symbol" type="number" min="1" value={maxSymbolValue} onChange={(e) => setMaxSymbolValue(e.target.value)} />
+                  </div>
+                </div>
+              </>
+            )}
           </div>
           <div className="space-y-2">
             <Label htmlFor="sess-release">{tl({ zh: "数据发布 ID（必填）", en: "Data release ID (required)" })}</Label>
