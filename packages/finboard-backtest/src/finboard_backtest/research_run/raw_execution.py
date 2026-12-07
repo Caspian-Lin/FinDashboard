@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from pyarrow import compute as pc
 
 from finboard_backtest.research_run.contracts import JsonValue
+from finboard_data.cache import utc_timestamp_days
 from finboard_data.releases import FrozenReleaseProvider, ReleaseDatasetKind
 from finboard_shared.types import BarPeriod, InstrumentType
 
@@ -30,8 +31,6 @@ RAW_EXECUTION_KINDS = {
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _MIN_DAY_NUMBER = date.min.toordinal() - _EPOCH_ORDINAL
 _MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
-_UTC_BAR_TIMESTAMP = pa.timestamp("us", tz="UTC")
-_MICROSECONDS_PER_DAY = 86_400_000_000
 _BAR_COLUMNS = ("open", "close", "volume")
 _BAR_PREFETCH_WORKERS = 4
 _BAR_PREFETCH_WINDOW = 2 * _BAR_PREFETCH_WORKERS
@@ -130,10 +129,9 @@ def _day(value: date | datetime | str) -> date:
 
 
 def _bar_day_numbers(timestamps: pa.ChunkedArray, symbol: str) -> NDArray[np.int32]:
-    if timestamps.type == _UTC_BAR_TIMESTAMP and not timestamps.null_count:
-        # UTC has no offset. Floor division preserves the preceding day for negative instants.
-        microseconds = pc.cast(timestamps, pa.int64()).to_numpy()
-        return cast(NDArray[np.int32], (microseconds // _MICROSECONDS_PER_DAY).astype(np.int32))
+    days = utc_timestamp_days(timestamps)
+    if days is not None:
+        return cast(NDArray[np.int32], days.astype(np.int32))
     dates = pc.cast(pc.cast(timestamps, pa.date32()), pa.int32())
     if dates.null_count:
         raise ValueError(f"invalid_raw_execution_day: {symbol}")
