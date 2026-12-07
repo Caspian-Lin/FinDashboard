@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import StrEnum
 
 from finboard_backtest.asset_rules import (
@@ -15,7 +15,11 @@ from finboard_backtest.asset_rules import (
 )
 from finboard_shared.models import Bar
 from finboard_shared.types import OrderType, Side, TimeInForce
-from finboard_simulation.contracts import SimulationMatchingConfig
+from finboard_simulation.contracts import (
+    SimulationBarEvent,
+    SimulationMarketPhase,
+    SimulationMatchingConfig,
+)
 from finboard_simulation.rules import SimulationAssetRule
 
 
@@ -54,7 +58,22 @@ def match_order(
     previous_close: Decimal | None,
     asset_rule: SimulationAssetRule,
     config: SimulationMatchingConfig,
+    event: SimulationBarEvent | None = None,
+    quantity_cap: Decimal | None = None,
+    turnover_cap: Decimal | None = None,
+    price_bounds: tuple[Decimal, Decimal] | None = None,
 ) -> MatchOutcome:
+    if event is not None and event.phase is not None:
+        return _match_observation(
+            order,
+            event,
+            previous_close,
+            asset_rule,
+            config,
+            quantity_cap,
+            turnover_cap,
+            price_bounds,
+        )
     rule = asset_rule.rule
     if bar.timestamp <= order.eligible_after:
         return MatchOutcome(MatchAction.WAIT, reason="next_bar_gate")
@@ -97,6 +116,92 @@ def match_order(
         reason="matched",
         cancel_remainder=order.time_in_force is TimeInForce.IOC,
     )
+
+
+def _match_observation(
+    order: PendingOrder,
+    event: SimulationBarEvent,
+    previous_close: Decimal | None,
+    asset_rule: SimulationAssetRule,
+    config: SimulationMatchingConfig,
+    quantity_cap: Decimal | None,
+    turnover_cap: Decimal | None,
+    price_bounds: tuple[Decimal, Decimal] | None,
+) -> MatchOutcome:
+    if event.bar.timestamp <= order.eligible_after:
+        return MatchOutcome(MatchAction.WAIT, reason="next_bar_gate")
+    if event.phase not in {SimulationMarketPhase.OPEN, SimulationMarketPhase.CONTINUOUS}:
+        return MatchOutcome(MatchAction.WAIT, reason="non_executable_market_phase")
+    if not event.tradable:
+        return _unfilled(order, "suspended")
+
+    rule = asset_rule.rule
+    bar = event.bar
+    price = bar.open if event.phase is SimulationMarketPhase.OPEN else bar.close
+    tick = rule.price_tick
+    # 买单向上、卖单向下,向不利方向落到最小报价单位。
+    minimum_slippage = (config.minimum_slippage_ticks or Decimal("0")) * tick
+    slippage = max(price * config.slippage_bps / Decimal("10000"), minimum_slippage)
+    if order.side is Side.BUY:
+        fill_price = ((price + slippage) / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+        if order.limit_price is not None and fill_price > order.limit_price:
+            return _unfilled(order, "limit_not_reached")
+    else:
+        fill_price = ((price - slippage) / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+        if order.limit_price is not None and fill_price < order.limit_price:
+            return _unfilled(order, "limit_not_reached")
+    if fill_price <= 0:
+        return MatchOutcome(MatchAction.REJECT, reason="invalid_fill_price")
+    if price_bounds is not None:
+        lower, upper = price_bounds
+        if not lower <= fill_price <= upper:
+            return _unfilled(order, "price_limit")
+        if (order.side is Side.BUY and price >= upper) or (
+            order.side is Side.SELL and price <= lower
+        ):
+            return _unfilled(order, "price_limit")
+    if config.enforce_price_limit and price_bounds is None:
+        point = replace(bar, open=price, high=price, low=price, close=price)
+        slipped = replace(point, open=fill_price, high=fill_price, low=fill_price, close=fill_price)
+        if _price_limit_blocked(order.side, point, rule, previous_close) or _price_limit_blocked(
+            order.side, slipped, rule, previous_close
+        ):
+            return _unfilled(order, "price_limit")
+
+    available = fill_quantity_within_participation(
+        order.remaining_quantity,
+        event.observable_volume or Decimal("0"),
+        config.max_participation,
+    )
+    if quantity_cap is not None:
+        available = min(available, quantity_cap)
+    if turnover_cap is not None:
+        available = min(available, turnover_cap // (fill_price * asset_rule.multiplier))
+    if config.enforce_lot_rounding:
+        available = rule.round_to_lot(available)
+    if available < order.remaining_quantity and (
+        order.time_in_force is TimeInForce.FOK or not config.allow_partial_fill
+    ):
+        return _unfilled(order, "partial_fill_unavailable")
+    if available <= 0:
+        return _unfilled(order, "no_liquidity")
+    return MatchOutcome(
+        MatchAction.FILL,
+        quantity=available,
+        raw_price=price,
+        fill_price=fill_price,
+        reason="matched_observation",
+        cancel_remainder=order.time_in_force is TimeInForce.IOC,
+    )
+
+
+def _unfilled(order: PendingOrder, reason: str) -> MatchOutcome:
+    action = (
+        MatchAction.CANCEL
+        if order.time_in_force in {TimeInForce.IOC, TimeInForce.FOK}
+        else MatchAction.WAIT
+    )
+    return MatchOutcome(action, reason=reason)
 
 
 def _raw_price(

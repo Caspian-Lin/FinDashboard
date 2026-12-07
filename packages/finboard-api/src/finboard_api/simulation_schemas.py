@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, model_validator
 
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import (
@@ -20,6 +21,7 @@ from finboard_simulation import (
     SimulationBarEvent,
     SimulationConfig,
     SimulationDecision,
+    SimulationMarketPhase,
     SimulationMatchingConfig,
     SimulationRiskLimits,
     SimulationSourceMode,
@@ -84,6 +86,12 @@ class SimulationMatchingIn(StrictModel):
     enforce_lot_rounding: bool = True
     slippage_bps: Decimal = Field(default=Decimal("5"), ge=0, le=10000)
     market_price_buffer_bps: Decimal = Field(default=Decimal("200"), ge=0, le=10000)
+    max_prior_turnover_share: Decimal | None = Field(default=None, gt=0, le=1)
+    max_open_trading_days: int | None = Field(default=None, ge=1, le=5)
+    minimum_slippage_ticks: Decimal | None = Field(default=None, ge=0)
+    defer_sale_proceeds: bool = False
+    etf_commission_rate: Decimal | None = Field(default=None, ge=0)
+    etf_commission_min: Decimal | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_next_bar(self) -> SimulationMatchingIn:
@@ -91,6 +99,8 @@ class SimulationMatchingIn(StrictModel):
             raise ValueError("产品模拟盘强制 next_bar_only=true")
         if self.market_price_buffer_bps < self.slippage_bps:
             raise ValueError("市价预占缓冲不得小于滑点")
+        if (self.etf_commission_rate is None) != (self.etf_commission_min is None):
+            raise ValueError("ETF 费率和每笔最低佣金须同时声明")
         return self
 
     def to_domain(self) -> SimulationMatchingConfig:
@@ -107,6 +117,12 @@ class SimulationMatchingIn(StrictModel):
             enforce_lot_rounding=self.enforce_lot_rounding,
             slippage_bps=self.slippage_bps,
             market_price_buffer_bps=self.market_price_buffer_bps,
+            max_prior_turnover_share=self.max_prior_turnover_share,
+            max_open_trading_days=self.max_open_trading_days,
+            minimum_slippage_ticks=self.minimum_slippage_ticks,
+            defer_sale_proceeds=self.defer_sale_proceeds,
+            etf_commission_rate=self.etf_commission_rate,
+            etf_commission_min=self.etf_commission_min,
         )
 
 
@@ -120,13 +136,26 @@ class SimulationSessionCreateIn(StrictModel):
     matching: SimulationMatchingIn = Field(default_factory=SimulationMatchingIn)
     risk: SimulationRiskIn = Field(default_factory=SimulationRiskIn)
     clock_speed: Decimal = Field(default=Decimal("1"), gt=0, le=1000)
+    forward_decisions: bool = False
+    schema_version: Literal["v1", "v2"] | None = None
     actor: str = Field(min_length=1, max_length=128)
 
+    @model_validator(mode="after")
+    def validate_config(self) -> SimulationSessionCreateIn:
+        self.to_config()
+        return self
+
     def to_config(self) -> SimulationConfig:
+        matching = self.matching.to_domain()
+        version = self.schema_version
+        if version is None:
+            version = "v2" if self.forward_decisions or matching.uses_event_rules else "v1"
         return SimulationConfig(
-            matching=self.matching.to_domain(),
+            matching=matching,
             risk=self.risk.to_domain(),
             clock_speed=self.clock_speed,
+            schema_version=version,
+            forward_decisions=self.forward_decisions,
         )
 
 
@@ -201,6 +230,20 @@ class SimulationDecisionIn(StrictModel):
         )
 
 
+class SimulationForwardDecisionIn(SimulationActorIn):
+    source_run_id: str | None = Field(default=None, pattern=r"^RR-")
+    source_decision_id: str | None = Field(default=None, min_length=1, max_length=128)
+    trade_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> SimulationForwardDecisionIn:
+        if (self.source_run_id is None) != (self.source_decision_id is None):
+            raise ValueError("来源 ResearchRun 和决策 ID 必须同时声明")
+        if self.source_run_id is not None and self.trade_date is not None:
+            raise ValueError("ResearchRun 决策日期取自冻结工件")
+        return self
+
+
 class SimulationDecisionOut(OrmModel):
     decision_id: str
     source_run_id: str
@@ -209,6 +252,9 @@ class SimulationDecisionOut(OrmModel):
     checksum: str
     status: str
     created_at: datetime
+    forward_evidence: dict[str, object] | None = Field(
+        default=None, validation_alias=AliasPath("payload", "forward_evidence")
+    )
 
 
 class SimulationOrderOut(OrmModel):
@@ -262,6 +308,19 @@ class SimulationBarIn(StrictModel):
     amount: Decimal = Field(default=Decimal("0"), ge=0)
     actor: str = Field(default="market-data", min_length=1, max_length=128)
     contract_id: str | None = Field(default=None, max_length=64)
+    trade_date: date | None = None
+    available_at: datetime | None = None
+    phase: SimulationMarketPhase | None = None
+    tradable: bool | None = None
+    observable_volume: Decimal | None = Field(default=None, ge=0)
+    settlement_price: Decimal | None = Field(default=None, gt=0)
+    iopv: Decimal | None = Field(default=None, gt=0)
+    iopv_available_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_event(self) -> SimulationBarIn:
+        self.to_domain()
+        return self
 
     def to_domain(self) -> SimulationBarEvent:
         return SimulationBarEvent(
@@ -279,6 +338,14 @@ class SimulationBarIn(StrictModel):
             ),
             actor=self.actor,
             contract_id=self.contract_id,
+            trade_date=self.trade_date,
+            available_at=self.available_at,
+            phase=self.phase,
+            tradable=self.tradable,
+            observable_volume=self.observable_volume,
+            settlement_price=self.settlement_price,
+            iopv=self.iopv,
+            iopv_available_at=self.iopv_available_at,
         )
 
 
@@ -378,6 +445,7 @@ __all__ = [
     "SimulationDecisionResultOut",
     "SimulationEvaluateIn",
     "SimulationFillOut",
+    "SimulationForwardDecisionIn",
     "SimulationLedgerOut",
     "SimulationOrderOut",
     "SimulationPositionOut",

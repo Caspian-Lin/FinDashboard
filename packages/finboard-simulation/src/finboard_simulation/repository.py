@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_persistence.models import (
     ResearchCodeArtifactModel,
+    ResearchDatasetReleaseModel,
     ResearchRunArtifactModel,
     ResearchRunModel,
     ResearchStrategySpecModel,
@@ -27,6 +28,7 @@ from finboard_persistence.models import (
     SimulationOrderModel,
     SimulationPositionModel,
     SimulationSessionModel,
+    TradeCalModel,
 )
 
 
@@ -159,13 +161,17 @@ class SimulationRepository:
         self, *, kind: str, name: str, commit: str
     ) -> ResearchCodeArtifactModel | None:
         """读取精确的 active+passed user_code 引用,用于模拟入口晋级门。"""
-        stmt = select(ResearchCodeArtifactModel).where(
-            ResearchCodeArtifactModel.kind == kind,
-            ResearchCodeArtifactModel.name == name,
-            ResearchCodeArtifactModel.commit == commit,
-            ResearchCodeArtifactModel.status == "active",
-            ResearchCodeArtifactModel.promotion_status == "passed",
-        ).order_by(ResearchCodeArtifactModel.created_at.desc())
+        stmt = (
+            select(ResearchCodeArtifactModel)
+            .where(
+                ResearchCodeArtifactModel.kind == kind,
+                ResearchCodeArtifactModel.name == name,
+                ResearchCodeArtifactModel.commit == commit,
+                ResearchCodeArtifactModel.status == "active",
+                ResearchCodeArtifactModel.promotion_status == "passed",
+            )
+            .order_by(ResearchCodeArtifactModel.created_at.desc())
+        )
         return (await self.session.execute(stmt)).scalars().first()
 
     async def signal_traces(
@@ -185,6 +191,91 @@ class SimulationRepository:
             ResearchRunArtifactModel.trace_id.in_(expected),
         )
         return set((await self.session.execute(stmt)).scalars().all())
+
+    async def decision_evidence(
+        self, run_id: str, decision_id: str
+    ) -> dict[str, ResearchRunArtifactModel]:
+        stmt = select(ResearchRunArtifactModel).where(
+            ResearchRunArtifactModel.run_id == run_id,
+            ResearchRunArtifactModel.decision_id == decision_id,
+            ResearchRunArtifactModel.stage.in_(("signals", "targets_after_risk")),
+        )
+        rows = (await self.session.execute(stmt)).scalars()
+        return {row.stage: row for row in rows}
+
+    async def latest_decision_date(self, run_id: str) -> date | None:
+        artifact = ResearchRunArtifactModel
+        stmt = select(func.max(artifact.payload["business_date"].as_string())).where(
+            artifact.run_id == run_id, artifact.stage == "targets_after_risk"
+        )
+        result = (await self.session.execute(stmt)).scalar_one_or_none()
+        return date.fromisoformat(result) if result is not None else None
+
+    async def next_trading_date(self, exchange: str, after: date) -> date | None:
+        stmt = select(func.min(TradeCalModel.cal_date)).where(
+            TradeCalModel.exchange == exchange,
+            TradeCalModel.cal_date > after,
+            TradeCalModel.is_open.is_(True),
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def release_instrument(
+        self, release_id: str, symbol: str
+    ) -> tuple[dict[str, object], str, str] | None:
+        release = ResearchDatasetReleaseModel
+        instrument = func.json_array_elements(release.manifest["instruments"]).column_valued(
+            "instrument", joins_implicitly=True
+        )
+        stmt = select(instrument, release.release_checksum, release.adjustment).where(
+            release.release_id == release_id, instrument.op("->>")("code") == symbol
+        )
+        row = (await self.session.execute(stmt)).one_or_none()
+        return (row[0], row[1], row[2]) if row is not None else None
+
+    async def trading_dates(
+        self, exchange: str, *, after: date | None = None, through: date, limit: int
+    ) -> list[date]:
+        stmt = select(TradeCalModel.cal_date).where(
+            TradeCalModel.exchange == exchange,
+            TradeCalModel.cal_date <= through,
+            TradeCalModel.is_open.is_(True),
+        )
+        if after is not None:
+            stmt = stmt.where(TradeCalModel.cal_date > after)
+        stmt = stmt.order_by(TradeCalModel.cal_date.desc()).limit(limit)
+        return list((await self.session.execute(stmt)).scalars())
+
+    async def prior_turnovers(
+        self, session_id: str, symbol: str, dates: list[date], *, before: datetime
+    ) -> list[Decimal]:
+        events = SimulationMarketEventModel
+        stmt = (
+            select(
+                events.payload["trade_date"].as_string(),
+                events.payload["amount"].as_string(),
+            )
+            .where(
+                events.simulation_session_id == session_id,
+                events.symbol == symbol,
+                events.status == "processed",
+                events.timestamp < before,
+                events.payload["phase"].as_string() == "close",
+                events.payload["period"].as_string() == "1d",
+                events.payload["trade_date"].as_string().in_([item.isoformat() for item in dates]),
+            )
+            .order_by(events.timestamp, events.id)
+        )
+        amounts = {str(day): str(amount) for day, amount in (await self.session.execute(stmt)).all()}
+        return [Decimal(amounts[day.isoformat()]) for day in dates if day.isoformat() in amounts]
+
+    async def order_fees(self, order_id: str) -> tuple[Decimal, Decimal]:
+        fill = SimulationFillModel
+        stmt = select(
+            func.coalesce(func.sum(fill.quantity * fill.price), 0),
+            func.coalesce(func.sum(fill.commission), 0),
+        ).where(fill.simulation_order_id == order_id)
+        turnover, fees = (await self.session.execute(stmt)).one()
+        return Decimal(turnover), Decimal(fees)
 
     async def add_decision(
         self,
@@ -256,6 +347,7 @@ class SimulationRepository:
         *,
         statuses: Iterable[str] | None = None,
         symbol: str | None = None,
+        decision_id: str | None = None,
         limit: int = 1000,
         for_update: bool = False,
     ) -> list[SimulationOrderModel]:
@@ -266,6 +358,8 @@ class SimulationRepository:
             stmt = stmt.where(SimulationOrderModel.status.in_(tuple(statuses)))
         if symbol is not None:
             stmt = stmt.where(SimulationOrderModel.symbol == symbol)
+        if decision_id is not None:
+            stmt = stmt.where(SimulationOrderModel.decision_id == decision_id)
         stmt = stmt.order_by(SimulationOrderModel.created_at, SimulationOrderModel.id).limit(limit)
         if for_update:
             stmt = stmt.with_for_update()
@@ -376,7 +470,13 @@ class SimulationRepository:
         return row
 
     async def latest_market_event(
-        self, session_id: str, symbol: str, *, before: datetime | None = None
+        self,
+        session_id: str,
+        symbol: str,
+        *,
+        before: datetime | None = None,
+        at_or_before: datetime | None = None,
+        phase: str | None = None,
     ) -> SimulationMarketEventModel | None:
         stmt = select(SimulationMarketEventModel).where(
             SimulationMarketEventModel.simulation_session_id == session_id,
@@ -385,6 +485,10 @@ class SimulationRepository:
         )
         if before is not None:
             stmt = stmt.where(SimulationMarketEventModel.timestamp < before)
+        if at_or_before is not None:
+            stmt = stmt.where(SimulationMarketEventModel.timestamp <= at_or_before)
+        if phase is not None:
+            stmt = stmt.where(SimulationMarketEventModel.payload["phase"].as_string() == phase)
         stmt = stmt.order_by(
             SimulationMarketEventModel.timestamp.desc(),
             SimulationMarketEventModel.id.desc(),

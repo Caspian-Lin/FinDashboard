@@ -10,7 +10,7 @@ import hashlib
 import json
 import secrets
 from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -86,6 +86,13 @@ class SimulationPositionEffect(StrEnum):
     CLOSE = "close"
 
 
+class SimulationMarketPhase(StrEnum):
+    OPEN = "open"
+    CONTINUOUS = "continuous"
+    CLOSE = "close"
+    SETTLEMENT = "settlement"
+
+
 class SimulationMarketEventStatus(StrEnum):
     PROCESSING = "processing"
     PROCESSED = "processed"
@@ -145,6 +152,12 @@ class SimulationMatchingConfig:
     enforce_lot_rounding: bool = True
     slippage_bps: Decimal = Decimal("5")
     market_price_buffer_bps: Decimal = Decimal("200")
+    max_prior_turnover_share: Decimal | None = None
+    max_open_trading_days: int | None = None
+    minimum_slippage_ticks: Decimal | None = None
+    defer_sale_proceeds: bool = False
+    etf_commission_rate: Decimal | None = None
+    etf_commission_min: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not Decimal("0") < self.max_participation <= Decimal("1"):
@@ -155,6 +168,33 @@ class SimulationMatchingConfig:
             raise ValueError("市价预占缓冲不得小于滑点假设")
         if not self.next_bar_only:
             raise ValueError("产品模拟盘强制 next-bar 撮合")
+        if self.max_prior_turnover_share is not None and not (
+            Decimal("0") < self.max_prior_turnover_share <= Decimal("1")
+        ):
+            raise ValueError("max_prior_turnover_share 必须位于 (0, 1]")
+        if self.max_open_trading_days is not None and not 1 <= self.max_open_trading_days <= 5:
+            raise ValueError("max_open_trading_days 必须位于 1 至 5")
+        for value in (
+            self.minimum_slippage_ticks,
+            self.etf_commission_rate,
+            self.etf_commission_min,
+        ):
+            if value is not None and (not value.is_finite() or value < 0):
+                raise ValueError("模拟滑点与佣金参数必须是非负有限值")
+        if (self.etf_commission_rate is None) != (self.etf_commission_min is None):
+            raise ValueError("ETF 费表必须同时声明佣金费率与每笔最低佣金")
+
+    @property
+    def uses_event_rules(self) -> bool:
+        return self.defer_sale_proceeds or any(
+            item is not None
+            for item in (
+                self.max_prior_turnover_share,
+                self.max_open_trading_days,
+                self.minimum_slippage_ticks,
+                self.etf_commission_rate,
+            )
+        )
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -168,6 +208,30 @@ class SimulationMatchingConfig:
             "enforce_lot_rounding": self.enforce_lot_rounding,
             "slippage_bps": str(self.slippage_bps),
             "market_price_buffer_bps": str(self.market_price_buffer_bps),
+            **(
+                {"max_prior_turnover_share": str(self.max_prior_turnover_share)}
+                if self.max_prior_turnover_share is not None
+                else {}
+            ),
+            **(
+                {"max_open_trading_days": self.max_open_trading_days}
+                if self.max_open_trading_days is not None
+                else {}
+            ),
+            **(
+                {"minimum_slippage_ticks": str(self.minimum_slippage_ticks)}
+                if self.minimum_slippage_ticks is not None
+                else {}
+            ),
+            **({"defer_sale_proceeds": True} if self.defer_sale_proceeds else {}),
+            **(
+                {
+                    "etf_commission_rate": str(self.etf_commission_rate),
+                    "etf_commission_min": str(self.etf_commission_min),
+                }
+                if self.etf_commission_rate is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -183,7 +247,22 @@ class SimulationMatchingConfig:
             enforce_lot_rounding=bool(raw["enforce_lot_rounding"]),
             slippage_bps=Decimal(str(raw["slippage_bps"])),
             market_price_buffer_bps=Decimal(str(raw["market_price_buffer_bps"])),
+            max_prior_turnover_share=_optional_decimal(raw, "max_prior_turnover_share"),
+            max_open_trading_days=(
+                int(str(raw["max_open_trading_days"]))
+                if raw.get("max_open_trading_days") is not None
+                else None
+            ),
+            minimum_slippage_ticks=_optional_decimal(raw, "minimum_slippage_ticks"),
+            defer_sale_proceeds=raw.get("defer_sale_proceeds") is True,
+            etf_commission_rate=_optional_decimal(raw, "etf_commission_rate"),
+            etf_commission_min=_optional_decimal(raw, "etf_commission_min"),
         )
+
+
+def _optional_decimal(raw: dict[str, object], name: str) -> Decimal | None:
+    value = raw.get(name)
+    return Decimal(str(value)) if value is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,12 +271,22 @@ class SimulationConfig:
     risk: SimulationRiskLimits = field(default_factory=SimulationRiskLimits)
     clock_speed: Decimal = Decimal("1")
     schema_version: str = SIMULATION_SCHEMA_VERSION
+    forward_decisions: bool = False
 
     def __post_init__(self) -> None:
         if self.clock_speed <= 0 or self.clock_speed > Decimal("1000"):
             raise ValueError("clock_speed 必须位于 (0, 1000]")
-        if self.schema_version != SIMULATION_SCHEMA_VERSION:
+        if self.schema_version not in {SIMULATION_SCHEMA_VERSION, "v2"}:
             raise ValueError("不支持的模拟配置版本")
+        if (
+            self.forward_decisions or self.matching.uses_event_rules
+        ) and self.schema_version != "v2":
+            raise ValueError("时点执行规则与前瞻决策要求模拟配置 v2")
+        if (
+            self.schema_version == "v2"
+            and self.matching.fill_timing is not FillTiming.NEXT_BAR_OPEN
+        ):
+            raise ValueError("时点行情撮合使用 next_bar_open")
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -205,6 +294,7 @@ class SimulationConfig:
             "clock_speed": str(self.clock_speed),
             "matching": self.matching.as_dict(),
             "risk": self.risk.as_dict(),
+            **({"forward_decisions": True} if self.forward_decisions else {}),
         }
 
     @classmethod
@@ -218,6 +308,7 @@ class SimulationConfig:
             risk=SimulationRiskLimits.from_dict(risk),
             clock_speed=Decimal(str(raw["clock_speed"])),
             schema_version=str(raw["schema_version"]),
+            forward_decisions=raw.get("forward_decisions") is True,
         )
 
 
@@ -279,6 +370,7 @@ class SimulationDecision:
     source_decision_id: str
     targets: tuple[SimulationTarget, ...]
     actor: str
+    forward_evidence: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not self.decision_id or not self.source_decision_id or not self.actor:
@@ -300,6 +392,7 @@ class SimulationDecision:
                 "source_decision_id": self.source_decision_id,
                 "targets": [item.as_dict() for item in self.targets],
                 "actor": self.actor,
+                **({"forward_evidence": self.forward_evidence} if self.forward_evidence else {}),
             }
         )
 
@@ -310,6 +403,14 @@ class SimulationBarEvent:
     bar: Bar
     actor: str = "market-data"
     contract_id: str | None = None
+    trade_date: date | None = None
+    available_at: datetime | None = None
+    phase: SimulationMarketPhase | None = None
+    tradable: bool | None = None
+    observable_volume: Decimal | None = None
+    settlement_price: Decimal | None = None
+    iopv: Decimal | None = None
+    iopv_available_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.source_event_id or not self.actor:
@@ -323,14 +424,73 @@ class SimulationBarEvent:
             raise ValueError("bar.low 超出 OHLC 范围")
         if self.bar.high < max(self.bar.open, self.bar.close, self.bar.low):
             raise ValueError("bar.high 超出 OHLC 范围")
-        if self.bar.volume < 0:
-            raise ValueError("bar.volume 不能为负")
+        if self.bar.volume < 0 or self.bar.amount < 0:
+            raise ValueError("bar.volume 与 bar.amount 不能为负")
+        if self.phase is None and any(
+            item is not None
+            for item in (
+                self.trade_date,
+                self.available_at,
+                self.tradable,
+                self.observable_volume,
+                self.settlement_price,
+                self.iopv,
+                self.iopv_available_at,
+            )
+        ):
+            raise ValueError("有时点证据的行情必须声明 phase")
+        if self.phase is not None:
+            if (
+                self.trade_date is None
+                or self.available_at is None
+                or self.available_at.tzinfo is None
+                or self.available_at < self.bar.timestamp
+            ):
+                raise ValueError("时点行情必须声明交易日及不早于行情时间的带时区 available_at")
+            if self.phase in {SimulationMarketPhase.OPEN, SimulationMarketPhase.CONTINUOUS} and (
+                self.tradable is None or (self.tradable and self.observable_volume is None)
+            ):
+                raise ValueError("执行行情必须提供可交易状态和当时可见数量")
+            if self.observable_volume is not None and (
+                not self.observable_volume.is_finite() or self.observable_volume < 0
+            ):
+                raise ValueError("当时可见数量必须是非负有限值")
+        if (self.iopv is None) != (self.iopv_available_at is None):
+            raise ValueError("IOPV 与发布时间必须同时声明")
+        if self.iopv is not None:
+            assert self.iopv_available_at is not None
+            if (
+                self.bar.symbol.market is not Market.A_SHARE
+                or not self.iopv.is_finite()
+                or self.iopv <= 0
+                or self.iopv_available_at.tzinfo is None
+                or self.iopv_available_at > self.market_at
+            ):
+                raise ValueError("IOPV 必须为正且在现货事件可见时点之前已发布")
+        if self.phase is SimulationMarketPhase.SETTLEMENT:
+            if (
+                self.bar.symbol.market is not Market.FUTURE
+                or self.settlement_price is None
+                or not self.settlement_price.is_finite()
+                or self.settlement_price <= 0
+            ):
+                raise ValueError("期货结算事件必须声明正的正式结算价")
+        elif self.settlement_price is not None:
+            raise ValueError("只有期货结算事件可以携带正式结算价")
         if self.bar.symbol.market is Market.FUTURE:
             expected_contract = self.bar.symbol.code.split(".", 1)[0]
             if self.contract_id != expected_contract:
                 raise ValueError(
                     "期货行情必须声明与 symbol 一致的具体 contract_id,模拟盘禁止静默连续合约换月"
                 )
+
+    @property
+    def market_at(self) -> datetime:
+        return self.available_at if self.available_at is not None else self.bar.timestamp
+
+    @property
+    def business_date(self) -> date:
+        return self.trade_date if self.trade_date is not None else self.bar.timestamp.date()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -347,6 +507,28 @@ class SimulationBarEvent:
             "amount": str(self.bar.amount),
             "actor": self.actor,
             "contract_id": self.contract_id,
+            **({"event_version": "v2", "phase": self.phase.value} if self.phase else {}),
+            **({"trade_date": self.trade_date.isoformat()} if self.trade_date else {}),
+            **({"available_at": self.available_at.isoformat()} if self.available_at else {}),
+            **({"tradable": self.tradable} if self.tradable is not None else {}),
+            **(
+                {"observable_volume": str(self.observable_volume)}
+                if self.observable_volume is not None
+                else {}
+            ),
+            **(
+                {"settlement_price": str(self.settlement_price)}
+                if self.settlement_price is not None
+                else {}
+            ),
+            **(
+                {
+                    "iopv": str(self.iopv),
+                    "iopv_available_at": self.iopv_available_at.isoformat(),
+                }
+                if self.iopv_available_at is not None
+                else {}
+            ),
         }
 
     @property
@@ -417,6 +599,7 @@ __all__ = [
     "SimulationError",
     "SimulationIsolationError",
     "SimulationMarketEventStatus",
+    "SimulationMarketPhase",
     "SimulationMatchingConfig",
     "SimulationNotFoundError",
     "SimulationPositionEffect",

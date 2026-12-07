@@ -24,6 +24,7 @@ from finboard_api.simulation_schemas import (
     SimulationDecisionResultOut,
     SimulationEvaluateIn,
     SimulationFillOut,
+    SimulationForwardDecisionIn,
     SimulationLedgerOut,
     SimulationOrderOut,
     SimulationPositionOut,
@@ -254,6 +255,47 @@ async def submit_simulation_decision(
             session_id, body.to_domain()
         ),
     )
+    await _notify(
+        request,
+        session_id,
+        {
+            "type": "strategy_decision",
+            "decision_id": decision.decision_id,
+            "order_ids": [item.simulation_order_id for item in orders],
+            "duplicate": duplicate,
+        },
+    )
+    return SimulationDecisionResultOut(
+        decision=SimulationDecisionOut.model_validate(decision),
+        orders=[SimulationOrderOut.model_validate(item) for item in orders],
+        duplicate=duplicate,
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/forward-decisions",
+    response_model=SimulationDecisionResultOut,
+    status_code=201,
+)
+async def run_simulation_forward_decision(
+    session_id: str,
+    body: SimulationForwardDecisionIn,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> SimulationDecisionResultOut:
+    service = SimulationService(SimulationRepository(session))
+    if body.source_run_id is not None and body.source_decision_id is not None:
+        operation = service.submit_forward_decision(
+            session_id,
+            source_run_id=body.source_run_id,
+            source_decision_id=body.source_decision_id,
+            actor=body.actor,
+        )
+    else:
+        operation = service.run_fixed_etf_forward(
+            session_id, actor=body.actor, trade_date=body.trade_date
+        )
+    decision, orders, duplicate = await _write(session, operation)
     await _notify(
         request,
         session_id,

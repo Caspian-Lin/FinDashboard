@@ -1,8 +1,7 @@
 # 持久化模拟交易环境
 
-本文描述 issue #83 的产品模拟盘。它用于把已发布、已完成机器验证的无代码策略放入
-历史行情回放或只读行情环境，持续验证订单、成交、持仓和盈亏。模拟结果不是收益
-证明，也不会自动晋级到影子盘或实盘。
+本文描述持久化模拟盘和双 ETF 前瞻撮合。它用于把已发布、已完成机器验证的无代码策略放入
+历史行情回放或只读行情环境，持续验证订单、成交、持仓和盈亏。晋级评估只写模拟会话。
 
 ## Web 会话概览
 
@@ -79,6 +78,47 @@ created ── start ──> running <── resume ── paused
 `clock_speed` 是回放编排器的节奏契约，撮合结果只由事件顺序和冻结配置决定，不读取
 墙上时钟。行情断流不会生成虚构 Bar 或成交；操作者可暂停会话，恢复数据后继续。
 
+### 前瞻会话
+
+1. 创建会话时传 \`source_mode=readonly_market\`、\`forward_decisions=true\`，绑定已发布
+   固定双 ETF 策略版本、完成的月末验证运行及其未复权数据发布。等权策略以
+   \`513100.SH\` 和 \`518880.SH\` 为标的。50 万元模拟账户需要显式设置可容纳每条腿的
+   \`max_order_value\` 和 \`max_symbol_position_value\`。
+2. 启动会话。行情导入方按可用时间顺序向
+   \`POST /api/simulation/sessions/{id}/market-events\` 推送事件。日历需要覆盖当前交易月
+   和下一开市日。启用成交额容量时预先送入两只 ETF 最近 20 个交易日的原价收盘与
+   当日成交额，金额单位为人民币元。
+3. 月末两个收盘证据可用后，调用 \`POST /api/simulation/sessions/{id}/forward-decisions\`
+   或 \`finboard_sim_decision_forward\`。传 \`actor\`，可附 \`trade_date\` 以便重试。
+   服务端读取冻结策略和盘内收盘证据，生成目标、追溯标识和模拟订单。以另一份
+   已完成研究运行作为信号来源时则成对传 \`source_run_id\`、\`source_decision_id\`。
+4. 次一交易日投送盘初开市证据。盘初停牌会留下等待记录，撮合只使用当时可见的
+   数量；补投时重复使用原事件 ID。数据连接与定时触发由行情导入方提供。
+
+前瞻决策报告保存日历日期、版本、价格事件及校验和。报告中的 \`market_close\` 账本行
+记录收盘后的当时权益。多标的每日以 \`sequence\` 最大的收盘记录复核收盘权益。
+\`iopv\` 与 \`iopv_available_at\` 同时提供，按场内价格除以参考净值再减一计算
+\`premium_fraction\`，缺失记录为 \`iopv_status=missing\`。逐日权益可以在三个月
+收盘数据齐备后按月导出并复算。
+
+### v2 行情事件
+
+\`schema_version=v2\` 也可用于历史回放。旧会话继续接收原 OHLCV 格式。
+新行情提供带时区的 \`timestamp\` 和 \`available_at\` 及 \`trade_date\`，期货夜盘
+按交易所的显式交易日归属。日线周期传 \`1d\`。
+
+| \`phase\` | 用途 | 专用字段 |
+|---|---|---|
+| \`open\` | 执行开盘委托 | \`tradable\`、\`observable_volume\` |
+| \`continuous\` | 连续交易时点快照 | \`tradable\`、\`observable_volume\` |
+| \`close\` | 收盘估值及后续成交额容量 | 日线 \`close\`、人民币 \`amount\` |
+| \`settlement\` | 期货逐日结算 | \`contract_id\`、正式 \`settlement_price\` |
+
+期货 v2 会话的验证运行须冻结 \`futures_execution_daily\` 发布和具体合约。服务端
+从日记录读取时段、涨跌停、保证金、乘数和开仓、平仓、平今两种费用成分（按比
+例与按每手）。正式结算事件必须在结算证据可见后投送。遇到交割或最后交易日仍有
+持仓时暂停模拟会话，供操作者复核。
+
 ## 撮合、资产和会计假设
 
 所有产品模拟订单强制 next-bar，支持 `next_bar_open/close/vwap_proxy`、市价/限价、
@@ -88,7 +128,7 @@ GFD/IOC/FOK、部分成交、最大成交量参与率、最小手数、滑点、
 当前白名单：
 
 - A 股股票：100 股手数、T+1、卖出印花税、佣金和涨跌停。
-- 权益、跨境、债券、货币 ETF：使用各自手数、T+N、费用和涨跌停规则。
+- 权益、跨境、商品、债券、货币 ETF：使用各自手数、T+N、费用和涨跌停规则。
 - 可转债：使用独立手数、费用与价格限制。
 - 期货：整数手、合约乘数、双向开平、手续费、保证金和逐日盯市。
 
@@ -101,10 +141,18 @@ GFD/IOC/FOK、部分成交、最大成交量参与率、最小手数、滑点、
 手数，两腿分别经过风控、撮合、费用、保证金和审计。数据缺少新旧合约 Bar 时不会
 自动补价或换月。
 
+固定双 ETF 前瞻配置默认使用 20 个完整交易日成交额中位数的 1%，最多尝试 5 个
+交易日、每边 5 bp 且最低滑点半个报价单位。压力对照可传
+\`matching.max_prior_turnover_share=0.0025\` 和 \`matching.slippage_bps=20\`。
+ETF 佣金按同一订单累计成交额和最低佣金计算，四舍五入至分，只追加费用差额。
+\`matching.etf_commission_rate\` 和 \`matching.etf_commission_min\` 成对覆盖费表。
+经手费等分项需要实际券商费表核对。启用 \`matching.defer_sale_proceeds\` 后卖款
+当日计入现金与权益，下一交易日才进入可买资金。
+
 会计恒等式为：
 
 ```text
-equity = cash + frozen_cash + margin_used + cash_asset_market_value
+equity = cash + frozen_cash + margin_used + cash_asset_market_value + futures_unrealized_pnl
 ```
 
 持仓增加/减少、已实现盈亏、费用和税只发生在 `SimulationFill` 处理中。账本是追加

@@ -206,6 +206,7 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     "finboard_sim_session_archive": _RUN,
     "finboard_sim_session_reset": _RUN,
     "finboard_sim_decision_submit": _RUN,
+    "finboard_sim_decision_forward": _RUN,
     "finboard_sim_market_event": _RUN,
     "finboard_sim_session_evaluate": _RUN,
     "finboard_sim_order_cancel": _RUN,

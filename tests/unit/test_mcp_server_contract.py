@@ -148,6 +148,7 @@ _EXPECTED_TOOLS = {
     "finboard_sim_session_stop",
     "finboard_sim_session_reset",
     "finboard_sim_decision_submit",
+    "finboard_sim_decision_forward",
     "finboard_sim_order_cancel",
     "finboard_sim_orders",
     "finboard_sim_fills",

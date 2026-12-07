@@ -11,14 +11,26 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
+from statistics import median
 from typing import cast
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import distinct, func, select
+from sqlalchemy import String, distinct, func, select
 
+from finboard_backtest.asset_rules import AssetRule
+from finboard_backtest.background_jobs.executors._runtime import release_root
 from finboard_backtest.research_code import is_promoted_artifact, promotion_status
+from finboard_backtest.research_run.contracts import stable_checksum as research_checksum
+from finboard_backtest.strategy_spec import build_strategy_template, strategy_spec_checksum
+from finboard_backtest.strategy_spec.contracts import ResearchStrategySpec
+from finboard_data.futures_inputs import FuturesExecutionDaily, FuturesTradingStatus
+from finboard_data.releases import DatasetReleaseError, ExecutionMetadata, FrozenReleaseProvider
 from finboard_persistence.models import (
+    ResearchRunModel,
     SimulationAccountModel,
     SimulationDecisionModel,
     SimulationFillModel,
@@ -31,6 +43,7 @@ from finboard_persistence.models import (
 from finboard_shared.models import Bar, Symbol
 from finboard_shared.types import (
     BarPeriod,
+    EtfCategory,
     InstrumentType,
     Market,
     OrderType,
@@ -47,6 +60,7 @@ from finboard_simulation.contracts import (
     SimulationDecision,
     SimulationIsolationError,
     SimulationMarketEventStatus,
+    SimulationMarketPhase,
     SimulationNotFoundError,
     SimulationPositionEffect,
     SimulationProcessResult,
@@ -77,6 +91,7 @@ _TERMINAL_SESSION_STATUSES = (
 )
 _ZERO = Decimal("0")
 _MONEY_QUANT = Decimal("0.00000001")
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 class SimulationService:
@@ -139,6 +154,10 @@ class SimulationService:
         self._require_active_account(account)
         if not actor:
             raise ValueError("actor 不能为空")
+        if config.forward_decisions and (
+            source_mode is not SimulationSourceMode.READONLY_MARKET or config.schema_version != "v2"
+        ):
+            raise SimulationIsolationError("前瞻决策要求只读行情 v2 会话")
         existing = await self.repo.list_sessions(
             account_id=account_id,
             statuses=(
@@ -195,12 +214,28 @@ class SimulationService:
                     "user_code artifact 未通过 screen + #57 OOS 晋级门,"
                     f"禁止进入模拟盘: {artifact_name}@{artifact_commit[:12]}({state})"
                 )
+        if config.forward_decisions and manifest.get("strategy_version") != strategy_version:
+            raise SimulationIsolationError("前瞻准入必须冻结实际发布的策略版本号")
         release_ids = {
             str(item.get("artifact_id"))
             for item in cast(list[dict[str, object]], manifest.get("dataset_releases", []))
         }
         if data_release_id not in release_ids:
             raise SimulationIsolationError("模拟数据发布未包含在机器验证冻结清单中")
+        if config.forward_decisions and strategy.strategy_kind == "fixed_etf":
+            matching = config.matching
+            config = replace(
+                config,
+                matching=replace(
+                    matching,
+                    max_open_trading_days=matching.max_open_trading_days or 5,
+                    max_prior_turnover_share=matching.max_prior_turnover_share or Decimal("0.01"),
+                    minimum_slippage_ticks=(
+                        matching.minimum_slippage_ticks
+                        if matching.minimum_slippage_ticks is not None else Decimal("0.5")
+                    ),
+                ),
+            )
 
         session = await self.repo.add_session(
             session_id=new_simulation_id("S"),
@@ -339,7 +374,9 @@ class SimulationService:
             raise SimulationTransitionError("只有 running 模拟会话可以接收策略决策")
         account = await self._account(session.simulation_account_id, for_update=True)
         self._require_active_account(account)
-        if decision.source_run_id != session.validation_run_id:
+        if SimulationConfig.from_dict(session.config).forward_decisions:
+            raise SimulationIsolationError("前瞻会话只能由服务端生成目标与 trace")
+        if decision.source_run_id != session.validation_run_id or decision.forward_evidence:
             raise SimulationIsolationError("决策来源必须等于会话批准的机器验证运行")
 
         existing = await self.repo.get_decision(session_id, decision.decision_id)
@@ -363,12 +400,25 @@ class SimulationService:
             raise SimulationIsolationError(
                 f"决策引用的信号 trace 不完整: missing={sorted(traces - found)}"
             )
+        return await self._persist_decision(session, account, decision)
+
+    async def _persist_decision(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        decision: SimulationDecision,
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
+        session_id = session.simulation_session_id
+        traces = {item.signal_trace_id for item in decision.targets}
         payload: dict[str, object] = {
             "decision_id": decision.decision_id,
             "source_run_id": decision.source_run_id,
             "source_decision_id": decision.source_decision_id,
             "targets": [item.as_dict() for item in decision.targets],
             "actor": decision.actor,
+            **(
+                {"forward_evidence": decision.forward_evidence} if decision.forward_evidence else {}
+            ),
         }
         decision_row = await self.repo.add_decision(
             session_id=session_id,
@@ -380,6 +430,18 @@ class SimulationService:
             checksum=decision.checksum,
         )
         orders: list[SimulationOrderModel] = []
+        if decision.forward_evidence:
+            for pending_order in await self.repo.list_orders(
+                session_id, statuses=_ACTIVE_ORDER_STATUSES, for_update=True, limit=10000
+            ):
+                await self._close_order(
+                    session,
+                    account,
+                    pending_order,
+                    status="cancelled",
+                    reason="superseded_by_forward_decision",
+                    actor=decision.actor,
+                )
         for index, target in enumerate(decision.targets):
             order = await self._target_to_order(
                 session=session,
@@ -404,6 +466,448 @@ class SimulationService:
         )
         return decision_row, tuple(orders), False
 
+    async def submit_forward_decision(
+        self,
+        session_id: str,
+        *,
+        source_run_id: str,
+        source_decision_id: str,
+        actor: str,
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
+        session, account, validation = await self._forward_context(session_id)
+        decision_id = f"forward-{stable_checksum((source_run_id, source_decision_id))[:32]}"
+        existing = await self._forward_duplicate(session_id, decision_id)
+        if existing is not None:
+            return existing
+        run = await self.repo.get_research_run(source_run_id)
+        if run is None:
+            raise SimulationNotFoundError("前瞻来源 ResearchRun 不存在")
+        if run.status != "completed" or run.result is None or run.run_id == validation.run_id:
+            raise SimulationIsolationError("前瞻来源必须是另一份已完成且有结果的 ResearchRun")
+        manifest = run.manifest
+        if (
+            manifest.get("strategy_spec_checksum") != session.strategy_checksum
+            or manifest.get("strategy_version") != session.strategy_version
+            or manifest.get("strategy_spec") != validation.manifest.get("strategy_spec")
+        ):
+            raise SimulationIsolationError("前瞻来源的冻结策略版本与准入策略不一致")
+        for field in ("portfolio_config", "risk_config", "fee_config", "execution_config"):
+            if manifest.get(field, {}) != validation.manifest.get(field, {}):
+                raise SimulationIsolationError(f"前瞻来源改变准入策略的 {field}")
+        source_parameters = manifest.get("parameters")
+        validation_parameters = validation.manifest.get("parameters")
+        if (
+            not isinstance(source_parameters, dict)
+            or not isinstance(validation_parameters, dict)
+            or source_parameters.get("decision_schedule")
+            != validation_parameters.get("decision_schedule")
+        ):
+            raise SimulationIsolationError("前瞻来源改变准入策略的决策日历")
+        evidence = await self.repo.decision_evidence(source_run_id, source_decision_id)
+        signals = evidence.get("signals")
+        targets = evidence.get("targets_after_risk")
+        if signals is None or targets is None:
+            raise SimulationIsolationError("前瞻来源缺少正式信号 trace 或风控后目标")
+        if (
+            research_checksum(signals.payload) != signals.checksum
+            or research_checksum(targets.payload) != targets.checksum
+        ):
+            raise SimulationIsolationError("前瞻来源阶段产物校验和不一致")
+        day, decision_at = _evidence_time(targets.payload)
+        if _evidence_time(signals.payload) != (day, decision_at):
+            raise SimulationIsolationError("前瞻信号与目标的冻结时点不一致")
+        await self._validate_forward_time(session, validation, day, decision_at)
+        weights = _research_weights(targets.payload)
+        trace: dict[str, object] = {
+            "kind": "completed_research_run",
+            "trade_date": day.isoformat(),
+            "decision_at": decision_at.isoformat(),
+            "strategy_checksum": session.strategy_checksum,
+            "signals_checksum": signals.checksum,
+            "targets_checksum": targets.checksum,
+            "signals_trace_id": signals.trace_id,
+            "targets_trace_id": targets.trace_id,
+        }
+        return await self._create_forward_decision(
+            session,
+            account,
+            day=day,
+            decision_at=decision_at,
+            weights=weights,
+            actor=actor,
+            decision_id=decision_id,
+            source_run_id=source_run_id,
+            source_decision_id=source_decision_id,
+            trace_id=signals.trace_id,
+            evidence=trace,
+        )
+
+    async def run_fixed_etf_forward(
+        self, session_id: str, *, actor: str, trade_date: date | None = None
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
+        session, account, validation = await self._forward_context(session_id)
+        day = trade_date or _clock_date(session)
+        if day is None:
+            raise SimulationIsolationError("前瞻会话尚未接收行情")
+        decision_id = f"fixed-etf-{day.isoformat()}"
+        existing = await self._forward_duplicate(session_id, decision_id)
+        if existing is not None:
+            return existing
+        params = validation.manifest.get("parameters")
+        if not isinstance(params, dict) or params.get("decision_schedule") != {"kind": "monthly"}:
+            raise SimulationIsolationError("固定双 ETF 前瞻要求准入验证冻结月末决策日历")
+        config = SimulationConfig.from_dict(session.config)
+        portfolio = validation.manifest.get("portfolio_config")
+        risk = validation.manifest.get("risk_config")
+        if not isinstance(portfolio, dict) or portfolio.get("max_risk_contribution") != 1:
+            raise SimulationIsolationError("固定双 ETF 前瞻要求准入验证显式完成等权风险配置")
+        if risk and not isinstance(risk, dict):
+            raise SimulationIsolationError("固定双 ETF 准入验证的风险配置不可解析")
+        try:
+            spec = ResearchStrategySpec.model_validate(validation.manifest.get("strategy_spec"))
+            template = build_strategy_template(
+                "fixed_etf",
+                strategy_id=spec.strategy_id,
+                dataset_release_ids=spec.validation_plan.dataset_release_ids,
+            )
+        except ValueError as exc:
+            raise SimulationIsolationError("固定双 ETF 前瞻要求已发布且通过验证的固定模板") from exc
+        if (
+            spec.strategy_kind != "fixed_etf"
+            or strategy_spec_checksum(spec) != session.strategy_checksum
+        ):
+            raise SimulationIsolationError("固定双 ETF 前瞻无法复核冻结的策略规格")
+        for field in (
+            "universe",
+            "feature_graph",
+            "signal_rules",
+            "portfolio_policy",
+            "risk_exit_policy",
+            "execution_model",
+        ):
+            if getattr(spec, field) != getattr(template, field):
+                raise SimulationIsolationError(f"固定双 ETF 前瞻暂不支持自定义 {field}")
+        if config.risk.allow_short or config.risk.max_gross_exposure > Decimal("1"):
+            raise SimulationIsolationError("固定双 ETF 前瞻要求仅多头且无杠杆")
+        decision_at = _clock_at(session)
+        assert decision_at is not None
+        await self._validate_forward_time(session, validation, day, decision_at)
+        next_day = await self.repo.next_trading_date("SSE", day)
+        if next_day is None or next_day.month == day.month:
+            raise SimulationIsolationError("尚无月末交易日证据,暂不生成决策")
+        weight = Decimal(str(spec.portfolio_policy.max_target_weight))
+        weights = {(symbol, PositionSide.LONG): weight for symbol in spec.universe.explicit_symbols}
+        evidence: dict[str, object] = {
+            "kind": "fixed_etf_month_end_v1",
+            "trade_date": day.isoformat(),
+            "decision_at": decision_at.isoformat(),
+            "next_trading_day": next_day.isoformat(),
+            "strategy_version": session.strategy_version,
+            "strategy_checksum": session.strategy_checksum,
+            "validation_run_id": validation.run_id,
+            "allocation_method": spec.portfolio_policy.allocation_method.value,
+            "target_weights": {symbol: str(weight) for symbol, _ in weights},
+        }
+        return await self._create_forward_decision(
+            session,
+            account,
+            day=day,
+            decision_at=decision_at,
+            weights=weights,
+            actor=actor,
+            decision_id=decision_id,
+            source_run_id=validation.run_id,
+            source_decision_id=decision_id,
+            trace_id=None,
+            evidence=evidence,
+        )
+
+    async def _forward_context(
+        self, session_id: str
+    ) -> tuple[SimulationSessionModel, SimulationAccountModel, ResearchRunModel]:
+        session = await self._session(session_id, for_update=True)
+        if session.status != SimulationSessionStatus.RUNNING.value:
+            raise SimulationTransitionError("只有 running 模拟会话可以接收前瞻决策")
+        if not SimulationConfig.from_dict(session.config).forward_decisions:
+            raise SimulationIsolationError("会话未启用前瞻决策")
+        account = await self._account(session.simulation_account_id, for_update=True)
+        self._require_active_account(account)
+        validation = await self.repo.get_research_run(session.validation_run_id)
+        if validation is None or validation.status != "completed" or validation.result is None:
+            raise SimulationIsolationError("前瞻会话缺少已完成的机器验证")
+        return session, account, validation
+
+    async def _forward_duplicate(
+        self, session_id: str, decision_id: str
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool] | None:
+        row = await self.repo.get_decision(session_id, decision_id)
+        if row is None:
+            return None
+        orders = await self.repo.list_orders(session_id, decision_id=decision_id, limit=10000)
+        return row, tuple(orders), True
+
+    async def _validate_forward_time(
+        self,
+        session: SimulationSessionModel,
+        validation: ResearchRunModel,
+        day: date,
+        decision_at: datetime,
+    ) -> None:
+        validation_day = await self.repo.latest_decision_date(validation.run_id)
+        if validation_day is None or day <= validation_day:
+            raise SimulationIsolationError("前瞻交易日必须晚于准入验证中最后一次冻结决策")
+        if str(session.clock.get("last_forward_decision_date", "")) >= day.isoformat():
+            raise SimulationConflictError("同一交易日已完成前瞻决策或决策时点倒退")
+        clock_at = _clock_at(session)
+        if _clock_date(session) != day or clock_at is None:
+            raise SimulationIsolationError("前瞻决策必须由当前交易日的已处理行情触发")
+        if decision_at.astimezone(_SHANGHAI).date() != day:
+            raise SimulationIsolationError("决策时间与显式交易日不符")
+        # 从当日最后一条行情决定能否生成决策,拒绝在下一交易日回补过去的目标。
+        if decision_at < clock_at:
+            raise SimulationIsolationError("前瞻冻结决策时点早于当前已知行情")
+
+    async def _create_forward_decision(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        *,
+        day: date,
+        decision_at: datetime,
+        weights: dict[tuple[str, PositionSide], Decimal],
+        actor: str,
+        decision_id: str,
+        source_run_id: str,
+        source_decision_id: str,
+        trace_id: str | None,
+        evidence: dict[str, object],
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
+        # 风控退出可能以目标缺席表达,已有持仓仍应显式归零。
+        for position in await self.repo.list_positions(account.simulation_account_id):
+            if position.total_quantity > 0:
+                weights.setdefault((position.symbol, PositionSide(position.position_side)), _ZERO)
+        if not weights:
+            raise SimulationIsolationError("前瞻决策没有可审计的目标或持仓")
+        config = SimulationConfig.from_dict(session.config)
+        targets: list[SimulationTarget] = []
+        closes: dict[str, object] = {}
+        for (symbol, side), weight in sorted(weights.items()):
+            latest = await self.repo.latest_market_event(
+                session.simulation_session_id, symbol, phase="close", at_or_before=decision_at
+            )
+            if latest is None or latest.payload.get("trade_date") != day.isoformat():
+                raise SimulationIsolationError(f"{symbol} 缺少同日已可见的原价收盘证据")
+            rule = await self._frozen_asset_rule(
+                session, symbol, decision_at=decision_at, config=config
+            )
+            price = Decimal(str(latest.payload["close"]))
+            if latest.market != rule.market.value:
+                raise SimulationIsolationError(f"{symbol} 行情市场与冻结标的不一致")
+            if rule.is_futures:
+                buffer = Decimal("1")
+                fixed_fee = _ZERO
+            else:
+                buffer = Decimal("1") + (
+                    config.matching.market_price_buffer_bps / Decimal("10000")
+                    + rule.rule.commission_rate
+                )
+                fixed_fee = rule.rule.commission_min
+            quantity = rule.rule.round_to_lot(
+                max(_ZERO, account.equity * weight - fixed_fee) / (price * rule.multiplier * buffer)
+            )
+            targets.append(
+                SimulationTarget(
+                    symbol=symbol,
+                    market=rule.market,
+                    instrument_type=rule.instrument_type,
+                    asset_rule_key=rule.key,
+                    position_side=side,
+                    target_quantity=quantity,
+                    signal_trace_id=trace_id or "pending_trace",
+                    reason=str(evidence["kind"]),
+                )
+            )
+            closes[symbol] = {
+                "source_event_id": latest.source_event_id,
+                "checksum": latest.checksum,
+                "price": str(price),
+                "available_at": latest.timestamp.isoformat(),
+                **_premium_evidence(latest.payload, price),
+            }
+        evidence = {**evidence, "close_events": closes}
+        if trace_id is None:
+            trace_id = f"SIM-T-{stable_checksum(evidence)[:32]}"
+            evidence["signals_trace_id"] = trace_id
+            targets = [replace(target, signal_trace_id=trace_id) for target in targets]
+        # 先准备减仓,随后准备加仓。真实的卖款遵循资金可用规则。
+        holdings = {
+            (row.symbol, PositionSide(row.position_side)): row.total_quantity
+            for row in await self.repo.list_positions(account.simulation_account_id)
+        }
+        targets.sort(
+            key=lambda target: (
+                target.target_quantity >= holdings.get((target.symbol, target.position_side), _ZERO)
+            )
+        )
+        decision = SimulationDecision(
+            decision_id=decision_id,
+            source_run_id=source_run_id,
+            source_decision_id=source_decision_id,
+            targets=tuple(targets),
+            actor=actor,
+            forward_evidence=evidence,
+        )
+        result = await self._persist_decision(session, account, decision)
+        session.clock = {**session.clock, "last_forward_decision_date": day.isoformat()}
+        return result
+
+    async def _frozen_asset_rule(
+        self,
+        session: SimulationSessionModel,
+        symbol: str,
+        *,
+        decision_at: datetime,
+        config: SimulationConfig,
+    ) -> SimulationAssetRule:
+        release = await self.repo.release_instrument(session.data_release_id, symbol)
+        if release is None:
+            raise SimulationIsolationError(f"{symbol} 缺少会话准入发布的标的证据")
+        raw, release_checksum, adjustment = release
+        validation = await self.repo.get_research_run(session.validation_run_id)
+        if validation is None or not any(
+            item.get("artifact_id") == session.data_release_id
+            and item.get("checksum") == release_checksum
+            for item in cast(list[dict[str, object]], validation.manifest.get("dataset_releases", []))
+        ):
+            raise SimulationIsolationError("标的发布校验和与准入验证不一致")
+        if not raw.get("ready") or adjustment != "none":
+            raise SimulationIsolationError(f"{symbol} 必须有通过质量检查的未复权发布")
+        available = datetime.fromisoformat(str(raw["available_at"]))
+        delist_date = raw.get("delist_date")
+        if (
+            available.tzinfo is None
+            or available > decision_at
+            or (
+                delist_date is not None
+                and date.fromisoformat(str(delist_date)) < decision_at.astimezone(_SHANGHAI).date()
+            )
+        ):
+            raise SimulationIsolationError(f"{symbol} 冻结标的证据在决策时点不可用")
+        market = Market(str(raw["market"]))
+        instrument_type = InstrumentType(str(raw["instrument_type"]))
+        if instrument_type is InstrumentType.ETF:
+            category = EtfCategory(str(raw["etf_category"]))
+            key = {
+                EtfCategory.CROSS_BORDER: "cross_border_etf",
+                EtfCategory.COMMODITY: "commodity_etf",
+                EtfCategory.EQUITY: "equity_etf",
+                EtfCategory.INDEX: "equity_etf",
+                EtfCategory.BOND: "bond_etf",
+                EtfCategory.MONEY_MARKET: "money_market_etf",
+            }[category]
+        elif instrument_type in (InstrumentType.FUTURES, InstrumentType.CONVERTIBLE):
+            key = instrument_type.value
+        elif instrument_type is InstrumentType.STOCK:
+            key = "a_share_stock"
+        else:
+            raise SimulationIsolationError(f"{symbol} 冻结资产类型不可撮合")
+        metadata = ExecutionMetadata.from_dict(cast(dict[str, object], raw["execution"]))
+        if instrument_type is InstrumentType.FUTURES:
+            futures_rule, _ = await self._futures_rule(
+                session, symbol, trade_date=decision_at.astimezone(_SHANGHAI).date(), at=decision_at
+            )
+            return futures_rule
+        result = resolve_simulation_rule(
+            key=key, market=market, instrument_type=instrument_type, symbol=symbol
+        )
+        if key in {"cross_border_etf", "commodity_etf"} and (
+            metadata.lot_size != result.rule.lot_size
+            or metadata.price_tick != result.rule.price_tick
+            or metadata.settlement_days != 0
+            or metadata.stamp_tax_rate != _ZERO
+        ):
+            raise SimulationIsolationError(f"{symbol} 冻结分类与手数、价位、T+0 或税率证据不一致")
+        rule = replace(
+            result.rule,
+            lot_size=metadata.lot_size,
+            price_tick=metadata.price_tick,
+            enforce_t_plus_1=metadata.settlement_days > 0,
+            stamp_tax_rate=metadata.stamp_tax_rate,
+            commission_rate=metadata.commission_rate,
+            commission_min=metadata.commission_min,
+        )
+        if (
+            instrument_type is InstrumentType.ETF
+            and config.matching.etf_commission_rate is not None
+        ):
+            assert config.matching.etf_commission_min is not None
+            rule = replace(
+                rule,
+                commission_rate=config.matching.etf_commission_rate,
+                commission_min=config.matching.etf_commission_min,
+            )
+        return replace(result, rule=rule)
+
+    async def _futures_rule(
+        self,
+        session: SimulationSessionModel,
+        symbol: str,
+        *,
+        trade_date: date,
+        at: datetime,
+    ) -> tuple[SimulationAssetRule, FuturesExecutionDaily]:
+        run = await self.repo.get_research_run(session.validation_run_id)
+        manifest = run.manifest if run is not None else {}
+        parameters = manifest.get("parameters")
+        binding = parameters.get("futures_execution") if isinstance(parameters, dict) else None
+        refs = manifest.get("dataset_releases")
+        if (
+            not isinstance(binding, dict)
+            or binding.get("version") != "daily_exchange_settlement_v1"
+            or not isinstance(binding.get("contracts"), list)
+            or symbol not in binding["contracts"]
+            or not isinstance(refs, list)
+        ):
+            raise SimulationIsolationError(f"{symbol} 缺少已准入的具体合约和期货执行发布")
+        ref = next(
+            (item for item in refs if item.get("artifact_id") == binding["release_id"]), None
+        )
+        if ref is None or not ref.get("checksum"):
+            raise SimulationIsolationError("期货执行发布缺少准入校验和")
+        try:
+            provider = await asyncio.to_thread(
+                FrozenReleaseProvider,
+                release_root=release_root(),
+                release_id=ref["artifact_id"],
+                expected_checksum=ref["checksum"],
+            )
+            records = await provider.fetch_futures_execution_daily(symbol, trade_date, trade_date)
+        except (DatasetReleaseError, ValueError, OSError) as exc:
+            raise SimulationIsolationError(f"{symbol} 无法读取已冻结的期货执行规则: {exc}") from exc
+        if len(records) != 1 or records[0].rules_available_at > at:
+            raise SimulationIsolationError(f"{symbol} 在 {trade_date} 缺少点时期货规则")
+        record = records[0]
+        rule = AssetRule(
+            instrument_type=InstrumentType.FUTURES,
+            lot_size=Decimal("1"),
+            enforce_t_plus_1=False,
+            stamp_tax_rate=_ZERO,
+            commission_rate=record.open_fee_rate,
+            commission_min=_ZERO,
+            price_limit_pct=None,
+            price_tick=record.tick_size,
+            allow_short=True,
+            description="冻结合约的交易所时段、保证金、分向费用和正式结算。",
+        )
+        return SimulationAssetRule(
+            "futures",
+            Market.FUTURE,
+            InstrumentType.FUTURES,
+            rule,
+            multiplier=record.multiplier,
+            margin_rate=record.margin_rate,
+        ), record
+
     async def process_bar(
         self,
         session_id: str,
@@ -414,6 +918,9 @@ class SimulationService:
             raise SimulationTransitionError("只有 running 模拟会话可以推进行情")
         account = await self._account(session.simulation_account_id, for_update=True)
         self._require_active_account(account)
+        config = SimulationConfig.from_dict(session.config)
+        if config.schema_version == "v2" and event.phase is None:
+            raise SimulationIsolationError("v2 会话要求包含交易日和可用时点的行情")
         existing = await self.repo.get_market_event(
             session_id, event.source_event_id, for_update=True
         )
@@ -421,7 +928,7 @@ class SimulationService:
             if existing.checksum != event.checksum:
                 raise SimulationConflictError("相同 source_event_id 对应不同 Bar")
             if existing.status == SimulationMarketEventStatus.PROCESSED.value:
-                duplicate_clock_at = _clock_at(session) or event.bar.timestamp
+                duplicate_clock_at = _clock_at(session) or event.market_at
                 return SimulationProcessResult(
                     source_event_id=event.source_event_id,
                     duplicate=True,
@@ -441,17 +948,76 @@ class SimulationService:
                 status=SimulationMarketEventStatus.PROCESSING.value,
                 symbol=event.bar.symbol.code,
                 market=event.bar.symbol.market.value,
-                timestamp=event.bar.timestamp,
+                timestamp=event.market_at,
                 payload=event.as_dict(),
             )
 
         current_at = _clock_at(session)
-        if current_at is not None and event.bar.timestamp < current_at:
+        if current_at is not None and event.market_at < current_at:
             raise SimulationConflictError("模拟市场时钟禁止倒退")
+        if event.phase is not None:
+            current_date = _clock_date(session)
+            if current_date is not None and event.business_date < current_date:
+                raise SimulationConflictError("模拟交易日禁止倒退")
+            if event.bar.symbol.market is Market.A_SHARE:
+                dates = await self.repo.trading_dates("SSE", through=event.business_date, limit=1)
+                if not dates or dates[0] != event.business_date:
+                    raise SimulationIsolationError("行情交易日缺少沪深开市记录")
+                if event.bar.timestamp.astimezone(_SHANGHAI).date() != event.business_date:
+                    raise SimulationIsolationError("现货行情时间与交易日不符")
+                if event.iopv_available_at is not None and (
+                    event.iopv_available_at.astimezone(_SHANGHAI).date() != event.business_date
+                ):
+                    raise SimulationIsolationError("IOPV 必须在该事件交易日发布")
+        futures_rule = None
+        futures_daily = None
+        if event.phase is not None and event.bar.symbol.market is Market.FUTURE:
+            futures_rule, futures_daily = await self._futures_rule(
+                session, event.bar.symbol.code, trade_date=event.business_date, at=event.market_at
+            )
+            if event.phase is SimulationMarketPhase.SETTLEMENT:
+                if event.market_at < futures_daily.available_at or (
+                    event.settlement_price != futures_daily.settlement_price
+                ):
+                    raise SimulationIsolationError("结算事件与已可用的交易所正式结算证据不一致")
+            elif (
+                not futures_daily.session_open_at
+                <= event.bar.timestamp
+                <= futures_daily.session_close_at
+            ):
+                raise SimulationIsolationError("期货事件超出冻结的交易日时段")
+            elif event.phase is SimulationMarketPhase.CLOSE and (
+                event.bar.timestamp != futures_daily.session_close_at
+                or event.market_at < futures_daily.available_at
+                or event.bar.close != futures_daily.close
+            ):
+                raise SimulationIsolationError("期货收盘事件与已可用的冻结日记录不一致")
+            elif event.phase is SimulationMarketPhase.OPEN and (
+                event.bar.timestamp != futures_daily.session_open_at
+            ):
+                raise SimulationIsolationError("期货开盘事件与冻结的时段起点不一致")
+            if event.tradable and futures_daily.trading_status in {
+                FuturesTradingStatus.SUSPENDED,
+                FuturesTradingStatus.NO_TRADE,
+            }:
+                raise SimulationIsolationError("可交易期货事件与冻结的停市或无交易记录矛盾")
+            multipliers = session.clock.get("futures_multipliers", {})
+            assert isinstance(multipliers, dict)
+            prior = multipliers.get(event.bar.symbol.code)
+            if prior is not None and Decimal(str(prior)) != futures_rule.multiplier:
+                raise SimulationIsolationError("同一具体合约的乘数发生漂移")
+            session.clock = {
+                **session.clock,
+                "futures_multipliers": {
+                    **multipliers,
+                    event.bar.symbol.code: str(futures_rule.multiplier),
+                },
+            }
         previous = await self.repo.latest_market_event(
             session_id,
             event.bar.symbol.code,
-            before=event.bar.timestamp,
+            before=event.market_at,
+            phase=("close" if event.phase is not None else None),
         )
         previous_close = Decimal(str(previous.payload["close"])) if previous is not None else None
         orders = await self.repo.list_orders(
@@ -463,14 +1029,83 @@ class SimulationService:
         )
         fill_ids: list[str] = []
         rejected: list[str] = []
-        config = SimulationConfig.from_dict(session.config)
+        cash_observation = event.phase is not None and event.bar.symbol.market is Market.A_SHARE
+        tradable_observation = event.phase in {
+            SimulationMarketPhase.OPEN,
+            SimulationMarketPhase.CONTINUOUS,
+        }
+        quantity_left = (
+            (event.observable_volume or _ZERO) * config.matching.max_participation
+            if tradable_observation
+            else None
+        )
+        turnover_left = None
+        missing_prior_turnover = False
+        if cash_observation and event.phase is SimulationMarketPhase.OPEN:
+            share = config.matching.max_prior_turnover_share
+            if share is not None and event.tradable:
+                dates = await self.repo.trading_dates(
+                    "SSE", through=event.business_date - timedelta(days=1), limit=20
+                )
+                past_amounts = await self.repo.prior_turnovers(
+                    session_id, event.bar.symbol.code, dates, before=event.market_at
+                )
+                missing_prior_turnover = len(past_amounts) != 20
+                turnover_left = _ZERO if missing_prior_turnover else median(past_amounts) * share
         for order in orders:
-            asset_rule = resolve_simulation_rule(
-                key=order.asset_rule_key,
-                market=Market(order.market),
-                instrument_type=InstrumentType(order.instrument_type),
-                symbol=order.symbol,
-            )
+            attempt = 0
+            max_days = config.matching.max_open_trading_days if cash_observation else None
+            if max_days is not None:
+                if event.phase not in {SimulationMarketPhase.OPEN, SimulationMarketPhase.CLOSE}:
+                    continue
+                origin = order.eligible_after.astimezone(_SHANGHAI).date()
+                if event.business_date <= origin:
+                    continue
+                open_days = await self.repo.trading_dates(
+                    "SSE", after=origin, through=event.business_date, limit=max_days + 1
+                )
+                attempt = len(open_days)
+                if attempt > max_days or (
+                    attempt == max_days and event.phase is SimulationMarketPhase.CLOSE
+                ):
+                    await self._close_order(
+                        session,
+                        account,
+                        order,
+                        status="cancelled",
+                        reason="trading_day_expired",
+                        actor=event.actor,
+                    )
+                    continue
+                if event.phase is SimulationMarketPhase.OPEN:
+                    if (
+                        order.rule_snapshot.get("last_open_attempt")
+                        == event.business_date.isoformat()
+                    ):
+                        continue
+                    order.rule_snapshot = {
+                        **order.rule_snapshot,
+                        "last_open_attempt": event.business_date.isoformat(),
+                    }
+            asset_rule = futures_rule or SimulationAssetRule.from_dict(order.rule_snapshot)
+            if futures_daily is not None and order.position_effect == SimulationPositionEffect.OPEN:
+                cutoff = min(
+                    futures_daily.last_trade_date,
+                    futures_daily.delivery_start_date or futures_daily.last_trade_date,
+                )
+                if (
+                    event.business_date >= cutoff
+                    or futures_daily.trading_status is FuturesTradingStatus.CLOSE_ONLY
+                ):
+                    await self._close_order(
+                        session,
+                        account,
+                        order,
+                        status="cancelled",
+                        reason="futures_close_only_or_delivery_cutoff",
+                        actor=event.actor,
+                    )
+                    continue
             outcome = match_order(
                 order=PendingOrder(
                     order_id=order.simulation_order_id,
@@ -485,8 +1120,41 @@ class SimulationService:
                 previous_close=previous_close,
                 asset_rule=asset_rule,
                 config=config.matching,
+                event=event,
+                quantity_cap=quantity_left,
+                turnover_cap=turnover_left,
+                price_bounds=(
+                    (futures_daily.lower_limit, futures_daily.upper_limit)
+                    if futures_daily is not None
+                    else None
+                ),
             )
             if outcome.action is MatchAction.WAIT:
+                if tradable_observation:
+                    await self._audit(
+                        session,
+                        actor=event.actor,
+                        action="order_waiting",
+                        target=order.simulation_order_id,
+                        payload={
+                            "source_event_id": event.source_event_id,
+                            "trade_date": event.business_date.isoformat(),
+                            "reason": (
+                                "missing_prior_turnover"
+                                if missing_prior_turnover
+                                else outcome.reason
+                            ),
+                        },
+                    )
+                if max_days is not None and attempt == max_days:
+                    await self._close_order(
+                        session,
+                        account,
+                        order,
+                        status="cancelled",
+                        reason="trading_day_expired",
+                        actor=event.actor,
+                    )
                 continue
             if outcome.action in {MatchAction.REJECT, MatchAction.CANCEL}:
                 await self._close_order(
@@ -510,9 +1178,12 @@ class SimulationService:
                     quantity=outcome.quantity,
                     fill_price=outcome.fill_price,
                     raw_price=outcome.raw_price,
-                    filled_at=event.bar.timestamp,
+                    filled_at=event.market_at,
                     source_event_id=event.source_event_id,
+                    trade_date=event.business_date,
+                    config=config,
                     asset_rule=asset_rule,
+                    futures_daily=futures_daily,
                 )
             except SimulationRiskError as exc:
                 await self._close_order(
@@ -526,20 +1197,44 @@ class SimulationService:
                 rejected.append(order.simulation_order_id)
                 continue
             fill_ids.append(fill.simulation_fill_id)
-            if outcome.cancel_remainder and order.status != "filled":
+            if quantity_left is not None:
+                quantity_left -= fill.quantity
+            if turnover_left is not None:
+                turnover_left -= fill.quantity * fill.price * asset_rule.multiplier
+            expired = max_days is not None and attempt == max_days
+            if (outcome.cancel_remainder or expired) and order.status != "filled":
                 await self._close_order(
                     session,
                     account,
                     order,
                     status="cancelled",
-                    reason="ioc_remainder",
+                    reason="trading_day_expired" if expired else "ioc_remainder",
                     actor=event.actor,
                 )
 
-        await self._mark_to_market_and_settle(session, account, event.bar, actor=event.actor)
+        await self._mark_to_market_and_settle(session, account, event, futures_rule, config)
+        if futures_daily is not None and event.phase is SimulationMarketPhase.SETTLEMENT:
+            cutoff = min(
+                futures_daily.last_trade_date,
+                futures_daily.delivery_start_date or futures_daily.last_trade_date,
+            )
+            if event.business_date >= cutoff and any(
+                row.symbol == event.bar.symbol.code and row.total_quantity > 0
+                for row in await self.repo.list_positions(account.simulation_account_id)
+            ):
+                session.status = SimulationSessionStatus.PAUSED.value
+                session.paused_at = datetime.now(UTC)
+                await self._audit(
+                    session,
+                    actor=event.actor,
+                    action="futures_delivery_cutoff",
+                    target=event.bar.symbol.code,
+                    payload={"trade_date": event.business_date.isoformat()},
+                )
         session.clock = {
-            "current_at": event.bar.timestamp.isoformat(),
-            "trade_date": event.bar.timestamp.date().isoformat(),
+            **session.clock,
+            "current_at": event.market_at.isoformat(),
+            "trade_date": event.business_date.isoformat(),
             "speed": session.config["clock_speed"],
             "last_source_event_id": event.source_event_id,
         }
@@ -555,7 +1250,7 @@ class SimulationService:
             target=event.source_event_id,
             payload={
                 "symbol": event.bar.symbol.code,
-                "timestamp": event.bar.timestamp.isoformat(),
+                "timestamp": event.market_at.isoformat(),
                 "fill_ids": fill_ids,
                 "rejected_order_ids": rejected,
                 "equity": str(account.equity),
@@ -567,7 +1262,7 @@ class SimulationService:
             fill_ids=tuple(fill_ids),
             rejected_order_ids=tuple(rejected),
             equity=account.equity,
-            clock_at=event.bar.timestamp,
+            clock_at=event.market_at,
         )
 
     async def cancel_order(
@@ -662,14 +1357,9 @@ class SimulationService:
                     )
                     break
                 position.frozen_quantity = reserved
-                recovered_at = _clock_at(session)
+                recovered_date = _clock_date(session) or date.min
                 position.available_quantity = max(
-                    _ZERO,
-                    _matured_quantity(
-                        position,
-                        recovered_at.date() if recovered_at is not None else date.min,
-                    )
-                    - reserved,
+                    _ZERO, _matured_quantity(position, recovered_date) - reserved,
                 )
             processing = await self.repo.list_market_events(
                 session.simulation_session_id,
@@ -708,9 +1398,11 @@ class SimulationService:
         if session.status != SimulationSessionStatus.STOPPED.value:
             raise SimulationTransitionError("只有 stopped 会话可以评估模拟晋级")
         account = await self._account(session.simulation_account_id)
-        day_stmt = select(
-            func.count(distinct(func.date(SimulationMarketEventModel.timestamp)))
-        ).where(
+        market_events = SimulationMarketEventModel
+        trade_date = func.coalesce(
+            market_events.payload["trade_date"].as_string(), func.date(market_events.timestamp).cast(String)
+        )
+        day_stmt = select(func.count(distinct(trade_date))).where(
             SimulationMarketEventModel.simulation_session_id == session_id,
             SimulationMarketEventModel.status == SimulationMarketEventStatus.PROCESSED.value,
         )
@@ -806,16 +1498,39 @@ class SimulationService:
         target: SimulationTarget,
         intent_index: int,
     ) -> SimulationOrderModel | None:
-        asset_rule = resolve_simulation_rule(
-            key=target.asset_rule_key,
-            market=target.market,
-            instrument_type=target.instrument_type,
-            symbol=target.symbol,
+        config = SimulationConfig.from_dict(session.config)
+        forward = decision.forward_evidence
+        cutoff = datetime.fromisoformat(str(forward["decision_at"])) if forward else None
+        latest = await self.repo.latest_market_event(
+            session.simulation_session_id,
+            target.symbol,
+            phase="close" if forward else None,
+            at_or_before=cutoff,
         )
-        if (
-            target.position_side is PositionSide.SHORT
-            and not SimulationConfig.from_dict(session.config).risk.allow_short
-        ):
+        if latest is None:
+            raise SimulationRiskError(
+                "missing_market_price",
+                f"{target.symbol} 尚无已处理行情, 不能生成模拟订单",
+            )
+        market_at = cutoff or latest.timestamp
+        if config.schema_version == "v2" or target.asset_rule_key == "commodity_etf":
+            asset_rule = await self._frozen_asset_rule(
+                session, target.symbol, decision_at=market_at, config=config
+            )
+            if (asset_rule.key, asset_rule.market, asset_rule.instrument_type) != (
+                target.asset_rule_key,
+                target.market,
+                target.instrument_type,
+            ):
+                raise SimulationIsolationError(f"{target.symbol} 的目标分类与冻结发布不一致")
+        else:
+            asset_rule = resolve_simulation_rule(
+                key=target.asset_rule_key,
+                market=target.market,
+                instrument_type=target.instrument_type,
+                symbol=target.symbol,
+            )
+        if target.position_side is PositionSide.SHORT and not config.risk.allow_short:
             return await self._rejected_order(
                 session=session,
                 decision=decision,
@@ -825,13 +1540,6 @@ class SimulationService:
                 reason="short_not_allowed",
                 message="模拟风险配置未允许空头",
             )
-        latest = await self.repo.latest_market_event(session.simulation_session_id, target.symbol)
-        if latest is None:
-            raise SimulationRiskError(
-                "missing_market_price",
-                f"{target.symbol} 尚无已处理行情, 不能生成模拟订单",
-            )
-        market_at = latest.timestamp
         reference_price = (
             target.limit_price
             if target.limit_price is not None
@@ -1002,7 +1710,7 @@ class SimulationService:
         positions = await self.repo.list_positions(account.simulation_account_id)
         gross = sum(
             (
-                item.total_quantity * item.last_price * _position_multiplier(item)
+                item.total_quantity * item.last_price * _position_multiplier(session, item)
                 for item in positions
             ),
             _ZERO,
@@ -1023,10 +1731,11 @@ class SimulationService:
             projected_margin = account.margin_used + required - commission
             if projected_margin > account.equity * config.risk.max_margin_usage:
                 raise SimulationRiskError("max_margin_usage", "模拟期货保证金占用超过上限")
-        if account.cash < required:
+        buying_cash = _buying_cash(session, account, _clock_date(session))
+        if buying_cash < required:
             raise SimulationRiskError(
                 "insufficient_cash",
-                f"模拟可用现金 {account.cash} 小于预占 {required}",
+                f"模拟可用现金 {buying_cash} 小于预占 {required}",
             )
         account.cash -= required
         account.frozen_cash += required
@@ -1061,12 +1770,7 @@ class SimulationService:
                     "missing_market_price",
                     f"{order.symbol} 活动订单缺少可恢复的风险参考价",
                 )
-            pending_rule = resolve_simulation_rule(
-                key=order.asset_rule_key,
-                market=Market(order.market),
-                instrument_type=InstrumentType(order.instrument_type),
-                symbol=order.symbol,
-            )
+            pending_rule = SimulationAssetRule.from_dict(order.rule_snapshot)
             pending_notional = remaining * pending_price * pending_rule.multiplier
             total += pending_notional
             if order.symbol == symbol:
@@ -1140,7 +1844,10 @@ class SimulationService:
         raw_price: Decimal,
         filled_at: datetime,
         source_event_id: str,
+        trade_date: date,
+        config: SimulationConfig,
         asset_rule: SimulationAssetRule,
+        futures_daily: FuturesExecutionDaily | None,
     ) -> SimulationFillModel:
         before_remaining = order.quantity - order.filled_quantity
         event_key = (
@@ -1178,12 +1885,19 @@ class SimulationService:
                 lots=[],
             )
         turnover = quantity * fill_price * asset_rule.multiplier
-        commission = _money(
-            max(
-                turnover * asset_rule.rule.commission_rate,
+        if futures_daily is not None:
+            commission = _futures_fee(futures_daily, order, position, quantity, fill_price)
+        elif config.schema_version == "v2" and asset_rule.instrument_type is InstrumentType.ETF:
+            prior_turnover, paid_fees = await self.repo.order_fees(order.simulation_order_id)
+            total_fee = max(
+                (prior_turnover + turnover) * asset_rule.rule.commission_rate,
                 asset_rule.rule.commission_min,
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            commission = _money(total_fee - paid_fees)
+        else:
+            commission = _money(
+                max(turnover * asset_rule.rule.commission_rate, asset_rule.rule.commission_min)
             )
-        )
         tax = _money(
             turnover * asset_rule.rule.stamp_tax_rate
             if Side(order.side) is Side.SELL and not asset_rule.is_futures
@@ -1204,7 +1918,10 @@ class SimulationService:
                 if asset_rule.is_futures
                 else turnover + commission + tax
             )
-            if account.cash + reserve_release < required_before_mutation:
+            if (
+                _buying_cash(session, account, trade_date) + reserve_release
+                < required_before_mutation
+            ):
                 raise SimulationRiskError(
                     "fill_cash_shortfall",
                     (f"成交实际需求 {required_before_mutation} 超过已预占及可用现金"),
@@ -1227,9 +1944,9 @@ class SimulationService:
                     position,
                     quantity,
                     fill_price,
-                    available_on=filled_at.date(),
-                    as_of=filled_at.date(),
-                    track_lot=False,
+                    available_on=trade_date,
+                    as_of=trade_date,
+                    track_lot=futures_daily is not None,
                 )
                 # A newly opened contract participates in the current bar's
                 # settlement. Preserve the previous settlement date and blend
@@ -1243,16 +1960,16 @@ class SimulationService:
                 needed = turnover + commission + tax
                 self._consume_released_reservation(account, reserve_release, needed)
                 available_on = (
-                    filled_at.date() + timedelta(days=1)
+                    trade_date + timedelta(days=1)
                     if asset_rule.rule.enforce_t_plus_1
-                    else filled_at.date()
+                    else trade_date
                 )
                 _increase_position(
                     position,
                     quantity,
                     fill_price,
                     available_on=available_on,
-                    as_of=filled_at.date(),
+                    as_of=trade_date,
                     track_lot=True,
                 )
         else:
@@ -1284,16 +2001,24 @@ class SimulationService:
                 _decrease_position(
                     position,
                     quantity,
-                    as_of=filled_at.date(),
-                    track_lot=False,
+                    as_of=trade_date,
+                    track_lot=futures_daily is not None,
                 )
             else:
                 realized = _money((fill_price - position.average_price) * quantity)
-                account.cash += turnover - commission - tax
+                proceeds = turnover - commission - tax
+                account.cash += proceeds
+                if config.matching.defer_sale_proceeds and proceeds > 0:
+                    deferred = _deferred_proceeds(session, trade_date)
+                    session.clock = {
+                        **session.clock,
+                        "deferred_sale_date": trade_date.isoformat(),
+                        "deferred_sale_proceeds": str(deferred + proceeds),
+                    }
                 _decrease_position(
                     position,
                     quantity,
-                    as_of=filled_at.date(),
+                    as_of=trade_date,
                     track_lot=True,
                 )
             position.realized_pnl += realized
@@ -1440,47 +2165,89 @@ class SimulationService:
         self,
         session: SimulationSessionModel,
         account: SimulationAccountModel,
-        bar: Bar,
-        *,
-        actor: str,
+        event: SimulationBarEvent,
+        futures_rule: SimulationAssetRule | None,
+        config: SimulationConfig,
     ) -> None:
+        bar = event.bar
+        if event.phase in {SimulationMarketPhase.OPEN, SimulationMarketPhase.CONTINUOUS} and (
+            not event.tradable
+        ):
+            return
+        mark_price = bar.open if event.phase is SimulationMarketPhase.OPEN else bar.close
         positions = await self.repo.list_positions(account.simulation_account_id, for_update=True)
         for position in positions:
             if position.symbol != bar.symbol.code:
                 continue
-            asset_rule = resolve_simulation_rule(
-                key=position.asset_rule_key,
-                market=Market(position.market),
-                instrument_type=InstrumentType(position.instrument_type),
-                symbol=position.symbol,
-            )
-            if asset_rule.is_futures:
-                await self._settle_future(session, account, position, bar, asset_rule, actor=actor)
+            asset_rule = None
+            if position.instrument_type == InstrumentType.FUTURES.value:
+                asset_rule = futures_rule or resolve_simulation_rule(
+                    key=position.asset_rule_key,
+                    market=Market(position.market),
+                    instrument_type=InstrumentType(position.instrument_type),
+                    symbol=position.symbol,
+                )
+            if asset_rule is not None:
+                if event.phase in {None, SimulationMarketPhase.SETTLEMENT}:
+                    await self._settle_future(
+                        session, account, position, event, asset_rule, actor=event.actor
+                    )
+                else:
+                    position.last_price = mark_price
+                    basis = position.last_settlement_price or position.average_price
+                    direction = Decimal("1") if position.position_side == "long" else Decimal("-1")
+                    position.unrealized_pnl = _money(
+                        (mark_price - basis)
+                        * position.total_quantity
+                        * asset_rule.multiplier
+                        * direction
+                    )
             else:
-                position.last_price = bar.close
-                position.market_value = _money(position.total_quantity * bar.close)
+                position.last_price = mark_price
+                position.market_value = _money(position.total_quantity * mark_price)
                 position.unrealized_pnl = _money(
-                    (bar.close - position.average_price) * position.total_quantity
+                    (mark_price - position.average_price) * position.total_quantity
                 )
                 position.available_quantity = max(
                     _ZERO,
-                    _matured_quantity(position, bar.timestamp.date()) - position.frozen_quantity,
+                    _matured_quantity(position, event.business_date) - position.frozen_quantity,
                 )
                 position.updated_at = datetime.now(UTC)
+        if config.schema_version == "v2" and event.phase is SimulationMarketPhase.CLOSE:
+            await self._revalue_account(account)
+            await self._ledger(
+                session,
+                account,
+                event_type="market_close",
+                reference_id=event.source_event_id,
+                occurred_at=event.market_at,
+                cash_delta=_ZERO,
+                margin_delta=_ZERO,
+                realized_pnl=_ZERO,
+                commission=_ZERO,
+                tax=_ZERO,
+                payload={
+                    "symbol": bar.symbol.code,
+                    "trade_date": event.business_date.isoformat(),
+                    "close": str(bar.close),
+                    **_premium_evidence(event.as_dict(), bar.close),
+                },
+            )
 
     async def _settle_future(
         self,
         session: SimulationSessionModel,
         account: SimulationAccountModel,
         position: SimulationPositionModel,
-        bar: Bar,
+        event: SimulationBarEvent,
         asset_rule: SimulationAssetRule,
         *,
         actor: str,
     ) -> None:
-        trade_date = bar.timestamp.date()
+        trade_date = event.business_date
+        price = event.settlement_price or event.bar.close
         if position.last_settlement_date == trade_date:
-            position.last_price = bar.close
+            position.last_price = price
             return
         cash_before = account.cash
         margin_before = account.margin_used
@@ -1493,12 +2260,12 @@ class SimulationService:
             else position.average_price
         )
         pnl = _money(
-            (bar.close - settlement) * asset_rule.multiplier * position.total_quantity * direction
+            (price - settlement) * asset_rule.multiplier * position.total_quantity * direction
         )
         account.cash += pnl
         position.realized_pnl += pnl
         required_margin = _money(
-            bar.close * asset_rule.multiplier * position.total_quantity * asset_rule.margin_rate
+            price * asset_rule.multiplier * position.total_quantity * asset_rule.margin_rate
         )
         delta = required_margin - position.margin_used
         if delta > 0:
@@ -1524,9 +2291,9 @@ class SimulationService:
             account.margin_used -= release
             position.margin_used -= release
             account.cash += release
-        position.last_settlement_price = bar.close
+        position.last_settlement_price = price
         position.last_settlement_date = trade_date
-        position.last_price = bar.close
+        position.last_price = price
         position.market_value = _ZERO
         position.unrealized_pnl = _ZERO
         position.updated_at = datetime.now(UTC)
@@ -1536,7 +2303,7 @@ class SimulationService:
             account,
             event_type="daily_settlement",
             reference_id=position.symbol,
-            occurred_at=bar.timestamp,
+            occurred_at=event.market_at,
             cash_delta=account.cash - cash_before,
             margin_delta=account.margin_used - margin_before,
             realized_pnl=pnl,
@@ -1545,7 +2312,8 @@ class SimulationService:
             payload={
                 "symbol": position.symbol,
                 "position_side": position.position_side,
-                "settlement_price": str(bar.close),
+                "settlement_price": str(price),
+                **({"trade_date": trade_date.isoformat()} if event.phase is not None else {}),
             },
         )
 
@@ -1648,8 +2416,12 @@ class SimulationService:
             _ZERO,
         )
         account.margin_used = sum((item.margin_used for item in positions), _ZERO)
+        futures_pnl = sum(
+            (item.unrealized_pnl for item in positions if item.instrument_type == InstrumentType.FUTURES),
+            _ZERO,
+        )
         account.equity = _money(
-            account.cash + account.frozen_cash + account.margin_used + securities
+            account.cash + account.frozen_cash + account.margin_used + securities + futures_pnl
         )
         account.updated_at = datetime.now(UTC)
 
@@ -1683,6 +2455,51 @@ class SimulationService:
             raise SimulationTransitionError("模拟账户已归档, 只允许查询")
 
 
+def _premium_evidence(payload: dict[str, object], price: Decimal) -> dict[str, object]:
+    iopv = payload.get("iopv")
+    if iopv is None:
+        return {"iopv_status": "missing"}
+    premium = price / Decimal(str(iopv)) - 1
+    return {
+        "iopv_status": "observed",
+        "iopv": str(iopv),
+        "iopv_available_at": payload["iopv_available_at"],
+        "premium_fraction": str(_money(premium)),
+    }
+
+
+def _evidence_time(payload: dict[str, object]) -> tuple[date, datetime]:
+    try:
+        day = date.fromisoformat(str(payload["business_date"]))
+        decision_at = datetime.fromisoformat(str(payload["decision_at"]))
+    except (KeyError, ValueError) as exc:
+        raise SimulationIsolationError("前瞻来源缺少有效决策日期和时点") from exc
+    if decision_at.tzinfo is None:
+        raise SimulationIsolationError("前瞻来源决策时点必须带时区")
+    return day, decision_at
+
+
+def _research_weights(payload: dict[str, object]) -> dict[tuple[str, PositionSide], Decimal]:
+    raw = payload.get("targets")
+    if not isinstance(raw, list):
+        raise SimulationIsolationError("风控后目标工件的 targets 必须为数组")
+    weights: dict[tuple[str, PositionSide], Decimal] = {}
+    try:
+        for item in raw:
+            key = (str(item["symbol"]), PositionSide(item["position_side"]))
+            weight = Decimal(str(item["weight"]))
+            if key in weights or not weight.is_finite():
+                raise ValueError("目标重复或权重非有限")
+            if (weight < 0 and key[1] is PositionSide.LONG) or (
+                weight > 0 and key[1] is PositionSide.SHORT
+            ):
+                raise ValueError("持仓方向与目标权重不一致")
+            weights[key] = abs(weight)
+    except (KeyError, ValueError, TypeError, DecimalException) as exc:
+        raise SimulationIsolationError("风控后目标工件缺少有效的标的、方向或权重") from exc
+    return weights
+
+
 def _order_side(
     position_side: PositionSide,
     effect: SimulationPositionEffect,
@@ -1706,9 +2523,60 @@ def _clock_at(session: SimulationSessionModel) -> datetime | None:
     return parsed
 
 
-def _position_multiplier(position: SimulationPositionModel) -> Decimal:
+def _clock_date(session: SimulationSessionModel) -> date | None:
+    value = session.clock.get("trade_date")
+    return date.fromisoformat(str(value)) if value is not None else None
+
+
+def _deferred_proceeds(session: SimulationSessionModel, trade_date: date | None) -> Decimal:
+    if trade_date is not None and session.clock.get("deferred_sale_date") == trade_date.isoformat():
+        return Decimal(str(session.clock["deferred_sale_proceeds"]))
+    return _ZERO
+
+
+def _buying_cash(
+    session: SimulationSessionModel, account: SimulationAccountModel, trade_date: date | None
+) -> Decimal:
+    return account.cash - _deferred_proceeds(session, trade_date)
+
+
+def _futures_fee(
+    daily: FuturesExecutionDaily,
+    order: SimulationOrderModel,
+    position: SimulationPositionModel,
+    quantity: Decimal,
+    price: Decimal,
+) -> Decimal:
+    notional_per_lot = price * daily.multiplier
+    if order.position_effect == SimulationPositionEffect.OPEN.value:
+        return _money(quantity * (notional_per_lot * daily.open_fee_rate + daily.open_fee_per_lot))
+    today = sum(
+        (
+            Decimal(str(row["quantity"]))
+            for row in position.lots
+            if row.get("available_on") == daily.trade_date.isoformat()
+        ),
+        _ZERO,
+    )
+    # 平仓消耗旧仓在先,剩余部分使用平今费率。
+    old_close = min(quantity, position.total_quantity - today)
+    today_close = quantity - old_close
+    return _money(
+        old_close * (notional_per_lot * daily.close_fee_rate + daily.close_fee_per_lot)
+        + today_close
+        * (notional_per_lot * daily.close_today_fee_rate + daily.close_today_fee_per_lot)
+    )
+
+
+def _position_multiplier(
+    session: SimulationSessionModel,
+    position: SimulationPositionModel,
+) -> Decimal:
     if position.instrument_type != InstrumentType.FUTURES.value:
         return Decimal("1")
+    multipliers = session.clock.get("futures_multipliers")
+    if isinstance(multipliers, dict) and position.symbol in multipliers:
+        return Decimal(str(multipliers[position.symbol]))
     rule = resolve_simulation_rule(
         key=position.asset_rule_key,
         market=Market(position.market),
