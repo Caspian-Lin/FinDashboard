@@ -329,23 +329,12 @@ def _has_positive_definite_margin(
     diagonal = matrix.diagonal()
     if not np.isfinite(diagonal).all() or float(diagonal.min()) <= min_eigenvalue:
         return False
-
+    if use_trace_error_bound:
+        return _verify_positive_definite(matrix, diagonal, min_eigenvalue)
+    # 历史清单保留原来对移位、求和及谱分解舍入采用的余量。
     with np.errstate(over="ignore"):
         trace = float(diagonal.sum())
-    float64 = np.finfo(np.float64)
-    trace_roundoff = float64.eps * (size + 1)
-    if use_trace_error_bound:
-        # Rump (2006) 的推论 2.4 和第 3 节稠密界 I。单位舍入为 eps/2。
-        # eps*(n+1)*trace 同时上界 gamma_(n+1)/(1-gamma_(n+1))*trace
-        # 与迹的求和舍入。用最小正常数覆盖次正规数及设备下溢。
-        if trace_roundoff > 0.125:
-            return False
-        underflow = 6 * size * (2 * size + float(diagonal.max())) * float64.tiny
-        margin = trace_roundoff * trace + underflow
-        shift = np.nextafter(min_eigenvalue + margin, np.inf)
-    else:
-        # 历史清单保留原来对移位、求和及谱分解舍入采用的余量。
-        shift = min_eigenvalue + 32 * trace_roundoff * trace
+    shift = min_eigenvalue + 32 * np.finfo(np.float64).eps * (size + 1) * trace
     if not np.isfinite(shift) or float(diagonal.min()) <= shift:
         return False
     if not np.isfinite(matrix).all():
@@ -353,9 +342,69 @@ def _has_positive_definite_margin(
 
     shifted = matrix.copy(order="C")
     shifted.flat[::size + 1] -= shift
-    if use_trace_error_bound:
-        # 将对角减法向下取整以保证移位充分。
-        shifted.flat[::size + 1] = np.nextafter(shifted.diagonal(), -np.inf)
+    return _cholesky_has_positive_pivots(shifted)
+
+
+def _trace_shifted_diagonal(
+    diagonal: npt.NDArray[np.float64], threshold: float | npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    # Rump (2006) 的推论 2.4 和第 3 节稠密界 I。单位舍入为 eps/2。
+    # eps*(n+1)*trace 上界 gamma_(n+1)/(1-gamma_(n+1))*trace 与迹的舍入
+    # (n*eps <= 1/8)。用最小正常数覆盖次正规数及设备下溢。
+    float64 = np.finfo(np.float64)
+    size = diagonal.size
+    trace_roundoff = float64.eps * (size + 1)
+    underflow = 6 * size * (2 * size + float(diagonal.max())) * float64.tiny
+    with np.errstate(over="ignore"):
+        margin = trace_roundoff * float(diagonal.sum()) + underflow
+        shift = np.nextafter(threshold + margin, np.inf)
+        return np.asarray(np.nextafter(diagonal - shift, -np.inf), dtype=np.float64)
+
+
+def _verify_positive_definite(
+    matrix: npt.NDArray[np.float64],
+    diagonal: npt.NDArray[np.float64],
+    threshold: float,
+) -> bool:
+    size = diagonal.size
+    if np.finfo(np.float64).eps * (size + 1) > 0.125 or not np.isfinite(matrix).all():
+        return False
+    shifted_diagonal = _trace_shifted_diagonal(diagonal, threshold)
+    shifted = matrix.copy(order="C")
+    if np.all(shifted_diagonal > 0.0):
+        shifted.flat[::size + 1] = shifted_diagonal
+        if _cholesky_has_positive_pivots(shifted):
+            return True
+
+    # 正对角合同缩放保留正定性。用二的幂只放大低方差坐标以避免
+    # 产生额外舍入或下溢。对角阈值也按每列的缩放平方变换。
+    _, diagonal_exponents = np.frexp(diagonal)
+    exponents = np.clip(-diagonal_exponents // 2, 0, 32)
+    if not exponents.any():
+        return False
+    scales = np.ldexp(np.ones_like(diagonal), exponents)
+    squared_scales = np.square(scales)
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled_diagonal = _trace_shifted_diagonal(
+            diagonal * squared_scales, threshold * squared_scales,
+        )
+        if not np.all(scaled_diagonal > 0.0):
+            return False
+        np.multiply(matrix, scales, out=shifted)
+        np.multiply(shifted, scales[:, np.newaxis], out=shifted)
+    if not np.isfinite(shifted).all():
+        return False
+    shifted.flat[::size + 1] = scaled_diagonal
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
+    verified = _cholesky_has_positive_pivots(shifted)
+    stage = "covariance_scaled_certified" if verified else "covariance_scaled_inconclusive"
+    record_stage_timing(stage, started)
+    return verified
+
+
+def _cholesky_has_positive_pivots(shifted: npt.NDArray[np.float64]) -> bool:
     device_result = cuda_cholesky_check(shifted)
     if device_result is not None:
         return device_result

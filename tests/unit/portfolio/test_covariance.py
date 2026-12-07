@@ -263,6 +263,33 @@ def test_trace_bound_preserves_near_floor_covariance(
             assert _covariance_problem(actual, {"0"}) is None
 
 
+def test_diagonal_scaling_verifies_low_variance_without_changing_the_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FINBOARD_COVARIANCE_CUDA_BIN", raising=False)
+    size = 512
+    variances = np.full(size, 0.01)
+    variances[0] = 1.1 * PSD_MIN_EIGENVALUE
+    factor = np.full(size, 0.005)
+    factor[0] = 2e-7
+    matrix = np.diag(variances) + np.outer(factor, factor)
+    with collect_stage_timings() as timings:
+        assert _has_positive_definite_margin(
+            matrix, PSD_MIN_EIGENVALUE, use_trace_error_bound=True,
+        )
+    measurement = timings.as_dict()["covariance_scaled_certified"]
+    assert isinstance(measurement, dict)
+    assert measurement["calls"] == 1
+
+    expected = _ensure_positive_definite(matrix)
+    with patch.object(np.linalg, "eigh", side_effect=AssertionError):
+        actual = _estimate_from_covariance_matrix(
+            matrix, tickers=[str(i) for i in range(size)], shrinkage=0.5,
+            n_observations=44, use_trace_error_bound=True,
+        )
+    assert actual.matrix.tobytes() == expected.tobytes() == matrix.tobytes()
+
+
 def test_gpu_dependency_failure_falls_back_to_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
