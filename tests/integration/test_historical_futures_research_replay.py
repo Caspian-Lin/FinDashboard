@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -17,9 +18,11 @@ from finboard_api.simulation_schemas import SimulationBarIn
 from finboard_app.research_run_store import SqlAlchemyResearchRunStore
 from finboard_backtest.research_run.contracts import (
     FrozenArtifactRef,
+    JsonValue,
     ResearchRunManifest,
     ResearchRunStatus,
     stable_checksum,
+    to_json_value,
 )
 from finboard_backtest.research_run.futures_engine import FuturesResearchAdapter
 from finboard_backtest.research_run.futures_policy import bind_futures_release
@@ -139,7 +142,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
         payload=spec.canonical_payload(),
     )
     await strategies.publish(spec.strategy_id, 1, expected_version=1)
-    parameters = {
+    parameters: dict[str, object] = {
         "decision_schedule": {"kind": "daily"},
         "research_window": {
             "warmup_start": days[0].isoformat(),
@@ -148,6 +151,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
             "valuation_end": days[-1].isoformat(),
         },
     }
+    parameters["futures_execution"] = bind_futures_release(spec, bundle.releases, bars, parameters)
     manifest = ResearchRunManifest(
         run_id="RR-historical-futures-bridge",
         idempotency_key="historical-futures-bridge",
@@ -158,10 +162,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
             for release in bundle.releases
         ),
         strategy_version=1,
-        parameters={
-            **parameters,
-            "futures_execution": dict(bind_futures_release(spec, bundle.releases, bars, parameters)),
-        },
+        parameters=cast("dict[str, JsonValue]", to_json_value(parameters)),
         requested_by="tester",
         code_version="fixture",
         initial_capital=Decimal("500000"),
@@ -186,6 +187,8 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
     plans = {str(row.payload["business_date"]): row for row in artifacts}
     first = plans[first_day.isoformat()]
     no_rebalance = plans[next_day.isoformat()]
+    first_id, no_rebalance_id = first.decision_id, no_rebalance.decision_id
+    assert first_id is not None and no_rebalance_id is not None
     assert no_rebalance.payload["instructions"] == []
     instructions = first.payload["instructions"]
     assert isinstance(instructions, list)
@@ -229,12 +232,12 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
         )
 
     with pytest.raises(SimulationIsolationError, match="会话绑定"):
-        await submit(first.decision_id, run_id="RR-unrelated")
+        await submit(first_id, run_id="RR-unrelated")
     with pytest.raises(SimulationIsolationError, match="缺少正式信号"):
         await submit("unrecognized-source-decision")
     session.data_release_id = execution.release_id
     with pytest.raises(SimulationIsolationError, match="区分 bars 主发布"):
-        await submit(first.decision_id)
+        await submit(first_id)
     session.data_release_id = bars.release_id
     provider = factory(execution.release_id)
     first_gold, next_gold = await provider.fetch_futures_execution_daily(SYMBOLS[0], first_day, next_day)
@@ -242,10 +245,10 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
 
     await service.process_bar(sid, _market_event(first_gold, SimulationMarketPhase.OPEN))
     with pytest.raises(SimulationIsolationError, match="到达冻结决策时点"):
-        await submit(first.decision_id)
+        await submit(first_id)
     await service.process_bar(sid, _market_event(first_gold, SimulationMarketPhase.SETTLEMENT))
     with pytest.raises(SimulationIsolationError, match=r"IF2507\.CFFEX 缺少同日"):
-        await submit(first.decision_id)
+        await submit(first_id)
     await service.process_bar(sid, _market_event(first_index, SimulationMarketPhase.CLOSE))
 
     run = await repo.get_research_run(manifest.run_id)
@@ -253,15 +256,15 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
     frozen = run.manifest
     run.manifest = {**frozen, "requested_by": "tampered"}
     with pytest.raises(SimulationIsolationError, match="清单与会话策略或校验和"):
-        await submit(first.decision_id)
+        await submit(first_id)
     run.manifest = frozen
     checksum_before = first.checksum
     first.checksum = "invalid"
     with pytest.raises(SimulationIsolationError, match="阶段产物校验和"):
-        await submit(first.decision_id)
+        await submit(first_id)
     first.checksum = checksum_before
 
-    decision, orders, duplicate = await submit(first.decision_id)
+    decision, orders, duplicate = await submit(first_id)
     assert not duplicate
     assert {
         (order.symbol, order.position_side): order.quantity for order in orders
@@ -274,7 +277,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
     assert trace["bars_release_checksum"] == bars.release_checksum
     assert trace["execution_release_checksum"] == execution.release_checksum
     assert trace["reference_events"]["AU2508.SHFE"]["phase"] == "settlement"
-    risk = await repo.decision_evidence(manifest.run_id, first.decision_id)
+    risk = await repo.decision_evidence(manifest.run_id, first_id)
     weights = risk["targets_after_risk"].payload["targets"]
     assert isinstance(weights, list)
     assert {item["position_side"]: item["weight"] > 0 for item in weights} == {
@@ -282,7 +285,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
         "short": False,
     }
     with pytest.raises(SimulationIsolationError, match="到达冻结决策时点"):
-        await submit(no_rebalance.decision_id)
+        await submit(no_rebalance_id)
 
     for row in (next_gold, next_index):
         assert (await service.process_bar(sid, _market_event(row, SimulationMarketPhase.OPEN))).fill_ids
@@ -291,11 +294,11 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
     assert any(order.status == "partially_filled" for order in orders)
     holdings = {(order.symbol, order.position_side): order.filled_quantity for order in orders}
     order_status = {order.simulation_order_id: order.status for order in orders}
-    no_trade, no_orders, duplicate = await submit(no_rebalance.decision_id)
+    no_trade, no_orders, duplicate = await submit(no_rebalance_id)
     assert not duplicate
     assert not no_orders
     assert no_trade.payload["targets"] == []
-    targets_artifacts = await repo.decision_evidence(manifest.run_id, no_rebalance.decision_id)
+    targets_artifacts = await repo.decision_evidence(manifest.run_id, no_rebalance_id)
     assert targets_artifacts["targets_after_risk"].payload["targets"]
     positions = await repo.list_positions(account.simulation_account_id)
     assert {(item.symbol, item.position_side): item.total_quantity for item in positions} == holdings
@@ -313,7 +316,7 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
             json={
                 "actor": "tester",
                 "source_run_id": manifest.run_id,
-                "source_decision_id": first.decision_id,
+                "source_decision_id": first_id,
             },
         )
     assert response.status_code == 201, response.text
