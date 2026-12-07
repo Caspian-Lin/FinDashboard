@@ -19,6 +19,8 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
+from finboard_backtest.portfolio._cuda_cholesky import cuda_cholesky_check
+
 MIN_OBS_FOR_FULL_COVARIANCE = 30
 """最少观测数:少于该值时收缩强度 → 1.0(完全使用目标矩阵)。"""
 
@@ -279,6 +281,9 @@ def _has_positive_definite_margin(
 
     shifted = matrix.copy(order="C")
     shifted.flat[::size + 1] -= shift
+    device_result = cuda_cholesky_check(shifted)
+    if device_result is not None:
+        return device_result
     try:
         factor_diagonal = np.linalg.cholesky(shifted).diagonal()
     except np.linalg.LinAlgError:

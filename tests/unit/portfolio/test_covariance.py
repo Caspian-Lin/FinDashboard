@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
 
+from finboard_backtest.portfolio import _cuda_cholesky
 from finboard_backtest.portfolio.builder import _covariance_problem
 from finboard_backtest.portfolio.covariance import (
     PSD_MIN_EIGENVALUE,
@@ -165,3 +167,42 @@ def test_near_floor_matrix_uses_exact_cpu_repair() -> None:
         result = _ensure_positive_definite(matrix)
     cpu_eigh.assert_called_once()
     assert result.tobytes() == legacy.tobytes()
+
+
+def test_gpu_dependency_failure_falls_back_to_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINBOARD_COVARIANCE_CUDA_BIN", "missing-cuda")
+    monkeypatch.setattr(_cuda_cholesky, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(_cuda_cholesky, "_MIN_CUDA_ASSETS", 64)
+    monkeypatch.setattr(_cuda_cholesky, "_unavailable", set())
+    missing = Mock(side_effect=OSError("test missing CUDA runtime"))
+    monkeypatch.setattr(_cuda_cholesky, "_backend", missing)
+
+    matrix = np.eye(96) * 0.0004 + 0.00001
+    with patch.object(np.linalg, "cholesky", wraps=np.linalg.cholesky) as cpu_cholesky:
+        assert _has_positive_definite_margin(matrix, PSD_MIN_EIGENVALUE)
+        assert _has_positive_definite_margin(matrix, PSD_MIN_EIGENVALUE)
+    assert cpu_cholesky.call_count == 2
+    missing.assert_called_once()
+
+
+def test_gpu_uncertain_margin_uses_original_cpu_eigensolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINBOARD_COVARIANCE_CUDA_BIN", "test-cuda")
+    monkeypatch.setattr(_cuda_cholesky, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(_cuda_cholesky, "_MIN_CUDA_ASSETS", 64)
+    backend = Mock()
+    backend.check.return_value = False
+    monkeypatch.setattr(_cuda_cholesky, "_backend", lambda _path: backend)
+
+    matrix = np.eye(96) * 0.0004 + 0.00001
+    with (
+        patch.object(np.linalg, "cholesky", side_effect=AssertionError),
+        patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as cpu_eigh,
+    ):
+        result = _ensure_positive_definite(matrix)
+    cpu_eigh.assert_called_once()
+    backend.check.assert_called_once()
+    assert result.tobytes() == matrix.tobytes()
