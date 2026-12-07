@@ -32,7 +32,7 @@ from finboard_simulation import (
     SimulationSourceMode,
     SimulationTarget,
 )
-from finboard_simulation.contracts import SimulationMarketPhase, SimulationProcessResult
+from finboard_simulation.contracts import SimulationProcessResult
 from tests.futures_bundle_fixtures import (
     DAILY_SOURCE,
     END,
