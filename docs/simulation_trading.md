@@ -130,16 +130,24 @@ v2 ETF 的成交账本行用触发该笔成交的同一行情事件记录 IOPV �
 例与按每手）。正式结算事件必须在结算证据可见后投送。遇到交割或最后交易日仍有
 持仓时暂停模拟会话，供操作者复核。
 
-### 期货历史决策回放
+### 期货研究历史回放
 
-创建 `source_mode=historical_replay` 的 v2 会话，绑定期货正式策略版本和
-已完成的研究运行。回放使用同一个 `RR-` 的调仓计划。按时点提交决策当日
-的合约收盘与正式结算，直到会话时钟达到该决策的可用时点。
+1. 启动 `historical_replay` v2 会话，绑定已完成的 `futures_tsmom` 研究运行和
+   该运行使用的未复权日线 bars 主发布。回放空头时给对应模拟账户配置
+   `allow_short=true`，并按试验资金设置委托和单合约敞口限额。
+2. 从绑定运行的 `rebalance_plan` 阶段取得当天的 `decision_id` 和带时区的
+   `decision_at`。按可用时间投送当天的收盘和正式结算，直到会话
+   `clock.current_at` 到达该工件的 `decision_at`。需要调仓的合约均须提供同日
+   收盘价或正式结算价。这一步在投送下一交易日的夜盘或日盘之前完成。
+3. 调用 `POST /api/simulation/sessions/{id}/forward-decisions`，或用 MCP 工具
+   `finboard_sim_decision_forward`。提供 `actor`、绑定的 `source_run_id` 和
+   当天的 `source_decision_id`。收到目标和订单后继续按时点投送下一交易日行情。
+   同一来源决策可以重试，回执返回既有决策及订单。
 
-向 `POST /api/simulation/sessions/{id}/forward-decisions` 或
-`finboard_sim_decision_forward` 提交 `actor`、`source_run_id`、`source_decision_id`。
-服务端验证决策和调仓计划，保存冻结的整数手与多空方向。空计划仅留决策证据，
-原挂单可继续撮合。然后推进下一交易日。同一决策可重试查询原回执。
+回执留存冻结清单、两份数据发布、正式信号、风控后目标、调仓计划的校验和，
+以及各合约采信的价格事件。模拟目标沿用计划中的合约、多空方向和绝对整数手。
+空计划留下当天证据，持仓与未成交订单继续由模拟撮合管理。成交数量取决于
+回放行情可见量、模拟账户的风控限额和当时仓位。
 
 ### ETF 公司行为
 

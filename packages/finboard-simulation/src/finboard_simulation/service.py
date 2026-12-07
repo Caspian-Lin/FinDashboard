@@ -24,7 +24,15 @@ from sqlalchemy import String, distinct, func, select
 from finboard_backtest.asset_rules import AssetRule
 from finboard_backtest.background_jobs.executors._runtime import release_root
 from finboard_backtest.research_code import is_promoted_artifact, promotion_status
+from finboard_backtest.research_run.contracts import (
+    ResearchFillAction,
+    manifest_from_json,
+)
 from finboard_backtest.research_run.contracts import stable_checksum as research_checksum
+from finboard_backtest.research_run.futures_policy import (
+    FUTURES_EXECUTION_VERSION,
+    FUTURES_INPUT_KEY,
+)
 from finboard_backtest.strategy_spec import compile_registered_strategy_spec
 from finboard_backtest.strategy_spec.contracts import ResearchStrategySpec
 from finboard_backtest.strategy_spec.registry import FIXED_ETF_SYMBOLS
@@ -57,6 +65,7 @@ from finboard_shared.types import (
     TimeInForce,
 )
 from finboard_simulation.contracts import (
+    FUTURES_REPLAY_EVIDENCE_KIND,
     SIMULATION_MODE,
     SimulationAccountStatus,
     SimulationBarEvent,
@@ -102,6 +111,7 @@ _MONEY_QUANT = Decimal("0.00000001")
 _FEE_CENT = Decimal("0.01")
 _PREMIUM_QUANT = Decimal("0.000000000001")
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+_FUTURES_REPLAY_STAGES = ("signals", "targets_after_risk", "rebalance_plan")
 
 
 class SimulationService:
@@ -422,6 +432,8 @@ class SimulationService:
     ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
         session_id = session.simulation_session_id
         traces = {item.signal_trace_id for item in decision.targets}
+        if decision.is_historical_futures_replay and decision.forward_evidence is not None:
+            traces.add(str(decision.forward_evidence["signals_trace_id"]))
         payload: dict[str, object] = {
             "decision_id": decision.decision_id,
             "source_run_id": decision.source_run_id,
@@ -442,10 +454,15 @@ class SimulationService:
             checksum=decision.checksum,
         )
         orders: list[SimulationOrderModel] = []
-        if decision.forward_evidence:
+        if decision.forward_evidence and decision.targets:
+            target_keys = {(item.symbol, item.position_side.value) for item in decision.targets}
             for pending_order in await self.repo.list_orders(
                 session_id, statuses=_ACTIVE_ORDER_STATUSES, for_update=True, limit=10000
             ):
+                if decision.is_historical_futures_replay and (
+                    pending_order.symbol, pending_order.position_side
+                ) not in target_keys:
+                    continue
                 await self._close_order(
                     session,
                     account,
@@ -489,7 +506,13 @@ class SimulationService:
         source_decision_id: str,
         actor: str,
     ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
-        session, account, validation = await self._forward_context(session_id)
+        session, account, validation = await self._forward_context(
+            session_id, source_run_id=source_run_id
+        )
+        if session.source_mode == SimulationSourceMode.HISTORICAL_REPLAY.value:
+            return await self._submit_historical_futures_decision(
+                session, account, validation, source_decision_id=source_decision_id, actor=actor
+            )
         decision_id = f"forward-{stable_checksum((source_run_id, source_decision_id))[:32]}"
         existing = await self._forward_duplicate(session_id, decision_id)
         if existing is not None:
@@ -557,6 +580,139 @@ class SimulationService:
             evidence=trace,
         )
 
+    async def _submit_historical_futures_decision(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        validation: ResearchRunModel,
+        *,
+        source_decision_id: str,
+        actor: str,
+    ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
+        try:
+            manifest = manifest_from_json(validation.manifest)
+        except (KeyError, ValueError, TypeError, DecimalException) as exc:
+            raise SimulationIsolationError("期货准入运行缺少有效的正式冻结清单") from exc
+        if (
+            manifest.checksum != validation.manifest_checksum
+            or manifest.run_id != validation.run_id
+            or manifest.strategy_kind != "futures_tsmom"
+            or manifest.strategy_spec.strategy_id != session.strategy_id
+            or manifest.strategy_version != session.strategy_version
+            or manifest.strategy_spec_checksum != session.strategy_checksum
+        ):
+            raise SimulationIsolationError("期货准入运行冻结清单与会话策略或校验和不一致")
+        binding = manifest.parameters.get(FUTURES_INPUT_KEY)
+        if (
+            not isinstance(binding, dict)
+            or binding.get("version") != FUTURES_EXECUTION_VERSION
+            or not isinstance(binding.get("release_id"), str)
+        ):
+            raise SimulationIsolationError("期货准入运行缺少冻结的执行发布")
+        contracts = binding.get("contracts")
+        if (
+            not isinstance(contracts, list)
+            or not contracts
+            or any(not isinstance(code, str) for code in contracts)
+        ):
+            raise SimulationIsolationError("期货准入运行缺少冻结的具体月份合约")
+        refs = {ref.artifact_id: ref.checksum for ref in manifest.dataset_releases}
+        execution_id = str(binding["release_id"])
+        if execution_id == session.data_release_id or execution_id not in refs:
+            raise SimulationIsolationError("期货回放须区分 bars 主发布和冻结执行发布")
+
+        artifacts = await self.repo.decision_evidence(
+            validation.run_id, source_decision_id, stages=_FUTURES_REPLAY_STAGES
+        )
+        if any(stage not in artifacts for stage in _FUTURES_REPLAY_STAGES):
+            raise SimulationIsolationError("期货回放缺少正式信号、风控后目标或调仓计划")
+        if any(research_checksum(row.payload) != row.checksum for row in artifacts.values()):
+            raise SimulationIsolationError("期货回放阶段产物校验和不一致")
+        day, decision_at = _evidence_time(artifacts["rebalance_plan"].payload)
+        if any(_evidence_time(row.payload) != (day, decision_at) for row in artifacts.values()):
+            raise SimulationIsolationError("期货回放各阶段的冻结决策时点不一致")
+        bars_checksum = refs.get(session.data_release_id)
+        if bars_checksum is None or bars_checksum != await self.repo.futures_replay_bars_checksum(
+            session.data_release_id, day
+        ):
+            raise SimulationIsolationError("期货回放与准入的未复权日线 bars 主发布不一致")
+
+        signals = artifacts["signals"]
+        targets_after_risk = artifacts["targets_after_risk"]
+        plan = artifacts["rebalance_plan"]
+        evidence: dict[str, object] = {
+            "kind": FUTURES_REPLAY_EVIDENCE_KIND,
+            "trade_date": day.isoformat(),
+            "decision_at": decision_at.isoformat(),
+            "strategy_checksum": session.strategy_checksum,
+            "manifest_checksum": manifest.checksum,
+            "bars_release_id": session.data_release_id,
+            "bars_release_checksum": bars_checksum,
+            "execution_release_id": execution_id,
+            "execution_release_checksum": refs[execution_id],
+            "signals_trace_id": signals.trace_id,
+            "signals_checksum": signals.checksum,
+            "targets_trace_id": targets_after_risk.trace_id,
+            "targets_checksum": targets_after_risk.checksum,
+            "rebalance_plan_trace_id": plan.trace_id,
+            "rebalance_plan_checksum": plan.checksum,
+        }
+        session_id = session.simulation_session_id
+        source_run_id = validation.run_id
+        decision_id = f"futures-replay-{stable_checksum((source_run_id, source_decision_id))[:32]}"
+        existing = await self._forward_duplicate(session_id, decision_id)
+        if existing is not None:
+            saved = existing[0].payload.get("forward_evidence")
+            if (
+                existing[0].source_run_id != source_run_id
+                or existing[0].source_decision_id != source_decision_id
+                or not isinstance(saved, dict)
+                or any(saved.get(key) != value for key, value in evidence.items())
+            ):
+                raise SimulationConflictError("期货回放决策 ID 对应不同的冻结来源证据")
+            return existing
+
+        if str(session.clock.get("last_futures_replay_date", "")) >= day.isoformat():
+            raise SimulationConflictError("同一交易日已完成期货回放决策或决策时点倒退")
+        if (
+            _clock_date(session) != day
+            or _clock_at(session) != decision_at
+            or decision_at.astimezone(_SHANGHAI).date() != day
+            or not await self.repo.has_futures_replay_cutoff(
+                session_id, [str(code) for code in contracts], day, decision_at
+            )
+        ):
+            raise SimulationIsolationError("期货回放要求当前交易日到达冻结决策时点且收盘或结算已可见")
+        targets = _futures_replay_targets(plan.payload, frozenset(contracts), signals.trace_id)
+        price_events: dict[str, object] = {}
+        for symbol in sorted({target.symbol for target in targets}):
+            reference = await self.repo.futures_replay_reference(
+                session_id, symbol, day, decision_at
+            )
+            if reference is None:
+                raise SimulationIsolationError(f"{symbol} 缺少同日已可见的收盘或正式结算")
+            price_events[symbol] = {
+                "source_event_id": reference.source_event_id,
+                "checksum": reference.checksum,
+                "phase": reference.payload["phase"],
+                "price": str(_futures_replay_price(reference)),
+                "available_at": reference.timestamp.isoformat(),
+            }
+        result = await self._persist_decision(
+            session,
+            account,
+            SimulationDecision(
+                decision_id=decision_id,
+                source_run_id=source_run_id,
+                source_decision_id=source_decision_id,
+                targets=targets,
+                actor=actor,
+                forward_evidence={**evidence, "reference_events": price_events},
+            ),
+        )
+        session.clock = {**session.clock, "last_futures_replay_date": day.isoformat()}
+        return result
+
     async def run_fixed_etf_forward(
         self, session_id: str, *, actor: str, trade_date: date | None = None
     ) -> tuple[SimulationDecisionModel, tuple[SimulationOrderModel, ...], bool]:
@@ -623,18 +779,34 @@ class SimulationService:
         )
 
     async def _forward_context(
-        self, session_id: str
+        self, session_id: str, *, source_run_id: str | None = None
     ) -> tuple[SimulationSessionModel, SimulationAccountModel, ResearchRunModel]:
         session = await self._session(session_id, for_update=True)
         if session.status != SimulationSessionStatus.RUNNING.value:
-            raise SimulationTransitionError("只有 running 模拟会话可以接收前瞻决策")
-        if not SimulationConfig.from_dict(session.config).forward_decisions:
+            raise SimulationTransitionError("只有 running 模拟会话可以接收受控研究决策")
+        config = SimulationConfig.from_dict(session.config)
+        historical = (
+            session.source_mode == SimulationSourceMode.HISTORICAL_REPLAY.value
+            and config.schema_version == "v2"
+            and source_run_id is not None
+        )
+        if historical:
+            if source_run_id != session.validation_run_id:
+                raise SimulationIsolationError("历史回放只接受会话绑定的准入 ResearchRun")
+        elif (
+            session.source_mode != SimulationSourceMode.READONLY_MARKET.value
+            or not config.forward_decisions
+        ):
             raise SimulationIsolationError("会话未启用前瞻决策")
         account = await self._account(session.simulation_account_id, for_update=True)
         self._require_active_account(account)
         validation = await self.repo.get_research_run(session.validation_run_id)
         if validation is None or validation.status != "completed" or validation.result is None:
-            raise SimulationIsolationError("前瞻会话缺少已完成的机器验证")
+            raise SimulationIsolationError("会话缺少已完成的机器验证")
+        if historical and (
+            validation.strategy_kind != "futures_tsmom" or not validation.result_checksum
+        ):
+            raise SimulationIsolationError("历史受控回放需要已完成的正式 futures_tsmom 结果")
         return session, account, validation
 
     async def _forward_duplicate(
@@ -866,11 +1038,11 @@ class SimulationService:
         run = await self.repo.get_research_run(session.validation_run_id)
         manifest = run.manifest if run is not None else {}
         parameters = manifest.get("parameters")
-        binding = parameters.get("futures_execution") if isinstance(parameters, dict) else None
+        binding = parameters.get(FUTURES_INPUT_KEY) if isinstance(parameters, dict) else None
         refs = manifest.get("dataset_releases")
         if (
             not isinstance(binding, dict)
-            or binding.get("version") != "daily_exchange_settlement_v1"
+            or binding.get("version") != FUTURES_EXECUTION_VERSION
             or not isinstance(binding.get("contracts"), list)
             or symbol not in binding["contracts"]
             or not isinstance(refs, list)
@@ -1744,12 +1916,21 @@ class SimulationService:
         config = SimulationConfig.from_dict(session.config)
         forward = decision.forward_evidence
         cutoff = datetime.fromisoformat(str(forward["decision_at"])) if forward else None
-        latest = await self.repo.latest_market_event(
-            session.simulation_session_id,
-            target.symbol,
-            phase="close" if forward else None,
-            at_or_before=cutoff,
-        )
+        if decision.is_historical_futures_replay:
+            assert cutoff is not None
+            latest = await self.repo.futures_replay_reference(
+                session.simulation_session_id,
+                target.symbol,
+                cutoff.astimezone(_SHANGHAI).date(),
+                cutoff,
+            )
+        else:
+            latest = await self.repo.latest_market_event(
+                session.simulation_session_id,
+                target.symbol,
+                phase="close" if forward else None,
+                at_or_before=cutoff,
+            )
         if latest is None:
             raise SimulationRiskError(
                 "missing_market_price",
@@ -1797,7 +1978,11 @@ class SimulationService:
         reference_price = (
             target.limit_price
             if target.limit_price is not None
-            else Decimal(str(latest.payload["close"]))
+            else (
+                _futures_replay_price(latest)
+                if decision.is_historical_futures_replay
+                else Decimal(str(latest.payload["close"]))
+            )
         )
         position = await self.repo.get_position(
             account.simulation_account_id,
@@ -2942,9 +3127,9 @@ def _evidence_time(payload: dict[str, object]) -> tuple[date, datetime]:
         day = date.fromisoformat(str(payload["business_date"]))
         decision_at = datetime.fromisoformat(str(payload["decision_at"]))
     except (KeyError, ValueError) as exc:
-        raise SimulationIsolationError("前瞻来源缺少有效决策日期和时点") from exc
+        raise SimulationIsolationError("研究决策工件缺少有效日期和时点") from exc
     if decision_at.tzinfo is None:
-        raise SimulationIsolationError("前瞻来源决策时点必须带时区")
+        raise SimulationIsolationError("研究决策工件时点必须带时区")
     return day, decision_at
 
 
@@ -2967,6 +3152,65 @@ def _research_weights(payload: dict[str, object]) -> dict[tuple[str, PositionSid
     except (KeyError, ValueError, TypeError, DecimalException) as exc:
         raise SimulationIsolationError("风控后目标工件缺少有效的标的、方向或权重") from exc
     return weights
+
+
+def _futures_replay_price(reference: SimulationMarketEventModel) -> Decimal:
+    field = (
+        "settlement_price"
+        if reference.payload["phase"] == SimulationMarketPhase.SETTLEMENT.value
+        else "close"
+    )
+    return Decimal(str(reference.payload[field]))
+
+
+def _futures_replay_targets(
+    payload: dict[str, object], contracts: frozenset[object], trace_id: str
+) -> tuple[SimulationTarget, ...]:
+    rows = payload.get("instructions")
+    if not isinstance(rows, list):
+        raise SimulationIsolationError("期货调仓计划缺少正式指令数组")
+    targets: list[tuple[bool, SimulationTarget]] = []
+    keys: set[tuple[str, PositionSide]] = set()
+    try:
+        for item in rows:
+            symbol = item["symbol"]
+            action = ResearchFillAction(item["action"])
+            side = (
+                PositionSide.LONG
+                if action in (ResearchFillAction.OPEN_LONG, ResearchFillAction.CLOSE_LONG)
+                else PositionSide.SHORT
+            )
+            quantity = Decimal(str(item["target_quantity"]))
+            if (
+                not isinstance(symbol, str)
+                or symbol not in contracts
+                or (symbol, side) in keys
+                or item["lot_size"] != 1
+                or not quantity.is_finite()
+                or quantity < 0
+                or quantity != quantity.to_integral_value()
+            ):
+                raise ValueError("无效合约、重复方向或非整数手")
+            keys.add((symbol, side))
+            targets.append(
+                (
+                    action in (ResearchFillAction.OPEN_LONG, ResearchFillAction.OPEN_SHORT),
+                    SimulationTarget(
+                        symbol=symbol,
+                        market=Market.FUTURE,
+                        instrument_type=InstrumentType.FUTURES,
+                        asset_rule_key="futures",
+                        position_side=side,
+                        target_quantity=quantity,
+                        signal_trace_id=trace_id,
+                        reason=FUTURES_REPLAY_EVIDENCE_KIND,
+                    ),
+                )
+            )
+    except (KeyError, ValueError, TypeError, DecimalException) as exc:
+        raise SimulationIsolationError("冻结期货调仓指令缺少有效合约、方向或整数目标手数") from exc
+    targets.sort(key=lambda entry: entry[0])
+    return tuple(target for _, target in targets)
 
 
 def _order_side(

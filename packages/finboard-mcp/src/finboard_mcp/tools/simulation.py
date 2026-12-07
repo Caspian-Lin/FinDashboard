@@ -1038,7 +1038,7 @@ def register(mcp: MCPServer) -> None:
             "历史决策提交。decision 必填 decision_id、source_run_id(RR-)、"
             "source_decision_id、actor、targets。目标必填 symbol、market、instrument_type、"
             "asset_rule_key、target_quantity(目标总仓位)、signal_trace_id、reason。"
-            "前瞻会话使用 finboard_sim_decision_forward。"
+            "前瞻和正式期货历史回放使用 finboard_sim_decision_forward。"
         ),
     )
     async def _decision_submit(
@@ -1051,10 +1051,11 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_sim_decision_forward",
         description=(
-            "推进前瞻模拟决策,需运行中的 readonly_market 会话启用 forward_decisions。"
-            "提供 actor 和可选 trade_date(YYYY-MM-DD),从固定双 ETF 月末的已可见收盘"
-            "生成目标及 trace。也可成对提供 source_run_id/source_decision_id,读取另一个"
-            "同版本 completed ResearchRun 的冻结目标与真实信号 trace。"
+            "推进运行中会话的受控研究决策。v2 historical_replay 的期货会话必填 "
+            "actor、绑定的 source_run_id 和 source_decision_id。待当日收盘或结算达到 "
+            "futures_tsmom 冻结时点,按调仓计划原样读取整数手目标并生成追溯。"
+            "只读行情会话启用 forward_decisions 后,传 actor 和可选 trade_date 生成双 ETF "
+            "月末前瞻。成对传来源 ID 则读取另一份同版本已完成运行的冻结目标和信号。"
         ),
     )
     async def _decision_forward(

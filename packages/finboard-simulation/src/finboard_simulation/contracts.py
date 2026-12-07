@@ -27,6 +27,7 @@ from finboard_shared.types import (
 
 SIMULATION_SCHEMA_VERSION = "v1"
 SIMULATION_MODE = "simulation"
+FUTURES_REPLAY_EVIDENCE_KIND = "futures_research_replay_v1"
 
 
 class SimulationError(RuntimeError):
@@ -400,11 +401,18 @@ class SimulationDecision:
             raise ValueError("模拟决策标识、来源决策和 actor 不能为空")
         if not self.source_run_id.startswith("RR-"):
             raise ValueError("模拟决策必须引用 RR- 机器验证运行")
-        if not self.targets:
+        if not self.targets and not self.is_historical_futures_replay:
             raise ValueError("模拟决策必须包含至少一个目标仓位")
         keys = [(item.symbol, item.position_side) for item in self.targets]
         if len(keys) != len(set(keys)):
             raise ValueError("同一决策不能重复声明 symbol/position_side")
+
+    @property
+    def is_historical_futures_replay(self) -> bool:
+        return (
+            self.forward_evidence is not None
+            and self.forward_evidence.get("kind") == FUTURES_REPLAY_EVIDENCE_KIND
+        )
 
     @property
     def checksum(self) -> str:

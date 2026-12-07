@@ -239,6 +239,12 @@ agent 现在能跑通完整生命周期:创建账户+会话 → start → 投 K 
 不触及交易安全红线。回滚:移除 `sim_session_archive` / `sim_market_event` /
 `sim_session_evaluate` 三个工具即可,不影响 REST 端点 / 领域服务 / 既有工具。
 
+### #636 期货研究的历史模拟回放
+
+`finboard_sim_decision_forward` 复用 v2 历史会话绑定的已完成 `futures_tsmom`
+运行。在当日结算或收盘达到冻结时点后，按正式调仓计划生成整数手目标并保存
+来源 trace。重复提交同一研究决策可取得已有订单。 [操作手册](../../docs/simulation_trading.md#期货研究历史回放)
+
 ### ✅ #140 自选股工具(已完成)
 7 个工具(2 只读 + 5 写),把 REST `/api/watchlists`(routes/watchlist.py)的 7 个
 端点暴露为 MCP 工具,agent 可管理「用户标的组」—— 保存常用回测标的集合,

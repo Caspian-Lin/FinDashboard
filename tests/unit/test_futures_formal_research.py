@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
@@ -36,96 +35,14 @@ from tests.futures_bundle_fixtures import (
     INTRADAY_SOURCE,
     SAMPLE_DAY,
     START,
-    read_jsonl,
     write_futures_fixture,
-    write_jsonl,
+    write_futures_research_fixture,
 )
-
-
-def _extend_fixture(root: Path) -> tuple[Path, Path, Path, list[date]]:
-    contracts, daily, calendar, _ = write_futures_fixture(root)
-    start = date(2025, 1, 6)
-    dates = [start + timedelta(days=index) for index in range(131)]
-    trading = [day for day in dates if day.weekday() < 5]
-    trade_set = set(trading)
-
-    templates = {str(item["symbol"]): item for item in reversed(read_jsonl(daily))}
-    entries = (
-        ("IF2507.CFFEX", "IF2504.CFFEX", trading[80], 300, 1, 30),
-        ("IF2507.CFFEX", "IF2507.CFFEX", date(2025, 7, 18), 350, 1, 30),
-        ("AU2508.SHFE", "AU2508.SHFE", date(2025, 8, 15), 520, -1, 50),
-    )
-    metadata = []
-    rows = []
-    for template, code, expiry, initial, move, multiplier in entries:
-        night = code.startswith("AU")
-        metadata.append(
-            {
-                "symbol": code,
-                "name": code,
-                "list_date": "2024-09-02",
-                "last_trade_date": expiry,
-                "delivery_start_date": expiry,
-                "available_at": "2024-08-30T16:00:00+08:00",
-            }
-        )
-        previous = start - timedelta(days=3)
-        for index, day in enumerate(trading):
-            if day > expiry:
-                break
-            settled = initial + move * (index + 1)
-            opened = settled - move * 2
-            rows.append(
-                {
-                    **templates[template],
-                    "symbol": code,
-                    "trade_date": day,
-                    "last_trade_date": expiry,
-                    "delivery_start_date": expiry,
-                    "session_open_at": (
-                        f"{previous}T21:00:00+08:00" if night else f"{day}T09:30:00+08:00"
-                    ),
-                    "session_close_at": f"{day}T15:00:00+08:00",
-                    "available_at": f"{day}T15:50:00+08:00",
-                    "rules_available_at": (
-                        f"{previous}T20:30:00+08:00" if night else f"{day}T08:00:00+08:00"
-                    ),
-                    "open": opened,
-                    "close": settled + move,
-                    "high": settled + 3,
-                    "low": settled - 3,
-                    "previous_settlement_price": settled - move,
-                    "settlement_price": settled,
-                    "amount": 1000 * multiplier * settled,
-                    "volume": 1000,
-                    "multiplier": multiplier,
-                    "upper_limit": settled + 15,
-                    "lower_limit": settled - 15,
-                    "close_fee_per_lot": "2",
-                }
-            )
-            previous = day
-    write_jsonl(contracts, metadata)
-    write_jsonl(daily, rows)
-    write_jsonl(
-        calendar,
-        [
-            {
-                "exchange": exchange,
-                "cal_date": day,
-                "is_open": day in trade_set,
-                "source": "fixture_cal",
-            }
-            for exchange in ("CFFEX", "SHFE")
-            for day in dates
-        ],
-    )
-    return contracts, daily, calendar, trading
 
 
 @pytest.mark.asyncio
 async def test_paired_release_drives_long_short_roll_and_replays(tmp_path: Path) -> None:
-    contracts, daily, calendar, days = _extend_fixture(tmp_path)
+    contracts, daily, calendar, days = write_futures_research_fixture(tmp_path)
     archive = tmp_path / "sample.zip"
     bundle = build_futures_bundle(
         archive,

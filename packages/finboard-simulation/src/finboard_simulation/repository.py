@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_data.releases import DatasetQualityStatus, ReleaseDatasetKind
 from finboard_persistence.models import (
     ResearchCodeArtifactModel,
     ResearchDatasetReleaseModel,
@@ -30,6 +31,7 @@ from finboard_persistence.models import (
     SimulationSessionModel,
     TradeCalModel,
 )
+from finboard_shared.types import BarPeriod, Market
 
 
 class SimulationRepository:
@@ -193,12 +195,16 @@ class SimulationRepository:
         return set((await self.session.execute(stmt)).scalars().all())
 
     async def decision_evidence(
-        self, run_id: str, decision_id: str
+        self,
+        run_id: str,
+        decision_id: str,
+        *,
+        stages: tuple[str, ...] = ("signals", "targets_after_risk"),
     ) -> dict[str, ResearchRunArtifactModel]:
         stmt = select(ResearchRunArtifactModel).where(
             ResearchRunArtifactModel.run_id == run_id,
             ResearchRunArtifactModel.decision_id == decision_id,
-            ResearchRunArtifactModel.stage.in_(("signals", "targets_after_risk")),
+            ResearchRunArtifactModel.stage.in_(stages),
         )
         rows = (await self.session.execute(stmt)).scalars()
         return {row.stage: row for row in rows}
@@ -216,6 +222,21 @@ class SimulationRepository:
             TradeCalModel.exchange == exchange,
             TradeCalModel.cal_date > after,
             TradeCalModel.is_open.is_(True),
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def futures_replay_bars_checksum(self, release_id: str, day: date) -> str | None:
+        release = ResearchDatasetReleaseModel
+        stmt = select(release.release_checksum).where(
+            release.release_id == release_id,
+            release.manifest["dataset_kind"].as_string() == ReleaseDatasetKind.BARS.value,
+            release.period == BarPeriod.D1.value,
+            release.adjustment == "none",
+            release.start_date <= day,
+            release.end_date >= day,
+            release.quality_status.in_(
+                (DatasetQualityStatus.PASSED.value, DatasetQualityStatus.WARNINGS.value)
+            ),
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
@@ -510,6 +531,42 @@ class SimulationRepository:
             SimulationMarketEventModel.timestamp.desc(),
             SimulationMarketEventModel.id.desc(),
         ).limit(1)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def has_futures_replay_cutoff(
+        self, session_id: str, contracts: list[str], day: date, cutoff: datetime
+    ) -> bool:
+        events = SimulationMarketEventModel
+        stmt = select(events.id).where(
+            events.simulation_session_id == session_id,
+            events.status == "processed",
+            events.market == Market.FUTURE.value,
+            events.symbol.in_(contracts),
+            events.timestamp == cutoff,
+            events.payload["trade_date"].as_string() == day.isoformat(),
+            events.payload["phase"].as_string().in_(("close", "settlement")),
+        ).limit(1)
+        return (await self.session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def futures_replay_reference(
+        self, session_id: str, symbol: str, day: date, cutoff: datetime
+    ) -> SimulationMarketEventModel | None:
+        events = SimulationMarketEventModel
+        phase = events.payload["phase"].as_string()
+        stmt = (
+            select(events)
+            .where(
+                events.simulation_session_id == session_id,
+                events.status == "processed",
+                events.market == Market.FUTURE.value,
+                events.symbol == symbol,
+                events.timestamp <= cutoff,
+                events.payload["trade_date"].as_string() == day.isoformat(),
+                phase.in_(("close", "settlement")),
+            )
+            .order_by((phase == "close").desc(), events.timestamp.desc(), events.id.desc())
+            .limit(1)
+        )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def list_market_events(

@@ -1312,11 +1312,16 @@ research_run 管线轻路由(#174)。
 
 ### finboard_sim_decision_forward **[写]** ⭐
 
-启用 `forward_decisions=true` 的运行中 `readonly_market` 会话可调用该工具。
-提供 `session_id`、`actor` 和可选 `trade_date`，服务端按已发布双 ETF 等权
-策略和已处理的月末收盘行情生成目标和信号追溯。成对提供 `source_run_id`、
-`source_decision_id` 时，服务端改为读取另一个同策略版本、已完成研究运行
-的冻结信号和风险退出后的目标。返回目标决策、前瞻证据、订单和幂等标记。
+运行中的会话用该工具生成受控目标决策。返回来源证据、模拟订单和幂等标记。
+
+- `historical_replay` v2 期货会话提供 `session_id`、`actor`、会话绑定的
+  `source_run_id` 和当日 `source_decision_id`。等待已处理收盘或正式结算达到
+  冻结决策时点。服务端复核准入发布和三份阶段工件后，按
+  `rebalance_plan.instructions` 保留合约、多空与绝对目标手数。空计划只记录证据。
+- `readonly_market` 会话启用 `forward_decisions=true`。提供 `session_id`、`actor`
+  和可选 `trade_date`，服务端根据双 ETF 等权策略和已处理的月末收盘生成前瞻。
+  成对提供来源 ID 时，读取另一份已完成、同策略版本且晚于准入验证窗口的冻结
+  信号和风险后目标。
 
 ### finboard_sim_market_event **[写]** ⭐
 
