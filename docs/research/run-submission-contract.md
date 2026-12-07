@@ -66,7 +66,8 @@ finboard-app  background_jobs.py         enqueue_job_core → (job_row, created)
 协方差政策由 REST 与 `finboard_run_queue` 共用，版本随 manifest 冻结。缺省或空值沿用首次协方差摘要，
 旧运行重放和中断续算从源 manifest 取得版本。`lazy_effective_v2` 与 `lazy_effective_v3` 都按目标覆盖需要计算首次协方差，
 并绑定实际采用的矩阵。v2 按行编码矩阵 JSON。v3 对小端 float64 的行序字节计算 SHA-256，同时绑定矩阵形状、
-标的顺序与估计元数据。按版本核对摘要，跨版本核对订单、成交、持仓及净值。
+标的顺序与估计元数据。v3 以舍入误差上界和等价的对角缩放验证原矩阵的正定门槛，
+证明不足时由 CPU 谱分解继续检查。按版本核对摘要，跨版本核对订单、成交、持仓及净值。
 
 新运行由服务端冻结 `parameters.decision_execution_policy_version=market_session_v2`。
 沪深多期研究按北京时间 15:30 的日线可得时间决策，次交易日 09:30 开盘或 15:00
