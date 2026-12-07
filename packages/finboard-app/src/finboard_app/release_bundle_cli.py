@@ -23,8 +23,9 @@ from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorde
 from finboard_app.research_operation import OperationSource, ResearchOperationContext
 from finboard_backtest.research_run import ResearchActorType
 from finboard_data.futures_bundle import build_futures_bundle
+from finboard_data.futures_replay import futures_replay_events
 from finboard_data.release_bundle import ReleaseBundleError
-from finboard_data.releases import DatasetReleaseError
+from finboard_data.releases import DatasetReleaseError, FrozenReleaseProvider
 from finboard_persistence import create_async_engine, session_factory
 
 bundle_cli = typer.Typer(help="导入或导出不可变的研究数据发布")
@@ -60,6 +61,31 @@ def build_futures_command(
         raise typer.Exit(1) from exc
     _output(result.summary())
 
+
+
+@bundle_cli.command("export-futures-replay")
+def export_futures_replay_command(
+    execution_release: Annotated[str, typer.Option("--execution-release")],
+    intraday_release: Annotated[str, typer.Option("--intraday-release")],
+    symbols: Annotated[list[str], typer.Option("--symbol")],
+    start: Annotated[datetime, typer.Option("--start", formats=["%Y-%m-%d"])],
+    end: Annotated[datetime, typer.Option("--end", formats=["%Y-%m-%d"])],
+) -> None:
+    """导出有真实可见时点的历史分钟和结算事件。输出 JSONL。"""
+    try:
+        root = release_root()
+        rows, snapshots = asyncio.run(futures_replay_events(
+            FrozenReleaseProvider(release_root=root, release_id=execution_release),
+            FrozenReleaseProvider(release_root=root, release_id=intraday_release),
+            symbols, start.date(), end.date(),
+        ))
+    except (ValueError, DatasetReleaseError, OSError) as exc:
+        typer.echo(f"期货回放导出失败: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for event in rows:
+        typer.echo(json.dumps(event, ensure_ascii=False))
+    if snapshots:
+        typer.echo(f"冻结一档快照 {snapshots} 条。保留作查询。回放成交只使用完整分钟。", err=True)
 
 
 @bundle_cli.command("export")

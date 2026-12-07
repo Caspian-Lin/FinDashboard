@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 
+from finboard_api.simulation_schemas import SimulationBarIn
 from finboard_backtest.research_run.contracts import (
     FrozenArtifactRef,
     JsonValue,
@@ -26,10 +27,15 @@ from finboard_backtest.research_run.runner import ResearchRunCoordinator
 from finboard_backtest.research_run.store import InMemoryResearchRunStore
 from finboard_backtest.strategy_spec import build_strategy_template
 from finboard_data.futures_bundle import build_futures_bundle
+from finboard_data.futures_replay import futures_replay_events
 from finboard_data.release_bundle import unpack_release_bundle
 from finboard_data.releases import FrozenReleaseProvider
 from tests.futures_bundle_fixtures import (
     DAILY_SOURCE,
+    END,
+    INTRADAY_SOURCE,
+    SAMPLE_DAY,
+    START,
     read_jsonl,
     write_futures_fixture,
     write_jsonl,
@@ -240,3 +246,48 @@ async def test_paired_release_drives_long_short_roll_and_replays(tmp_path: Path)
     mismatch = replace(manifest, parameters={**manifest.parameters, "futures_execution": {}})
     with pytest.raises(ValueError, match="冻结绑定不一致"):
         adapter.validate_manifest(mismatch)
+
+
+@pytest.mark.asyncio
+async def test_futures_replay_uses_only_minute_capacity_and_official_settlement(
+    tmp_path: Path,
+) -> None:
+    contracts, daily, calendar, intraday = write_futures_fixture(tmp_path)
+    archive = tmp_path / "replay.zip"
+    build_futures_bundle(
+        archive,
+        contracts_file=contracts,
+        daily_file=daily,
+        calendar_file=calendar,
+        release_prefix="fixture-replay",
+        source=DAILY_SOURCE,
+        start=START,
+        end=END,
+        intraday_file=intraday,
+        intraday_source=INTRADAY_SOURCE,
+    )
+    root = tmp_path / "releases"
+    root.mkdir()
+    unpack_release_bundle(archive, root)
+    rows, dropped = await futures_replay_events(
+        FrozenReleaseProvider(release_root=root, release_id="fixture-replay-execution"),
+        FrozenReleaseProvider(release_root=root, release_id="fixture-replay-intraday"),
+        ["IF2507.CFFEX", "AU2508.SHFE"],
+        SAMPLE_DAY,
+        SAMPLE_DAY,
+    )
+    assert dropped == 2
+    events = [SimulationBarIn.model_validate(value).to_domain() for value in rows]
+    assert [str(event.phase) for event in events] == [
+        "continuous",
+        "close",
+        "close",
+        "settlement",
+        "settlement",
+    ]
+    first = events[0]
+    assert first.business_date == SAMPLE_DAY
+    assert first.bar.timestamp.date() < SAMPLE_DAY
+    assert first.observable_volume == Decimal("1")
+    assert first.bar.open == first.bar.close
+    assert all(event.settlement_price == event.bar.close for event in events[-2:])
