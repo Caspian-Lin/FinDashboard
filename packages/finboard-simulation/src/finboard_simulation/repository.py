@@ -358,7 +358,7 @@ class SimulationRepository:
         statuses: Iterable[str] | None = None,
         symbol: str | None = None,
         decision_id: str | None = None,
-        limit: int = 1000,
+        limit: int | None = 1000,
         for_update: bool = False,
     ) -> list[SimulationOrderModel]:
         stmt = select(SimulationOrderModel).where(
@@ -397,6 +397,12 @@ class SimulationRepository:
             SimulationFillModel.fill_event_key == fill_event_key
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def latest_fill_time(self, order_ids: Iterable[str]) -> datetime | None:
+        statement = select(func.max(SimulationFillModel.filled_at)).where(
+            SimulationFillModel.simulation_order_id.in_(tuple(order_ids))
+        )
+        return (await self.session.execute(statement)).scalar_one()
 
     async def list_fills(self, session_id: str, *, limit: int = 5000) -> list[SimulationFillModel]:
         stmt = (

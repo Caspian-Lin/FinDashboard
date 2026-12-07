@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.simulation_schemas import SimulationBarIn
 from finboard_data.futures_bundle import build_futures_bundle
+from finboard_data.futures_inputs import FuturesExecutionDaily
 from finboard_data.release_bundle import unpack_release_bundle
 from finboard_data.releases import FrozenReleaseProvider, ReleaseDatasetKind
 from finboard_persistence.dataset_release_repo import ResearchDatasetReleaseRepository
-from finboard_shared.types import InstrumentType, Market, PositionSide
+from finboard_persistence.models import SimulationAccountModel, SimulationSessionModel
+from finboard_shared.types import InstrumentType, Market, PositionSide, TimeInForce
 from finboard_simulation import (
     SimulationConfig,
     SimulationDecision,
@@ -29,6 +32,7 @@ from finboard_simulation import (
     SimulationSourceMode,
     SimulationTarget,
 )
+from finboard_simulation.contracts import SimulationMarketPhase, SimulationProcessResult
 from tests.futures_bundle_fixtures import (
     DAILY_SOURCE,
     END,
@@ -44,11 +48,17 @@ SYMBOL = "AU2508.SHFE"
 RUN_ID = "RR-futures-v2-simulation"
 
 
-async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_today_fee(
+async def _prepare_futures_replay(
     db_session: AsyncSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    *,
+    symbols: tuple[str, ...],
+    initial_cash: Decimal,
+    risk: SimulationRiskLimits,
+) -> tuple[
+    SimulationService, SimulationSessionModel, SimulationAccountModel, FrozenReleaseProvider
+]:
     contracts, daily, calendar, _ = write_futures_fixture(tmp_path)
     archive = tmp_path / "bundle.zip"
     build_futures_bundle(
@@ -93,15 +103,15 @@ async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_t
             "futures_execution": {
                 "version": "daily_exchange_settlement_v1",
                 "release_id": official.release_id,
-                "contracts": [SYMBOL],
+                "contracts": list(symbols),
             }
         },
     }
     await db_session.flush()
     service = SimulationService(repo)
     account = await service.create_account(
-        name="夜盘合约 fixture",
-        initial_cash=Decimal("500000"),
+        name="期货模拟 fixture",
+        initial_cash=initial_cash,
         actor="tester",
     )
     session = await service.create_session(
@@ -117,11 +127,7 @@ async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_t
             matching=SimulationMatchingConfig(
                 max_participation=Decimal("1"), slippage_bps=Decimal("0")
             ),
-            risk=SimulationRiskLimits(
-                max_order_value=Decimal("1000000"),
-                max_symbol_position_value=Decimal("1000000"),
-                max_gross_exposure=Decimal("2"),
-            ),
+            risk=risk,
         ),
     )
     sid = session.simulation_session_id
@@ -131,6 +137,28 @@ async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_t
         release_id=official.release_id,
         expected_checksum=official.release_checksum,
     )
+    return service, session, account, provider
+
+
+async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_today_fee(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, session, account, provider = await _prepare_futures_replay(
+        db_session,
+        tmp_path,
+        monkeypatch,
+        symbols=(SYMBOL,),
+        initial_cash=Decimal("500000"),
+        risk=SimulationRiskLimits(
+            max_order_value=Decimal("1000000"),
+            max_symbol_position_value=Decimal("1000000"),
+            max_gross_exposure=Decimal("2"),
+        ),
+    )
+    repo = service.repo
+    sid = session.simulation_session_id
     previous, trading_day = await provider.fetch_futures_execution_daily(
         SYMBOL, date(2025, 6, 13), SAMPLE_DAY
     )
@@ -308,3 +336,227 @@ async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_t
         async with db_session.begin_nested():
             await service.process_bar(sid, missing.to_domain())
     assert await repo.get_market_event(sid, missing.source_event_id) is None
+
+
+@pytest.mark.parametrize("scenario", ["complete", "ioc", "risk_rejected", "invalid_close"])
+async def test_v2_roll_waits_for_actual_close_fills(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: Literal["complete", "ioc", "risk_rejected", "invalid_close"],
+) -> None:
+    old_symbol = "IF2506.CFFEX"
+    new_symbol = "IF2507.CFFEX"
+    service, session, account, provider = await _prepare_futures_replay(
+        db_session,
+        tmp_path,
+        monkeypatch,
+        symbols=(old_symbol, new_symbol),
+        initial_cash=Decimal("3000000"),
+        risk=SimulationRiskLimits(
+            max_order_value=Decimal("5000000"),
+            max_symbol_position_value=Decimal("5000000"),
+            max_gross_exposure=Decimal("1" if scenario == "risk_rejected" else "3"),
+        ),
+    )
+    repo = service.repo
+    sid = session.simulation_session_id
+    before, held_day, old_day = await provider.fetch_futures_execution_daily(
+        old_symbol, date(2025, 6, 12), SAMPLE_DAY
+    )
+    new_previous, new_day = await provider.fetch_futures_execution_daily(
+        new_symbol, date(2025, 6, 13), SAMPLE_DAY
+    )
+
+    async def replay(
+        event_id: str,
+        row: FuturesExecutionDaily,
+        phase: SimulationMarketPhase,
+        *,
+        volume: int = 0,
+        minute: int = 0,
+        delay: int = 0,
+    ) -> SimulationProcessResult:
+        if phase is SimulationMarketPhase.CLOSE:
+            price, stamp, available = row.close, row.session_close_at, row.available_at
+        else:
+            price = row.open
+            stamp = row.session_open_at + timedelta(minutes=minute)
+            available = stamp + timedelta(minutes=delay)
+        assert price is not None
+        return await service.process_bar(
+            sid,
+            SimulationBarIn(
+                source_event_id=event_id,
+                phase=phase,
+                symbol=row.symbol,
+                market=Market.FUTURE,
+                contract_id=row.symbol.split(".")[0],
+                trade_date=row.trade_date,
+                timestamp=stamp,
+                available_at=available,
+                open=price,
+                high=price,
+                low=price,
+                close=price,
+                tradable=True if volume else None,
+                observable_volume=Decimal(volume) if volume else None,
+            ).to_domain(),
+        )
+
+    def target(symbol: str, lots: str, *, ioc: bool = False) -> SimulationTarget:
+        return SimulationTarget(
+            symbol=symbol,
+            market=Market.FUTURE,
+            instrument_type=InstrumentType.FUTURES,
+            asset_rule_key="futures",
+            position_side=PositionSide.LONG,
+            target_quantity=Decimal(lots),
+            signal_trace_id="approved-future-trace",
+            reason="fixture",
+            time_in_force=TimeInForce.IOC if ioc else TimeInForce.GFD,
+        )
+
+    await replay("seed-old-close", before, SimulationMarketPhase.CLOSE)
+    await service.submit_decision(
+        sid,
+        SimulationDecision(
+            decision_id="seed-old",
+            source_run_id=RUN_ID,
+            source_decision_id="approved-future-decision",
+            actor="tester",
+            targets=(target(old_symbol, "2"),),
+        ),
+    )
+    assert (
+        len(
+            (await replay("seed-old-open", held_day, SimulationMarketPhase.OPEN, volume=2)).fill_ids
+        )
+        == 1
+    )
+    await replay("last-old-close", held_day, SimulationMarketPhase.CLOSE)
+    await replay("last-new-close", new_previous, SimulationMarketPhase.CLOSE)
+
+    _, (opening, closing), _ = await service.submit_decision(
+        sid,
+        SimulationDecision(
+            decision_id="roll-to-july",
+            source_run_id=RUN_ID,
+            source_decision_id="approved-future-decision",
+            actor="tester",
+            targets=(
+                target(new_symbol, "2"),
+                target(
+                    old_symbol,
+                    "1.5" if scenario == "invalid_close" else "0",
+                    ioc=scenario == "ioc",
+                ),
+            ),
+        ),
+    )
+    if scenario == "invalid_close":
+        assert closing.status == "rejected"
+        assert closing.reject_reason == "invalid_quantity"
+        assert opening.status == "cancelled"
+    elif scenario == "risk_rejected":
+        assert opening.status == "rejected"
+        assert opening.reject_reason == "max_gross_exposure"
+    else:
+        assert opening.status == closing.status == "acknowledged"
+
+    assert not (await replay("new-first", new_day, SimulationMarketPhase.OPEN, volume=2)).fill_ids
+    first_close = await replay("old-partial", old_day, SimulationMarketPhase.OPEN, volume=1)
+    if scenario == "invalid_close":
+        assert not first_close.fill_ids
+    else:
+        assert len(first_close.fill_ids) == 1
+        assert closing.filled_quantity == Decimal("1")
+        assert opening.filled_quantity == 0
+
+    if scenario in {"complete", "risk_rejected"}:
+        assert closing.status == "partially_filled"
+        assert not (
+            await replay(
+                "new-while-partial", new_day, SimulationMarketPhase.CONTINUOUS, volume=2, minute=1
+            )
+        ).fill_ids
+        assert (
+            len(
+                (
+                    await replay(
+                        "old-finished",
+                        old_day,
+                        SimulationMarketPhase.CONTINUOUS,
+                        volume=1,
+                        minute=3,
+                    )
+                ).fill_ids
+            )
+            == 1
+        )
+        assert closing.status == "filled"
+        duplicate = await replay("new-first", new_day, SimulationMarketPhase.OPEN, volume=2)
+        assert duplicate.duplicate
+        assert not duplicate.fill_ids
+        # 晚到的报价在平仓完成前已形成, 即使此时可见也不能用于回填新腿。
+        assert not (
+            await replay(
+                "new-delayed",
+                new_day,
+                SimulationMarketPhase.CONTINUOUS,
+                volume=2,
+                minute=2,
+                delay=2,
+            )
+        ).fill_ids
+
+    new_fill = await replay(
+        "new-later", new_day, SimulationMarketPhase.CONTINUOUS, volume=2, minute=5
+    )
+    if scenario == "complete":
+        assert len(new_fill.fill_ids) == 1
+        assert opening.status == "filled"
+        assert opening.filled_quantity == Decimal("2")
+        duplicate = await replay(
+            "new-later", new_day, SimulationMarketPhase.CONTINUOUS, volume=2, minute=5
+        )
+        assert duplicate.duplicate
+        assert not duplicate.fill_ids
+        fills = await repo.list_fills(sid)
+        assert [(fill.symbol, fill.position_effect, fill.quantity) for fill in fills[1:]] == [
+            (old_symbol, "close", Decimal("1")),
+            (old_symbol, "close", Decimal("1")),
+            (new_symbol, "open", Decimal("2")),
+        ]
+    else:
+        assert not new_fill.fill_ids
+        assert opening.filled_quantity == 0
+        assert await repo.get_position(account.simulation_account_id, new_symbol, "long") is None
+    assert account.frozen_cash == 0
+
+    audit = await repo.list_audit(sid)
+    if scenario in {"ioc", "invalid_close"}:
+        if scenario == "ioc":
+            assert closing.status == "cancelled"
+        assert opening.status == "cancelled"
+        (blocked,) = [row for row in audit if row.action == "futures_roll_blocked"]
+        assert blocked.target == opening.simulation_order_id
+        assert blocked.payload["close_order_id"] == closing.simulation_order_id
+        assert blocked.payload["close_status"] == closing.status
+        assert Decimal(str(blocked.payload["close_filled_quantity"])) == closing.filled_quantity
+        assert any(
+            row.action == "order_cancelled"
+            and row.target == opening.simulation_order_id
+            and row.payload["reason"] == "roll_close_incomplete"
+            for row in audit
+        )
+    if scenario == "complete":
+        assert [
+            (row.payload["source_event_id"], row.payload["reason"], row.payload["close_order_ids"])
+            for row in audit
+            if row.action == "order_waiting" and row.target == opening.simulation_order_id
+        ] == [
+            ("new-first", "roll_waiting_for_close", [closing.simulation_order_id]),
+            ("new-while-partial", "roll_waiting_for_close", [closing.simulation_order_id]),
+            ("new-delayed", "roll_observation_before_close", [closing.simulation_order_id]),
+        ]

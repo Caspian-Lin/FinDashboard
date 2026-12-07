@@ -1082,6 +1082,7 @@ def register(mcp: MCPServer) -> None:
             "v2 另带 trade_date、available_at、phase(open/continuous/close/settlement),"
             "开盘和连续交易带 tradable 与当时可见数量 observable_volume,期货结算带 "
             "settlement_price。ETF 可记录 iopv 和 iopv_available_at。同一事件可幂等补投。"
+            "v2 期货同品种换月等旧腿全部成交后才用新观测撮合新腿。"
         ),
     )
     async def _market_event(

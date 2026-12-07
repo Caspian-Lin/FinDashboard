@@ -435,7 +435,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   sim_market_event(写,投递行情事件驱动撮合,仅 running 会话,source_event_id
   幂等)、sim_session_evaluate(写,晋级评估,仅 stopped 会话,automatic_live_promotion
   恒 false)、sim_order_cancel(写)、sim_orders/fills/positions/ledger/audit/report
-    (只读)。固定双 ETF 前瞻报告可读完整持仓月进度和 IOPV 归因。
+  (只读)。固定双 ETF 前瞻报告提供完整持仓月进度和 IOPV 归因。
+  v2 期货同品种换月在旧腿全部成交后撮合新腿。旧腿终止且有余量时撤销新腿并记审计。
   完整生命周期:创建账户+会话 → start → 投 K 线撮合 → 提交决策 → stop →
   evaluate(eligible/failed)→ archive。
 - portfolio(4,✅ #128+#266):portfolio_allocate(目标权重分配,纯计算;

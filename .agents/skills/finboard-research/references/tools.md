@@ -1325,6 +1325,9 @@ research_run 管线轻路由(#174)。
 和全天成交额，`settlement` 提交具体月码和已可见的正式 `settlement_price`。ETF 可成对传入 `iopv` 与
 `iopv_available_at`。
 
+v2 期货同一决策内同交易所、同品种的新腿等待旧腿全部成交，随后按新行情撮合。
+旧腿终止仍有未成交量时新腿撤销，模拟审计会记录旧腿订单及成交量。
+
 投递单条 OHLCV K 线驱动撮合(仅 running 会话接受)——**agent 推进模拟盘撮合
 的唯一入口**。对应 `POST /api/simulation/sessions/:id/market-events`。
 - 参数:`session_id: str`、`bar: dict`(字段:source_event_id(幂等)/symbol/market/

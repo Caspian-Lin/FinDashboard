@@ -28,7 +28,11 @@ from finboard_backtest.research_run.contracts import stable_checksum as research
 from finboard_backtest.strategy_spec import compile_registered_strategy_spec
 from finboard_backtest.strategy_spec.contracts import ResearchStrategySpec
 from finboard_backtest.strategy_spec.registry import FIXED_ETF_SYMBOLS
-from finboard_data.futures_inputs import FuturesExecutionDaily, FuturesTradingStatus
+from finboard_data.futures_inputs import (
+    FuturesExecutionDaily,
+    FuturesTradingStatus,
+    normalize_futures_symbol,
+)
 from finboard_data.releases import DatasetReleaseError, ExecutionMetadata, FrozenReleaseProvider
 from finboard_persistence.models import (
     ResearchRunModel,
@@ -460,6 +464,9 @@ class SimulationService:
             )
             if order is not None:
                 orders.append(order)
+        for order in orders:
+            if order.status == "rejected":
+                await self._cancel_incomplete_roll(session, account, order, actor=decision.actor)
         await self._revalue_account(account)
         await self._audit(
             session,
@@ -1126,6 +1133,15 @@ class SimulationService:
                         market_event=event,
                     )
                     continue
+            if (
+                config.schema_version == "v2"
+                and futures_daily is not None
+                and order.position_effect == SimulationPositionEffect.OPEN
+                and tradable_observation
+                and event.bar.timestamp > order.eligible_after
+                and not await self._roll_open_can_match(session, account, order, event)
+            ):
+                continue
             outcome = match_order(
                 order=PendingOrder(
                     order_id=order.simulation_order_id,
@@ -1835,6 +1851,11 @@ class SimulationService:
                 asset_rule=asset_rule,
                 reason="invalid_quantity",
                 message="目标差额按最小交易单位取整后为 0",
+                effect=(
+                    effect
+                    if config.schema_version == "v2" and asset_rule.is_futures
+                    else SimulationPositionEffect.OPEN
+                ),
             )
         side = _order_side(target.position_side, effect)
         intent_key = (
@@ -2071,6 +2092,7 @@ class SimulationService:
         asset_rule: SimulationAssetRule,
         reason: str,
         message: str,
+        effect: SimulationPositionEffect = SimulationPositionEffect.OPEN,
     ) -> SimulationOrderModel:
         clock_at = _clock_at(session)
         if clock_at is None:
@@ -2091,8 +2113,8 @@ class SimulationService:
             instrument_type=target.instrument_type.value,
             asset_rule_key=target.asset_rule_key,
             position_side=target.position_side.value,
-            position_effect=SimulationPositionEffect.OPEN.value,
-            side=_order_side(target.position_side, SimulationPositionEffect.OPEN).value,
+            position_effect=effect.value,
+            side=_order_side(target.position_side, effect).value,
             order_type=target.order_type.value,
             time_in_force=target.time_in_force.value,
             quantity=target.target_quantity,
@@ -2415,6 +2437,108 @@ class SimulationService:
             )
         account.cash -= needed
 
+    async def _roll_open_can_match(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        opening: SimulationOrderModel,
+        event: SimulationBarEvent,
+    ) -> bool:
+        closes = [
+            order
+            for order in await self.repo.list_orders(
+                session.simulation_session_id, decision_id=opening.decision_id, limit=None
+            )
+            if _futures_roll_pair(order, opening)
+        ]
+        if not closes:
+            return True
+        incomplete = [
+            close
+            for close in closes
+            if close.status != "filled" or close.filled_quantity < close.quantity
+        ]
+        for close in incomplete:
+            if close.status not in _ACTIVE_ORDER_STATUSES:
+                await self._cancel_roll_open(session, account, opening, close, actor=event.actor)
+                return False
+
+        reason = "roll_waiting_for_close"
+        if not incomplete:
+            last_close_at = await self.repo.latest_fill_time(
+                [close.simulation_order_id for close in closes]
+            )
+            if last_close_at is not None and event.bar.timestamp >= last_close_at:
+                return True
+            reason = "roll_observation_before_close"
+        await self._audit(
+            session,
+            actor=event.actor,
+            action="order_waiting",
+            target=opening.simulation_order_id,
+            payload={
+                "reason": reason,
+                "close_order_ids": [close.simulation_order_id for close in incomplete or closes],
+                "source_event_id": event.source_event_id,
+                "trade_date": event.business_date.isoformat(),
+            },
+        )
+        return False
+
+    async def _cancel_incomplete_roll(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        close: SimulationOrderModel,
+        *,
+        actor: str,
+    ) -> None:
+        if (
+            session.config.get("schema_version") != "v2"
+            or close.market != Market.FUTURE
+            or close.position_effect != SimulationPositionEffect.CLOSE
+        ):
+            return
+        for order in await self.repo.list_orders(
+            session.simulation_session_id,
+            decision_id=close.decision_id,
+            statuses=_ACTIVE_ORDER_STATUSES,
+            limit=None,
+            for_update=True,
+        ):
+            if _futures_roll_pair(close, order):
+                await self._cancel_roll_open(session, account, order, close, actor=actor)
+
+    async def _cancel_roll_open(
+        self,
+        session: SimulationSessionModel,
+        account: SimulationAccountModel,
+        opening: SimulationOrderModel,
+        close: SimulationOrderModel,
+        *,
+        actor: str,
+    ) -> None:
+        await self._close_order(
+            session,
+            account,
+            opening,
+            status="cancelled",
+            reason="roll_close_incomplete",
+            actor=actor,
+        )
+        await self._audit(
+            session,
+            actor=actor,
+            action="futures_roll_blocked",
+            target=opening.simulation_order_id,
+            payload={
+                "close_order_id": close.simulation_order_id,
+                "close_status": close.status,
+                "close_quantity": str(close.quantity),
+                "close_filled_quantity": str(close.filled_quantity),
+            },
+        )
+
     async def _close_order(
         self,
         session: SimulationSessionModel,
@@ -2426,6 +2550,8 @@ class SimulationService:
         actor: str,
         market_event: SimulationBarEvent | None = None,
     ) -> None:
+        if order.status not in _ACTIVE_ORDER_STATUSES:
+            return
         position = await self.repo.get_position(
             account.simulation_account_id,
             order.symbol,
@@ -2453,6 +2579,7 @@ class SimulationService:
             target=order.simulation_order_id,
             payload=evidence,
         )
+        await self._cancel_incomplete_roll(session, account, order, actor=actor)
 
     async def _release_residual_reservation(
         self,
@@ -2880,6 +3007,21 @@ def _buying_cash(
     session: SimulationSessionModel, account: SimulationAccountModel, trade_date: date | None
 ) -> Decimal:
     return account.cash - _deferred_proceeds(session, trade_date)
+
+
+def _futures_roll_pair(close: SimulationOrderModel, opening: SimulationOrderModel) -> bool:
+    return (
+        close.market == opening.market == Market.FUTURE
+        and close.position_effect == SimulationPositionEffect.CLOSE
+        and opening.position_effect == SimulationPositionEffect.OPEN
+        and close.symbol != opening.symbol
+        and _futures_product(close.symbol) == _futures_product(opening.symbol)
+    )
+
+
+def _futures_product(symbol: str) -> tuple[str, str]:
+    contract, exchange = normalize_futures_symbol(symbol).split(".")
+    return contract[:-4], exchange
 
 
 def _futures_fee(
