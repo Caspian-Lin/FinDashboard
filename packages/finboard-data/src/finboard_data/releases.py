@@ -2971,11 +2971,17 @@ def _read_latest_financial_indicators(
                     by_period[period] = (available_at, index)
             latest = max(by_period.values(), key=lambda item: item[0], default=None)
             indices.append(latest[1] if latest is not None else None)
-    decoded: dict[int, FinancialIndicator] = {}
-    for row_index in indices:
-        if row_index is not None and row_index not in decoded:
-            row = table.slice(row_index, 1).to_pylist()[0]
-            decoded[row_index] = _financial_indicator_from_release_row(row, symbol=symbol)
+    selected = list(dict.fromkeys(row_index for row_index in indices if row_index is not None))
+    if len(selected) > 1:
+        rows = table.take(selected).to_pylist()
+    elif selected:
+        rows = table.slice(selected[0], 1).to_pylist()
+    else:
+        rows = []
+    decoded = {
+        row_index: _financial_indicator_from_release_row(row, symbol=symbol)
+        for row_index, row in zip(selected, rows, strict=True)
+    }
     return tuple(decoded[row_index] if row_index is not None else None for row_index in indices)
 
 
