@@ -171,7 +171,7 @@ function SessionItem({ session }: { session: FlamegraphSession }) {
         )}
       </div>
       {session.status === "failed" && session.result?.error_summary && (
-        <pre className="max-h-32 overflow-auto scrollbar-thin rounded-md border border-border bg-background p-2 font-mono text-xs whitespace-pre-wrap break-words">
+        <pre className="max-h-32 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs whitespace-pre-wrap break-words">
           {session.result.error_summary}
         </pre>
       )}

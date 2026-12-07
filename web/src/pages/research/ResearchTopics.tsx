@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/ui/page-header";
+import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Textarea } from "@/components/ui/input";
@@ -36,6 +37,7 @@ import {
   type MemoryDetail,
 } from "@/lib/research-workspace";
 import { fetchJSON } from "@/lib/api";
+import { useWorkbenchState } from "@/lib/workbench-state";
 
 const EMPTY_DRAFT: TopicDraftInput = { title: "", question: "" };
 const EMPTY_GOAL = { version: "", criteria: "", source: { kind: "document", ref_id: "" } };
@@ -1070,11 +1072,13 @@ export default function ResearchTopics() {
   const [params, setParams] = useSearchParams();
   const topicId = params.get("topic");
   const memoryId = params.get("memory");
-  const [offset, setOffset] = useState(0);
+  const [savedOffset, setSavedOffset] = useWorkbenchState("topics:offset", "0");
+  const offset = Number(savedOffset) || 0;
+  const setOffset = (value: number) => setSavedOffset(String(value));
   const [entryOffset, setEntryOffset] = useState(0);
   const [memoryOffset, setMemoryOffset] = useState(0);
-  const [statusFilter, setStatusFilter] = useState("");
-  const [sort, setSort] = useState("updated");
+  const [statusFilter, setStatusFilter] = useWorkbenchState("topics:status", "");
+  const [sort, setSort] = useWorkbenchState("topics:sort", "updated");
   const tab = params.get("tab") ?? (memoryId ? "memories" : "topics");
   const setTab = (value: string) =>
     setParams(
@@ -1249,80 +1253,95 @@ export default function ResearchTopics() {
     setPinnedRevision(null);
     refreshTopic();
   };
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={tl({ zh: "研究课题", en: "Research topics" })}
-        description={tl({
-          zh: "先保存问题，再补齐目标与来源后激活；围绕问题组织每轮尝试、证据和下一步，随时暂停与续接。",
-          en: "Save the question first, then add a goal and source to activate the topic. Use it to track attempts, evidence, and next steps across sessions.",
-        })}
-        actions={<Button onClick={openDraftForm}>{tl({ zh: "新建课题", en: "New topic" })}</Button>}
-      />
-      <div className="flex flex-wrap gap-2">
-        <Button variant={tab === "topics" ? "default" : "outline"} onClick={() => setTab("topics")}>
-          {tl({ zh: "课题与轮次", en: "Topics and rounds" })}
-        </Button>
-        <Button
-          variant={tab === "memories" ? "default" : "outline"}
-          onClick={() => setTab("memories")}
-        >
-          {tl({ zh: "研究记忆", en: "Research memory" })}
-        </Button>
-        <Button variant="outline" asChild>
-          <Link to="/research/docs">{tl({ zh: "正式研究资料", en: "Canonical research documents" })}</Link>
-        </Button>
-        <Button variant="outline" asChild>
-          <Link to="/research/tools">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</Link>
-        </Button>
-        {topic.data && (
-          <CopyButton
-            text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
-            labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
-          />
-        )}
-      </div>
-      {params.get("source_kind") && params.get("source_id") && (
-        <section className="rounded-md border border-border p-4">
-          <h2 className="font-semibold">{tl({ zh: "产物来源：", en: "Artifact source: " })}{params.get("source_id")}</h2>
-          <SourceFact
-            reference={{ kind: params.get("source_kind")!, ref_id: params.get("source_id")! }}
-          />
-          <Link
-            className="text-sm text-primary underline"
-            to={
-              params.get("source_kind") === "simulation"
-                ? "/research/simulation"
-                : params.get("source_kind") === "backtest"
-                  ? "/backtest"
-                  : "/research/factors"
-            }
-          >
-            {tl({ zh: "打开对应研究工具", en: "Open research tool" })}
-          </Link>
-        </section>
-      )}
-      <p className="max-w-prose text-sm text-muted-foreground">
-        {tl({
-          zh: "自动产物事实、agent 解释与工作结论各有来源。正式接受的结论以仓库研究文档为准，冲突时保留双方记录；旧记忆中的故障和假设需重新核验。保存课题与执行研究严格分开，保存不会启动任何运行。",
-          en: "Artifact facts, agent interpretations, and working conclusions have separate sources. The repository's research documents hold the canonical conclusions. Preserve conflicting records and verify old failures and hypotheses against current evidence. To run research, use the separate run action.",
-        })}
-      </p>
-      {conflict && (
-        <ConflictPanel
-          conflict={conflict}
-          canKeepNote={Boolean(topic.data?.goal) && topic.data?.status !== "draft"}
-          onReload={reloadLatest}
-          onKeepNote={() => {
-            const note = form?.summary ?? activation?.summary ?? draftEdit?.summary ?? "";
-            setConflict(null);
-            setForm(null);
-            setActivation(null);
-            setDraftEdit(null);
-            startRound(note);
-          }}
-          onClose={() => setConflict(null)}
+  const heading = {
+    title: tl({ zh: "研究课题", en: "Research topics" }),
+    description: tl({
+      zh: "先保存问题，再补齐目标与来源后激活；围绕问题组织每轮尝试、证据和下一步，随时暂停与续接。",
+      en: "Save the question first, then add a goal and source to activate the topic. Use it to track attempts, evidence, and next steps across sessions.",
+    }),
+    actions: <Button onClick={openDraftForm}>{tl({ zh: "新建课题", en: "New topic" })}</Button>,
+  };
+  const hasPanels = tab === "topics" && !form && !draftForm;
+  const navigation = (
+    <div className="flex min-w-0 gap-2 overflow-x-auto [&>*]:shrink-0">
+      <Button variant={tab === "topics" ? "default" : "outline"} onClick={() => setTab("topics")}>
+        {tl({ zh: "课题与轮次", en: "Topics and rounds" })}
+      </Button>
+      <Button
+        variant={tab === "memories" ? "default" : "outline"}
+        onClick={() => setTab("memories")}
+      >
+        {tl({ zh: "研究记忆", en: "Research memory" })}
+      </Button>
+      <Button variant="outline" asChild>
+        <Link to="/research/docs">{tl({ zh: "正式研究资料", en: "Canonical research documents" })}</Link>
+      </Button>
+      <Button variant="outline" asChild>
+        <Link to="/research/tools">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</Link>
+      </Button>
+      {topic.data && (
+        <CopyButton
+          text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
+          labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
         />
+      )}
+    </div>
+  );
+  const sourceNotice = params.get("source_kind") && params.get("source_id") && (
+    <section className="rounded-md border border-border p-4">
+      <h2 className="font-semibold">{tl({ zh: "产物来源：", en: "Artifact source: " })}{params.get("source_id")}</h2>
+      <SourceFact
+        reference={{ kind: params.get("source_kind")!, ref_id: params.get("source_id")! }}
+      />
+      <Link
+        className="text-sm text-primary underline"
+        to={
+          params.get("source_kind") === "simulation"
+            ? "/research/simulation"
+            : params.get("source_kind") === "backtest"
+              ? "/backtest"
+              : "/research/factors"
+        }
+      >
+        {tl({ zh: "打开对应研究工具", en: "Open research tool" })}
+      </Link>
+    </section>
+  );
+  const workingNote = (
+    <p className="max-w-prose text-sm text-muted-foreground">
+      {tl({
+        zh: "自动产物事实、agent 解释与工作结论各有来源。正式接受的结论以仓库研究文档为准，冲突时保留双方记录；旧记忆中的故障和假设需重新核验。保存课题与执行研究严格分开，保存不会启动任何运行。",
+        en: "Artifact facts, agent interpretations, and working conclusions have separate sources. The repository's research documents hold the canonical conclusions. Preserve conflicting records and verify old failures and hypotheses against current evidence. To run research, use the separate run action.",
+      })}
+    </p>
+  );
+  const conflictPanel = conflict && (
+    <ConflictPanel
+      conflict={conflict}
+      canKeepNote={Boolean(topic.data?.goal) && topic.data?.status !== "draft"}
+      onReload={reloadLatest}
+      onKeepNote={() => {
+        const note = form?.summary ?? activation?.summary ?? draftEdit?.summary ?? "";
+        setConflict(null);
+        setForm(null);
+        setActivation(null);
+        setDraftEdit(null);
+        startRound(note);
+      }}
+      onClose={() => setConflict(null)}
+    />
+  );
+
+  return (
+    <div className={hasPanels ? "contents" : "space-y-6"}>
+      {!hasPanels && (
+        <>
+          <PageHeader {...heading} />
+          {navigation}
+          {sourceNotice}
+          {workingNote}
+          {conflictPanel}
+        </>
       )}
       {draftForm && (
         <form
@@ -1454,82 +1473,98 @@ export default function ResearchTopics() {
           </div>
         </form>
       )}
-      {tab === "topics" && !form && !draftForm && (
-        <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
-          <aside className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Label htmlFor="topic-status-filter">{tl({ zh: "状态", en: "Status" })}</Label>
-              <select
-                id="topic-status-filter"
-                aria-label={tl({ zh: "按状态筛选", en: "Filter by status" })}
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setOffset(0);
-                }}
-              >
-                <option value="">{tl({ zh: "全部", en: "All" })}</option>
-                <option value="draft">{tl({ zh: "草稿", en: "Draft" })}</option>
-                <option value="active">{tl({ zh: "研究中", en: "Active" })}</option>
-                <option value="paused">{tl({ zh: "已暂停", en: "Paused" })}</option>
-                <option value="closed">{tl({ zh: "已收束", en: "Closed" })}</option>
-              </select>
-              <Label htmlFor="topic-sort">{tl({ zh: "排序", en: "Sort" })}</Label>
-              <select
-                id="topic-sort"
-                aria-label={tl({ zh: "排序方式", en: "Sort order" })}
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm"
-                value={sort}
-                onChange={(e) => {
-                  setSort(e.target.value);
-                  setOffset(0);
-                }}
-              >
-                <option value="updated">{tl({ zh: "最近更新", en: "Recently updated" })}</option>
-                <option value="created">{tl({ zh: "创建时间", en: "Date created" })}</option>
-              </select>
-            </div>
-            {topics.isLoading ? (
-              <LoadingState />
-            ) : topics.isError ? (
-              <ErrorState message={String(topics.error)} onRetry={() => topics.refetch()} />
-            ) : topics.data?.items.length === 0 ? (
-              <EmptyState
-                title={tl({ zh: "还没有研究课题", en: "No research topics yet" })}
-                description={tl({
-                  zh: "先保存一个问题作为草稿，补齐目标与来源后再激活。",
-                  en: "Save a question as a draft, then add a goal and source to activate it.",
-                })}
-              />
-            ) : (
-              topics.data?.items.map((t) => (
-                <button
-                  className={`w-full rounded-md border border-border p-3 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${t.topic_id === topicId ? "bg-accent" : ""}`}
-                  key={t.topic_id}
-                  onClick={() => {
-                    setParams({ topic: t.topic_id });
-                    setEntryOffset(0);
-                    setRound(null);
-                    setActivation(null);
-                    setDraftEdit(null);
-                    setLifecycle(null);
-                    setConflict(null);
-                    setPinnedRevision(null);
-                  }}
-                >
-                  <p className="font-medium">{t.title}</p>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {STATES[t.status]?.[lang] ?? t.status} · {STATES[t.conclusion]?.[lang] ?? t.conclusion}
-                    {t.updated_at ? ` · ${t.updated_at.slice(0, 10)}` : ""}
-                  </p>
-                  <p className="mt-1 line-clamp-2 text-sm">{t.next_step || t.question}</p>
-                </button>
-              ))
-            )}
-            <Pager offset={offset} more={topics.data?.has_more} onChange={setOffset} />
-          </aside>
-          <main className="min-w-0 space-y-6">
+      {hasPanels && (
+        <MasterDetailLayout
+          storageKey="topics"
+          heading={heading}
+          navigation={navigation}
+          detailKey={topicId}
+          linkedDetail={topicId}
+          sidebar={
+            <MasterList
+              listKey={["topics", statusFilter, sort, offset].join(":")}
+              title={tl({ zh: "课题列表", en: "Topic list" })}
+              toolbar={
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Label htmlFor="topic-status-filter">{tl({ zh: "状态", en: "Status" })}</Label>
+                  <select
+                    id="topic-status-filter"
+                    aria-label={tl({ zh: "按状态筛选", en: "Filter by status" })}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-sm"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setOffset(0);
+                    }}
+                  >
+                    <option value="">{tl({ zh: "全部", en: "All" })}</option>
+                    <option value="draft">{tl({ zh: "草稿", en: "Draft" })}</option>
+                    <option value="active">{tl({ zh: "研究中", en: "Active" })}</option>
+                    <option value="paused">{tl({ zh: "已暂停", en: "Paused" })}</option>
+                    <option value="closed">{tl({ zh: "已收束", en: "Closed" })}</option>
+                  </select>
+                  <Label htmlFor="topic-sort">{tl({ zh: "排序", en: "Sort" })}</Label>
+                  <select
+                    id="topic-sort"
+                    aria-label={tl({ zh: "排序方式", en: "Sort order" })}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-sm"
+                    value={sort}
+                    onChange={(e) => {
+                      setSort(e.target.value);
+                      setOffset(0);
+                    }}
+                  >
+                    <option value="updated">{tl({ zh: "最近更新", en: "Recently updated" })}</option>
+                    <option value="created">{tl({ zh: "创建时间", en: "Date created" })}</option>
+                  </select>
+                </div>
+              }
+              footer={<Pager offset={offset} more={topics.data?.has_more} onChange={setOffset} />}
+            >
+              {topics.isLoading ? (
+                <LoadingState />
+              ) : topics.isError ? (
+                <ErrorState message={String(topics.error)} onRetry={() => topics.refetch()} />
+              ) : topics.data?.items.length === 0 ? (
+                <EmptyState
+                  title={tl({ zh: "还没有研究课题", en: "No research topics yet" })}
+                  description={tl({
+                    zh: "先保存一个问题作为草稿，补齐目标与来源后再激活。",
+                    en: "Save a question as a draft, then add a goal and source to activate it.",
+                  })}
+                />
+              ) : (
+                topics.data?.items.map((t) => (
+                  <MasterListItem
+                    className="p-3"
+                    key={t.topic_id}
+                    selected={t.topic_id === topicId}
+                    onClick={() => {
+                      setParams({ topic: t.topic_id });
+                      setEntryOffset(0);
+                      setRound(null);
+                      setActivation(null);
+                      setDraftEdit(null);
+                      setLifecycle(null);
+                      setConflict(null);
+                      setPinnedRevision(null);
+                    }}
+                  >
+                    <p className="font-medium">{t.title}</p>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {STATES[t.status]?.[lang] ?? t.status} · {STATES[t.conclusion]?.[lang] ?? t.conclusion}
+                      {t.updated_at ? ` · ${t.updated_at.slice(0, 10)}` : ""}
+                    </p>
+                    <p className="mt-1 line-clamp-2 text-sm">{t.next_step || t.question}</p>
+                  </MasterListItem>
+                ))
+              )}
+            </MasterList>
+          }
+        >
+          <div className="min-w-0 space-y-6">
+            {sourceNotice}
+            {conflictPanel}
             {!topicId && (
               <EmptyState
                 title={tl({ zh: "选择一个研究问题", en: "Choose a research question" })}
@@ -2197,8 +2232,9 @@ export default function ResearchTopics() {
                 </section>
               </>
             )}
-          </main>
-        </div>
+            {workingNote}
+          </div>
+        </MasterDetailLayout>
       )}
       {tab === "memories" && (
         <section aria-label={tl({ zh: "研究记忆阅读区", en: "Research memory reader" })} className="w-full min-w-0 max-w-5xl space-y-4">

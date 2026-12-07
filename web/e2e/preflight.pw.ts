@@ -105,5 +105,5 @@ test("formal OOS registration previews, registers, and confirms a one-time holdo
   expect(wire.writes().filter((request) => request.body.action === "validation_experiment.unseal")).toHaveLength(1);
   await page.getByRole("link", { name: "复核正式实验" }).click();
   await expect(page.getByText("已揭盲 · 最终窗口已使用")).toBeVisible();
-  await expect(page.getByText("OOS：假设未获支持").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "OOS：假设未获支持", exact: true })).toBeVisible();
 });

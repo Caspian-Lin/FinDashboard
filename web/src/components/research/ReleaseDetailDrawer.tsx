@@ -266,7 +266,7 @@ function ReleaseOverview({ detail }: { detail: DatasetReleaseDetail }) {
           {tl({ zh: "冻结标的清单", en: "Frozen instruments" })}
           <span className="ml-1 text-muted-foreground">({(detail.instruments ?? []).length})</span>
         </p>
-        <div className="mt-1.5 max-h-80 overflow-y-auto rounded-md border border-border scrollbar-thin">
+        <div className="mt-1.5 max-h-80 overflow-y-auto rounded-md border border-border">
           <Table>
             <TableHeader className="sticky top-0 bg-card">
               <TableRow>
@@ -361,7 +361,7 @@ function ReleasePreview({ detail }: { detail: DatasetReleaseDetail }) {
               description={tl({ zh: "该文件存在但没有任何数据行。", en: "The file exists but contains no rows." })}
             />
           ) : (
-            <div className="max-h-[26rem] overflow-auto rounded-md border border-border scrollbar-thin">
+            <div className="max-h-[26rem] overflow-auto rounded-md border border-border">
               <Table>
                 <TableHeader className="sticky top-0 bg-card">
                   <TableRow>

@@ -11,7 +11,6 @@ import {
   Code2,
   Eye,
 } from "lucide-react";
-import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -435,122 +434,106 @@ export default function StrategyStudio() {
     return safeParseError(specText);
   }, [editMode, specText]);
 
+  const heading = {
+    title: tl({ zh: "策略 Studio", en: "Strategy Studio" }),
+    description: tl({
+      zh: "无代码结构化策略配置 — 白名单组件、即时校验、版本管理",
+      en: "No-code structured strategy configuration — whitelisted components, instant validation, version management",
+    }),
+  };
+
   return (
-    <div>
-      <PageHeader
-        title={tl({ zh: "策略 Studio", en: "Strategy Studio" })}
-        description={tl({
-          zh: "无代码结构化策略配置 — 白名单组件、即时校验、版本管理",
-          en: "No-code structured strategy configuration — whitelisted components, instant validation, version management",
-        })}
-      />
+    <>
+      <MasterDetailLayout
+        storageKey="strategy-studio"
+        heading={heading}
+        detailKey={selectedKind}
+        sidebar={
+          <>
+            <MasterList
+              listKey="strategy-types"
+              title={
+                <HintLabel hint={RESEARCH_HINTS.strategy.studio} className="text-sm font-semibold">
+                  {tl({ zh: "策略类型", en: "Strategy Type" })}
+                </HintLabel>
+              }
+            >
+              {registryQuery.isLoading ? (
+                <LoadingState rows={2} />
+              ) : registryQuery.isError && !registry ? (
+                <ErrorState
+                  message={tl({ zh: "无法加载策略类型", en: "Could not load strategy types" })}
+                  onRetry={() => void registryQuery.refetch()}
+                />
+              ) : registry?.strategies.length ? (
+                registry.strategies.map((s) => {
+                  const kind = s.kind as string;
+                  const name = (s.name ?? kind) as string;
+                  const desc = (s.description ?? "") as string;
+                  return (
+                    <MasterListItem
+                      key={kind}
+                      selected={selectedKind === kind && !showSetup}
+                      onClick={() => {
+                        previousStrategy.current = null;
+                        writeWorkbenchState("strategy-studio:selected", null);
+                        setSelectedKind(kind);
+                        setTemplateError(null);
+                        setShowSetup(true);
+                      }}
+                    >
+                      <div className="text-sm font-medium">{name}</div>
+                      <div className="min-w-0 truncate text-xs text-muted-foreground/60">{kind}</div>
+                      <div className="mt-1 line-clamp-2 text-xs text-muted-foreground/50">{desc}</div>
+                    </MasterListItem>
+                  );
+                })
+              ) : (
+                <EmptyState title={tl({ zh: "暂无策略类型", en: "No strategy types yet" })} />
+              )}
+            </MasterList>
 
-      <Alert variant="info" className="mb-4">
-        <Info className="h-4 w-4" />
-        <AlertTitle>{tl({ zh: "策略 Studio vs 回测预设", en: "Strategy Studio vs backtest presets" })}</AlertTitle>
-        <AlertDescription>
-          {tl({ zh: "回测页内的策略 ", en: "Backtest " })}
-          <strong>{tl({ zh: "预设", en: "presets" })}</strong>
-          {tl({
-            zh: "用于快速回测探索（选个内置策略 + 改参数 + 跑结果）。",
-            en: " (inside the Backtest page) are for quick backtest exploration (pick a built-in strategy + tweak parameters + run results).",
-          })}
-          {tl({ zh: "策略 ", en: " Strategy " })}
-          <strong>Studio</strong>
-          {tl({
-            zh: "（本页）用于创建正式的研究规格 —— 完整定义特征图、信号规则、组合策略、风险退出和验证计划，",
-            en: " (this page) is for creating formal research specs — fully defining the feature graph, signal rules, portfolio policy, risk exits and validation plan. ",
-          })}
-          {tl({
-            zh: "保存后可供研究运行引用。不支持 Python 编辑。",
-            en: "Saved specs can be referenced by research runs. Python editing is not supported.",
-          })}
-        </AlertDescription>
-      </Alert>
-
-      <MasterDetailLayout storageKey="strategy-studio" sidebar={
-        <div className="space-y-3">
-          <MasterList listKey="strategy-types"
-            title={
-              <HintLabel hint={RESEARCH_HINTS.strategy.studio} className="text-sm font-semibold">
-                {tl({ zh: "策略类型", en: "Strategy Type" })}
-              </HintLabel>
-            }
-          >
-            {registryQuery.isLoading ? (
-              <LoadingState rows={2} />
-            ) : registryQuery.isError && !registry ? (
-              <ErrorState
-                message={tl({ zh: "无法加载策略类型", en: "Could not load strategy types" })}
-                onRetry={() => void registryQuery.refetch()}
-              />
-            ) : registry?.strategies.length ? (
-              registry.strategies.map((s) => {
-                const kind = s.kind as string;
-                const name = (s.name ?? kind) as string;
-                const desc = (s.description ?? "") as string;
-                return (
+            <MasterList
+              listKey="saved-strategies"
+              title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
+              count={strategies?.length}
+            >
+              {strategiesQuery.isLoading ? (
+                <LoadingState rows={2} />
+              ) : strategiesQuery.isError && !strategies ? (
+                <ErrorState
+                  message={tl({ zh: "无法加载已保存策略", en: "Could not load saved strategies" })}
+                  onRetry={() => void strategiesQuery.refetch()}
+                />
+              ) : strategies?.length ? (
+                strategies.map((s) => (
                   <MasterListItem
-                    key={kind}
-                    selected={selectedKind === kind && !showSetup}
+                    key={`${s.strategy_id}@${s.version}`}
+                    selected={selectedKind === s.strategy_id && !showSetup}
                     onClick={() => {
                       previousStrategy.current = null;
-                      writeWorkbenchState("strategy-studio:selected", null);
-                      setSelectedKind(kind);
-                      setTemplateError(null);
-                      setShowSetup(true);
+                      writeWorkbenchState("strategy-studio:selected", s.strategy_id);
+                      setSelectedKind(s.strategy_id);
+                      setSpec(s.spec);
+                      setShowSetup(false);
                     }}
                   >
-                    <div className="text-sm font-medium">{name}</div>
-                    <div className="min-w-0 truncate text-xs text-muted-foreground/60">{kind}</div>
-                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground/50">{desc}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-sm font-medium">{s.strategy_id}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground/60">
+                        v{s.version}
+                        {s.published && <Lock className="h-3 w-3 text-success" />}
+                      </span>
+                    </div>
                   </MasterListItem>
-                );
-              })
-            ) : (
-              <EmptyState title={tl({ zh: "暂无策略类型", en: "No strategy types yet" })} />
-            )}
-          </MasterList>
-
-          <MasterList listKey="saved-strategies"
-            title={tl({ zh: "已保存策略", en: "Saved Strategies" })}
-            count={strategies?.length}
-          >
-            {strategiesQuery.isLoading ? (
-              <LoadingState rows={2} />
-            ) : strategiesQuery.isError && !strategies ? (
-              <ErrorState
-                message={tl({ zh: "无法加载已保存策略", en: "Could not load saved strategies" })}
-                onRetry={() => void strategiesQuery.refetch()}
-              />
-            ) : strategies?.length ? (
-              strategies.map((s) => (
-                <MasterListItem
-                  key={`${s.strategy_id}@${s.version}`}
-                  selected={selectedKind === s.strategy_id && !showSetup}
-                  onClick={() => {
-                    previousStrategy.current = null;
-                    writeWorkbenchState("strategy-studio:selected", s.strategy_id);
-                    setSelectedKind(s.strategy_id);
-                    setSpec(s.spec);
-                    setShowSetup(false);
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-sm font-medium">{s.strategy_id}</span>
-                    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground/60">
-                      v{s.version}
-                      {s.published && <Lock className="h-3 w-3 text-success" />}
-                    </span>
-                  </div>
-                </MasterListItem>
-              ))
-            ) : (
-              <EmptyState title={tl({ zh: "暂无已保存策略", en: "No saved strategies yet" })} />
-            )}
-          </MasterList>
-        </div>
-      }>
+                ))
+              ) : (
+                <EmptyState title={tl({ zh: "暂无已保存策略", en: "No saved strategies yet" })} />
+              )}
+            </MasterList>
+          </>
+        }
+      >
         <div className="min-w-0">
           {templateError && (
             <Alert variant="destructive" className="mb-4">
@@ -867,6 +850,28 @@ export default function StrategyStudio() {
             </div>
           )}
         </div>
+        <Alert variant="info" className="mb-4">
+          <Info className="h-4 w-4" />
+          <AlertTitle>{tl({ zh: "策略 Studio vs 回测预设", en: "Strategy Studio vs backtest presets" })}</AlertTitle>
+          <AlertDescription>
+            {tl({ zh: "回测页内的策略 ", en: "Backtest " })}
+            <strong>{tl({ zh: "预设", en: "presets" })}</strong>
+            {tl({
+              zh: "用于快速回测探索（选个内置策略 + 改参数 + 跑结果）。",
+              en: " (inside the Backtest page) are for quick backtest exploration (pick a built-in strategy + tweak parameters + run results).",
+            })}
+            {tl({ zh: "策略 ", en: " Strategy " })}
+            <strong>Studio</strong>
+            {tl({
+              zh: "（本页）用于创建正式的研究规格 —— 完整定义特征图、信号规则、组合策略、风险退出和验证计划，",
+              en: " (this page) is for creating formal research specs — fully defining the feature graph, signal rules, portfolio policy, risk exits and validation plan. ",
+            })}
+            {tl({
+              zh: "保存后可供研究运行引用。不支持 Python 编辑。",
+              en: "Saved specs can be referenced by research runs. Python editing is not supported.",
+            })}
+          </AlertDescription>
+        </Alert>
       </MasterDetailLayout>
 
       {/* Setup dialog */}
@@ -907,7 +912,7 @@ export default function StrategyStudio() {
           )
         }
       />
-    </div>
+    </>
   );
 
   async function loadTemplate(strategyId: string, kind: string, releaseIds: string[]) {
@@ -1060,7 +1065,7 @@ function SectionViewer({
               ))}
             </div>
           ) : (
-            <pre className="max-h-[200px] overflow-auto scrollbar-thin rounded bg-muted/50 p-2 text-xs font-mono">
+            <pre className="max-h-[200px] overflow-auto rounded bg-muted/50 p-2 text-xs font-mono">
               {JSON.stringify(data, null, 2)}
             </pre>
           )}
@@ -1288,7 +1293,7 @@ function SetupDialog({
                 })}
               </p>
             ) : (
-              <div className="max-h-[200px] space-y-1 overflow-y-auto scrollbar-thin">
+              <div className="max-h-[200px] space-y-1 overflow-y-auto">
                 {releases.map((r) => (
                   <label
                     key={r.release_id}
@@ -1434,7 +1439,7 @@ function RollbackDialog({
           <DialogTitle>{tl({ zh: "回滚策略版本", en: "Roll Back Strategy Version" })}</DialogTitle>
           <DialogDescription>{tl({ zh: "选择要回滚到的目标版本", en: "Select the target version to roll back to" })}</DialogDescription>
         </DialogHeader>
-        <div className="max-h-[200px] space-y-1 overflow-y-auto scrollbar-thin">
+        <div className="max-h-[200px] space-y-1 overflow-y-auto">
           {history.map((v) => (
             <button
               key={v.version}

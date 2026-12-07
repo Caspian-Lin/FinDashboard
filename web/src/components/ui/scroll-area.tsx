@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * 竖向滚动区:原生 overflow-y-auto(scrollbar-thin 细滚动条)。
+ * 竖向滚动区使用原生 overflow-y-auto 和全局滚动条主题。
  *
  * 曾用 Radix ScrollArea:其 Viewport 高度约束依赖 max-h 在 Root/Viewport
  * 之间传递,`max-h` 加在 Root 上时 Viewport 的 h-full 解析不出确定高度,
@@ -16,7 +16,7 @@ const ScrollArea = React.forwardRef<
 >(({ className, children, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("overflow-x-hidden overflow-y-auto scrollbar-thin", className)}
+    className={cn("overflow-x-hidden overflow-y-auto", className)}
     {...props}
   >
     {children}

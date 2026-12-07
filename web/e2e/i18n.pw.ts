@@ -48,14 +48,14 @@ test("English topic creation and topic handoff preserve authored text", async ({
   await page.getByLabel("Goal and acceptance criteria", { exact: true }).fill(criteria);
   await page.getByRole("button", { name: "Activate topic", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start research run", exact: true })).toBeVisible();
-  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(page.getByText(`Current goal v1: ${criteria}`, { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/Beijing time/).first()).toBeVisible();
 
   await page.goto(`/research/topics?topic=${topicId}`);
   await expect(page.getByRole("button", { name: "Copy topic handoff" })).toBeVisible();
   await expect(page).toHaveURL(`/research/topics?topic=${topicId}`);
-  await expect(page.getByText(activeTopic.title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: activeTopic.title, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Run one-time holdout" }).press("Enter");
   const holdout = page.getByRole("dialog", { name: "Confirm one-time holdout" });
   await expect(holdout.getByRole("button", { name: "Confirm and use final window" })).toBeVisible();

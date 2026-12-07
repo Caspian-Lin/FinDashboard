@@ -32,7 +32,7 @@ test("create and activate a manual topic without starting work", async ({ page }
   await page.getByLabel("研究问题", { exact: true }).fill("组合集中度变化能否解释观察到的收益差?");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(page).toHaveURL(`/research/topics?topic=${manualId}`);
-  await expect(page.getByText("空库首个研究问题", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "空库首个研究问题", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "补齐目标并激活", exact: true }).click();
   await page.getByLabel("目标版本", { exact: true }).fill("v1");
   const source = page.getByRole("combobox", { name: /目标来源/ });
@@ -58,7 +58,7 @@ test("topic handoff copies context from a direct topic link", async ({ page, con
     }
   });
   await page.goto(`/research/topics?topic=${topicId}`);
-  await expect(page.getByText(activeTopic.title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: activeTopic.title, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "复制课题交接指令" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     'finboard_topic_read(topic_id="' + topicId + '", view="context")',

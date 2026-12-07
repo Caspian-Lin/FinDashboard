@@ -93,7 +93,7 @@ export default function Orders() {
       {orders.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground">{t("orders.noOrders")}</div>
       ) : (
-        <div className="overflow-x-auto scrollbar-thin">
+        <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

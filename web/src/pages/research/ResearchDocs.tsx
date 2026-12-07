@@ -4,7 +4,6 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type * as React from "react";
 import { BookOpen, Map, ScrollText, Table2, FileText } from "lucide-react";
-import { PageHeader } from "@/components/ui/page-header";
 import {
   MasterDetailLayout, MasterList,
   MasterListItem,
@@ -71,13 +70,13 @@ const markdownComponents: Components = {
   ),
   pre: (props: React.ComponentPropsWithoutRef<"pre">) => (
     <pre
-      className="my-3 overflow-x-auto scrollbar-thin rounded-md border border-border bg-muted/50 p-3 font-mono text-xs"
+      className="my-3 overflow-x-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-xs"
       {...props}
     />
   ),
   hr: () => <hr className="my-4 border-border" />,
   table: (props: React.ComponentPropsWithoutRef<"table">) => (
-    <div className="my-3 overflow-x-auto scrollbar-thin rounded-md border border-border">
+    <div className="my-3 overflow-x-auto rounded-md border border-border">
       <table className="w-full text-xs" {...props} />
     </div>
   ),
@@ -151,25 +150,31 @@ export default function ResearchDocs() {
   const canonical = docs.filter((d) => d.kind !== "round");
   const rounds = docs.filter((d) => d.kind === "round");
 
-  return (
-    <div>
-      <PageHeader
-        title={tl({ zh: "研究记录", en: "Research Notes" })}
-        description={tl({
-          zh: "仓库研究文档与正式轮次，经 PR 维护。agent 的工作记录和研究记忆在「研究课题」查看。",
-          en: "Canonical research documents maintained via PRs. Agent rounds and memories are available in Research Topics.",
-        })}
-        actions={
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <BookOpen className="h-4 w-4" />
-            {docs.length > 0 &&
-              tl({ zh: `${docs.length} 份文档`, en: `${docs.length} docs` })}
-          </div>
-        }
-      />
+  const heading = {
+    title: tl({ zh: "研究记录", en: "Research Notes" }),
+    description: tl({
+      zh: "仓库研究文档与正式轮次，经 PR 维护。agent 的工作记录和研究记忆在「研究课题」查看。",
+      en: "Canonical research documents maintained via PRs. Agent rounds and memories are available in Research Topics.",
+    }),
+    actions: (
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <BookOpen className="h-4 w-4" />
+        {docs.length > 0 &&
+          tl({ zh: `${docs.length} 份文档`, en: `${docs.length} docs` })}
+      </div>
+    ),
+  };
 
-      <MasterDetailLayout storageKey="research-docs" sidebar={
-          <MasterList listKey="research-docs" title={tl({ zh: "文档列表", en: "Documents" })} count={docs.length}>
+  return (
+    <>
+      <MasterDetailLayout
+        storageKey="research-docs"
+        heading={heading}
+        detailKey={selectedPath}
+        linkedDetail={activeDoc}
+        sidebar={
+          <MasterList
+            listKey="research-docs" title={tl({ zh: "文档列表", en: "Documents" })} count={docs.length}>
             {listQuery.isLoading ? (
               <LoadingState rows={4} />
             ) : listQuery.isError ? (
@@ -212,7 +217,8 @@ export default function ResearchDocs() {
               </>
             )}
           </MasterList>
-      }>
+        }
+      >
         <div className="min-w-0 flex-1">
           {selectedPath === null ? (
             <EmptyState
@@ -265,6 +271,6 @@ export default function ResearchDocs() {
           )}
         </div>
       </MasterDetailLayout>
-    </div>
+    </>
   );
 }

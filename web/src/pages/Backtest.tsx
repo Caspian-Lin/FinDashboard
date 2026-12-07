@@ -16,7 +16,6 @@ import InfoHint, { HintLabel } from "../components/InfoHint";
 import FactorSelectionForm from "../components/FactorSelectionForm";
 import StrategyParamForm from "../components/StrategyParamForm";
 import { StrategyPresetsPanel } from "./Strategies";
-import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
@@ -808,7 +807,7 @@ export default function Backtest() {
                 <div className="px-5 py-3 border-b">
                   <h2 className="text-lg font-semibold">{tl({ zh: "交易明细", en: "Fills" })} ({result.fills.length})</h2>
                 </div>
-                <div className="overflow-x-auto scrollbar-thin">
+                <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-background text-muted-foreground">
                     <tr>
@@ -874,26 +873,32 @@ export default function Backtest() {
     </>
   ) : null;
 
-  return (
-    <div className="flex flex-col gap-6">
-      <PageHeader
-        title={tl({ zh: "回测", en: "Backtest" })}
-        description={tl({
-          zh: "历史行情回放 + 纸面撮合;回测任务进入统一队列,可在「任务中心」跟踪。",
-          en: "Historical bar replay + paper matching; backtest jobs enter the unified queue and can be tracked in the Task Center.",
-        })}
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setPresetsOpen(true)}>
-              <Bookmark className="h-4 w-4" />
-              {tl({ zh: "策略预设", en: "Strategy presets" })}
-            </Button>
-          </div>
-        }
-      />
+  const heading = {
+    title: tl({ zh: "回测", en: "Backtest" }),
+    description: tl({
+      zh: "历史行情回放 + 纸面撮合;回测任务进入统一队列,可在「任务中心」跟踪。",
+      en: "Historical bar replay + paper matching; backtest jobs enter the unified queue and can be tracked in the Task Center.",
+    }),
+    actions: (
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setPresetsOpen(true)}>
+          <Bookmark className="h-4 w-4" />
+          {tl({ zh: "策略预设", en: "Strategy presets" })}
+        </Button>
+      </div>
+    ),
+  };
 
-      <MasterDetailLayout storageKey="backtest" sidebar={
-          <MasterList listKey="backtest-history"
+  return (
+    <>
+      <MasterDetailLayout
+        storageKey="backtest"
+        heading={heading}
+        detailKey={activeHistoryId}
+        initialDetail
+        sidebar={
+          <MasterList
+            listKey="backtest-history"
             title={tl({ zh: "回测历史", en: "Backtest History" })}
             count={history?.length}
             toolbar={
@@ -927,7 +932,8 @@ export default function Backtest() {
               <EmptyState title={tl({ zh: "暂无历史记录", en: "No history yet" })} />
             )}
           </MasterList>
-      }>
+        }
+      >
         <div className="flex min-w-0 flex-col gap-6">
           {resultsSection}
           {configCard}
@@ -1069,7 +1075,7 @@ export default function Backtest() {
           </div>
         </SheetContent>
       </Sheet>
-    </div>
+    </>
   );
 }
 
