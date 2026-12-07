@@ -188,7 +188,8 @@ async def test_historical_futures_replays_formal_lots_with_a_point_in_time_cutof
     first = plans[first_day.isoformat()]
     no_rebalance = plans[next_day.isoformat()]
     first_id, no_rebalance_id = first.decision_id, no_rebalance.decision_id
-    assert first_id is not None and no_rebalance_id is not None
+    assert first_id is not None
+    assert no_rebalance_id is not None
     assert no_rebalance.payload["instructions"] == []
     instructions = first.payload["instructions"]
     assert isinstance(instructions, list)
