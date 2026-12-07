@@ -664,7 +664,7 @@ function JobDetail({ job }: { job: JobOut }) {
           </div>
           <div>
             <p className="mb-1 text-xs text-muted-foreground">{t("jobs.payload")}</p>
-            <pre className="max-h-56 overflow-auto scrollbar-thin rounded-md border border-border bg-background p-3 font-mono text-xs">
+            <pre className="max-h-56 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs">
               {JSON.stringify(job.payload, null, 2)}
             </pre>
           </div>
@@ -682,7 +682,7 @@ function JobDetail({ job }: { job: JobOut }) {
               labels={{ copy: t("jobs.copyErrorSummary"), copied: t("common.copied") }}
             />
           </div>
-          <pre className="max-h-48 overflow-auto scrollbar-thin rounded-md border border-border bg-background p-3 font-mono text-xs whitespace-pre-wrap break-words">
+          <pre className="max-h-48 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs whitespace-pre-wrap break-words">
             {job.error_summary}
           </pre>
         </div>

@@ -744,7 +744,7 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
             </div>
           </div>
         </div>
-        <div className="overflow-x-auto scrollbar-thin">
+        <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-background text-muted-foreground">
               <tr>
@@ -867,7 +867,7 @@ export default function Data({ embedded = false }: { embedded?: boolean }) {
         {!status || status.items.length === 0 ? (
           <div className="p-8 text-center text-muted-foreground/70">{tl({ zh: "缓存为空", en: "Cache is empty" })}</div>
         ) : (
-          <div className="overflow-x-auto scrollbar-thin">
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-background text-muted-foreground">
               <tr>
@@ -960,7 +960,7 @@ function CachePreviewDialog({ symbol, onClose }: { symbol: string | null; onClos
                 en: `last ${previewQuery.data.rows.length} of ${previewQuery.data.total_rows} rows`,
               })}
             </p>
-            <div className="max-h-80 overflow-auto rounded-md border border-border scrollbar-thin">
+            <div className="max-h-80 overflow-auto rounded-md border border-border">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-background text-muted-foreground">
                   <tr>

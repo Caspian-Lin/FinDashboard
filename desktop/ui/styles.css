@@ -54,6 +54,22 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
+:where(*) {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.7) transparent;
+}
+
+@supports not (scrollbar-width: thin) {
+  :where(*)::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  :where(*)::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--muted-foreground) / 0.7);
+    border-radius: 4px;
+  }
+}
+
 html.desktop-manager { scrollbar-width: none; }
 html.desktop-manager::-webkit-scrollbar { display: none; }
 
@@ -270,7 +286,7 @@ summary { width: fit-content; max-width: 100%; padding: .35rem .45rem; border-ra
 .source-capabilities dd[data-tone="warning"] { color: hsl(var(--warning)); }
 
 .progress { color: hsl(var(--muted-foreground)); }
-progress { width: 100%; height: .45rem; accent-color: hsl(var(--primary)); margin-block-end: .45rem; }
+progress { width: 100%; height: 6px; accent-color: hsl(var(--primary)); margin-block-end: .45rem; }
 [data-error="true"] { color: var(--danger); }
 .diagnostic-details, .maintenance p, .maintenance .actions { margin-block-start: .65rem; }
 .scope, pre, .command input {

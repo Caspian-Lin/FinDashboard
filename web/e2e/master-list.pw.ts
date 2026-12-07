@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { evidenceRun, mockApi, preferences } from "./fixtures";
+import { activeTopic, evidenceRun, mockApi, preferences } from "./fixtures";
 
 const ids = Array.from({ length: 50 }, (_, i) =>
   ["RR-long", "d".repeat(44), String(i).padStart(2, "0")].join("-"));
@@ -30,32 +30,58 @@ test("long run list supports keyboard scrolling, collapse and returning to selec
   await expect.poll(() => list.evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true);
   await expect(filter).toBeInViewport();
   await row.click();
+  const detail = page.locator("[data-master-detail]");
+  const main = page.getByRole("main");
+  await expect(main).toHaveCSS("overflow-y", "clip");
+
+  if (mobile) {
+    await expect(list).toBeHidden();
+    await expect(detail).toBeFocused();
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await expect(row).toBeFocused();
+  }
+  await expect(list).toBeVisible();
   await expect(row).toHaveAttribute("aria-pressed", "true");
   const scroll = await list.evaluate((element) => element.scrollTop);
+  expect(scroll).toBeGreaterThan(0);
 
-  const detail = page.locator("[data-master-detail]");
-  const oldWidth = await detail.evaluate((element) => element.clientWidth);
-  const collapse = page.getByRole("button", { name: mobile ? "Collapse lists" : "折叠列表" });
-  await collapse.focus();
-  await page.keyboard.press("Enter");
-  const expand = page.getByRole("button", { name: mobile ? "Expand lists" : "展开列表" });
-  await expect(expand).toBeFocused();
-  await expect(list).toBeHidden();
   if (!mobile) {
-    await expect.poll(() => detail.evaluate((element) => element.clientWidth)).toBeGreaterThan(oldWidth + 200);
+    const before = (await detail.boundingBox())!;
+    const sidebar = (await page.locator("[data-master-sidebar]").boundingBox())!;
+    expect(before.y).toBe(sidebar.y);
+    expect(before.height).toBe(sidebar.height);
+    await detail.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => detail.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
+    await expect(filter).toBeInViewport();
+
+    const collapse = page.getByRole("button", { name: "折叠列表" });
+    await expect(collapse).toBeInViewport();
+    await collapse.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "展开列表" })).toBeFocused();
+    await expect(list).toBeHidden();
+    await expect.poll(() => detail.evaluate((element) => element.clientWidth)).toBeGreaterThan(before.width + 200);
+    await page.keyboard.press("Enter");
+    await expect(list).toBeVisible();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
   }
-  await page.keyboard.press("Enter");
-  await expect(row).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
 
   await page.reload();
+  if (mobile) {
+    await expect(detail).toBeVisible();
+    await expect(list).toBeHidden();
+    await expect(page.locator('[data-master-sidebar] [aria-pressed="true"]')).toBeAttached();
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await expect(row).toBeFocused();
+  }
   await expect(row).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
-  const main = page.getByRole("main");
-  await expect.poll(() => main.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-  await main.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
+  await expect.poll(() => main.evaluate((element) => ({
+    top: element.scrollTop,
+    horizontalOverflow: element.scrollWidth - element.clientWidth,
+  }))).toEqual({ top: 0, horizontalOverflow: 0 });
 
   await page.goto("/");
   await page.goto("/research/runs");
@@ -117,12 +143,92 @@ test("the strategy type and saved strategy lists scroll separately in a short wi
     await expect.poll(() => list.evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true);
   }
 
-  await saved.getByRole("button", { name: lastSaved }).click();
-  await expect(saved.getByRole("button", { name: lastSaved })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Collapse lists" }).click();
+  const row = saved.getByRole("button", { name: lastSaved });
+  await row.click();
+  if (!mobile) await page.getByRole("button", { name: "Collapse lists" }).click();
   await expect(saved).toBeHidden();
   await expect(types).toBeHidden();
-  await page.keyboard.press("Enter");
-  await expect(saved.getByRole("button", { name: lastSaved })).toHaveAttribute("aria-pressed", "true");
+  if (mobile) {
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await expect(row).toBeFocused();
+  } else {
+    await page.keyboard.press("Enter");
+  }
+  await expect(row).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => types.evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true);
+});
+
+
+test("a long topic detail leaves filtering, pagination and list position in place", async ({ page }, info) => {
+  const mobile = info.project.name === "research";
+  await page.setViewportSize(mobile ? { width: 390, height: 520 } : { width: 1400, height: 600 });
+  await preferences(page, "en", mobile ? "light" : "dark");
+  const topics = Array.from({ length: 23 }, (_, index) => ({
+    ...activeTopic, topic_id: "RT-layout-" + index, title: "Research question " + index,
+  }));
+  const selected = { ...topics[20], topic_id: activeTopic.topic_id, question: "What happened in the frozen period? ".repeat(170) };
+  await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/research/topics") {
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      return { json: { items: offset ? [selected, ...topics.slice(21)] : topics.slice(0, 20), has_more: offset === 0 } };
+    }
+    if (url.pathname === "/api/research/topics/" + selected.topic_id) return { json: selected };
+    if (url.pathname.endsWith("/coverage")) return { status: 404, json: { detail: "No coverage fixture" } };
+  });
+  await page.goto("/research/topics");
+  const list = page.getByRole("region", { name: "Topic list" });
+  const filter = page.getByRole("combobox", { name: "Filter by status" });
+  await filter.selectOption("active");
+  await expect(list.getByRole("button", { name: /Research question 0/ })).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  const pageNumber = page.getByText("Page 2", { exact: true });
+  await expect(pageNumber).toBeInViewport();
+  const row = list.getByRole("button", { name: /Research question 20/ });
+  const position = await list.evaluate((el) => el.scrollTop);
+  await row.click();
+  await expect(page).toHaveURL("/research/topics?topic=" + selected.topic_id);
+  const detail = page.locator("[data-master-detail]");
+  await expect(detail.getByRole("heading", { name: selected.title })).toBeVisible();
+  await detail.focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => detail.evaluate((el) => el.scrollTop)).toBeGreaterThan(200);
+  expect(await page.getByRole("main").evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  if (mobile) {
+    await expect(list).toBeHidden();
+    await page.getByRole("button", { name: "Back to list" }).click();
+    await expect(row).toBeFocused();
+  }
+  await expect(filter).toBeInViewport();
+  await expect(filter).toHaveValue("active");
+  await expect(pageNumber).toBeInViewport();
+  await expect(row).toHaveAttribute("aria-pressed", "true");
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(position);
+});
+
+test("each list and detail route uses the aligned workbench panes", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1400, height: 510 });
+  await preferences(page, "en", "light");
+  await mockApi(page);
+  const routes = [
+    "/research/topics", "/research/docs", "/research/runs", "/research/experiments",
+    "/research/strategy", "/backtest",
+  ];
+  if (info.project.name === "full") routes.push("/research/simulation");
+
+  for (const route of routes) {
+    await test.step(route, async () => {
+      await page.goto(route);
+      await expect(page.getByRole("main")).toHaveCSS("overflow-y", "clip");
+      const sidebar = page.locator("[data-master-sidebar]");
+      const detail = page.locator("[data-master-detail]");
+      await expect(sidebar).toBeVisible();
+      await expect(detail).toBeVisible();
+      const left = (await sidebar.boundingBox())!;
+      const right = (await detail.boundingBox())!;
+      expect(left.y).toBe(right.y);
+      expect(left.height).toBe(right.height);
+      expect(right.y + right.height).toBeLessThanOrEqual(510);
+    });
+  }
 });

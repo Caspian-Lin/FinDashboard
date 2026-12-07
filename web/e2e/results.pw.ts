@@ -14,7 +14,7 @@ test("paper results preserve partial evidence and unsupported OOS after reveal",
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   await page.goto(`/research/experiments?experiment=${expId}`);
-  await expect(page.getByText("OOS：假设未获支持").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "OOS：假设未获支持", exact: true })).toBeVisible();
   await expect(page.getByText("已揭盲 · 最终窗口已使用")).toBeVisible();
   await expect(page.getByText("合成验证未达门槛")).toBeVisible();
   expect(wire.writes()).toEqual([]);

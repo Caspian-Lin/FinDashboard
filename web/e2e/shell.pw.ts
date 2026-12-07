@@ -190,15 +190,70 @@ test("bundle cancellation survives a reload while the worker is cleaning up", as
   const panel = page.getByRole("region", { name: "冻结发布包" });
   await expect(panel.getByRole("status")).toContainText("正在解包并校验文件");
   await panel.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(panel.getByRole("status")).toContainText("正在取消");
+  await expect(panel.getByRole("status")).toContainText("取消中");
   await page.reload();
-  await expect(panel.getByRole("status")).toContainText("正在取消");
+  await expect(panel.getByRole("status")).toContainText("取消中");
   job.status = "cancelled";
   await expect(panel.getByRole("status")).toContainText("已取消");
   await page.reload();
   await expect(panel.getByRole("status")).toContainText("已取消");
   await expect(panel.getByRole("button", { name: "取消", exact: true })).toHaveCount(0);
   expect(wire.writes().map(({ method, url }) => [method, url.pathname])).toEqual([["POST", `${path}/cancel`]]);
+});
+
+test("data imports and the job list use the same progress presentation", async ({ page }, info) => {
+  const research = info.project.name === "research";
+  await preferences(page, "en", research ? "light" : "dark");
+  const importId = "BJ-fixture-import-progress";
+  const job = {
+    ...failedJob, job_id: importId, kind: "release_bundle", queue: "data", status: "running",
+    phase: "bundle_extract", progress_done: 2, progress_total: 4 as number | null,
+    finished_at: null, archived_at: null, error_code: null, error_summary: null,
+  };
+  await page.addInitScript((id) => localStorage.setItem("finboard-release-bundle-import-job", id), importId);
+  await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/jobs/" + importId) return { json: job };
+    if (url.pathname === "/api/jobs/" + importId + "/research-links") {
+      return { json: { topic_ids: [], run_ids: [] } };
+    }
+    if (url.pathname === "/api/jobs") return { json: [job], headers: { "X-Total-Count": "1" } };
+  });
+  await page.goto("/data?tab=sync#release-bundles");
+  const bundle = page.locator("#release-bundles [data-job-progress]");
+  const bundleBar = bundle.getByRole("progressbar");
+  await expect(bundleBar).toHaveAttribute("aria-valuetext", "2 / 4 · 50%");
+  await expect(bundle).toContainText("Extracting and verifying files");
+  await expect(bundleBar).toHaveCSS("height", "6px");
+  const getBarStyle = (el: Element) => [
+    getComputedStyle(el).borderRadius,
+    getComputedStyle(el).backgroundColor,
+    getComputedStyle(el.firstElementChild!).backgroundColor,
+  ];
+  const style = await bundleBar.evaluate(getBarStyle);
+  await page.locator("#release-bundles").getByRole("link", { name: "View job" }).click();
+  const row = page.getByRole("row", { name: new RegExp(importId) }).locator('[data-variant="row"]');
+  const rowBar = row.getByRole("progressbar");
+  await expect(rowBar).toHaveCSS("height", "6px");
+  await expect(rowBar).toHaveAttribute("aria-valuetext", "2 / 4 · 50%");
+  await expect(row).toContainText("Extracting and verifying files");
+  expect(await rowBar.evaluate(getBarStyle)).toEqual(style);
+  const details = page.locator('[data-job-progress][data-variant="detail"]');
+  await expect(details.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "2 / 4 · 50%");
+  expect(await details.getByRole("progressbar").evaluate(getBarStyle)).toEqual(style);
+  if (research) {
+    const tableViewport = page.getByRole("table").locator("..");
+    await expect(tableViewport).toHaveCSS("scrollbar-width", "thin");
+    await tableViewport.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    await expect.poll(() => tableViewport.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  }
+
+  job.progress_total = null;
+  await page.reload();
+  await expect(row).toContainText("Extracting and verifying files");
+  await expect(rowBar).toHaveCount(0);
+  await page.goto("/data?tab=sync#release-bundles");
+  await expect(bundle).toContainText("Extracting and verifying files");
+  await expect(bundleBar).toHaveCount(0);
 });
 
 test("live pages only read fixtures and dismiss a cancellation confirmation", async ({ page }, info) => {

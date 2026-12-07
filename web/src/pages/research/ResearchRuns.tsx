@@ -17,7 +17,6 @@ import {
   XCircle,
 } from "lucide-react";
 import { ProgressLine } from "@/components/jobs/ProgressLine";
-import { PageHeader } from "@/components/ui/page-header";
 import { useWorkbenchSelection, useWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import {
@@ -538,124 +537,131 @@ export default function ResearchRuns() {
     setReplayOpen(true);
   };
 
-  return (
-    <div>
-      <PageHeader
-        title={tl({ zh: "研究运行", en: "Research runs" })}
-        description={tl({ zh: "冻结输入、血缘追踪与运行重放", en: "Frozen inputs, lineage tracing, and run replay" })}
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-4 w-4" />
-              {tl({ zh: "排队研究运行", en: "Queue research run" })}
-            </Button>
-            <Button asChild variant="outline" size="sm">
-              <Link to="/">
-                <ArrowLeft className="h-4 w-4" />
-                {tl({ zh: "返回研究", en: "Back to research" })}
-              </Link>
-            </Button>
-          </div>
-        }
-      />
+  const heading = {
+    title: tl({ zh: "研究运行", en: "Research runs" }),
+    description: tl({ zh: "冻结输入、血缘追踪与运行重放", en: "Frozen inputs, lineage tracing, and run replay" }),
+    actions: (
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Plus className="h-4 w-4" />
+          {tl({ zh: "排队研究运行", en: "Queue research run" })}
+        </Button>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/">
+            <ArrowLeft className="h-4 w-4" />
+            {tl({ zh: "返回研究", en: "Back to research" })}
+          </Link>
+        </Button>
+      </div>
+    ),
+  };
 
-      <MasterDetailLayout storageKey="runs" sidebar={
-        <MasterList listKey="runs"
-          title={tl({ zh: "运行列表", en: "Run list" })}
-          count={listQuery.isSuccess ? filteredRuns.length : undefined}
-          actions={
-            <Button
-              variant="outline"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => listQuery.refetch()}
-              disabled={listQuery.isFetching}
-              aria-label={tl({ zh: "刷新运行", en: "Refresh runs" })}
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", listQuery.isFetching && "animate-spin")} />
-            </Button>
-          }
-          toolbar={
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <Label htmlFor="run-status">{tl({ zh: "状态筛选", en: "Status filter" })}</Label>
-                <ResearchHint hint={RESEARCH_HINTS.runs.statusFilter} />
+  return (
+    <>
+      <MasterDetailLayout
+        storageKey="runs"
+        heading={heading}
+        detailKey={selectedId}
+        linkedDetail={searchParams.get("run")}
+        sidebar={
+          <MasterList
+            listKey="runs"
+            title={tl({ zh: "运行列表", en: "Run list" })}
+            count={listQuery.isSuccess ? filteredRuns.length : undefined}
+            actions={
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => listQuery.refetch()}
+                disabled={listQuery.isFetching}
+                aria-label={tl({ zh: "刷新运行", en: "Refresh runs" })}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", listQuery.isFetching && "animate-spin")} />
+              </Button>
+            }
+            toolbar={
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="run-status">{tl({ zh: "状态筛选", en: "Status filter" })}</Label>
+                  <ResearchHint hint={RESEARCH_HINTS.runs.statusFilter} />
+                </div>
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger id="run-status" className="h-8 w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STATUS_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>{tl(opt.label)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger id="run-status" className="h-8 w-full text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {STATUS_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>{tl(opt.label)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          }
-        >
-          {listQuery.isLoading ? (
-            <LoadingState rows={5} />
-          ) : listQuery.isError ? (
-            <ErrorState
-              message={errorMessage(listQuery.error, tl({ zh: "无法加载运行列表", en: "Failed to load run list" }))}
-              onRetry={() => listQuery.refetch()}
-            />
-          ) : filteredRuns.length > 0 ? (
-            filteredRuns.map((run: ResearchRunSummary) => {
-              const live = runningRunLabel(run);
-              return (
-                <MasterListItem
-                  key={run.run_id}
-                  selected={selectedId === run.run_id}
-                  onClick={() => setSelectedId(run.run_id)}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <StatusBadge status={run.status} />
-                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                      {run.run_id}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-mono text-xs text-foreground">
-                      {run.strategy_id}
-                    </span>
-                    <Badge variant="secondary" className="font-mono">
-                      {tl(strategyVersionLabel(run))}
-                    </Badge>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span className="tabular-nums">
-                      ¥{formatCurrency(initialCapital(run), 0)}
-                    </span>
-                    <span>{timeAgo(run.created_at, lang)}</span>
-                  </div>
-                  {live && (
-                    <div className="mt-2 flex items-center gap-1.5 text-xs text-info">
-                      <Activity className="h-3.5 w-3.5 shrink-0" />
-                      <span className="tabular-nums">{tl(live)}</span>
+            }
+          >
+            {listQuery.isLoading ? (
+              <LoadingState rows={5} />
+            ) : listQuery.isError ? (
+              <ErrorState
+                message={errorMessage(listQuery.error, tl({ zh: "无法加载运行列表", en: "Failed to load run list" }))}
+                onRetry={() => listQuery.refetch()}
+              />
+            ) : filteredRuns.length > 0 ? (
+              filteredRuns.map((run: ResearchRunSummary) => {
+                const live = runningRunLabel(run);
+                return (
+                  <MasterListItem
+                    key={run.run_id}
+                    selected={selectedId === run.run_id}
+                    onClick={() => setSelectedId(run.run_id)}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusBadge status={run.status} />
+                      <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                        {run.run_id}
+                      </span>
                     </div>
-                  )}
-                  {run.status === "failed" && run.error_summary && (
-                    <p
-                      className="mt-2 truncate text-xs text-destructive"
-                      title={run.error_summary}
-                    >
-                      {run.error_summary}
-                    </p>
-                  )}
-                </MasterListItem>
-              );
-            })
-          ) : (
-            <EmptyState
-              icon={<Activity className="h-8 w-8" />}
-              title={tl({ zh: "暂无运行", en: "No runs yet" })}
-              description={tl({ zh: "当前筛选条件下没有研究运行，可切换状态筛选或刷新列表。", en: "No research runs under the current filter. Switch the status filter or refresh the list." })}
-            />
-          )}
-        </MasterList>
-      }>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate font-mono text-xs text-foreground">
+                        {run.strategy_id}
+                      </span>
+                      <Badge variant="secondary" className="font-mono">
+                        {tl(strategyVersionLabel(run))}
+                      </Badge>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="tabular-nums">
+                        ¥{formatCurrency(initialCapital(run), 0)}
+                      </span>
+                      <span>{timeAgo(run.created_at, lang)}</span>
+                    </div>
+                    {live && (
+                      <div className="mt-2 flex items-center gap-1.5 text-xs text-info">
+                        <Activity className="h-3.5 w-3.5 shrink-0" />
+                        <span className="tabular-nums">{tl(live)}</span>
+                      </div>
+                    )}
+                    {run.status === "failed" && run.error_summary && (
+                      <p
+                        className="mt-2 truncate text-xs text-destructive"
+                        title={run.error_summary}
+                      >
+                        {run.error_summary}
+                      </p>
+                    )}
+                  </MasterListItem>
+                );
+              })
+            ) : (
+              <EmptyState
+                icon={<Activity className="h-8 w-8" />}
+                title={tl({ zh: "暂无运行", en: "No runs yet" })}
+                description={tl({ zh: "当前筛选条件下没有研究运行，可切换状态筛选或刷新列表。", en: "No research runs under the current filter. Switch the status filter or refresh the list." })}
+              />
+            )}
+          </MasterList>
+        }
+      >
         <div className="min-w-0">
           {selectedId ? (
             <Card>
@@ -1345,6 +1351,6 @@ export default function ResearchRuns() {
         onOpenChange={setCreateOpen}
         onCreated={(run) => setSelectedId(run.run_id)}
       />
-    </div>
+    </>
   );
 }

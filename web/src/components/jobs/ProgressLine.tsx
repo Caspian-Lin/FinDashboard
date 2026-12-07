@@ -1,10 +1,20 @@
 import { Progress } from "@/components/ui/progress";
 import { isJobTerminal, jobProgressPercent, type JobOut } from "@/lib/api";
 import { formatJobElapsed, JOB_STATUS_LABELS, parseJobPhase } from "@/lib/jobs";
-import { useT } from "@/i18n";
+import { useT, type LocalizedText } from "@/i18n";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
 
-function phaseTextOf(phase: string | null, t: ReturnType<typeof useT>["t"]): string | null {
+const bundlePhases: Record<string, LocalizedText> = {
+  bundle_validate: { zh: "核对清单", en: "Checking manifests" },
+  bundle_export: { zh: "正在导出", en: "Exporting" },
+  bundle_import: { zh: "正在校验归档", en: "Verifying archive" },
+  bundle_extract: { zh: "正在解包并校验文件", en: "Extracting and verifying files" },
+  bundle_register: { zh: "正在登记发布", en: "Registering releases" },
+  bundle_complete: { zh: "已完成", en: "Complete" },
+};
+
+function phaseTextOf(phase: string | null, { t, tl }: ReturnType<typeof useT>): string | null {
+  if (phase && bundlePhases[phase]) return tl(bundlePhases[phase]);
   const info = parseJobPhase(phase);
   if (info?.load) return t("jobs.phaseLoad", info.load);
   if (info?.decision) return t("jobs.phaseDecision", { ...info.decision, stage: info.stage });
@@ -20,12 +30,13 @@ export interface ProgressLineProps {
 }
 
 export function ProgressLine({ job, variant = "row", phaseLabel, ariaLabel, showStatus = false }: ProgressLineProps) {
-  const { t, tl, lang } = useT();
+  const i18n = useT();
+  const { t, tl, lang } = i18n;
   const compact = variant === "row";
   const moving = job.status === "running" || job.status === "cancel_requested";
   const terminal = isJobTerminal(job);
   const percent = jobProgressPercent(job);
-  const phaseText = phaseLabel ?? phaseTextOf(job.phase, t);
+  const phaseText = phaseLabel ?? phaseTextOf(job.phase, i18n);
   // The server resets started_at on a new attempt. Freeze the prior attempt while waiting.
   const stoppedAt = job.finished_at ?? (job.status === "retry_waiting" ? job.updated_at : null);
   const endMs = moving ? Date.now() : stoppedAt ? Date.parse(stoppedAt) : null;
@@ -42,7 +53,7 @@ export function ProgressLine({ job, variant = "row", phaseLabel, ariaLabel, show
         {percent !== null && (
           <Progress
             value={percent}
-            className={compact ? "h-1.5 w-20" : "h-1.5 w-56 max-w-full"}
+            className={compact ? "w-20" : "w-56 max-w-full"}
             indicatorClassName={terminal ? "bg-muted-foreground/40" : undefined}
             aria-label={ariaLabel ?? t("jobs.progressAria")}
             aria-valuetext={counts}

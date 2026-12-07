@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { ProgressLine } from "@/components/jobs/ProgressLine";
 import { api, ApiError, fetchJSON, isJobRecovering, isJobRunning, type JobOut } from "@/lib/api";
 import { catalogApi, type CatalogEntry, type CatalogRelease } from "@/lib/data-catalog";
 import { useT } from "@/i18n";
@@ -171,47 +173,33 @@ function BundleActivity({ job, jobId, error }: { job?: JobOut; jobId: string; er
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     },
   });
-  const phase = job?.phase;
-  const labels = {
-    bundle_validate: tl({ zh: "核对清单", en: "Checking manifests" }),
-    bundle_export: tl({ zh: "正在导出", en: "Exporting" }),
-    bundle_import: tl({ zh: "正在校验归档", en: "Verifying archive" }),
-    bundle_extract: tl({ zh: "正在解包并校验文件", en: "Extracting and verifying files" }),
-    bundle_register: tl({ zh: "正在登记发布", en: "Registering releases" }),
-    bundle_complete: tl({ zh: "已完成", en: "Complete" }),
-  };
   const status = job?.status;
   let message = tl({ zh: "已提交任务", en: "Job submitted" });
-  if (error instanceof ApiError && error.status === 404)
+  if (error instanceof ApiError && error.status === 404) {
     message = tl({ zh: "找不到该任务", en: "Job no longer available" });
-  else if (error) message = tl({ zh: "无法读取任务状态", en: "Could not load job status" });
-  else if (status === "succeeded") message = labels.bundle_complete;
-  else if (status === "failed") message = tl({ zh: "任务失败", en: "Job failed" });
-  else if (status === "cancelled") message = tl({ zh: "已取消", en: "Cancelled" });
-  else if (status === "cancel_requested") message = tl({ zh: "正在取消", en: "Cancelling" });
-  else if (status === "retry_waiting" || isJobRecovering(job))
-    message = tl({ zh: "等待恢复", en: "Waiting to resume" });
-  else if (status === "interrupted") message = tl({ zh: "任务已中断", en: "Job interrupted" });
-  else if (status === "running" && phase && phase in labels) message = labels[phase as keyof typeof labels];
+  } else if (error) {
+    message = tl({ zh: "无法读取任务状态", en: "Could not load job status" });
+  }
   return (
-    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      <span>{message}</span>
-      <span className="break-all font-mono text-xs text-muted-foreground">{jobId}</span>
-      {status === "running" && !!job?.progress_total && (
-        <progress aria-label={message} value={job.progress_done} max={job.progress_total} />
-      )}
+    <div className="space-y-2 text-sm">
+      <div role="status" className="space-y-1">
+        <p className="break-all font-mono text-xs text-muted-foreground">{jobId}</p>
+        {job && status && !error ? <ProgressLine job={job} variant="detail" showStatus /> : <p>{message}</p>}
+      </div>
       {status === "failed" && job?.error_summary && (
         <span className="break-words text-destructive">{job.error_summary}</span>
       )}
-      <Link className="underline" to={`/jobs?job=${encodeURIComponent(jobId)}`}>
-        {tl({ zh: "查看任务", en: "View job" })}
-      </Link>
-      {!error && (isJobRunning(job) || isJobRecovering(job)) && status !== "cancel_requested" && (
-        <Button type="button" size="sm" variant="outline" disabled={cancellation.isPending}
-          onClick={() => cancellation.mutate()}>
-          {tl({ zh: "取消", en: "Cancel" })}
-        </Button>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <Link className="underline" to={`/jobs?job=${encodeURIComponent(jobId)}`}>
+          {tl({ zh: "查看任务", en: "View job" })}
+        </Link>
+        {!error && (isJobRunning(job) || isJobRecovering(job)) && status !== "cancel_requested" && (
+          <Button type="button" size="sm" variant="outline" disabled={cancellation.isPending}
+            onClick={() => cancellation.mutate()}>
+            {tl({ zh: "取消", en: "Cancel" })}
+          </Button>
+        )}
+      </div>
       {cancellation.isError && <span className="text-destructive">{tl({ zh: "取消请求失败", en: "Cancel request failed" })}</span>}
     </div>
   );
@@ -383,8 +371,18 @@ function BundleImports({ onImported }: { onImported: () => void }) {
               <p className="break-all text-sm font-medium">{row.name}</p>
               {row.percent !== undefined && (
                 <div role="status" className="space-y-1 text-sm">
-                  <span>{row.source === "starter" || row.percent === 100 ? tl({ zh: "正在核对清单", en: "Checking manifests" }) : `${row.percent}%`}</span>
-                  {row.source !== "starter" && <progress aria-label={tl({ zh: "上传进度", en: "Upload progress" })} value={row.percent} max={100} className="block w-full" />}
+                  {row.source === "starter" || row.percent === 100 ? (
+                    <span>{tl({ zh: "正在核对清单", en: "Checking manifests" })}</span>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Progress
+                        aria-label={tl({ zh: "上传进度", en: "Upload progress" })}
+                        value={row.percent}
+                        className="w-56 max-w-full"
+                      />
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">{row.percent}%</span>
+                    </div>
+                  )}
                 </div>
               )}
               {row.preview && <BundlePreviewDetails preview={row.preview} />}

@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import { LanguageProvider } from "@/i18n";
 import type { CatalogEntry, CatalogRelease } from "@/lib/data-catalog";
 import { ReleaseBundlePanel } from "./ReleaseBundlePanel";
-
-vi.mock("@/i18n", () => ({
-  useT: () => ({ lang: "en", tl: (value: { en: string }) => value.en }),
-}));
 
 const requests: PreviewRequest[] = [];
 
@@ -56,11 +53,14 @@ function preview(releaseId: string, conflicts: string[] = []) {
 
 function show(entries: CatalogEntry[] = []) {
   vi.stubGlobal("XMLHttpRequest", PreviewRequest);
+  localStorage.setItem("finboard-lang", "en");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ReleaseBundlePanel entries={entries} onImported={vi.fn()} />
+        <LanguageProvider>
+          <ReleaseBundlePanel entries={entries} onImported={vi.fn()} />
+        </LanguageProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -68,6 +68,7 @@ function show(entries: CatalogEntry[] = []) {
 
 afterEach(() => {
   requests.length = 0;
+  localStorage.removeItem("finboard-lang");
   localStorage.removeItem("finboard-release-bundle-import-job");
   localStorage.removeItem("finboard-release-bundle-import-jobs");
   localStorage.removeItem("finboard-release-bundle-export-job");
@@ -122,7 +123,7 @@ describe("importing a frozen bundle", () => {
       path === "/api/data/bundles/starter" ? { available: false }
         : path === "/api/data/bundles/imports"
         ? { job_id: "BJ-bundle" }
-        : { job_id: "BJ-bundle", status: "succeeded" },
+        : { job_id: "BJ-bundle", status: "succeeded", progress_done: 5, progress_total: 5 },
     )));
     vi.stubGlobal("fetch", fetchMock);
     show();
@@ -133,6 +134,20 @@ describe("importing a frozen bundle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0].file?.name).toBe("example.zip");
+    const upload = screen.getByRole("progressbar", { name: "Upload progress" });
+    act(() => {
+      requests[0].upload.dispatchEvent(new ProgressEvent("progress", {
+        lengthComputable: true, loaded: 2, total: 5,
+      }));
+    });
+    expect(upload).toHaveAttribute("aria-valuenow", "40");
+    act(() => {
+      requests[0].upload.dispatchEvent(new ProgressEvent("progress", {
+        lengthComputable: true, loaded: 5, total: 5,
+      }));
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Checking manifests");
+    expect(upload).not.toBeInTheDocument();
     requests[0].complete();
     expect(await screen.findByText("bars-demo-v1")).toBeInTheDocument();
     expect(screen.getByText("finboard-release-bundle-v1")).toBeInTheDocument();
@@ -155,7 +170,7 @@ describe("importing a frozen bundle", () => {
     const fetchMock = vi.fn(async (path: string) => {
       if (path.endsWith("/starter")) return Response.json({ available: false });
       if (path.endsWith("/cancel")) status = "cancel_requested";
-      return Response.json({ job_id: "BJ-bundle", status, phase: "bundle_extract" });
+      return Response.json({ job_id: "BJ-bundle", status, phase: "bundle_extract", progress_done: 2, progress_total: null });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -191,7 +206,7 @@ describe("importing a frozen bundle", () => {
     const fetchMock = vi.fn(async (path: string) => Response.json(
       path.endsWith("/starter") ? { available: true }
         : path.endsWith("/starter/preview") ? preview("synthetic-starter-v1")
-        : { job_id: "BJ-starter", status: "succeeded" },
+        : { job_id: "BJ-starter", status: "succeeded", progress_done: 5, progress_total: 5 },
     ));
     vi.stubGlobal("fetch", fetchMock);
     show();
@@ -222,6 +237,8 @@ describe("importing a frozen bundle", () => {
       return Response.json({
         job_id: jobId,
         status: jobId === "BJ-1" ? "failed" : "succeeded",
+        progress_done: 0,
+        progress_total: null,
         error_summary: jobId === "BJ-1" ? "validation failed in worker" : null,
       });
     });

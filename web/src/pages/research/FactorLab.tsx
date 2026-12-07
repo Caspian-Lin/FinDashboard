@@ -233,7 +233,7 @@ function CatalogTab() {
         />
       ) : data && data.length > 0 ? (
         <div className="overflow-hidden rounded-lg border border-border">
-          <div className="max-h-[560px] overflow-auto scrollbar-thin">
+          <div className="max-h-[560px] overflow-auto">
             <Table className="min-w-[1040px]">
               <TableHeader className="sticky top-0 bg-card">
                 <TableRow>
