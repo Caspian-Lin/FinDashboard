@@ -86,13 +86,14 @@ async def _create_forward_session(
     matching: SimulationMatchingConfig,
     *,
     forward: bool = True,
+    strategy_kind: str = "etf_rotation",
 ) -> tuple[SimulationService, str]:
     validation_id = "RR-simulation-validation-v2"
     release_id = "sim-etf-raw-fixture-v2"
     await _seed_research(
         db,
         strategy_id="sim_etf_forward",
-        strategy_kind="etf_rotation",
+        strategy_kind=strategy_kind,
         run_id=validation_id,
         release_id=release_id,
         decision_id="historical-friday",
@@ -104,7 +105,11 @@ async def _create_forward_session(
     manifest = {
         **validation.manifest,
         "strategy_version": 1,
-        "parameters": {"decision_schedule": {"kind": "monthly"}},
+        "parameters": {
+            "decision_schedule": {"kind": "monthly"},
+            "execution_price_mode": "verified_raw",
+        },
+        "portfolio_config": {"max_risk_contribution": 1.0, "max_weight_per_sleeve": 0.5},
     }
     validation.manifest = manifest
     validation.manifest_checksum = research_checksum(manifest)
@@ -127,7 +132,7 @@ async def _create_forward_session(
             run_id="RR-simulation-forward-v2",
             idempotency_key="forward-run",
             strategy_id="sim_etf_forward",
-            strategy_kind="etf_rotation",
+            strategy_kind=strategy_kind,
             status="completed",
             schema_version="v2",
             manifest_checksum=research_checksum(manifest),
@@ -473,3 +478,47 @@ async def test_etf_actions_preserve_entitlement_and_sale_proceeds_release_next_d
     assert len(payouts) == 1
     assert payouts[0].cash_delta == Decimal("4900")
     assert await submit(GOLD, Decimal("10000"), "available-buy") == "acknowledged"
+
+
+async def test_fixed_etf_runner_creates_new_trace_from_observed_month_end(
+    db_session: AsyncSession,
+) -> None:
+    service, sid = await _create_forward_session(
+        db_session,
+        SimulationMatchingConfig(),
+        strategy_kind="fixed_etf",
+    )
+    before = date(2024, 7, 30)
+    month_end = date(2024, 7, 31)
+    following = date(2024, 8, 1)
+    await TradeCalRepository(db_session).upsert_trading_days(
+        {before, month_end, following},
+        source="fixture",
+    )
+    for symbol in (CROSS_BORDER, GOLD):
+        await service.process_bar(sid, _observation(symbol, before, SimulationMarketPhase.CLOSE))
+    with pytest.raises(SimulationIsolationError, match="月末"):
+        await service.run_fixed_etf_forward(sid, actor="timer")
+
+    await service.process_bar(
+        sid, _observation(CROSS_BORDER, month_end, SimulationMarketPhase.CLOSE)
+    )
+    with pytest.raises(SimulationIsolationError, match="缺少同日"):
+        await service.run_fixed_etf_forward(sid, actor="timer")
+    await service.process_bar(sid, _observation(GOLD, month_end, SimulationMarketPhase.CLOSE))
+    decision, orders, duplicate = await service.run_fixed_etf_forward(
+        sid, actor="timer", trade_date=month_end
+    )
+    assert not duplicate
+    assert decision.source_run_id == "RR-simulation-validation-v2"
+    proof = SimulationDecisionOut.model_validate(decision).forward_evidence
+    assert proof is not None
+    assert proof["next_trading_day"] == following.isoformat()
+    assert proof["target_weights"] == {CROSS_BORDER: "0.5", GOLD: "0.5"}
+    trace_id = str(proof["signals_trace_id"])
+    assert trace_id.startswith("SIM-T-")
+    assert {row.signal_trace_id for row in orders} == {trace_id}
+    assert {row.status for row in orders} == {"acknowledged"}
+    replay = await service.run_fixed_etf_forward(sid, actor="retry", trade_date=month_end)
+    assert replay[2]
+    assert replay[0].checksum == decision.checksum

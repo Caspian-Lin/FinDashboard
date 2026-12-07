@@ -1270,7 +1270,8 @@ research_run 管线轻路由(#174)。
 创建模拟会话(绑定已发布策略版本 + completed ResearchRun + 数据发布)。
 - 参数:`simulation_account_id: str`(SIM-A-)、`strategy_id: str`、
   `strategy_version: int`、`validation_run_id: str`(RR-)、`data_release_id: str`、
-  `source_mode: str`、`actor: str`、`matching?: dict`、`risk?: dict`、`clock_speed: str = "1"`
+  `source_mode: str`、`actor: str`、`matching?: dict`、`risk?: dict`、`clock_speed: str = "1"`、
+  `forward_decisions?: bool`、`schema_version?: "v1" | "v2"`
 - 返回:`SimulationSessionOut`
 - 错误:`invalid_argument`、`conflict`(账户非 active / 已有活动会话 / 策略未发布)
 
@@ -1301,24 +1302,26 @@ research_run 管线轻路由(#174)。
 ### finboard_sim_decision_submit **[写]** ⭐
 提交结构化目标仓位决策(→ 模拟 runner 生成订单)。**agent 不直接创建订单**。
 - 参数:`session_id: str`、`decision: dict`(字段:decision_id / source_run_id(RR-)/
-  source_decision_id / targets[{symbol, target_quantity(期望总仓位,非增量),
+  source_decision_id / targets[{symbol, market, instrument_type, asset_rule_key,
+  target_quantity(期望总仓位,非增量),
   signal_trace_id, reason, ...}] / actor)
 - 返回:`{decision: SimulationDecisionOut, orders: list[SimulationOrderOut], duplicate: bool}`
 - 幂等:相同 decision_id + checksum 返回已有 + 其订单(duplicate=true)
 
 ### finboard_sim_decision_forward **[写]** ⭐
 
-启用 \`forward_decisions=true\` 的运行中 \`readonly_market\` 会话可调用该工具。
-提供 \`session_id\`、\`actor\` 和可选 \`trade_date\`，服务端按已发布双 ETF 等权
-策略和已处理的月末收盘行情生成目标和信号追溯。成对提供 \`source_run_id\`、
-\`source_decision_id\` 时，服务端改为读取另一个同策略版本、已完成研究运行
+启用 `forward_decisions=true` 的运行中 `readonly_market` 会话可调用该工具。
+提供 `session_id`、`actor` 和可选 `trade_date`，服务端按已发布双 ETF 等权
+策略和已处理的月末收盘行情生成目标和信号追溯。成对提供 `source_run_id`、
+`source_decision_id` 时，服务端改为读取另一个同策略版本、已完成研究运行
 的冻结信号和风险退出后的目标。返回目标决策、前瞻证据、订单和幂等标记。
 
 ### finboard_sim_market_event **[写]** ⭐
 
-日线 \`period\` 传 \`1d\`。v2 事件还需 \`trade_date\`、\`available_at\` 与 \`phase\`。
-\`open\` 和 \`continuous\` 读取 \`tradable\` 与 \`observable_volume\`。\`close\` 提供收盘价
-和全天成交额，\`settlement\` 提交具体月码和已可见的正式 \`settlement_price\`。
+日线 `period` 传 `1d`。v2 事件还需 `trade_date`、`available_at` 与 `phase`。
+`open` 和 `continuous` 读取 `tradable` 与 `observable_volume`。`close` 提供收盘价
+和全天成交额，`settlement` 提交具体月码和已可见的正式 `settlement_price`。ETF 可成对传入 `iopv` 与
+`iopv_available_at`。
 
 投递单条 OHLCV K 线驱动撮合(仅 running 会话接受)——**agent 推进模拟盘撮合
 的唯一入口**。对应 `POST /api/simulation/sessions/:id/market-events`。
@@ -1332,11 +1335,11 @@ research_run 管线轻路由(#174)。
 
 ### finboard_sim_corporate_action **[写]** ⭐
 
-向运行中的 v2 ETF 模拟会话投递公司行为。事件包含 \`symbol\`、公告
-\`action_id\`、\`source\`、调用者 \`actor\`、\`trade_date\`、\`available_at\` 与 \`kind\`。
-现金权益登记用 \`cash_record\`；实际到账用 \`cash_payment\` 并传
-\`net_cash_per_unit\`，沿用相同公告 ID 与来源。拆分用 \`split\` 并传
-\`split_ratio\`，应在生效日首条行情之前处理。
+向运行中的 v2 ETF 模拟会话投递公司行为。事件包含 `symbol`、公告
+`action_id`、`source`、调用者 `actor`、`trade_date`、`available_at` 与 `kind`。
+现金权益登记用 `cash_record`；实际到账用 `cash_payment` 并传
+`net_cash_per_unit`，沿用相同公告 ID 与来源。拆分用 `split` 并传
+`split_ratio`，应在生效日首条行情之前处理。
 
 ### finboard_sim_session_evaluate **[写]**
 模拟晋级评估(仅 stopped 会话)。对应 `POST /api/simulation/sessions/:id/evaluate`。

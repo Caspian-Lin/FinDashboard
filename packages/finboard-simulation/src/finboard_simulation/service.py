@@ -25,7 +25,7 @@ from finboard_backtest.asset_rules import AssetRule
 from finboard_backtest.background_jobs.executors._runtime import release_root
 from finboard_backtest.research_code import is_promoted_artifact, promotion_status
 from finboard_backtest.research_run.contracts import stable_checksum as research_checksum
-from finboard_backtest.strategy_spec import build_strategy_template, strategy_spec_checksum
+from finboard_backtest.strategy_spec import compile_registered_strategy_spec
 from finboard_backtest.strategy_spec.contracts import ResearchStrategySpec
 from finboard_data.futures_inputs import FuturesExecutionDaily, FuturesTradingStatus
 from finboard_data.releases import DatasetReleaseError, ExecutionMetadata, FrozenReleaseProvider
@@ -559,37 +559,22 @@ class SimulationService:
         params = validation.manifest.get("parameters")
         if not isinstance(params, dict) or params.get("decision_schedule") != {"kind": "monthly"}:
             raise SimulationIsolationError("固定双 ETF 前瞻要求准入验证冻结月末决策日历")
+        if params.get("execution_price_mode") != "verified_raw":
+            raise SimulationIsolationError("固定双 ETF 前瞻需要已完成的原价验证")
         config = SimulationConfig.from_dict(session.config)
         portfolio = validation.manifest.get("portfolio_config")
-        risk = validation.manifest.get("risk_config")
-        if not isinstance(portfolio, dict) or portfolio.get("max_risk_contribution") != 1:
+        if not isinstance(portfolio, dict) or (
+            portfolio.get("max_risk_contribution") != 1
+            or portfolio.get("max_weight_per_sleeve") != 0.5
+        ):
             raise SimulationIsolationError("固定双 ETF 前瞻要求准入验证显式完成等权风险配置")
-        if risk and not isinstance(risk, dict):
-            raise SimulationIsolationError("固定双 ETF 准入验证的风险配置不可解析")
         try:
             spec = ResearchStrategySpec.model_validate(validation.manifest.get("strategy_spec"))
-            template = build_strategy_template(
-                "fixed_etf",
-                strategy_id=spec.strategy_id,
-                dataset_release_ids=spec.validation_plan.dataset_release_ids,
-            )
+            plan = compile_registered_strategy_spec(spec)
         except ValueError as exc:
             raise SimulationIsolationError("固定双 ETF 前瞻要求已发布且通过验证的固定模板") from exc
-        if (
-            spec.strategy_kind != "fixed_etf"
-            or strategy_spec_checksum(spec) != session.strategy_checksum
-        ):
+        if spec.strategy_kind != "fixed_etf" or plan.checksum != session.strategy_checksum:
             raise SimulationIsolationError("固定双 ETF 前瞻无法复核冻结的策略规格")
-        for field in (
-            "universe",
-            "feature_graph",
-            "signal_rules",
-            "portfolio_policy",
-            "risk_exit_policy",
-            "execution_model",
-        ):
-            if getattr(spec, field) != getattr(template, field):
-                raise SimulationIsolationError(f"固定双 ETF 前瞻暂不支持自定义 {field}")
         if config.risk.allow_short or config.risk.max_gross_exposure > Decimal("1"):
             raise SimulationIsolationError("固定双 ETF 前瞻要求仅多头且无杠杆")
         decision_at = _clock_at(session)
@@ -978,6 +963,22 @@ class SimulationService:
                     event.iopv_available_at.astimezone(_SHANGHAI).date() != event.business_date
                 ):
                     raise SimulationIsolationError("IOPV 必须在该事件交易日发布")
+            latest_symbol_event = await self.repo.latest_market_event(
+                session_id, event.bar.symbol.code
+            )
+            if latest_symbol_event is not None and (
+                latest_symbol_event.payload.get("trade_date") == event.business_date.isoformat()
+            ):
+                prior_phase = latest_symbol_event.payload.get("phase")
+                if (
+                    event.phase is SimulationMarketPhase.OPEN
+                    or prior_phase == SimulationMarketPhase.SETTLEMENT
+                    or (
+                        prior_phase == SimulationMarketPhase.CLOSE
+                        and event.phase is not SimulationMarketPhase.SETTLEMENT
+                    )
+                ):
+                    raise SimulationConflictError("行情阶段与同标的当日已处理证据顺序冲突")
         futures_rule = None
         futures_daily = None
         if event.phase is not None and event.bar.symbol.market is Market.FUTURE:
@@ -1005,10 +1006,12 @@ class SimulationService:
                 event.bar.timestamp != futures_daily.session_open_at
             ):
                 raise SimulationIsolationError("期货开盘事件与冻结的时段起点不一致")
-            if event.tradable and futures_daily.trading_status in {
-                FuturesTradingStatus.SUSPENDED,
-                FuturesTradingStatus.NO_TRADE,
-            }:
+            if (
+                event.tradable
+                and event.market_at >= futures_daily.available_at
+                and futures_daily.trading_status
+                in {FuturesTradingStatus.SUSPENDED, FuturesTradingStatus.NO_TRADE}
+            ):
                 raise SimulationIsolationError("可交易期货事件与冻结的停市或无交易记录矛盾")
             multipliers = session.clock.get("futures_multipliers", {})
             assert isinstance(multipliers, dict)
@@ -1364,7 +1367,6 @@ class SimulationService:
                 or record.status != SimulationMarketEventStatus.PROCESSED
                 or record.timestamp >= event.available_at
                 or record.payload.get("source") != event.source
-                or record.payload.get("trade_date") == event.trade_date.isoformat()
             ):
                 raise SimulationIsolationError("现金到账缺少已处理的同一公告权益登记")
             assert event.net_cash_per_unit is not None
@@ -1609,7 +1611,8 @@ class SimulationService:
         )
         day_stmt = select(func.count(distinct(trade_date))).where(
             SimulationMarketEventModel.simulation_session_id == session_id,
-            SimulationMarketEventModel.status == SimulationMarketEventStatus.PROCESSED.value,
+            market_events.status == SimulationMarketEventStatus.PROCESSED.value,
+            market_events.payload["open"].as_string().is_not(None),
         )
         trading_days = int((await self.repo.session.execute(day_stmt)).scalar_one())
         failed_events = await self.repo.list_market_events(
