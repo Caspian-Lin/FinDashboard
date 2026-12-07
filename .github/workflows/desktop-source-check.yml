@@ -6,6 +6,8 @@ on:
     paths:
       - desktop/**
       - docker/research/*.ps1
+      - scripts/invoke_research_native_tauri_uia.ps1
+      - scripts/test_research_native_tauri_uia_session.ps1
       - scripts/test_research_desktop_host.ps1
       - scripts/test_research_installer.ps1
       - .github/workflows/desktop-source-check.yml
@@ -19,6 +21,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Parse the UI Automation probes with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          foreach ($probe in @('scripts/invoke_research_native_tauri_uia.ps1', 'scripts/test_research_native_tauri_uia_session.ps1')) {
+            $probeTokens = $null
+            $probeErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $probe).Path, [ref]$probeTokens, [ref]$probeErrors)
+            if ($probeErrors.Count) { $probeErrors | Format-List Message,Extent; exit 1 }
+          }
       - uses: actions/setup-node@v4
         with:
           node-version: 24

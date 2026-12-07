@@ -67,7 +67,7 @@ class DatasetPublishExecutor:
                 summary=(
                     "release_kind 必须是 a_share_tushare / multi_asset_mixed / "
                     "daily_metrics / financial_indicators / convertible_metrics / "
-                    "income_statements / balance_sheets / cashflow_statements / dividends"
+                    "income_statements / balance_sheets / cashflow_statements / dividends / industry_memberships"
                 ),
                 retryable=False,
                 context={"job_id": job.job_id},
@@ -392,6 +392,7 @@ _RELEASE_KIND_TO_DATASET_KIND: dict[str, str] = {
     # issue #397:财务面扩展(三表 + dividend),dataset_sync 摄取进
     # research_* 表后按独立 kind 独立白名单冻结。
     "income_statements": "income_statements",
+    "industry_memberships": "industry_memberships",
     "balance_sheets": "balance_sheets",
     "cashflow_statements": "cashflow_statements",
     "dividends": "dividends",
@@ -404,6 +405,7 @@ _RELEASE_KIND_TO_SOURCE: dict[str, str] = {
     "financial_indicators": "tushare",
     "convertible_metrics": "tushare",
     "income_statements": "tushare",
+    "industry_memberships": "tushare",
     "balance_sheets": "tushare",
     "cashflow_statements": "tushare",
     "dividends": "tushare",
@@ -416,6 +418,7 @@ _RESEARCH_RELEASE_KINDS = frozenset(
         "financial_indicators",
         "convertible_metrics",
         "income_statements",
+        "industry_memberships",
         "balance_sheets",
         "cashflow_statements",
         "dividends",
@@ -428,6 +431,7 @@ _RESEARCH_STOCK_KINDS = frozenset(
         "daily_metrics",
         "financial_indicators",
         "income_statements",
+        "industry_memberships",
         "balance_sheets",
         "cashflow_statements",
         "dividends",
@@ -447,6 +451,7 @@ def _default_release_fields(kind_value: str) -> tuple[str, ...]:
         INCOME_STATEMENTS_FIELDS,
         RELEASE_FIELDS,
     )
+    from finboard_data.releases import INDUSTRY_MEMBERSHIP_FIELDS
 
     if kind_value == "daily_metrics":
         return DAILY_METRICS_FIELDS
@@ -456,6 +461,8 @@ def _default_release_fields(kind_value: str) -> tuple[str, ...]:
         return CONVERTIBLE_METRICS_FIELDS
     if kind_value == "income_statements":
         return INCOME_STATEMENTS_FIELDS
+    if kind_value == "industry_memberships":
+        return INDUSTRY_MEMBERSHIP_FIELDS
     if kind_value == "balance_sheets":
         return BALANCE_SHEETS_FIELDS
     if kind_value == "cashflow_statements":

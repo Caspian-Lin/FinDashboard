@@ -373,6 +373,8 @@ POST /api/jobs/{job_id}/cancel                                           # 取�
 直接置 `cancelled`(终态);任务已在终态时返回当前状态不报错。Worker 崩溃/
 lease 过期时 `running → interrupted`,由 Worker 周期性维护在退避后自动重排。
 
+研究运行每 250 ms 查询取消和租约归属，进度回调也检查取消。调用在已有原生计算或特征进程中时，资源释放以该执行段结束和回收为准。 [取消延迟及故障注入复测](research/research-run-performance.md#取消收敛复测622)
+
 前端「任务中心」页(`/jobs`)基于以上 REST 实现全量列表、状态/kind 过滤、
 详情与取消,刷新后自动从服务端恢复(不依赖页面内存)。
 

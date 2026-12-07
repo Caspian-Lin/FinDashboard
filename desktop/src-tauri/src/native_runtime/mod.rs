@@ -175,24 +175,7 @@ impl NativeRuntime {
     }
 
     fn load(&self) -> HostResult<Option<SavedState>> {
-        let state_directory = self.state_directory();
-        match check_directory(&state_directory) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err("desktop_native_state_invalid".into()),
-        }
-        let path = state_directory.join("state.json");
-        let state = match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {
-                read_json::<SavedState>(&path).map_err(|_| "desktop_native_state_invalid")?
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            _ => return Err("desktop_native_state_invalid".into()),
-        };
-        if state.schema_version != 1 || state.port < 1024 {
-            return Err("desktop_native_state_invalid".into());
-        }
-        Ok(Some(state))
+        load_saved_state(&self.state_directory())
     }
 
     fn save(&self, port: u16, phase: Phase) -> HostResult<()> {
@@ -302,6 +285,8 @@ impl NativeRuntime {
         emit: &impl Fn(Progress),
         protected_install: bool,
     ) -> HostResult<()> {
+        let _cleanup = profile_cleanup::cleanup_lock(&self.root)
+            .map_err(|_| "desktop_native_cleanup_pending".to_owned())?;
         let previous = self.load()?;
         if previous.is_some_and(|state| state.phase == Phase::Purging) {
             return Err("desktop_native_cleanup_pending".into());
@@ -859,7 +844,7 @@ impl NativeRuntime {
     }
 }
 
-pub(crate) use profile_cleanup::run_if_requested;
+pub(crate) use profile_cleanup::{run_if_requested, schedule_preserved_package_removal};
 
 fn finish_ledger_cleanup(ledger: &Path, uninstalling: bool) -> HostResult<()> {
     if uninstalling {
@@ -1120,6 +1105,26 @@ fn verify_hash(path: &Path, expected: &str, stamp: FileStamp, buffer: &mut [u8])
         return Err("desktop_native_payload_checksum".into());
     }
     Ok(())
+}
+
+fn load_saved_state(state_directory: &Path) -> HostResult<Option<SavedState>> {
+    match check_directory(state_directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("desktop_native_state_invalid".into()),
+    }
+    let path = state_directory.join("state.json");
+    let state = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && !is_reparse(&metadata) => {
+            read_json::<SavedState>(&path).map_err(|_| "desktop_native_state_invalid")?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err("desktop_native_state_invalid".into()),
+    };
+    if state.schema_version != 1 || state.port < 1024 {
+        return Err("desktop_native_state_invalid".into());
+    }
+    Ok(Some(state))
 }
 
 fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> io::Result<T> {

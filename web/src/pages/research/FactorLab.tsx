@@ -1,3 +1,4 @@
+import { readWorkbenchState, useWorkbenchState } from "@/lib/workbench-state";
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -434,7 +435,7 @@ function GenerateFeatureSnapshotDialog({
   const { tl } = useT();
   const [releaseId, setReleaseId] = React.useState("");
   const [decisionDate, setDecisionDate] = React.useState("");
-  const [jobId, setJobId] = React.useState<string | null>(null);
+  const [jobId, setJobId] = useWorkbenchState("feature-snapshot:job");
   const handledSnapshotId = React.useRef<string | null>(null);
   const releasesQuery = useQuery({
     queryKey: ["dataset-releases", "feature-snapshot-generator"],
@@ -504,7 +505,7 @@ function GenerateFeatureSnapshotDialog({
       setReleaseId(first.release_id);
       setDecisionDate(first.end_date);
     }
-  }, [open, releaseId, releasesQuery.data, resetMutation, resetPreflight]);
+  }, [open, releaseId, releasesQuery.data, resetMutation, resetPreflight, setJobId]);
 
   const valid =
     !!selectedRelease &&
@@ -738,7 +739,7 @@ function FeaturesTab() {
   const { tl } = useT();
   const [searchParams] = useSearchParams();
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
-  const [generateOpen, setGenerateOpen] = React.useState(false);
+  const [generateOpen, setGenerateOpen] = React.useState(() => Boolean(readWorkbenchState("feature-snapshot:job")));
   const [generatedSnapshot, setGeneratedSnapshot] = React.useState<import("@/lib/research").FeatureSnapshot | null>(null);
   const queryClient = useQueryClient();
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({

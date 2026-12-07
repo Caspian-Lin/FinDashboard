@@ -87,7 +87,7 @@ class _ProgressingExecutor:
     """健康执行器:执行期持续上报 progress(模拟逐 stage / 逐决策帧)。"""
 
     async def execute(self, job: JobRecord, progress: ProgressCallback) -> JobResult:
-        steps = 8
+        steps = 20
         for index in range(steps):
             await asyncio.sleep(0.1)
             await progress(index, steps, f"stepping:{index}")
@@ -272,14 +272,15 @@ class TestStallWatchdogWorkerPath:
                 await session.commit()
 
     async def test_progressing_job_not_killed(self, engine: AsyncEngine) -> None:
-        """对照:持续上报 progress 的健康 job(阈值同样紧张)不误杀。"""
+        """健康任务持续上报进展且执行时间超过阈值时仍能完成。"""
 
         job_id = await _enqueue(engine, kind="stepping_kind_471")
         worker = _build_worker(
             engine,
             kind="stepping_kind_471",
             executor=_ProgressingExecutor(),
-            stall_timeout_seconds=0.5,
+            # 执行器至少运行 2 秒。本机数据库的短时抖动仍有余量。
+            stall_timeout_seconds=1.5,
             worker_id="w-471-step",
         )
         await worker._fill_concurrency()
@@ -291,6 +292,7 @@ class TestStallWatchdogWorkerPath:
         row = await _get_job(engine, job_id)
         assert row is not None
         assert row.error_code is None
+        await _drain_inflight(worker)
         assert not worker._inflight
 
     async def test_disabled_when_threshold_zero(self, engine: AsyncEngine) -> None:

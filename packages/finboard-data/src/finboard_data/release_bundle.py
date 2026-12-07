@@ -10,8 +10,11 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from datetime import date
+from functools import partial
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
@@ -30,6 +33,8 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import IO
 
+    from finboard_data.releases import ReleasedInstrument
+
 BUNDLE_FORMAT = "finboard-release-bundle-v1"
 BUNDLE_INDEX = "bundle.json"
 MAX_BUNDLE_BYTES = 64 * 1024**3
@@ -39,6 +44,8 @@ _MAX_RELEASES = 32
 _MAX_FILES = 100_000
 _MAX_CALENDAR_DAYS = 150_000
 _BLOCK_SIZE = 1024 * 1024
+_PARQUET_READ_WORKERS = 4
+_PARQUET_READ_BATCH = 64
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,159}")
 _CHECKSUM = re.compile(r"[0-9a-f]{64}")
 _WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.I)
@@ -52,6 +59,7 @@ _KINDS = {
     ReleaseDatasetKind.DAILY_METRICS,
     ReleaseDatasetKind.FINANCIAL_INDICATORS,
     ReleaseDatasetKind.CONVERTIBLE_METRICS,
+    ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
     *_FINANCIAL_STATEMENT_KINDS,
     *EXECUTION_INPUT_KINDS,
 }
@@ -185,6 +193,7 @@ def _directory_manifest(release_root: Path) -> bytes:
 
 def verify_release_directory(
     root: Path, expected: ResearchDatasetRelease, *, checkpoint: Callable[[], None] | None = None,
+    verify_parquet: bool = False,
 ) -> None:
     """既存目录只有清单和所有工件均通过原摘要校验才能复用。"""
     directory = root.resolve() / _valid_component(expected.release_id)
@@ -193,9 +202,19 @@ def verify_release_directory(
     release = _release_from_wire(
         _directory_manifest(directory), expected.release_id, _checksum(expected.release_checksum),
     )
+    validated_parents: set[Path] = set()
     for item in release.instruments:
         path = directory / _relative_name(item.artifact_path)
-        if path.resolve() != path or not path.is_file():
+        if path.parent not in validated_parents:
+            if path.parent.resolve() != path.parent:
+                raise ReleaseBundleError(f"bundle_file_missing_or_unsafe:{item.code}")
+            validated_parents.add(path.parent)
+        try:
+            info = path.lstat()
+        except FileNotFoundError as exc:
+            raise ReleaseBundleError(f"bundle_file_missing_or_unsafe:{item.code}") from exc
+        reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if not stat.S_ISREG(info.st_mode) or reparse_point:
             raise ReleaseBundleError(f"bundle_file_missing_or_unsafe:{item.code}")
         with path.open("rb") as source:
             digest = hashlib.sha256()
@@ -205,6 +224,8 @@ def verify_release_directory(
                 digest.update(block)
             if digest.hexdigest() != item.artifact_checksum:
                 raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{item.code}")
+    if verify_parquet:
+        _verify_release_parquet(directory, release, checkpoint)
 
 
 def _calendar_from_wire(data: object) -> tuple[BundleCalendarDay, ...]:
@@ -357,7 +378,7 @@ def verify_release_bundle(path: Path, *, limit: int = MAX_BUNDLE_BYTES) -> Relea
 
 
 def _copy_hashed(
-    source: IO[bytes], output: IO[bytes], limit: int, checkpoint: Callable[[], None] | None,
+    source: IO[bytes], output: IO[bytes] | None, limit: int, checkpoint: Callable[[], None] | None,
 ) -> tuple[int, str]:
     digest = hashlib.sha256()
     count = 0
@@ -367,61 +388,92 @@ def _copy_hashed(
         count += len(block)
         if count > limit:
             raise ReleaseBundleError("bundle_quota_exceeded")
-        output.write(block)
+        if output is not None:
+            output.write(block)
         digest.update(block)
     return count, digest.hexdigest()
 
 
-def _verify_parquet(
-    staging: Path, bundle: ReleaseBundle, checkpoint: Callable[[], None] | None,
+def _check_parquet_item(
+    directory: Path, columns: set[str], checkpoint: Callable[[], None] | None,
+    item: ReleasedInstrument,
 ) -> None:
-    for release in bundle.releases:
-        columns = set(release.fields)
-        if release.dataset_kind is ReleaseDatasetKind.BARS:
-            columns.update(RELEASE_FIELDS)
-        elif release.dataset_kind in EXECUTION_INPUT_KINDS:
-            columns.update(("available_at", "symbol", "source"))
-        elif release.dataset_kind in _FINANCIAL_STATEMENT_KINDS:
-            columns.update(("announcement_date", "report_period", "available_at", "observed_at", "source"))
-        else:
-            columns.add("available_at")
-            columns.add(
-                "report_period"
-                if release.dataset_kind is ReleaseDatasetKind.FINANCIAL_INDICATORS
-                else "trade_date"
-            )
+    if checkpoint is not None:
+        checkpoint()
+    with pq.ParquetFile(directory / item.artifact_path) as parquet:
+        if parquet.metadata.num_rows != item.row_count or not columns.issubset(parquet.schema_arrow.names):
+            raise ReleaseBundleError(f"bundle_dataset_contract_mismatch:{item.code}")
+
+
+def _verify_release_parquet(
+    directory: Path, release: ResearchDatasetRelease, checkpoint: Callable[[], None] | None,
+) -> None:
+    columns = set(release.fields)
+    if release.dataset_kind is ReleaseDatasetKind.BARS:
+        columns.update(RELEASE_FIELDS)
+    elif release.dataset_kind in EXECUTION_INPUT_KINDS:
+        columns.update(("available_at", "symbol", "source"))
+    elif release.dataset_kind in _FINANCIAL_STATEMENT_KINDS:
+        columns.update(("announcement_date", "report_period", "available_at", "observed_at", "source"))
+    elif release.dataset_kind is ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS:
+        columns.update(("effective_from", "effective_to", "available_at", "observed_at", "source"))
+    else:
+        columns.add("available_at")
+        columns.add(
+            "report_period" if release.dataset_kind is ReleaseDatasetKind.FINANCIAL_INDICATORS else "trade_date"
+        )
+    check_item = partial(_check_parquet_item, directory, columns, checkpoint)
+    if len(release.instruments) < _PARQUET_READ_BATCH:
         for item in release.instruments:
-            if checkpoint is not None:
-                checkpoint()
-            with pq.ParquetFile(staging / release.release_id / item.artifact_path) as parquet:
-                if (
-                    parquet.metadata.num_rows != item.row_count
-                    or not columns.issubset(parquet.schema_arrow.names)
-                ):
-                    raise ReleaseBundleError(f"bundle_dataset_contract_mismatch:{item.code}")
+            check_item(item)
+        return
+    # Limited batches keep extra file handles and pending work bounded when cancelling.
+    with ThreadPoolExecutor(max_workers=_PARQUET_READ_WORKERS) as pool:
+        for batch in batched(release.instruments, _PARQUET_READ_BATCH):
+            list(pool.map(check_item, batch))
+
+
+def _verify_parquet(staging: Path, bundle: ReleaseBundle, checkpoint: Callable[[], None] | None) -> None:
+    for release in bundle.releases:
+        _verify_release_parquet(staging / release.release_id, release, checkpoint)
 
 
 def unpack_release_bundle(
     path: Path, staging: Path, *, limit: int = MAX_BUNDLE_BYTES,
     checkpoint: Callable[[], None] | None = None,
+    reuse_root: Path | None = None,
 ) -> ReleaseBundle:
-    """在专用暂存目录逐块校验和解包。停牌与新上市等缺行沿用冻结清单。"""
+    """逐块校验和解包。指定复用根时, 调用方须在提交前复验未解包的目录。"""
     try:
         with zipfile.ZipFile(path) as archive:
             bundle, files = _archive_index(archive, path.stat().st_size, limit)
-            if bundle.unpacked_bytes > shutil.disk_usage(staging).free:
+            reusable = {
+                release.release_id for release in bundle.releases
+                if reuse_root is not None and (reuse_root / release.release_id).is_dir()
+            }
+            members = [(archive.getinfo(name), digest) for name, digest in files.items()]
+            staging_bytes = sum(item.file_size for item, _ in members if item.filename.split("/", 1)[0] not in reusable)
+            if staging_bytes > shutil.disk_usage(staging).free:
                 raise ReleaseBundleError("bundle_insufficient_disk")
-            for name, digest in files.items():
+            created_directories: set[Path] = set()
+            for item, digest in members:
                 if checkpoint is not None:
                     checkpoint()
-                item = archive.getinfo(name)
-                target = staging.joinpath(*name.split("/"))
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(item) as source, target.open("xb") as output:
-                    count, actual = _copy_hashed(source, output, item.file_size, checkpoint)
+                parts = item.filename.split("/")
+                with archive.open(item) as source:
+                    if parts[0] in reusable:
+                        count, actual = _copy_hashed(source, None, item.file_size, checkpoint)
+                    else:
+                        target = staging.joinpath(*parts)
+                        if target.parent not in created_directories:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            created_directories.add(target.parent)
+                        with target.open("xb") as output:
+                            count, actual = _copy_hashed(source, output, item.file_size, checkpoint)
                 if count != item.file_size or actual != digest:
-                    raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{name}")
-        _verify_parquet(staging, bundle, checkpoint)
+                    raise ReleaseBundleError(f"bundle_file_checksum_mismatch:{item.filename}")
+        staged = replace(bundle, releases=tuple(item for item in bundle.releases if item.release_id not in reusable))
+        _verify_parquet(staging, staged, checkpoint)
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise ReleaseBundleError("bundle_unreadable_archive") from exc
     return bundle

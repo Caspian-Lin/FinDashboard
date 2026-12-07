@@ -148,7 +148,7 @@ export function workflowNextForPath(pathname: string): WorkflowNextStep | undefi
 
 /** 顶栏 workflow help 可见性:研究分组页面 + 数据基座 + 回测页。 */
 function isResearchHome(pathname: string): boolean {
-  return pathname === "/research" || pathname === "/research/" || pathname === "/" && RESEARCH_EDITION;
+  return pathname === "/" && RESEARCH_EDITION;
 }
 
 export function isResearchWorkflowPath(pathname: string): boolean {

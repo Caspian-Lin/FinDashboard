@@ -134,6 +134,7 @@ class SyncSpec:
     )
     #: 是否产生 research_sync_batches 行(False = 主数据写入,无批次语义)。
     writes_batch: bool = True
+    include_in_default: bool = True
     #: PER_SYMBOL_RANGE 切片是否必须依赖 symbol 池(恒真,由 shape 决定)。
     #: 空池拒绝语义由框架统一执行,Spec 不重复声明。
 
@@ -172,7 +173,7 @@ class SyncSpecRegistry:
 
     @property
     def specs(self) -> tuple[SyncSpec, ...]:
-        """全部规格,声明序(= 默认执行序)。"""
+        """全部规格,按声明序返回。"""
 
         return tuple(self._specs.values())
 
@@ -181,9 +182,9 @@ class SyncSpecRegistry:
         return frozenset(self._specs)
 
     def default_names(self) -> tuple[str, ...]:
-        """缺省数据集清单(payload 未声明 datasets 时)= 全部,声明序。"""
+        """未显式指定 datasets 时按声明序执行的规格。"""
 
-        return tuple(spec.name for spec in self._specs.values())
+        return tuple(spec.name for spec in self._specs.values() if spec.include_in_default)
 
 
 #: 进程级唯一注册表(pipeline 单体,无多套语义并存的场景)。

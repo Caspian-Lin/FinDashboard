@@ -18,7 +18,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from time import perf_counter
 from typing import Any, NamedTuple, cast
@@ -42,6 +42,7 @@ from finboard_backtest.portfolio.contracts import (
     AssetLotInfo,
     CovarianceFailureMode,
     PortfolioConstraints,
+    RebalancePlan,
     RiskFactorLimit,
     Signal,
 )
@@ -90,6 +91,8 @@ from finboard_backtest.research_run.contracts import (
     FeatureValue,
     LedgerSnapshot,
     NormalizedSignal,
+    RawOrderEvidence,
+    RebalanceInstruction,
     ResearchConstraintViolationError,
     ResearchFill,
     ResearchFillAction,
@@ -118,8 +121,10 @@ from finboard_backtest.research_run.fee_schedule import (
 from finboard_backtest.research_run.raw_execution import (
     ActionAccount,
     Entitlement,
+    RawOpenPolicy,
     VerifiedExecutionMarket,
     frozen_execution_refs,
+    raw_open_policy,
     uses_verified_raw,
 )
 from finboard_backtest.research_run.stage_timing import record_stage_timing
@@ -188,6 +193,7 @@ class PortfolioDecisionInput:
     allow_execution_bar_gap: bool = False
     rank_signal_resolver: RankSignalResolver | None = None
     fee_instruments: Mapping[str, tuple[Market, InstrumentType]] = field(default_factory=dict)
+    gross_target: float | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -200,6 +206,8 @@ class PortfolioDecisionInput:
             raise ValueError("研究成交时间必须晚于决策时间,禁止同 Bar 成交")
         if self.decision_at.date() < self.business_date:
             raise ValueError("decision_at 不能早于业务日期")
+        if self.gross_target is not None and not 0 <= self.gross_target <= 1:
+            raise ValueError("gross_target 必须落在 [0, 1]")
         if not self.candidates or not self.signals:
             raise ValueError("组合流水线输入必须包含候选池和标准化信号")
         candidate_symbols = [item.symbol for item in self.candidates]
@@ -282,6 +290,8 @@ class PortfolioDecisionInput:
         # (replay_source_status / factor_series 条件键同先例)。
         if self.suspended_symbols:
             checksum_payload["suspended_symbols"] = sorted(self.suspended_symbols)
+        if self.gross_target is not None:
+            checksum_payload["gross_target"] = self.gross_target
         if self.position_scores:
             checksum_payload["position_scores"] = self.position_scores
         return checksum_payload
@@ -715,6 +725,9 @@ class PortfolioPipelineAdapter:
         # ResearchConstraintViolationError,与风险退出覆盖同走 REJECTED 语义。
         try:
             execution_model = _execution_model_from_manifest(manifest)
+            open_policy = raw_open_policy(manifest.parameters)
+            if open_policy is not None and execution_model.timing.value != "next_open":
+                raise ValueError("raw_open_policy_requires_next_open")
             stamp_duty_schedule = verified_stamp_duty_schedule(
                 manifest.fee_config, section_overrides(manifest.fee_config),
             )
@@ -781,6 +794,7 @@ class PortfolioPipelineAdapter:
                         target_gross=target_gross,
                         rank_buffer=rank_buffer,
                         historical_stamp_duty=stamp_duty_schedule is not None,
+                        open_policy=open_policy,
                     )
                 except (AllocationError, SizingError, ValueError) as exc:
                     raise ResearchConstraintViolationError(str(exc)) from exc
@@ -907,6 +921,7 @@ class PortfolioPipelineAdapter:
         target_gross: float,
         rank_buffer: RankBuffer | None = None,
         historical_stamp_duty: bool = False,
+        open_policy: RawOpenPolicy | None = None,
     ) -> DecisionBundle:
         if self._raw is not None:
             self._raw.advance(state, item.business_date)
@@ -924,6 +939,9 @@ class PortfolioPipelineAdapter:
             if any(symbol not in item.lot_info or item.lot_info[symbol].multiplier != 1 for symbol in symbols):
                 raise ValueError("raw_execution_stock_lot_metadata_required")
             price_field = "open" if execution_model.timing.value == "next_open" else "close"
+            if open_policy is not None:
+                session, _ = open_policy.sessions(market.calendar, item.business_date)
+                item = replace(item, execution_at=datetime.combine(session, time(1, 30), UTC))
             execution_day = item.execution_at.date()
             prices: dict[str, float] = {}
             execution_prices: dict[str, float] = {}
@@ -935,7 +953,10 @@ class PortfolioPipelineAdapter:
                 prices[symbol] = float(market.mark(symbol, item.business_date))
                 lot_info[symbol] = replace(
                     lot_info[symbol],
-                    available_volume=market.prior_volume(symbol, execution_day),
+                    available_volume=market.prior_volume(
+                        symbol, item.business_date + timedelta(days=1)
+                        if open_policy is not None else execution_day,
+                    ),
                     max_participation=execution_model.max_volume_participation,
                 )
             bound_ids = (ref[0] for ref in frozen_execution_refs(manifest.parameters).values())
@@ -1006,6 +1027,15 @@ class PortfolioPipelineAdapter:
         # 模块级互相导入会构成环。
         from finboard_backtest.research_run.signal_engine import _features_by_source
 
+        if item.gross_target is not None:
+            from finboard_backtest.research_run.industry_rotation import INDUSTRY_LIMIT
+
+            target_gross = item.gross_target
+            constraints = replace(
+                constraints,
+                max_weight_per_asset=min(constraints.max_weight_per_asset, 0.08),
+                max_weight_per_sleeve=min(constraints.max_weight_per_sleeve, INDUSTRY_LIMIT),
+            )
         declared_factors = {limit.factor for limit in constraints.risk_factor_limits}
         max_positions = manifest.max_positions
         observations = _features_by_source(item.features) if declared_factors else {}
@@ -1075,6 +1105,11 @@ class PortfolioPipelineAdapter:
                 for symbol, weight in sorted(retained_weights.items())
             )
         constraint_outcomes = to_research_constraint_outcomes(built)
+        if item.gross_target is not None and any(
+            code not in item.sleeve_map and weight > MAX_WEIGHT_EPSILON
+            for code, weight in target_after_constraints.weights.items()
+        ):
+            raise ResearchConstraintViolationError("industry_rotation_retained_target_membership_unverified")
         failed_hard = [
             outcome.constraint
             for outcome in constraint_outcomes
@@ -1158,11 +1193,16 @@ class PortfolioPipelineAdapter:
             for result in feasibility
         )
 
+        sizing_lots = item.lot_info
+        if open_policy is not None:
+            # Keep the target quantities in the plan so a capacity shortfall
+            # can be retried. Feasibility above retains its prior-volume limit.
+            sizing_lots = {code: replace(info, max_participation=None) for code, info in sizing_lots.items()}
         plan = solve_sizing(
             SizingInput(
                 target=target_after_risk,
                 capital=float(equity),
-                lot_info=item.lot_info,
+                lot_info=sizing_lots,
                 prices=item.prices,
                 current_positions=current_positions,
                 # issue #482:费用参数读生效执行模型(fee_config.overrides
@@ -1187,21 +1227,29 @@ class PortfolioPipelineAdapter:
             and instruction.action is ResearchFillAction.OPEN_LONG for instruction in instructions
         ):
             raise ResearchConstraintViolationError("换手保留的无信号标的不能增持")
-        corporate_events: list[str] = []
-        if self._raw is not None:
-            corporate_events = self._raw.open_day(state, item.execution_at.date())
-        orders, fills = _execute_research_plan(
-            manifest=manifest,
-            item=item,
-            index=index,
-            plan=plan,
-            instructions=instructions,
-            state=state,
-            execution_model=execution_model,
-            turnover_notional_cap=execution_turnover_cap,
-            forced_sales=forced_sales,
-            verified_market=self._raw.market if self._raw is not None else None,
-        )
+        marks: dict[str, float] | None
+        if open_policy is not None:
+            assert self._raw is not None
+            orders, fills, marks = _execute_raw_open_plan(
+                manifest, item, index, plan, instructions, state, execution_model,
+                timeline=self._raw, policy=open_policy, turnover_notional_cap=execution_turnover_cap,
+                forced_sales=forced_sales, historical_stamp_duty=historical_stamp_duty,
+            )
+        else:
+            corporate_events = self._raw.open_day(state, item.execution_at.date()) if self._raw else []
+            orders, fills = _execute_research_plan(
+                manifest=manifest,
+                item=item,
+                index=index,
+                plan=plan,
+                instructions=instructions,
+                state=state,
+                execution_model=execution_model,
+                turnover_notional_cap=execution_turnover_cap,
+                forced_sales=forced_sales,
+                verified_market=self._raw.market if self._raw is not None else None,
+            )
+            marks = self._raw.close_day(state, item.execution_at.date(), corporate_events) if self._raw else None
         if execution_turnover_cap is not None:
             traded = sum((_notional(fill.quantity, fill.price, item.lot_info[fill.symbol])
                           for fill in fills if not _forced_sale(fill.action, fill.symbol, forced_sales)),
@@ -1212,7 +1260,6 @@ class PortfolioPipelineAdapter:
                 before_value=None, after_value=actual, limit=turnover_limit, hard=True,
                 reason="实际成交金额按决策前权益计算半双边换手,强制风控卖出单列豁免",
             ),)
-        marks = self._raw.close_day(state, item.execution_at.date(), corporate_events) if self._raw else None
         positions, ledger = _mark_after_execution(
             state, item, mark_from_decision=manifest.requires_execution_session_bar, marks=marks,
         )
@@ -1840,6 +1887,206 @@ def _forced_sale(action: ResearchFillAction, symbol: str, forced_sales: frozense
     return action is ResearchFillAction.CLOSE_LONG and (None in forced_sales or symbol in forced_sales)
 
 
+def _execute_raw_open_plan(
+    manifest: ResearchRunManifest,
+    item: PortfolioDecisionInput,
+    index: int,
+    plan: RebalancePlan,
+    instructions: tuple[RebalanceInstruction, ...],
+    state: _PipelineState,
+    execution_model: ExecutionModel,
+    *,
+    timeline: _RawTimeline,
+    policy: RawOpenPolicy,
+    turnover_notional_cap: Decimal | None,
+    forced_sales: frozenset[str | None],
+    historical_stamp_duty: bool,
+) -> tuple[tuple[ResearchOrder, ...], tuple[ResearchFill, ...], dict[str, float]]:
+    first, retry = policy.sessions(timeline.market.calendar, item.business_date)
+    timeline.advance(state, first - timedelta(days=1))
+    opening_shortfall = state.fill_shortfall
+    order_minimums = _research_order_minimums(manifest, item)
+    ordered = sorted(instructions, key=lambda instruction: (
+        instruction.action is not ResearchFillAction.CLOSE_LONG,
+        -item.position_scores.get(instruction.symbol, 0.0), instruction.symbol,
+    ))
+    events = timeline.open_day(state, first)
+    orders, fills = _execute_raw_open_attempt(
+        manifest, item, index, plan, ordered, state, execution_model,
+        market=timeline.market, turnover_cap=turnover_notional_cap, forced_sales=forced_sales,
+    )
+    marks = timeline.close_day(state, first, events)
+    filled_by_order = {fill.research_order_id: fill.quantity for fill in fills}
+    first_orders = {order.instruction_id: order for order in orders}
+    retries: list[RebalanceInstruction] = []
+    expired: dict[str, Decimal] = {}
+    for instruction in ordered:
+        primary = first_orders[instruction.instruction_id]
+        remaining = abs(instruction.delta_quantity) - filled_by_order.get(primary.research_order_id, Decimal())
+        if not remaining:
+            continue
+        symbol = instruction.symbol
+        held = state.positions[symbol].quantity if symbol in state.positions else Decimal()
+        minimum = order_minimums.get(symbol, item.lot_info[symbol].lot_size)
+        buy = instruction.action is ResearchFillAction.OPEN_LONG
+        full_exit = not buy and instruction.target_quantity == 0 and remaining == held
+        if symbol in item.rejected_symbols or (remaining < minimum and not full_exit):
+            expired[primary.research_order_id] = remaining
+            continue
+        retries.append(replace(
+            instruction, current_quantity=held, delta_quantity=remaining if buy else -remaining,
+        ))
+    if retries:
+        if turnover_notional_cap is not None:
+            turnover_notional_cap -= sum((
+                _notional(fill.quantity, fill.price, item.lot_info[fill.symbol])
+                for fill in fills if not _forced_sale(fill.action, fill.symbol, forced_sales)
+            ), Decimal())
+        retry_lot_info = item.lot_info
+        if historical_stamp_duty:
+            multiplier = research_fee_multiplier(manifest.fee_config.get("cost_multiplier", 1))
+            retry_lot_info = {
+                code: replace(info, stamp_tax_rate=multiplier * tax)
+                if (tax := historical_stamp_duty_rate(retry, *item.fee_instruments[code])) is not None
+                else info
+                for code, info in item.lot_info.items()
+            }
+        retry_item = replace(
+            item, execution_at=datetime.combine(retry, time(1, 30), UTC),
+            execution_prices={
+                code: float(price) for code in {instruction.symbol for instruction in retries}
+                if (price := timeline.market.bar_price(code, retry, "open")) is not None
+            },
+            lot_info=retry_lot_info,
+        )
+        events = timeline.open_day(state, retry)
+        retry_orders, retry_fills = _execute_raw_open_attempt(
+            manifest, retry_item, index, plan, retries, state, execution_model,
+            market=timeline.market, turnover_cap=turnover_notional_cap, forced_sales=forced_sales,
+            first_orders=first_orders,
+        )
+        marks = timeline.close_day(state, retry, events)
+        orders += retry_orders
+        fills += retry_fills
+        retry_quantities = {fill.research_order_id: fill.quantity for fill in retry_fills}
+        for order in retry_orders:
+            assert order.raw_open is not None
+            expired[order.research_order_id] = (
+                order.raw_open.requested_quantity - retry_quantities.get(order.research_order_id, Decimal())
+            )
+
+    final_orders = []
+    state.fill_shortfall = opening_shortfall + sum((
+        _notional(Decimal(str(trade.unfilled_shares)), item.prices[trade.symbol], item.lot_info[trade.symbol])
+        for trade in plan.trades if trade.unfilled_shares > 0
+    ), Decimal())
+    for order in orders:
+        if quantity := expired.get(order.research_order_id, Decimal()):
+            assert order.raw_open is not None
+            state.fill_shortfall += _notional(quantity, item.prices[order.symbol], item.lot_info[order.symbol])
+            order = replace(order, raw_open=replace(order.raw_open, expired_quantity=quantity))
+        final_orders.append(order)
+    return tuple(final_orders), fills, marks
+
+
+def _execute_raw_open_attempt(
+    manifest: ResearchRunManifest,
+    item: PortfolioDecisionInput,
+    index: int,
+    plan: RebalancePlan,
+    instructions: Sequence[RebalanceInstruction],
+    state: _PipelineState,
+    execution_model: ExecutionModel,
+    *,
+    market: VerifiedExecutionMarket,
+    turnover_cap: Decimal | None,
+    forced_sales: frozenset[str | None],
+    first_orders: Mapping[str, ResearchOrder] | None = None,
+) -> tuple[tuple[ResearchOrder, ...], tuple[ResearchFill, ...]]:
+    day = item.execution_at.date()
+    namespace = _pipeline_namespace(manifest)
+    minimums = _research_order_minimums(manifest, item)
+    suffix = ":R" if first_orders is not None else ""
+    submitted_at = datetime.combine(day, time(1, 15), UTC)
+    available = state.cash
+    submitted = []
+    declined = []
+    by_instruction = {}
+    for offset, instruction in enumerate(instructions):
+        symbol = instruction.symbol
+        requested = abs(instruction.delta_quantity)
+        reference = market.prior_close(symbol, day)
+        buy = instruction.action is ResearchFillAction.OPEN_LONG
+        evidence = RawOrderEvidence(
+            attempted_at=item.execution_at, requested_quantity=requested,
+            cash_at_submission=available, reference_price=reference,
+            parent_order_id=first_orders[instruction.instruction_id].research_order_id
+            if first_orders is not None else None,
+        )
+        quantity = requested
+        reject_reason = None
+        if reference is None:
+            reject_reason = "raw_open_reference_unavailable"
+        elif buy:
+            info = item.lot_info[symbol]
+            rate, minimum, slippage = _order_fee_terms(info, execution_model)
+            quantity -= Decimal(_clip_buy_quantity_to_cash(
+                fill_quantity=int(requested), price=reference, info=info, available_cash=available,
+                commission_rate=rate, commission_min=minimum, slippage_bps=slippage,
+            ))
+            if quantity < minimums.get(symbol, info.lot_size):
+                reject_reason = "raw_open_cash_below_minimum"
+            else:
+                notional = _notional(quantity, reference, info)
+                available -= (
+                    notional + max(notional * Decimal(str(rate)), Decimal(str(minimum)))
+                    + notional * Decimal(str(slippage)) / Decimal("10000")
+                )
+        elif requested < minimums.get(symbol, 0):
+            book = state.positions.get(symbol)
+            if book is None or instruction.target_quantity or requested != book.quantity:
+                reject_reason = "申报数量低于板块最低限制(minimum_order_quantity)"
+            else:
+                instruction = replace(instruction, current_quantity=book.quantity)
+        if reject_reason is not None:
+            declined.append(ResearchOrder(
+                research_order_id=f"{namespace}:O:{index:08d}:D{offset:04d}{suffix}",
+                instruction_id=instruction.instruction_id, symbol=symbol, action=instruction.action,
+                quantity=requested,
+                status=ResearchOrderStatus.EXPIRED if first_orders is not None else ResearchOrderStatus.REJECTED,
+                reject_reason=reject_reason,
+                raw_open=evidence,
+            ))
+            continue
+        submitted.append(replace(instruction, delta_quantity=quantity if buy else -quantity))
+        by_instruction[instruction.instruction_id] = replace(evidence, submitted_at=submitted_at)
+    orders, fills = _execute_research_plan(
+        manifest=manifest, item=item, index=index, plan=plan, instructions=tuple(submitted),
+        state=state, execution_model=execution_model, turnover_notional_cap=turnover_cap,
+        forced_sales=forced_sales, verified_market=market, opening_cash=state.cash,
+        order_suffix=suffix,
+    )
+    sales = {fill.research_order_id for fill in fills if fill.action is ResearchFillAction.CLOSE_LONG}
+    recorded = []
+    for order in orders:
+        evidence = by_instruction[order.instruction_id]
+        if order.research_order_id in sales:
+            evidence = replace(evidence, proceeds_available_at=datetime.combine(day, time(7), UTC))
+        status = order.status
+        if first_orders is not None and status is ResearchOrderStatus.REJECTED:
+            status = ResearchOrderStatus.EXPIRED
+        recorded.append(replace(order, status=status, raw_open=evidence))
+    return (*recorded, *declined), fills
+
+
+def _order_fee_terms(info: AssetLotInfo, execution_model: ExecutionModel) -> tuple[float, float, float]:
+    return (
+        info.commission_rate if info.commission_rate is not None else execution_model.commission_rate,
+        info.commission_min if info.commission_min is not None else execution_model.minimum_commission,
+        float(info.slippage_bps if info.slippage_bps > 0 else execution_model.slippage_bps),
+    )
+
+
 def _execute_research_plan(
     *,
     manifest: ResearchRunManifest,
@@ -1852,10 +2099,9 @@ def _execute_research_plan(
     turnover_notional_cap: Decimal | None = None,
     forced_sales: frozenset[str | None] = frozenset(),
     verified_market: VerifiedExecutionMarket | None = None,
+    opening_cash: Decimal | None = None,
+    order_suffix: str = "",
 ) -> tuple[tuple[ResearchOrder, ...], tuple[ResearchFill, ...]]:
-    from finboard_backtest.portfolio.contracts import RebalancePlan
-    from finboard_backtest.research_run.contracts import RebalanceInstruction
-
     assert isinstance(plan, RebalancePlan)
     typed_instructions = cast(tuple[RebalanceInstruction, ...], instructions)
     namespace = _pipeline_namespace(manifest)
@@ -1886,7 +2132,7 @@ def _execute_research_plan(
         order_minimum = order_minimums.get(instruction.symbol)
         if order_minimum is not None:
             info = replace(info, lot_size=1)
-        order_id = f"{namespace}:O:{index:08d}:{offset:04d}"
+        order_id = f"{namespace}:O:{index:08d}:{offset:04d}{order_suffix}"
         reject_reason: str | None = None
         ratio = item.fill_ratio_by_symbol.get(instruction.symbol, 1.0)
         raw_fill_quantity = int(order_quantity * Decimal(str(ratio)))
@@ -1973,21 +2219,7 @@ def _execute_research_plan(
         assert execution_price is not None
         fill_price = Decimal(str(execution_price))
         # issue #482:费用回退值读生效执行模型(fee_config.overrides 已并入)。
-        commission_rate = (
-            info.commission_rate
-            if info.commission_rate is not None
-            else execution_model.commission_rate
-        )
-        commission_min = (
-            info.commission_min
-            if info.commission_min is not None
-            else execution_model.minimum_commission
-        )
-        slippage_bps = (
-            info.slippage_bps
-            if info.slippage_bps > 0
-            else execution_model.slippage_bps
-        )
+        commission_rate, commission_min, slippage_bps = _order_fee_terms(info, execution_model)
         # issue #337:末端买入按可用现金裁剪 —— sizing 按决策价预算、成交按
         # 执行价结算,价差漂移逐笔累积会把现金缓冲吃穿;削减不足一手的末端
         # 买入并记入 fill_shortfall,而不是让整条 run 被「现金为负」拒绝。
@@ -1997,7 +2229,7 @@ def _execute_research_plan(
                 fill_quantity=fill_quantity,
                 price=fill_price,
                 info=info,
-                available_cash=state.cash,
+                available_cash=state.cash if opening_cash is None else min(opening_cash, state.cash),
                 commission_rate=commission_rate,
                 commission_min=commission_min,
                 slippage_bps=float(slippage_bps),
@@ -2079,7 +2311,7 @@ def _execute_research_plan(
             )
             tax = notional * Decimal(str(tax_rate))
         fill = ResearchFill(
-            research_fill_id=f"{namespace}:F:{index:08d}:{offset:04d}",
+            research_fill_id=f"{namespace}:F:{index:08d}:{offset:04d}{order_suffix}",
             research_order_id=order_id,
             symbol=instruction.symbol,
             action=instruction.action,
@@ -2090,7 +2322,11 @@ def _execute_research_plan(
             slippage=slippage,
             filled_at=item.execution_at,
         )
-        _apply_research_fill(state, fill, info, item.business_date)
+        _apply_research_fill(
+            state, fill, info, item.business_date if opening_cash is None else fill.filled_at.date()
+        )
+        if opening_cash is not None and buy:
+            opening_cash -= notional + commission + slippage
         if max_positions is not None:
             if state.positions[fill.symbol].quantity > 0:
                 held.add(fill.symbol)

@@ -477,6 +477,100 @@ def test_star_market_order_minimum_and_increment(manifest_factory, quantity, acc
         assert "minimum_order_quantity" in (orders[0].reject_reason or "")
 
 
+@pytest.mark.parametrize("share_ratio", [Decimal(), Decimal("0.3")])
+def test_raw_open_rechecks_star_exit_after_share_credit(manifest_factory, share_ratio: Decimal) -> None:
+    from finboard_backtest.research_run.portfolio_pipeline import (
+        _BookPosition,
+        _execute_raw_open_plan,
+        _RawTimeline,
+    )
+    from finboard_backtest.research_run.raw_execution import (
+        Distribution,
+        RawOpenPolicy,
+        VerifiedExecutionMarket,
+    )
+
+    base = _input()
+    day, first, retry = date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6)
+    code = "688303.SH"
+
+    class MarketFixture(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [day, first, retry]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
+
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            if not share_ratio:
+                return {}
+            return {day: (Distribution(
+                "cash_or_stock_distribution", day, day, retry, None, retry, Decimal(), share_ratio,
+            ),)}
+
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal(10)
+
+        def prior_close(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1)
+
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            return None
+
+        def size_cap(self, symbol: str, day: date, participation: float) -> int:
+            return 200 if day == first else 1_000
+
+    manifest = replace(_manifest(manifest_factory), parameters={
+        "decision_execution_policy_version": DECISION_EXECUTION_POLICY_VERSION,
+    })
+    item = replace(
+        base, execution_at=datetime(2025, 1, 3, 1, 30, tzinfo=UTC),
+        prices={code: 10.0}, execution_prices={code: 10.0},
+        lot_info={code: AssetLotInfo(code=code, lot_size=1)}, features=(),
+        candidates=(replace(base.candidates[0], symbol=code),),
+        signals=(replace(base.signals[0], symbol=code),), sleeve_map={code: "equity"},
+    )
+    plan = RebalancePlan(
+        trades=[], total_capital=3_500, cash_before=0, cash_after=3_500,
+        est_commission=0, est_tax=0, total_turnover=0, as_of=day,
+        strategy_id=manifest.strategy_spec.strategy_id,
+    )
+    instruction = RebalanceInstruction(
+        instruction_id="RR-star-raw-exit", symbol=code, action=ResearchFillAction.CLOSE_LONG,
+        target_quantity=Decimal(), current_quantity=Decimal(350), delta_quantity=Decimal(-350),
+        lot_size=1, estimated_value=Decimal(3_500), reason="科创板全清",
+    )
+    state = _PipelineState(
+        cash=Decimal(), positions={code: _BookPosition(Decimal(350), Decimal(10), opened_on=day)},
+    )
+    orders, fills, _ = _execute_raw_open_plan(
+        manifest, item, 0, plan, (instruction,), state, manifest.strategy_spec.execution_model,
+        timeline=_RawTimeline(MarketFixture()), policy=RawOpenPolicy(0),
+        turnover_notional_cap=None, forced_sales=frozenset(), historical_stamp_duty=False,
+    )
+    primary, child = orders
+    assert fills[0].quantity == Decimal(200)
+    assert child.raw_open is not None
+    assert child.raw_open.requested_quantity == Decimal(150)
+    assert child.raw_open.parent_order_id == primary.research_order_id
+    if share_ratio:
+        assert len(fills) == 1
+        assert child.status is ResearchOrderStatus.EXPIRED
+        assert "minimum_order_quantity" in (child.reject_reason or "")
+        assert child.raw_open.expired_quantity == Decimal(150)
+        assert child.raw_open.submitted_at is None
+        assert state.positions[code].quantity == Decimal(255)
+    else:
+        assert [fill.quantity for fill in fills] == [Decimal(200), Decimal(150)]
+        assert not state.positions[code].quantity
+
+
 @pytest.mark.asyncio
 async def test_formal_pipeline_generates_complete_research_lifecycle(
     manifest_factory,
@@ -856,6 +950,128 @@ async def test_benchmark_symbol_prefers_config_over_plan(manifest_factory) -> No
     decisions = await _collect_decisions(adapter, manifest)
     report = adapter.build_report(manifest, decisions)
     assert report.benchmark_symbol == "000300.SH"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capital", ["300000", "500000"])
+@pytest.mark.parametrize("first_sale_block", [None, "execution_suspended", "execution_price_limit"])
+async def test_verified_open_retries_cash_and_reprices_stamp_duty_at_fill(
+    manifest_factory, capital: str, first_sale_block: str | None,
+) -> None:
+    from finboard_backtest.research_run.checkpoint_resume import _rebuild_order
+    from finboard_backtest.research_run.contracts import to_json_value
+    from finboard_backtest.research_run.raw_execution import Distribution, VerifiedExecutionMarket
+
+    a, b, _ = SYMBOLS
+    second_open, retry_open = date(2023, 8, 25), date(2023, 8, 28)
+
+    class MarketFixture(VerifiedExecutionMarket):
+        def __init__(self) -> None:
+            self.calendar = [date(2023, 8, day) for day in (22, 23, 24, 25, 28, 29)]
+            self.actions = lru_cache(maxsize=1)(self._read_actions)
+
+        def _read_actions(self, symbol: str) -> dict[date, tuple[Distribution, ...]]:
+            return {}
+
+        def bar_price(self, symbol: str, day: date, field: str) -> Decimal:
+            return Decimal(10)
+
+        def prior_close(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def mark(self, symbol: str, day: date) -> Decimal:
+            return Decimal(10)
+
+        def factor(self, symbol: str, day: date) -> Decimal:
+            return Decimal(1)
+
+        def prior_volume(self, symbol: str, day: date) -> int:
+            # 20,000 元可以在 8 月 25 日成交。余量在税率切换后的首日撮合。
+            return 20_000 if symbol == a and day == second_open else 2_000_000
+
+        def reject_reason(
+            self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
+        ) -> str | None:
+            return first_sale_block if (symbol, day, buy) == (a, second_open, False) else None
+
+    base = _manifest(manifest_factory)
+    portfolio = base.strategy_spec.portfolio_policy.model_copy(update={
+        "max_positions": 2, "target_gross_exposure": 0.9, "max_target_weight": 1.0,
+        "rebalance_threshold": 0.0,
+    })
+    execution = base.strategy_spec.execution_model.model_copy(update={
+        "commission_rate": 0.0, "minimum_commission": 0.0, "slippage_bps": 0.0,
+        "max_volume_participation": 0.1,
+    })
+    spec = base.strategy_spec.model_copy(update={
+        "portfolio_policy": portfolio, "execution_model": execution,
+    })
+    fee = {"stamp_duty_schedule": "cn_stock_stamp_duty_v1", "commission_rate": 0.0,
+           "minimum_commission": 0.0, "slippage_bps": 0.0}
+    manifest = replace(
+        base, initial_capital=Decimal(capital), strategy_spec=spec,
+        strategy_spec_checksum=stable_checksum(spec.canonical_payload()),
+        fee_config={"overrides": fee, "stamp_duty_schedule": freeze_stamp_duty_schedule(fee)},
+        portfolio_config={"overrides": {"max_weight_per_asset": 1.0,
+                                        "max_weight_per_sleeve": 1.0, "max_risk_contribution": 1.0}},
+        parameters={
+            "decision_schedule": {"kind": "custom", "dates": ["2023-08-22", "2023-08-24"]},
+            "fee_policy_version": FEE_POLICY_VERSION,
+            "execution_price_mode": "verified_raw",
+            "raw_open_policy": {"version": "settled_open_retry_v1"},
+            "position_limit_policy_version": POSITION_LIMIT_POLICY_VERSION,
+            "raw_open_calendar": [day.isoformat() for day in MarketFixture().calendar],
+            "raw_execution_inputs": {
+                role: {"release_id": role, "checksum": "b" * 64}
+                for role in ("raw_bars", "daily_constraints", "corporate_actions")
+            },
+        },
+    )
+
+    def rotation(day: int, symbol: str) -> PortfolioDecisionInput:
+        item = _input(covariance=_covariance())
+        cutoff = datetime(2023, 8, day, 10, tzinfo=UTC)
+        return replace(
+            item, business_date=cutoff.date(), decision_at=cutoff, execution_at=cutoff + timedelta(days=1),
+            features=tuple(replace(feature, available_at=cutoff) for feature in item.features),
+            signals=tuple(signal for signal in item.signals if signal.symbol == symbol),
+            fee_instruments=dict.fromkeys(SYMBOLS, (Market.A_SHARE, InstrumentType.STOCK)),
+        )
+
+    adapter = PortfolioPipelineAdapter(
+        strategy_kind=manifest.strategy_kind, verified_market=MarketFixture(),
+        decision_inputs=(rotation(22, a), rotation(24, b)),
+    )
+    first, second = await _collect_decisions(adapter, manifest)
+    sales = [fill for fill in second.fills if fill.action is ResearchFillAction.CLOSE_LONG]
+    if first_sale_block is None:
+        assert [fill.filled_at.date() for fill in sales] == [second_open, retry_open]
+        assert sales[0].quantity == Decimal("2000")
+        assert sales[0].tax == Decimal("20")
+    else:
+        assert [fill.filled_at.date() for fill in sales] == [retry_open]
+        assert any(first_sale_block in (order.reject_reason or "") for order in second.orders)
+    assert sales[-1].tax == sales[-1].quantity * sales[-1].price * Decimal("0.0005")
+    buys = [fill for fill in second.fills if fill.action is ResearchFillAction.OPEN_LONG]
+    assert {fill.filled_at.date() for fill in buys} == (
+        {second_open, retry_open} if first_sale_block is None else {second_open}
+    )
+    before_trading = first.ledger.cash
+    assert sum(fill.quantity * fill.price for fill in buys if fill.filled_at.date() == second_open) <= before_trading
+    assert second.ledger.tax_paid == sum(fill.tax for fill in sales)
+    assert second.ledger.cash == (
+        before_trading + sum(fill.quantity * fill.price - fill.tax for fill in sales)
+        - sum(fill.quantity * fill.price for fill in buys)
+    )
+    for order in second.orders:
+        assert _rebuild_order(to_json_value(order), "order") == order
+    assert any(order.raw_open is not None and order.raw_open.parent_order_id for order in second.orders)
+    quantities: dict[tuple[str, ResearchPositionSide], Decimal] = defaultdict(Decimal)
+    seen: set[str] = set()
+    for decision in (first, second):
+        ResearchRunCoordinator._validate_decision(
+            decision, manifest=manifest, position_quantities=quantities, seen_fill_ids=seen,
+        )
 
 
 @pytest.mark.asyncio

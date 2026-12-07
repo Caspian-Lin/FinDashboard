@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import Select, insert, select
+from sqlalchemy import Select, insert, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -42,6 +42,7 @@ from finboard_data.research import (
     DividendRecord,
     FinancialIndicator,
     IncomeStatement,
+    IndustryMembership,
 )
 from finboard_persistence.models import (
     ConvertibleMetadataModel,
@@ -58,10 +59,14 @@ from finboard_persistence.models import (
     ResearchDividendModel,
     ResearchFinancialIndicatorModel,
     ResearchIncomeStatementModel,
+    ResearchIndustryClassificationModel,
+    ResearchIndustryMembershipModel,
     ResearchInstrumentProfileModel,
+    ResearchSyncBatchModel,
 )
 from finboard_persistence.profile_metadata import ProfileMetadataLookup
 from finboard_persistence.repo import InstrumentRepository
+from finboard_persistence.research_repo import ResearchDataset, SyncBatchStatus, _industry_from_orm
 from finboard_shared.types import (
     AssetClass,
     DatasetQualityStatus,
@@ -571,6 +576,7 @@ class ResearchDatasetReleaseService:
             ReleaseDatasetKind.BALANCE_SHEETS,
             ReleaseDatasetKind.CASHFLOW_STATEMENTS,
             ReleaseDatasetKind.DIVIDENDS,
+            ReleaseDatasetKind.INDUSTRY_MEMBERSHIPS,
         ):
             raise ReleaseCapabilityError(
                 f"{spec.dataset_kind.value} 发布要求 source=tushare "
@@ -679,6 +685,39 @@ class ResearchTableReleaseSource:
             model=ResearchIncomeStatementModel,
             convert=_income_statements_from_row,
         )
+
+    async def industry_memberships(
+        self, *, symbols: Sequence[str], start_date: date, end_date: date,
+    ) -> dict[str, list[IndustryMembership]]:
+        batch = ResearchSyncBatchModel
+        model = ResearchIndustryMembershipModel
+        key = (model.symbol, model.taxonomy, model.level3_code, model.valid_from)
+        filters = (
+            batch.dataset == ResearchDataset.INDUSTRY_MEMBERSHIPS.value,
+            batch.source == "tushare", batch.status == SyncBatchStatus.PUBLISHED.value,
+            batch.parameters["current_only"].as_boolean().is_(False),
+            model.symbol.in_(symbols), model.valid_from <= end_date,
+        )
+        # 保留同一成员键的全部修订。较晚观察可能把有效期改到发布起点之前。
+        overlapping = select(*key).join(batch, batch.id == model.batch_id).where(
+            *filters, model.valid_to.is_(None) | (model.valid_to > start_date),
+        ).distinct()
+        rows = await self._rows(select(model).join(batch, batch.id == model.batch_id).where(
+            *filters, tuple_(*key).in_(overlapping),
+        ))
+        if not rows:
+            return {}
+        classification = ResearchIndustryClassificationModel
+        names = await self._rows(select(classification).where(
+            classification.batch_id.in_({row.batch_id for row in rows}),
+        ))
+        lookup: dict[int, dict[tuple[str, int, str], str]] = {}
+        for row in names:
+            lookup.setdefault(row.batch_id, {})[(row.taxonomy, row.level, row.industry_code)] = row.industry_name
+        result: dict[str, list[IndustryMembership]] = {}
+        for row in rows:
+            result.setdefault(row.symbol, []).append(_industry_from_orm(row, lookup[row.batch_id]))
+        return result
 
     async def balance_sheets(
         self,

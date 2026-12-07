@@ -588,7 +588,7 @@ def register(mcp: MCPServer) -> None:
             "coverage_pct/symbol_count/release/batch/warnings。"
             "利润表、资产负债表、现金流量表的 coverage_pct 是逐代码报告期覆盖率的平均值。"
             "可选 dataset(bars|daily_metrics|financial_indicators|"
-            "convertible_metrics|income_statements|balance_sheets|"
+            "convertible_metrics|income_statements|industry_memberships|balance_sheets|"
             "cashflow_statements|dividends|profiles|suspensions)/ "
             "status(usable|ingested_not_published|blocked|not_ingested|"
             "stale|unknown)/ q(标题模糊)。分页 limit 1..500(默认 50)、"

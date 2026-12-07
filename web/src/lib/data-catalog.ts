@@ -312,6 +312,7 @@ export const CATALOG_DATASET_LABELS: Record<string, { zh: string; en: string }> 
   financial_indicators: { zh: "财务指标", en: "Financial indicators" },
   convertible_metrics: { zh: "可转债指标", en: "Convertible metrics" },
   income_statements: { zh: "利润表", en: "Income statements" },
+  industry_memberships: { zh: "历史行业成员", en: "Historical industry membership" },
   balance_sheets: { zh: "资产负债表", en: "Balance sheets" },
   cashflow_statements: { zh: "现金流量表", en: "Cashflow statements" },
   dividends: { zh: "分红送股", en: "Dividends" },
