@@ -41,8 +41,8 @@
 
 模拟域只读查询已发布的 `ResearchStrategySpec`、completed `ResearchRun` 及其
 signal artifact。创建会话时，策略 checksum、策略 ID 和数据发布 ID 必须与
-ResearchRun 冻结清单完全一致。每个决策还必须引用该 run 中真实存在的
-`decision_id + signal trace`，不能用自然语言声明“已经验证”。
+ResearchRun 冻结清单完全一致。历史决策使用绑定运行已冻结的决策及信号产物。
+启用前瞻的会话可从可见行情生成新信号，或验证另一已完成运行的信号产物。
 
 ## 账户与会话状态
 

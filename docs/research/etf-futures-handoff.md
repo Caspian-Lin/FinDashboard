@@ -77,10 +77,10 @@ uv run finboard data bundle import futures-sample.zip
 uv run finboard data bundle export-futures-replay --execution-release futures-sample-v1-execution --intraday-release futures-sample-v1-intraday --symbol AU2508.SHFE --start 2025-06-16 --end 2025-06-16 | Set-Content -Encoding utf8NoBOM replay.jsonl
 ```
 
-以上导出命令使用 PowerShell 7。回放多份合约可重复传 `--symbol`，输出统一按可见时间排序。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将策略决策和行情按证据时点交替提交。 [期货字段、单位和最小样例](futures-data-import.md) · [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
+以上导出命令使用 PowerShell 7。回放多份合约可重复传 `--symbol`，输出统一按可见时间排序。带时区的事件时间可能以 UTC 序列化，交易日字段保留交易所口径。每行可作为 `POST /api/simulation/sessions/{id}/market-events` 的请求体。进程可将策略决策和行情按证据时点交替提交。 [期货字段、单位和最小样例](futures-data-import.md) · [发布包导入说明](release-bundles.md) · [模拟盘 API](../simulation_trading.md)
 
 ## 本轮验收的边界
 
-隔离 PostgreSQL 与合成行情覆盖日历变化、临停、成交容量、费用、换月、账本、恢复和幂等性。完整只读行情、实际费表、真实开盘及三个月前瞻结果依赖选定的数据源。日级开盘及分钟成交都带模型假设，证据里区分粒度。
+隔离 PostgreSQL 与合成行情覆盖日历变化、临停、成交容量、费用、换月、账本、恢复和幂等性。156 项最终链路专项与 218 项 Web 测试通过。期货 CLI 已从空库跑通构包、预览、导入和导出，核对前一自然日夜盘与两合约结算的回放顺序。完整只读行情、实际费表、真实开盘及三个月前瞻结果依赖选定的数据源。日级开盘及分钟成交都带模型假设，证据里区分粒度。
 
 按项目端到端验收核对时，本轮在模拟域检查账户、委托、成交、持仓、账本和恢复。数据和费用对账完成后，实盘准入依次走研究、回测、样本外、行情回放、模拟、影子和小资金验证。 [端到端验收](../../phase1_doc.md#34-端到端验收测试)
