@@ -25,7 +25,10 @@ RAW_EXECUTION_KINDS = {
     "corporate_actions": ReleaseDatasetKind.CORPORATE_ACTIONS,
 }
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
+_MIN_DAY_NUMBER = date.min.toordinal() - _EPOCH_ORDINAL
+_MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
 _BAR_COLUMNS = ("open", "close", "volume")
+_NO_FULL_SESSION_HALTS: frozenset[date] = frozenset()
 RAW_OPEN_POLICY_VERSION = "settled_open_retry_v1"
 RAW_OPEN_CALENDAR_KEY = "raw_open_calendar"
 
@@ -111,6 +114,23 @@ def _day(value: date | datetime | str) -> date:
     return value if isinstance(value, date) else date.fromisoformat(value)
 
 
+def _is_full_session_halt(events: Sequence[str]) -> bool:
+    return "S:" in events and not any(event.startswith("R:") for event in events)
+
+
+def _can_index_halt_days(dates: pa.ChunkedArray) -> bool:
+    """Check that the projected dates yield the same unique Python day keys."""
+    if dates.type != pa.date32() or dates.null_count:
+        return False
+    if not len(dates):
+        return True
+    bounds = pc.min_max(pc.cast(dates, pa.int32())).as_py()
+    return bool(
+        _MIN_DAY_NUMBER <= bounds["min"] <= bounds["max"] <= _MAX_DAY_NUMBER
+        and pc.count_distinct(dates).as_py() == len(dates)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Distribution:
     kind: str
@@ -168,6 +188,7 @@ class VerifiedExecutionMarket:
         self._bars = lru_cache(maxsize=6_000)(self._read_bars)
         self.constraints = lru_cache(maxsize=256)(self._read_constraints)
         self.actions = lru_cache(maxsize=256)(self._read_actions)
+        self._full_session_halt_days: dict[str, frozenset[date]] = {}
 
     def _rows(self, role: str, symbol: str, columns: list[str]) -> list[dict[str, Any]]:
         item = self._instruments[role].get(symbol)
@@ -244,6 +265,7 @@ class VerifiedExecutionMarket:
 
     def full_session_halts(self) -> list[tuple[date, str, datetime]]:
         records = []
+        halt_days_by_symbol: dict[str, frozenset[date]] = {}
         provider = self._providers["daily_constraints"]
         for symbol, item in self._instruments["daily_constraints"].items():
             path = provider.verified_artifact_path(item)
@@ -251,18 +273,37 @@ class VerifiedExecutionMarket:
                 columns=["trade_date", "suspension_events"], use_threads=False,
             )
             populated = rows.filter(pc.greater(pc.list_value_length(rows["suspension_events"]), 0))
+            halt_days = []
             for row in populated.to_pylist():
-                events = row["suspension_events"] or ()
-                if "S:" in events and not any(event.startswith("R:") for event in events):
+                if _is_full_session_halt(row["suspension_events"] or ()):
                     day = _day(row["trade_date"])
                     records.append((day, symbol, datetime.combine(day, time(1, 30), UTC)))
+                    halt_days.append(day)
+            # Reuse the verified projection for mark() only after proving the
+            # same day-key invariant as _read_constraints. Older encodings or
+            # malformed keys retain that reader's validation and error timing.
+            if (
+                self._strict_halts
+                and "trade_date" in rows.column_names
+                and _can_index_halt_days(rows["trade_date"])
+            ):
+                halt_days_by_symbol[symbol] = (
+                    frozenset(halt_days) if halt_days else _NO_FULL_SESSION_HALTS
+                )
+        # Publish only a complete scan, including entries with no full halt.
+        self._full_session_halt_days = halt_days_by_symbol
         return records
 
     def mark(self, symbol: str, day: date) -> Decimal:
         price = self.bar_price(symbol, day, "close")
-        row = self.constraints(symbol).get(day, {}) if price is None or self._strict_halts else {}
-        events = row.get("suspension_events") or ()
-        halted_all_day = "S:" in events and not any(event.startswith("R:") for event in events)
+        halted_all_day = False
+        if price is None or self._strict_halts:
+            halt_days = self._full_session_halt_days.get(symbol)
+            if halt_days is None:
+                row = self.constraints(symbol).get(day, {})
+                halted_all_day = _is_full_session_halt(row.get("suspension_events") or ())
+            else:
+                halted_all_day = day in halt_days
         if price is not None and halted_all_day:
             raise ValueError(f"raw_execution_halt_bar_conflict: {symbol} {day}")
         if price is not None:
