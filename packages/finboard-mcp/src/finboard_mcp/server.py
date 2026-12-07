@@ -168,8 +168,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   final_test_unsealed=true表示已揭盲/最终窗已使用/禁止重做,不是未揭盲;读final_test_state同源解释。
   finboard_research_stress 的plan/get只读、queue才运行,最多24档;成本同时缩放佣金率、
   最低佣金和卖出税,滑点独立,资金10-50万元;2Bar延迟unsupported,不能移动决策日代替。
-  新提交可显式冻结parameters.covariance_policy_version=lazy_effective_v2,
-    用于按需估计与生效矩阵摘要;缺省与历史重放沿用首次矩阵摘要契约。
+  新提交可显式冻结parameters.covariance_policy_version为lazy_effective_v2或lazy_effective_v3。
+    两者按需估计并绑定生效矩阵。v3采用二进制矩阵摘要。缺省沿用首次矩阵摘要,
+    历史重放沿用源manifest的版本。
   新研究统一冻结fee_policy_version=explicit_overrides_v2,逐标的费率共用于可行性、手数和成交。
   显式覆盖保留免税资产,压力倍率按逐标的费率计算,滑点独立。
   压力配置≠执行证据,completed≠达到门槛;失败/不支持/未知不能称全通过。

@@ -20,6 +20,7 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from time import perf_counter
 from typing import Any, NamedTuple, cast
 
@@ -81,7 +82,7 @@ from finboard_backtest.research_run.config_overrides import (
     section_overrides,
 )
 from finboard_backtest.research_run.contracts import (
-    LAZY_COVARIANCE_POLICY_VERSION,
+    MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
     TURNOVER_PROJECTION_POLICY_VERSION,
     CapitalTierOutcome,
     ConstraintOutcome,
@@ -1311,14 +1312,18 @@ class PortfolioPipelineAdapter:
         input_fragments: dict[str, str] = {}
         checksum_payload = item._checksum_payload(None)
         checksum_covariance = item.covariance
+        covariance_policy = manifest.parameters.get("covariance_policy_version")
         if manifest.uses_lazy_effective_covariance:
             checksum_covariance = covariance
-            checksum_payload["covariance_policy_version"] = LAZY_COVARIANCE_POLICY_VERSION
+            checksum_payload["covariance_policy_version"] = covariance_policy
+        covariance_fragments = None
+        if checksum_covariance is not None:
+            covariance_fragments = {"covariance": _covariance_json_parts(
+                checksum_covariance,
+                use_matrix_digest=covariance_policy == MATRIX_DIGEST_COVARIANCE_POLICY_VERSION,
+            )}
         input_checksum = canonical_json_digest(
-            checksum_payload,
-            fragments={"covariance": _covariance_json_parts(checksum_covariance)}
-            if checksum_covariance is not None else None,
-            capture=input_fragments,
+            checksum_payload, fragments=covariance_fragments, capture=input_fragments,
         )
         record_stage_timing("decision_input_checksum", encode_started)
         evidence = ResearchPipelineEvidence(
@@ -1334,7 +1339,9 @@ class PortfolioPipelineAdapter:
         )
 
 
-def _covariance_json_parts(covariance: CovarianceEstimate) -> Iterator[str]:
+def _covariance_json_parts(
+    covariance: CovarianceEstimate, *, use_matrix_digest: bool = False,
+) -> Iterator[str]:
     def matrix_rows() -> Iterator[str]:
         yield "["
         for index, row in enumerate(covariance.matrix):
@@ -1345,11 +1352,28 @@ def _covariance_json_parts(covariance: CovarianceEstimate) -> Iterator[str]:
 
     return iter_canonical_json_parts({
         "tickers": covariance.tickers,
-        "matrix": None,
+        "matrix": _covariance_matrix_digest(covariance) if use_matrix_digest else None,
         "shrinkage": covariance.shrinkage,
         "n_observations": covariance.n_observations,
         "method": covariance.method,
-    }, fragments={"matrix": matrix_rows()})
+    }, fragments=None if use_matrix_digest else {"matrix": matrix_rows()})
+
+
+def _covariance_matrix_digest(covariance: CovarianceEstimate) -> dict[str, object]:
+    matrix = covariance.matrix
+    digest = sha256()
+    for start in range(0, matrix.shape[0], 128):
+        # Canonical v3 bytes use little-endian float64 in row order. Copy at
+        # most one block for a strided matrix or on a big-endian host.
+        rows = np.asarray(matrix[start : start + 128], dtype="<f8", order="C")
+        if not np.isfinite(rows).all():
+            raise ValueError("协方差矩阵必须由有限值组成")
+        digest.update(memoryview(rows).cast("B"))
+    return {
+        "encoding": "float64_le_row_major",
+        "shape": list(matrix.shape),
+        "sha256": digest.hexdigest(),
+    }
 
 
 def _rank_buffer_signals(
