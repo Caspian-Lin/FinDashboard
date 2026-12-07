@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -28,6 +28,14 @@ _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _MIN_DAY_NUMBER = date.min.toordinal() - _EPOCH_ORDINAL
 _MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
 _BAR_COLUMNS = ("open", "close", "volume")
+_CONSTRAINT_COLUMN_TYPES = {
+    "trade_date": (pa.date32(),),
+    "limit_status": (pa.string(), pa.large_string(), pa.null()),
+    "up_limit": (pa.float64(), pa.null()),
+    "down_limit": (pa.float64(), pa.null()),
+    "suspension_events": (pa.list_(pa.string()), pa.large_list(pa.large_string()), pa.null()),
+    "adj_factor": (pa.float64(), pa.null()),
+}
 _NO_FULL_SESSION_HALTS: frozenset[date] = frozenset()
 RAW_OPEN_POLICY_VERSION = "settled_open_retry_v1"
 RAW_OPEN_CALENDAR_KEY = "raw_open_calendar"
@@ -118,6 +126,17 @@ def _is_full_session_halt(events: Sequence[str]) -> bool:
     return "S:" in events and not any(event.startswith("R:") for event in events)
 
 
+def _is_suspended(events: Sequence[str]) -> bool:
+    return any(event.startswith("S:") for event in events)
+
+
+def _are_sorted_unique_days(values: NDArray[np.int32]) -> bool:
+    return not len(values) or bool(
+        _MIN_DAY_NUMBER <= int(values[0]) <= int(values[-1]) <= _MAX_DAY_NUMBER
+        and (values[:-1] < values[1:]).all()
+    )
+
+
 def _can_index_halt_days(dates: pa.ChunkedArray) -> bool:
     """Check that the projected dates yield the same unique Python day keys."""
     if dates.type != pa.date32() or dates.null_count:
@@ -125,17 +144,85 @@ def _can_index_halt_days(dates: pa.ChunkedArray) -> bool:
     if not len(dates):
         return True
     numbers = pc.cast(dates, pa.int32())
-    values = numbers.to_numpy()
-    if (
-        _MIN_DAY_NUMBER <= int(values[0]) <= int(values[-1]) <= _MAX_DAY_NUMBER
-        and (values[:-1] < values[1:]).all()
-    ):
+    if _are_sorted_unique_days(numbers.to_numpy()):
         return True
     bounds = pc.min_max(numbers).as_py()
     return bool(
         _MIN_DAY_NUMBER <= bounds["min"] <= bounds["max"] <= _MAX_DAY_NUMBER
         and pc.count_distinct(dates).as_py() == len(dates)
     )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ConstraintRow(Mapping[str, Any]):
+    columns: dict[str, pa.ChunkedArray]
+    index: int
+    _decoded: dict[str, Any] = field(default_factory=dict, init=False)
+
+    def __getitem__(self, key: str) -> Any:
+        if key not in self._decoded:
+            self._decoded[key] = self.columns[key][self.index].as_py()
+        return self._decoded[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.columns)
+
+    def __len__(self) -> int:
+        return len(self.columns)
+
+
+@dataclass(slots=True, eq=False)
+class _ConstraintDays(Mapping[date, Mapping[str, Any]]):
+    days: memoryview
+    columns: dict[str, pa.ChunkedArray]
+    # Orders and position checks can reuse the latest session without accumulating rows.
+    _last: tuple[date, _ConstraintRow] | None = field(default=None, init=False)
+
+    def __getitem__(self, key: date) -> Mapping[str, Any]:
+        if not isinstance(key, date) or isinstance(key, datetime):
+            raise KeyError(key)
+        last = self._last
+        if last is not None and last[0] == key:
+            return last[1]
+        number = key.toordinal() - _EPOCH_ORDINAL
+        index = bisect_left(self.days, number)
+        if index == len(self.days) or self.days[index] != number:
+            raise KeyError(key)
+        row = _ConstraintRow(self.columns, index)
+        self._last = (key, row)
+        return row
+
+    def __iter__(self) -> Iterator[date]:
+        return (date.fromordinal(day + _EPOCH_ORDINAL) for day in self.days)
+
+    def __len__(self) -> int:
+        return len(self.days)
+
+
+def _indexed_constraints(rows: pa.Table) -> _ConstraintDays | None:
+    """Validate the full history before allowing per-session scalar conversion."""
+    columns = dict(zip(rows.column_names, rows.columns, strict=True))
+    if (
+        "trade_date" not in columns
+        or len(columns) != rows.num_columns
+        or any(
+            column.type not in _CONSTRAINT_COLUMN_TYPES.get(name, ())
+            for name, column in columns.items()
+        )
+    ):
+        return None
+    dates = columns["trade_date"]
+    if dates.null_count:
+        return None
+    days = pc.cast(dates, pa.int32()).to_numpy()
+    if not _are_sorted_unique_days(days):
+        return None
+    try:
+        rows.validate(full=True)
+    except pa.ArrowInvalid:
+        # Let the original materialization surface the original conversion error.
+        return None
+    return _ConstraintDays(memoryview(days), columns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,14 +284,16 @@ class VerifiedExecutionMarket:
         self.actions = lru_cache(maxsize=256)(self._read_actions)
         self._full_session_halt_days: dict[str, frozenset[date]] = {}
 
-    def _rows(self, role: str, symbol: str, columns: list[str]) -> list[dict[str, Any]]:
+    def _read_columns(self, role: str, symbol: str, columns: list[str]) -> pa.Table | None:
         item = self._instruments[role].get(symbol)
         if item is None:
-            return []
+            return None
         path = self._providers[role].verified_artifact_path(item)
-        return cast(list[dict[str, Any]], pq.ParquetFile(path).read(
-            columns=columns, use_threads=False,
-        ).to_pylist())
+        return pq.ParquetFile(path).read(columns=columns, use_threads=False)
+
+    def _rows(self, role: str, symbol: str, columns: list[str]) -> list[dict[str, Any]]:
+        rows = self._read_columns(role, symbol, columns)
+        return cast(list[dict[str, Any]], rows.to_pylist()) if rows is not None else []
 
     def _read_bars(self, symbol: str) -> tuple[NDArray[np.int32], pa.Table]:
         raw = self._instruments["raw_bars"].get(symbol)
@@ -226,12 +315,15 @@ class VerifiedExecutionMarket:
             raise ValueError(f"duplicate_raw_execution_day: {symbol}")
         return day_numbers, bars.select(_BAR_COLUMNS)
 
-    def _read_constraints(self, symbol: str) -> dict[date, dict[str, Any]]:
-        rows = self._rows("daily_constraints", symbol, [
-            "trade_date", "limit_status", "up_limit", "down_limit", "suspension_events", "adj_factor",
-        ])
-        by_day = {_day(row["trade_date"]): row for row in rows}
-        if len(by_day) != len(rows):
+    def _read_constraints(self, symbol: str) -> Mapping[date, Mapping[str, Any]]:
+        rows = self._read_columns("daily_constraints", symbol, list(_CONSTRAINT_COLUMN_TYPES))
+        if rows is None:
+            return {}
+        indexed = _indexed_constraints(rows)
+        if indexed is not None:
+            return indexed
+        by_day = {_day(row["trade_date"]): row for row in rows.to_pylist()}
+        if len(by_day) != rows.num_rows:
             raise ValueError(f"duplicate_raw_constraint_day: {symbol}")
         return by_day
 
@@ -268,7 +360,7 @@ class VerifiedExecutionMarket:
 
     def suspended(self, symbol: str, day: date) -> bool:
         row = self.constraints(symbol).get(day, {})
-        return any(event.startswith("S:") for event in row.get("suspension_events") or ())
+        return _is_suspended(row.get("suspension_events") or ())
 
     def full_session_halts(self) -> list[tuple[date, str, datetime]]:
         records = []
@@ -370,13 +462,13 @@ class VerifiedExecutionMarket:
     def reject_reason(
         self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
     ) -> str | None:
-        if self.suspended(symbol, day):
+        row = self.constraints(symbol).get(day, {})
+        if _is_suspended(row.get("suspension_events") or ()):
             return "停牌或时段未核实(execution_suspended)"
         if price is None:
             return "执行日缺少原始成交行情(execution_bar_missing)"
-        row = self.constraints(symbol).get(day, {})
         status = row.get("limit_status")
-        if status in {"verified_no_limit", "reported"} and not self.factor(symbol, day):
+        if status in {"verified_no_limit", "reported"} and not _decimal(row.get("adj_factor")):
             return "缺失公司行动核对基准(execution_adjustment_factor_missing)"
         if status == "verified_no_limit":
             return None

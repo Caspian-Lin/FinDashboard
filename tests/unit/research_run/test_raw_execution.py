@@ -1,4 +1,4 @@
-"""Verified raw valuation reuses the suspension scan without changing its rules."""
+"""Frozen raw execution data preserves session, valuation and order rules."""
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -99,6 +99,77 @@ def test_raw_halt_index_does_not_mask_duplicate_constraint_days(tmp_path: Path) 
     assert market.full_session_halts() == []
     with pytest.raises(ValueError, match=f"duplicate_raw_constraint_day: {SYMBOL}"):
         market.mark(SYMBOL, DAYS[0])
+
+
+def test_raw_constraints_read_only_the_requested_session_values(tmp_path: Path) -> None:
+    market = _market(tmp_path, pa.table({
+        "trade_date": DAYS[:4],
+        "limit_status": pa.array(
+            ["reported", "verified_no_limit", "unverified", "verified_no_limit"], pa.large_string(),
+        ),
+        "up_limit": [11.3, None, None, None],
+        "down_limit": [8.7, None, None, None],
+        "adj_factor": [1.125, None, -2.0, 1.0],
+        "suspension_events": pa.array(
+            [[], ["S:", "R:10:00"], [], None], pa.large_list(pa.large_string()),
+        ),
+    }))
+    assert str(market.factor(SYMBOL, DAYS[0])) == "1.125"
+    assert market.reject_reason(SYMBOL, DAYS[0], Decimal("10"), buy=True) is None
+    assert "execution_price_limit" in (market.reject_reason(SYMBOL, DAYS[0], Decimal("11.3"), buy=True) or "")
+    assert "execution_suspended" in (market.reject_reason(SYMBOL, DAYS[1], Decimal("10"), buy=True) or "")
+    assert "execution_limit_unverified" in (market.reject_reason(SYMBOL, DAYS[2], Decimal("10"), buy=True) or "")
+    with pytest.raises(ValueError, match=r"invalid_execution_numeric_value: -2\.0"):
+        market.factor(SYMBOL, DAYS[2])
+    assert market.reject_reason(SYMBOL, DAYS[3], Decimal("10"), buy=True) is None
+    assert market.factor(SYMBOL, DAYS[4]) == 0
+
+
+def test_raw_constraints_keep_legacy_date_keys(tmp_path: Path) -> None:
+    market = _market(tmp_path, pa.table({
+        "trade_date": ["2025-01-06", "20250102"],
+        "adj_factor": [7.5, 3.5],
+    }))
+    assert market.factor(SYMBOL, DAYS[0]) == Decimal("3.5")
+    assert market.factor(SYMBOL, DAYS[2]) == Decimal("7.5")
+
+
+@pytest.mark.parametrize(
+    ("dates", "error", "message"),
+    [
+        ([DAYS[0], None], TypeError, "fromisoformat"),
+        ([DAYS[0], DAYS[2], DAYS[2]], ValueError, f"duplicate_raw_constraint_day: {SYMBOL}"),
+    ],
+)
+def test_raw_constraints_reject_later_malformed_day_on_first_access(
+    tmp_path: Path,
+    dates: list[date | None],
+    error: type[Exception],
+    message: str,
+) -> None:
+    market = _market(tmp_path, pa.table({"trade_date": dates, "adj_factor": [1.0] * len(dates)}))
+    with pytest.raises(error, match=message):
+        market.factor(SYMBOL, DAYS[0])
+    assert market.constraints.cache_info().currsize == 0
+
+
+def test_raw_constraints_reject_out_of_range_date32(tmp_path: Path) -> None:
+    first_number = (DAYS[0] - date(1970, 1, 1)).days
+    dates = pa.array([first_number, 4_000_000], pa.int32()).view(pa.date32())
+    market = _market(tmp_path, pa.table({"trade_date": dates, "adj_factor": [1.0, 1.0]}))
+    with pytest.raises(OverflowError):
+        market.factor(SYMBOL, DAYS[0])
+
+
+def test_raw_constraints_reject_undecodable_column_on_first_access(tmp_path: Path) -> None:
+    status = pa.array([b"reported", b"\xff"]).view(pa.string())
+    market = _market(tmp_path, pa.table({
+        "trade_date": DAYS[:2],
+        "adj_factor": [1.0, 1.0],
+        "limit_status": status,
+    }))
+    with pytest.raises(UnicodeDecodeError):
+        market.factor(SYMBOL, DAYS[0])
 
 
 def test_prior_volume_reads_exactly_twenty_traded_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
