@@ -163,14 +163,18 @@ test("a long topic detail leaves filtering, pagination and list position in plac
   const mobile = info.project.name === "research";
   await page.setViewportSize(mobile ? { width: 390, height: 520 } : { width: 1400, height: 600 });
   await preferences(page, "en", mobile ? "light" : "dark");
-  const topics = Array.from({ length: 23 }, (_, index) => ({
+  const topics = Array.from({ length: 40 }, (_, index) => ({
     ...activeTopic, topic_id: "RT-layout-" + index, title: "Research question " + index,
   }));
-  const selected = { ...topics[20], topic_id: activeTopic.topic_id, question: "What happened in the frozen period? ".repeat(170) };
+  const selected = {
+    ...topics[39], topic_id: activeTopic.topic_id,
+    question: "What happened in the frozen period? ".repeat(170),
+  };
+  topics[39] = selected;
   await mockApi(page, ({ url }) => {
     if (url.pathname === "/api/research/topics") {
       const offset = Number(url.searchParams.get("offset") ?? 0);
-      return { json: { items: offset ? [selected, ...topics.slice(21)] : topics.slice(0, 20), has_more: offset === 0 } };
+      return { json: { items: topics.slice(offset, offset + 20), has_more: offset + 20 < topics.length } };
     }
     if (url.pathname === "/api/research/topics/" + selected.topic_id) return { json: selected };
     if (url.pathname.endsWith("/coverage")) return { status: 404, json: { detail: "No coverage fixture" } };
@@ -183,9 +187,12 @@ test("a long topic detail leaves filtering, pagination and list position in plac
   await page.getByRole("button", { name: "Next page" }).click();
   const pageNumber = page.getByText("Page 2", { exact: true });
   await expect(pageNumber).toBeInViewport();
-  const row = list.getByRole("button", { name: /Research question 20/ });
+  const row = list.getByRole("button", { name: new RegExp(selected.title) });
+  await row.focus();
+  await expect(row).toBeInViewport();
   const position = await list.evaluate((el) => el.scrollTop);
-  await row.click();
+  expect(position).toBeGreaterThan(0);
+  await page.keyboard.press("Enter");
   await expect(page).toHaveURL("/research/topics?topic=" + selected.topic_id);
   const detail = page.locator("[data-master-detail]");
   await expect(detail.getByRole("heading", { name: selected.title })).toBeVisible();
@@ -203,7 +210,8 @@ test("a long topic detail leaves filtering, pagination and list position in plac
   await expect(filter).toHaveValue("active");
   await expect(pageNumber).toBeInViewport();
   await expect(row).toHaveAttribute("aria-pressed", "true");
-  expect(await list.evaluate((el) => el.scrollTop)).toBe(position);
+  await expect(row).toBeInViewport();
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeCloseTo(position, 0);
 });
 
 test("each list and detail route uses the aligned workbench panes", async ({ page }, info) => {
