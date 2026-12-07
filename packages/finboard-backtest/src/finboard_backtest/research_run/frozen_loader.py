@@ -2617,35 +2617,57 @@ def _price_feature_history_for_symbol(
     ).astype(np.int64) - 1
     closes = history.closes
     returns = np.diff(closes) / closes[:-1] if n >= 2 else np.empty(0)
-    for k in range(n_periods):
-        ip = int(idx[k])
-        if ip < 0:
+    visible = idx >= 0
+    n_returns = np.minimum(idx, tail_n - 1)
+    eligible = visible & (n_returns >= lookback)
+    if eligible.any():
+        ip = idx[eligible]
+        col = column_of["momentum"]
+        values[eligible, col] = closes[ip] / closes[ip - lookback] - 1.0
+        valid[eligible, col] = True
+
+    for window in windows:
+        eligible = visible & (n_returns >= window)
+        if not eligible.any():
             continue
-        available_at_us[k] = int(history.available_at_us[ip])
-        observed_days[k] = int(history.date_days[ip])
-        lo = max(0, ip + 1 - tail_n)
-        n_ret = ip - lo
-        if ip - lo >= lookback:
-            # closes[-(lookback+1)] = c[ip-lookback](切片倒数第 lookback+1 个)
-            values[k, column_of["momentum"]] = closes[ip] / closes[ip - lookback] - 1.0
-            valid[k, column_of["momentum"]] = True
-        for window in windows:
-            if n_ret >= window:
-                name = f"volatility_{window}d"
-                values[k, column_of[name]] = np.std(returns[ip - window : ip], ddof=1)
-                valid[k, column_of[name]] = True
-        downside_window = min(60, n_ret)
-        if downside_window >= 10:
-            downside = returns[ip - downside_window : ip]
-            downside = downside[downside < 0]
+        col = column_of[f"volatility_{window}d"]
+        # 每行仍是同一段连续收益序列。沿末轴归约保留逐期的浮点运算顺序。
+        recent = np.lib.stride_tricks.sliding_window_view(returns, window)[idx[eligible] - window]
+        values[eligible, col] = np.std(recent, axis=-1, ddof=1)
+        valid[eligible, col] = True
+
+    downside_rows = np.flatnonzero(visible & (n_returns >= 10))
+    col = column_of["downside_volatility"]
+    if downside_rows.size < 8:
+        for row in downside_rows:
+            end = int(idx[row])
+            start = end - min(60, int(n_returns[row]))
+            recent = returns[start:end]
+            downside = recent[recent < 0]
             if downside.size >= 3:
-                name = "downside_volatility"
-                values[k, column_of[name]] = np.std(downside, ddof=1)
-                valid[k, column_of[name]] = True
-        if not valid[k].any():
-            # 该期无任何特征:清掉可见索引占位,``period`` 返回 None。
-            available_at_us[k] = 0
-            observed_days[k] = 0
+                values[row, col] = np.std(downside, ddof=1)
+                valid[row, col] = True
+    else:
+        ends = idx[downside_rows]
+        starts = ends - np.minimum(60, n_returns[downside_rows])
+        negative = returns < 0
+        downside_returns = returns[negative]
+        prefix = np.empty(returns.size + 1, dtype=np.intp)
+        prefix[0] = 0
+        np.cumsum(negative, out=prefix[1:])
+        starts = prefix[starts]
+        counts = prefix[ends] - starts
+        # 负收益保持时间顺序。仅在长度相同的窗口间批量计算。
+        for count in np.unique(counts[counts >= 3]):
+            eligible = counts == count
+            recent = np.lib.stride_tricks.sliding_window_view(downside_returns, int(count))[starts[eligible]]
+            rows = downside_rows[eligible]
+            values[rows, col] = np.std(recent, axis=-1, ddof=1)
+            valid[rows, col] = True
+
+    has_values = valid.any(axis=1)
+    available_at_us[has_values] = history.available_at_us[idx[has_values]]
+    observed_days[has_values] = history.date_days[idx[has_values]]
     return SymbolPriceFeatureHistory(
         columns=columns,
         values=values,
@@ -2749,10 +2771,8 @@ async def build_price_feature_precompute(
     矩阵未覆盖的标的(``None`` / 缺键)经 provider 做一次全区间列式读取
     (同 #371 门控语义)后走同一计算;产出按 ``symbols`` 顺序保留。
 
-    issue #464:主批计算分发给常驻进程池(``process_pool``,#288/#301 同
-    池)——全市场 x 全历史(周频 ~600 期 x 5215 标的)的单标的循环是
-    ~1800 次小 numpy 运算/标的,GIL 内 per-call 开销使单线程批处理实测
-    ~17 分钟;池分发后 ≈ worker_count 倍。池不可用/任务异常降级进程内
+    主批计算优先交给常驻进程池(#464)。同长度收益窗口按行批量归约(#622),
+    每行保留原窗口的采样顺序及样本标准差。池不可用或任务异常时降级进程内
     分块路径(结果逐值一致,close 矩阵预建 #301 同语义)。``progress``
     按 :func:`_make_precompute_ticker` 节流上报 ``precompute price
     k/n`` 帧——该段此前零进度帧,job phase 冻结在 daily 段最后一帧
@@ -2765,7 +2785,8 @@ async def build_price_feature_precompute(
     windows = volatility_windows if volatility_windows is not None else (20, 60, 120)
     release = provider.release
     by_code = {item.code: item for item in release.instruments}
-    scoped = tuple(code for code in by_code if code in set(symbols))
+    symbol_scope = set(symbols)
+    scoped = tuple(code for code in by_code if code in symbol_scope)
     ordered = sorted(decision_ats)
     epochs = np.array([_datetime_epoch_micros(at) for at in ordered], dtype=np.int64)
     ordinals = np.array(
