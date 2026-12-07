@@ -610,4 +610,3 @@ def _verify_sample_rows(
         or item.coverage_pct != Decimal(len(days)) / Decimal(len(expected))
     ):
         raise ValueError("futures_intraday_coverage_invalid")
-

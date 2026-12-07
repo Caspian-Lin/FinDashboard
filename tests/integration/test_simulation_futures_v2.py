@@ -20,6 +20,7 @@ from finboard_simulation import (
     SimulationConfig,
     SimulationDecision,
     SimulationIsolationError,
+    SimulationMarketPhase,
     SimulationMatchingConfig,
     SimulationRepository,
     SimulationRiskLimits,
@@ -146,7 +147,7 @@ async def test_v2_simulation_uses_night_trade_date_formal_settlement_and_close_t
     ) -> SimulationBarIn:
         return SimulationBarIn(
             source_event_id=event_id,
-            phase=phase,
+            phase=SimulationMarketPhase(phase),
             symbol=SYMBOL,
             market=Market.FUTURE,
             contract_id="AU2508",
