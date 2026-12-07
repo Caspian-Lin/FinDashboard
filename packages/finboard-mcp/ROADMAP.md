@@ -780,3 +780,11 @@ HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `r
 ### #630 原价开盘与行业趋势
 
 研究运行预检冻结开盘与续单交易日。策略注册表登记 `industry_trend_v1`，发布和数据目录支持行业成员，数据同步接受单季合并报表及行业区间。日频全收益支持上一收盘股票敞口基准。 [原价开盘研究](../../docs/research/industry-trend-raw-open.md)
+
+### #637 双 ETF 原价研究
+
+`finboard_etf_sync` 接受受控目录中的两只沪市 ETF，允许定向预览与登记。原价
+日线通过 `finboard_data_backfill_preview/submit` 显式选择 `tushare` 和 `none`。
+`finboard_strategy_template(kind="fixed_etf")` 使用正式组合管线，运行继续由
+`finboard_run_queue` 提交。执行时绑定原价、日状态和公司行动的校验和。
+[输入契约与验收](../../docs/research/fixed-etf-verified-raw.md)

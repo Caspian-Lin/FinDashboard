@@ -959,7 +959,7 @@ def register(mcp: MCPServer) -> None:
         name="finboard_strategy_template",
         description=(
             "生成指定 kind 的策略规格模板(无代码,白名单组件组合)。"
-            "参数:kind(策略类型,如 multi_factor)、strategy_id(1-64 字符)、"
+            "参数:kind(如 multi_factor 或 fixed_etf)、strategy_id(1-64 字符)、"
             "dataset_release_ids(至少 1 个数据集发布 ID)。"
             "用于作为草稿起点,agent 填充/修改后用 strategy_validate 预览。"
             "user_code 规格需手工声明 strategy_kind 与 code_artifact,再用 strategy_validate 校验。"

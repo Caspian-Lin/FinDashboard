@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from finboard_data.akshare_provider import is_etf_code
 from finboard_data.datasets import (
     CatalogDataset,
     CatalogDatasetSpec,
@@ -27,6 +28,7 @@ from finboard_data.datasets import (
     catalog_specs,
 )
 from finboard_data.releases import ReleaseDatasetKind
+from finboard_shared.types import InstrumentType
 
 #: 目录落点 → 补数执行内核。
 #: * ``BARS_CACHE`` —— 行情缓存,走 ``bulk_download``(+ 可选 ``quality_repair``);
@@ -89,6 +91,13 @@ class BackfillSupport:
     @property
     def has_sync_dataset(self) -> bool:
         return self.sync_mode == "dataset_sync" and self.sync_dataset is not None
+
+
+def supports_tushare_raw_bars(code: str, instrument_type: str | None) -> bool:
+    """原价补数只接受冻结且已登记的普通股票或沪深场内 ETF。"""
+    if instrument_type == InstrumentType.STOCK:
+        return code.endswith((".SH", ".SZ", ".BJ")) and not is_etf_code(code)
+    return instrument_type == InstrumentType.ETF and is_etf_code(code)
 
 
 def _support_from_spec(spec: CatalogDatasetSpec) -> BackfillSupport:

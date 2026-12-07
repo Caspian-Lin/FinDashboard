@@ -58,6 +58,7 @@ from finboard_backtest.data_backfill.contracts import (
 from finboard_backtest.data_backfill.support import (
     BackfillSupport,
     support_for,
+    supports_tushare_raw_bars,
 )
 from finboard_persistence import BackgroundJobRepository
 from finboard_persistence.catalog_repo import CatalogRepository
@@ -351,7 +352,7 @@ class DataBackfillExecutor:
         """bars 缓存同步(逐缺口区间;``bulk_download`` 契约无 ``adjust`` 键)."""
 
         if item.source == "tushare" and item.adjustment == "none":
-            await self._run_unadjusted_stock_sync(item, progress=progress)
+            await self._run_unadjusted_bars_sync(item, progress=progress)
             return
 
         # ``bulk_download`` 契约只有 ``start``(结束日由 provider 取 today,并按
@@ -377,7 +378,7 @@ class DataBackfillExecutor:
                 progress,
             )
 
-    async def _run_unadjusted_stock_sync(
+    async def _run_unadjusted_bars_sync(
         self, item: DataBackfillRequestItemModel, *, progress: ProgressCallback,
     ) -> None:
         from finboard_backtest.background_jobs.executors._providers import (
@@ -389,9 +390,21 @@ class DataBackfillExecutor:
         from finboard_shared.types import BarPeriod
 
         symbols = tuple(item.symbols or ())
-        if not symbols or any(not code.endswith((".SH", ".SZ", ".BJ")) for code in symbols):
-            raise ExecutorError(code="backfill_raw_stock_scope_required",
-                                summary="未复权补数缺少冻结的股票范围", retryable=False)
+        async with self._session_maker() as session:
+            rows = await session.execute(
+                select(InstrumentModel.code, InstrumentModel.instrument_type).where(
+                    InstrumentModel.code.in_(symbols)
+                )
+            )
+            types = dict(rows.tuples().all())
+        if not symbols or any(
+            not supports_tushare_raw_bars(code, types.get(code)) for code in symbols
+        ):
+            raise ExecutorError(
+                code="backfill_raw_stock_scope_required",
+                summary="未复权补数缺少冻结的股票或场内 ETF 范围",
+                retryable=False,
+            )
         provider = build_bar_provider(
             "tushare", self._settings_factory or default_settings_factory,
             allow_foreign_cache=False,

@@ -650,7 +650,9 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
   (额外拉单基金档案补充的标的列表)
 - 返回:`{total, to_insert, to_update, skipped_override, needs_review,
   auto_adopted, dry_run}`
-- 错误:`unavailable`(数据源依赖未安装 / 同步失败)
+- 可传 `catalog_symbols: list[str]` 定向登记 513100.SH 与 518880.SH，沿用
+  `dry_run` 预览。此模式读取受控目录，返回 `{items, dry_run}`，与 `enrich_codes` 互斥。
+- 错误 `unavailable` 表示数据源依赖未安装或同步失败。标的或分类冲突返回 `invalid_argument`。
 
 ### finboard_etf_batch_confirm **[写]**
 批量确认待复核 ETF(needs_review → manually_confirmed)。
@@ -904,6 +906,8 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 - 参数:`kind: str`、`strategy_id: str`、`dataset_release_ids: list[str]`
 - 返回:完整 `ResearchStrategySpec` payload;未知 kind → `invalid_argument`
 - `user_code` 用手工规格声明 `strategy_kind=user_code` 和 `code_artifact={name, commit}`，再调用 `finboard_strategy_validate`。
+- `fixed_etf` 提供纳指和黄金 ETF 月末等权规格。入队需声明 `monthly`、`verified_raw`
+  并绑定原价、日状态和公司行动三份发布。[接入与复核](../../../../docs/research/fixed-etf-verified-raw.md)
 
 ### finboard_strategy_list
 列出策略规格(每个 strategy_id 的最新版本)。

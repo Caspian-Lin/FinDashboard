@@ -167,7 +167,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 #: 信号引擎当前支持的策略类型(其余 kind 继续明确报 not_implemented)。
-SIGNAL_ENGINE_STRATEGY_KINDS: frozenset[str] = frozenset({"multi_factor"})
+SIGNAL_ENGINE_STRATEGY_KINDS: frozenset[str] = frozenset({"multi_factor", "fixed_etf"})
 
 #: 交易日历进程内缓存:provider → 发布交易日历(升序去重)。
 #: 发布不可变且 checksum 已由 manifest 冻结锚定,同一 provider 的日历恒定;
@@ -2746,6 +2746,12 @@ async def iter_decision_load_contexts(
                 )
             )
         signalable = included.intersection(context.prices, context.lot_info)
+        if manifest.strategy_kind == "fixed_etf":
+            missing = set(manifest.strategy_spec.universe.explicit_symbols) - signalable
+            if missing:
+                raise ValueError(
+                    f"fixed_etf_decision_uncovered: {decision_at.date()} {sorted(missing)}"
+                )
         if not manifest.requires_execution_session_bar:
             # 历史清单在信号前即滤掉不可执行标的,新清单由成交层拒单。
             signalable = signalable.intersection(context.execution_prices)

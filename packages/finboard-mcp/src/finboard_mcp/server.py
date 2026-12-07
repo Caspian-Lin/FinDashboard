@@ -492,6 +492,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   invalid_argument)、
   data_config_get/update(调度器配置,可用 revision 保护并发更新)、etf_sync(默认 dry_run)/
   etf_batch_confirm / etf_update(人工覆盖)/ etf_review_queue(只读)。
+  #637 定向登记使用 etf_sync 的 catalog_symbols(513100.SH / 518880.SH)。
+  data_backfill_preview/submit 显式 source=tushare,adjustment=none 时从 fund_daily
+  补有界 ETF 原价。fixed_etf 模板以 monthly + verified_raw 入队,并冻结日状态
+  和公司行动发布。按名义 50/50 核对时须明确指定组合风险及 sleeve 上限。
   指数链路(#256/#394):sync_universe 自动登记指数(instrument_type=index,
   登记源 tushare index_basic 全量、按 is_index_code 收窄 A 股三所指数;
   BENCHMARK_INDEX_REGISTRY 白名单只裁决「谁可作 benchmark」),

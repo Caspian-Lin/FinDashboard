@@ -651,13 +651,24 @@ class ResearchRunSubmissionService:
                 )
             except ValueError as exc:
                 raise ResearchInvalidInputError(str(exc), code="futures_execution_inputs") from exc
+        fixed_etf_symbols = spec.universe.explicit_symbols if spec.strategy_kind == "fixed_etf" else ()
+        if fixed_etf_symbols and (
+            schedule is None or schedule.kind != "monthly"
+            or submitted_parameters.get("execution_price_mode") != "verified_raw"
+            or spec.execution_model.timing is not ExecutionTiming.NEXT_OPEN
+        ):
+            raise ResearchInvalidInputError(
+                "fixed_etf 需要 monthly 月末决策、verified_raw 原价执行和 next_open 撮合",
+                code="fixed_etf_execution_required",
+            )
         if submitted_parameters.get("execution_price_mode") == "verified_raw":
             versioned_parameters["raw_execution_inputs"] = await _bind_raw_execution_releases(
-                ResearchDatasetReleaseRepository(session), submitted_parameters, primary
+                ResearchDatasetReleaseRepository(session), submitted_parameters, primary,
+                fixed_etf_symbols=fixed_etf_symbols,
             )
             if schedule is None or spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
                 raise ResearchInvalidInputError(
-                    "未复权撮合需要声明决策日历的 A 股多因子规格",
+                    "未复权撮合需要声明决策日历的 A 股多因子或固定 ETF 规格",
                     code="raw_execution_strategy_unsupported",
                 )
             versioned_parameters["execution_price_adjustment"] = "none"
@@ -1483,8 +1494,14 @@ async def _bind_raw_execution_releases(
     repository: ResearchDatasetReleaseRepository,
     parameters: dict[str, Any],
     primary: ResearchDatasetRelease,
+    *,
+    fixed_etf_symbols: tuple[str, ...] = (),
 ) -> dict[str, dict[str, str]]:
-    from finboard_backtest.research_run.raw_execution import RAW_EXECUTION_KINDS
+    from finboard_backtest.research_run.raw_execution import (
+        ETF_EXECUTION_EVIDENCE_CONTRACT,
+        RAW_EXECUTION_KINDS,
+        supports_verified_raw_etf,
+    )
     from finboard_backtest.research_run.window import research_window
     from finboard_shared.types import BarPeriod
 
@@ -1500,11 +1517,11 @@ async def _bind_raw_execution_releases(
         raise ResearchInvalidInputError(str(exc), code="raw_execution_window_invalid") from exc
     start = window["decision_start"] if window else primary.start_date
     end = window["valuation_end"] if window else primary.end_date
-    if primary.release_id == refs["raw_bars"] or primary.period != BarPeriod.D1:
+    if primary.period != BarPeriod.D1 or (not fixed_etf_symbols and primary.release_id == refs["raw_bars"]):
         raise ResearchInvalidInputError(
             "未复权撮合需要独立于信号日线的原价发布", code="raw_execution_release_mismatch",
         )
-    bound = {}
+    bound: dict[str, dict[str, str]] = {}
     for role, kind in RAW_EXECUTION_KINDS.items():
         release_id = refs[role]
         if not isinstance(release_id, str) or not release_id:
@@ -1519,6 +1536,31 @@ async def _bind_raw_execution_releases(
             raise ResearchInvalidInputError(f"{role} 发布种类或口径不匹配", code="raw_execution_release_mismatch")
         if release.start_date > start or release.end_date < end:
             raise ResearchInvalidInputError(f"{role} 未覆盖研究估值窗口", code="raw_execution_window_uncovered")
+        if fixed_etf_symbols and role != "raw_bars" and (
+            release.quality_report.get("evidence_contract") != ETF_EXECUTION_EVIDENCE_CONTRACT
+            or release.quality_report.get("raw_release_checksum") != bound["raw_bars"]["checksum"]
+        ):
+            raise ResearchInvalidInputError(
+                f"{role} 证据未绑定本次原价发布",
+                code="fixed_etf_execution_evidence_mismatch",
+            )
+        for symbol in fixed_etf_symbols:
+            try:
+                item = release.instrument(symbol)
+                signal_item = primary.instrument(symbol)
+            except ReleaseCapabilityError as exc:
+                raise ResearchInvalidInputError(
+                    str(exc), code="fixed_etf_execution_symbol_missing",
+                ) from exc
+            if (
+                not supports_verified_raw_etf(item)
+                or not supports_verified_raw_etf(signal_item)
+                or item.etf_category is not signal_item.etf_category
+            ):
+                raise ResearchInvalidInputError(
+                    f"{role} 发布的 {symbol} ETF 分类或交易单位不匹配",
+                    code="fixed_etf_execution_metadata_mismatch",
+                )
         bound[role] = {"release_id": release.release_id, "checksum": release.release_checksum}
     return bound
 
