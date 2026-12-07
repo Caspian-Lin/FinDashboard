@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -15,10 +16,12 @@ from finboard_backtest.portfolio.covariance import (
     CovarianceError,
     CovarianceEstimate,
     _ensure_positive_definite,
+    _estimate_from_covariance_matrix,
     _has_positive_definite_margin,
     estimate_covariance,
     pairwise_aligned_returns,
 )
+from finboard_backtest.research_run.signal_engine import _impute_unestimable_assets
 from finboard_backtest.research_run.stage_timing import collect_stage_timings
 
 
@@ -168,6 +171,43 @@ def test_near_floor_matrix_uses_exact_cpu_repair() -> None:
         result = _ensure_positive_definite(matrix)
     cpu_eigh.assert_called_once()
     assert result.tobytes() == legacy.tobytes()
+
+
+def test_proved_covariance_is_validated_again_after_mutation() -> None:
+    size = 512
+    estimate = _estimate_from_covariance_matrix(
+        np.eye(size) * 0.0004 + 0.00001,
+        tickers=[str(i) for i in range(size)],
+        shrinkage=0.5,
+        n_observations=40,
+    )
+    with patch.object(np.linalg, "cholesky", side_effect=AssertionError):
+        assert _covariance_problem(estimate, {"0"}) is None
+        assert _covariance_problem(estimate, {"missing"}) is not None
+    assert set(asdict(estimate)) == {
+        "matrix", "tickers", "shrinkage", "n_observations", "method",
+    }
+
+    invalid = replace(estimate, matrix=-estimate.matrix)
+    assert _covariance_problem(invalid, {"0"}) is not None
+
+    estimate.matrix[0, 0] = -1.0
+    with patch.object(np.linalg, "eigvalsh", wraps=np.linalg.eigvalsh) as cpu_eigenvalues:
+        assert _covariance_problem(estimate, {"0"}) is not None
+    cpu_eigenvalues.assert_called_once()
+
+
+def test_imputed_covariance_reuses_validated_matrix() -> None:
+    size = 512
+    estimate = CovarianceEstimate(
+        np.eye(size) * 0.0004 + 0.00001,
+        [str(i) for i in range(size)],
+        0.5,
+        40,
+    )
+    expanded = _impute_unestimable_assets(estimate, ["new"])
+    with patch.object(np.linalg, "cholesky", side_effect=AssertionError):
+        assert _covariance_problem(expanded, {"new"}) is None
 
 
 def test_gpu_dependency_failure_falls_back_to_cpu(

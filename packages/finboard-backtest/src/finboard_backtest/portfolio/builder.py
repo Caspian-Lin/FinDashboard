@@ -151,11 +151,15 @@ def _covariance_problem(
     covariance: CovarianceEstimate,
     symbols: set[str],
 ) -> str | None:
-    missing = sorted(symbols - set(covariance.tickers))
+    covariance_tickers = set(covariance.tickers)
+    missing = sorted(symbols - covariance_tickers)
     if missing:
         return f"协方差缺少信号标的: {missing}"
-    if len(covariance.tickers) != len(set(covariance.tickers)):
+    if len(covariance.tickers) != len(covariance_tickers):
         return "协方差标的列表存在重复"
+    # 估计器的正定证明使用 PSD_MIN_EIGENVALUE,高于此处的校验门槛。
+    if covariance._matches_positive_definite_certificate():
+        return None
     matrix = covariance.matrix
     if not np.isfinite(matrix).all():
         return "协方差矩阵包含非有限值"

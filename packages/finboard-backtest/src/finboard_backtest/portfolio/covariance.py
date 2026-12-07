@@ -15,6 +15,7 @@ Ledoit-Wolf 收缩目标为常数相关系数矩阵,强度由样本量驱动;当
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 import numpy as np
 import numpy.typing as npt
@@ -38,12 +39,21 @@ PSD_MIN_EIGENVALUE / 2)`` —— 此前纯数值容差在大 N(N≈5000)时约 1
 修复过的矩阵(最小特征值 >= 1e-12)恒过校验,真坏矩阵(最小特征值 <= 0
 或 NaN / 不对称)照旧被拦。"""
 
+_MIN_CERTIFICATE_ASSETS = 512
+
+
 class CovarianceError(RuntimeError):
     """协方差估计失败 —— 标的为空、窗口不足或矩阵非正定。"""
 
 
+class _CovarianceCertificateSlot:
+    # 证书只用于进程内复用。现有 dataclass 字段和序列化保持原样。
+    __slots__ = ("_positive_definite_digest",)
+    _positive_definite_digest: bytes
+
+
 @dataclass(frozen=True, slots=True)
-class CovarianceEstimate:
+class CovarianceEstimate(_CovarianceCertificateSlot):
     """协方差矩阵估计结果。
 
     属性:
@@ -73,6 +83,17 @@ class CovarianceEstimate:
             raise CovarianceError("shrinkage 必须落在 [0, 1]")
         if self.n_observations <= 0:
             raise CovarianceError("n_observations 必须为正")
+
+    def _matches_positive_definite_certificate(self) -> bool:
+        digest = getattr(self, "_positive_definite_digest", None)
+        matrix = self.matrix
+        return (
+            digest is not None
+            and matrix.shape == (self.n_assets, self.n_assets)
+            and matrix.dtype == np.float64
+            and matrix.flags.c_contiguous
+            and sha256(memoryview(matrix)).digest() == digest
+        )
 
     @property
     def n_assets(self) -> int:
@@ -247,13 +268,29 @@ def estimate_covariance(
     np.multiply(target, shrinkage, out=target)
     np.multiply(sample_cov, 1.0 - shrinkage, out=sample_cov)
     np.add(target, sample_cov, out=target)
-    shrunk = _ensure_positive_definite(target)
-    return CovarianceEstimate(
-        matrix=shrunk,
+    return _estimate_from_covariance_matrix(
+        target,
         tickers=tickers,
         shrinkage=shrinkage,
         n_observations=n_samples,
     )
+
+
+def _estimate_from_covariance_matrix(
+    matrix: npt.NDArray[np.float64],
+    *,
+    tickers: list[str],
+    shrinkage: float,
+    n_observations: int,
+    method: str = "ledoit_wolf",
+) -> CovarianceEstimate:
+    repaired, certified = _repair_covariance(matrix, PSD_MIN_EIGENVALUE)
+    estimate = CovarianceEstimate(repaired, tickers, shrinkage, n_observations, method)
+    if certified and estimate.n_assets >= _MIN_CERTIFICATE_ASSETS and repaired.flags.c_contiguous:
+        # 矩阵保留既有可写行为。仅能复用逐字节匹配的正定证明。
+        digest = sha256(memoryview(repaired)).digest()
+        object.__setattr__(estimate, "_positive_definite_digest", digest)
+    return estimate
 
 
 def _has_positive_definite_margin(
@@ -301,13 +338,20 @@ def _ensure_positive_definite(
     协方差矩阵在数值上可能因舍入误差而非正定(有微小负特征值),
     这里将所有 < min_eigenvalue 的特征值提升到 min_eigenvalue。
     """
+    return _repair_covariance(matrix, min_eigenvalue)[0]
+
+
+def _repair_covariance(
+    matrix: npt.NDArray[np.float64], min_eigenvalue: float,
+) -> tuple[npt.NDArray[np.float64], bool]:
+    """返回对称矩阵和可复用的保守正定证明。"""
     sym = (matrix + matrix.T) / 2.0
     if _has_positive_definite_margin(sym, min_eigenvalue):
-        return sym
+        return sym, True
     eigenvalues, eigenvectors = np.linalg.eigh(sym)
 
     if eigenvalues.min() >= min_eigenvalue:
-        return sym
+        return sym, False
 
     clipped = np.maximum(eigenvalues, min_eigenvalue)
     # 乘对角矩阵只缩放各列。全为有限非零值时, 单个乘积加零
@@ -318,7 +362,7 @@ def _ensure_positive_definite(
     else:
         del scaled
         result = eigenvectors @ np.diag(clipped) @ eigenvectors.T
-    return np.array((result + result.T) / 2.0, dtype=np.float64)
+    return np.array((result + result.T) / 2.0, dtype=np.float64), False
 
 
 __all__ = [

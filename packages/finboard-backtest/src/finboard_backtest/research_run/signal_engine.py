@@ -1320,8 +1320,7 @@ def _impute_unestimable_assets(
     """
     import numpy as np
 
-    from finboard_backtest.portfolio import CovarianceEstimate as _CovarianceEstimate
-    from finboard_backtest.portfolio.covariance import _ensure_positive_definite
+    from finboard_backtest.portfolio.covariance import _estimate_from_covariance_matrix
 
     median_variance = float(np.median(np.diag(estimate.matrix)))
     if not np.isfinite(median_variance) or median_variance <= 0.0:
@@ -1335,8 +1334,8 @@ def _impute_unestimable_assets(
     matrix[np.ix_(source, source)] = estimate.matrix
     imputed_index = [position[ticker] for ticker in symbols]
     matrix[imputed_index, imputed_index] = median_variance
-    return _CovarianceEstimate(
-        matrix=_ensure_positive_definite(matrix),
+    return _estimate_from_covariance_matrix(
+        matrix,
         tickers=merged,
         shrinkage=estimate.shrinkage,
         n_observations=estimate.n_observations,
