@@ -1,4 +1,4 @@
-"""受控期货数据包的标准记录。成交量为手，成交额为人民币元。"""
+"""受控期货数据包的标准记录。成交量为手,成交额为人民币元。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Self
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 _EXCHANGE_ALIASES = {
     "CFFEX": "CFFEX",
@@ -50,7 +50,7 @@ def normalize_futures_exchange(value: str) -> str:
 
 
 def normalize_futures_symbol(symbol: str, *, delivery_month: date | None = None) -> str:
-    """统一六所月份合约；三位郑商所代码须附交易所公布的交割月份。"""
+    """统一六所月份合约。三位郑商所代码须附交易所公布的交割月份。"""
     match = _CONTRACT.fullmatch(symbol.strip().upper())
     if match is None:
         raise ValueError(f"futures_monthly_contract_required: {symbol}")
@@ -191,7 +191,7 @@ class FuturesExecutionDaily:
             min(self.settlement_price, self.previous_settlement_price, self.multiplier, self.tick_size) <= 0
             or not 0 < self.lower_limit <= self.upper_limit
             or not 0 < self.margin_rate <= 1
-            or min(self.volume, self.amount, self.open_interest) < 0
+            or min(self.volume, self.open_interest) < 0 or self.amount < 0
         ):
             raise ValueError(f"futures_invalid_daily_rules: {self.symbol} {self.trade_date}")
         if min(
@@ -244,7 +244,7 @@ class FuturesExecutionDaily:
 
 @dataclass(frozen=True, slots=True)
 class FuturesMarketEvent:
-    """收齐时点后的 1 分钟 bar 或一档快照，数量口径随事件种类显式区分。"""
+    """收齐时点后的 1 分钟 bar 或一档快照,数量口径随事件种类显式区分。"""
 
     symbol: str
     source: str
@@ -284,7 +284,7 @@ class FuturesMarketEvent:
             self.open, self.high, self.low, self.close, required=self.kind is FuturesEventKind.MINUTE_BAR
         )
         if self.kind is FuturesEventKind.MINUTE_BAR:
-            if self.volume is None or self.amount is None or min(self.volume, self.amount) < 0 or any(
+            if self.volume is None or self.amount is None or self.volume < 0 or self.amount < 0 or any(
                 value is not None for value in snapshots
             ):
                 raise ValueError("futures_minute_fields_mismatch")
@@ -344,3 +344,48 @@ FUTURES_EXECUTION_DAILY_FIELDS = tuple(
 FUTURES_INTRADAY_FIELDS = tuple(
     field for field in FuturesMarketEvent.__dataclass_fields__ if field not in {"source", "symbol"}
 )
+
+
+def validate_futures_daily_sequence(
+    records: Sequence[FuturesExecutionDaily], *, symbol: str, source: str,
+) -> None:
+    previous: FuturesExecutionDaily | None = None
+    for record in records:
+        if record.symbol != symbol or record.source != source:
+            raise ValueError(f"futures_daily_identity_mismatch: {symbol} {record.trade_date}")
+        if previous is not None and (
+            record.trade_date <= previous.trade_date
+            or record.session_open_at < previous.session_close_at
+            or record.last_trade_date != previous.last_trade_date
+            or record.delivery_start_date != previous.delivery_start_date
+        ):
+            raise ValueError(f"futures_daily_sequence_invalid: {symbol} {record.trade_date}")
+        previous = record
+
+
+def validate_futures_market_sequence(
+    records: Sequence[FuturesMarketEvent], *, symbol: str, source: str,
+) -> None:
+    previous: FuturesMarketEvent | None = None
+    for record in records:
+        if record.symbol != symbol or record.source != source:
+            raise ValueError(f"futures_intraday_identity_mismatch: {symbol} {record.trade_date}")
+        if previous is not None and (
+            record.trade_date < previous.trade_date
+            or record.event_at < previous.event_at
+            or record.kind != previous.kind
+        ):
+            raise ValueError(f"futures_intraday_sequence_invalid: {symbol} {record.trade_date}")
+        if previous is not None and record.trade_date == previous.trade_date and (
+            record.sequence <= previous.sequence
+            or (
+                record.kind is FuturesEventKind.MINUTE_BAR and record.event_at == previous.event_at
+            )
+            or (
+                record.cumulative_volume is not None
+                and previous.cumulative_volume is not None
+                and record.cumulative_volume < previous.cumulative_volume
+            )
+        ):
+            raise ValueError(f"futures_intraday_sequence_invalid: {symbol} {record.trade_date}")
+        previous = record

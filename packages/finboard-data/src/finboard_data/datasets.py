@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from finboard_data.futures_inputs import FUTURES_EXECUTION_DAILY_FIELDS, FUTURES_INTRADAY_FIELDS
 from finboard_data.releases import (
     BALANCE_SHEETS_FIELDS,
     CASHFLOW_STATEMENTS_FIELDS,
@@ -46,6 +47,8 @@ class CatalogDataset(StrEnum):
     SUSPENSIONS = "suspensions"
     EQUITY_EXECUTION_DAILY = "equity_execution_daily"
     CORPORATE_ACTIONS = "corporate_actions"
+    FUTURES_EXECUTION_DAILY = "futures_execution_daily"
+    FUTURES_INTRADAY = "futures_intraday"
 
 
 class CatalogStorage(StrEnum):
@@ -378,6 +381,42 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         fields=CORPORATE_ACTION_FIELDS,
         unit_notes=("现金和配股价为元/股; 送转和配股为每一旧股获得的新股数",),
         gap_denominator="复权因子变化与公告交叉核对; 无事件行的标的不代表无事件",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.FUTURES_EXECUTION_DAILY,
+        title="期货逐合约日行情与结算",
+        title_en="Futures contract daily execution and settlement",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=(AssetClass.DERIVATIVE,),
+        release_kind=ReleaseDatasetKind.FUTURES_EXECUTION_DAILY,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source=None,
+        adjustment="none",
+        pit_rule="撮合规则按 rules_available_at,日行情和结算按 available_at",
+        calendar_market="CFFEX/SHFE/INE/DCE/CZCE/GFEX",
+        fields=FUTURES_EXECUTION_DAILY_FIELDS,
+        unit_notes=("成交量、持仓量为手,成交额为人民币元", "保证金和费率为小数比例"),
+        gap_denominator="合约上市至最后交易日内的交易所开市日",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.FUTURES_INTRADAY,
+        title="期货逐合约盘中行情",
+        title_en="Futures contract intraday market data",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=(AssetClass.DERIVATIVE,),
+        release_kind=ReleaseDatasetKind.FUTURES_INTRADAY,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source=None,
+        adjustment="none",
+        pit_rule="按交易日分区,event_at 为行情时间,available_at 为可见时间",
+        calendar_market="CFFEX/SHFE/INE/DCE/CZCE/GFEX",
+        fields=FUTURES_INTRADAY_FIELDS,
+        unit_notes=("分钟量为该分钟成交手数,盘口量为累计手数和档位手数",),
+        gap_denominator="盘中样本涉及的合约在发布窗内的交易所开市日",
     ),
 )
 

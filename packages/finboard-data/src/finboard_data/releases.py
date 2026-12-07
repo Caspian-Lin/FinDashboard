@@ -37,6 +37,15 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkabl
 from zoneinfo import ZoneInfo
 
 from finboard_data.cache import CacheMetadata, CloseColumns, ParquetCache
+from finboard_data.futures_inputs import (
+    FUTURES_EXECUTION_DAILY_FIELDS,
+    FUTURES_INTRADAY_FIELDS,
+    FuturesExecutionDaily,
+    FuturesMarketEvent,
+    normalize_futures_symbol,
+    validate_futures_daily_sequence,
+    validate_futures_market_sequence,
+)
 from finboard_data.index_returns import CSI_TOTAL_RETURN_CODES, DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.quality import BarQualityChecker
 from finboard_data.research import (
@@ -100,6 +109,8 @@ class ReleaseDatasetKind(StrEnum):
     INDUSTRY_MEMBERSHIPS = "industry_memberships"
     EQUITY_EXECUTION_DAILY = "equity_execution_daily"
     CORPORATE_ACTIONS = "corporate_actions"
+    FUTURES_EXECUTION_DAILY = "futures_execution_daily"
+    FUTURES_INTRADAY = "futures_intraday"
 
 
 RELEASE_KINDS = frozenset(kind.value for kind in ReleaseDatasetKind)
@@ -138,6 +149,8 @@ CORPORATE_ACTION_FIELDS = (
 EXECUTION_INPUT_KINDS = frozenset({
     ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
     ReleaseDatasetKind.CORPORATE_ACTIONS,
+    ReleaseDatasetKind.FUTURES_EXECUTION_DAILY,
+    ReleaseDatasetKind.FUTURES_INTRADAY,
 })
 
 # 各数据集类型的字段白名单(fields 只能是白名单子集)。列名与
@@ -1000,6 +1013,10 @@ def _fields_whitelist(kind: ReleaseDatasetKind) -> frozenset[str]:
         return frozenset(EQUITY_EXECUTION_DAILY_FIELDS)
     if kind is ReleaseDatasetKind.CORPORATE_ACTIONS:
         return frozenset(CORPORATE_ACTION_FIELDS)
+    if kind is ReleaseDatasetKind.FUTURES_EXECUTION_DAILY:
+        return frozenset(FUTURES_EXECUTION_DAILY_FIELDS)
+    if kind is ReleaseDatasetKind.FUTURES_INTRADAY:
+        return frozenset(FUTURES_INTRADAY_FIELDS)
     return frozenset(RELEASE_FIELDS)
 
 
@@ -4084,6 +4101,52 @@ class FrozenReleaseProvider:
             for row in rows
         ]
 
+    async def fetch_futures_execution_daily(
+        self, symbol: str, start: date, end: date, *, decision_at: datetime | None = None,
+    ) -> list[FuturesExecutionDaily]:
+        """读取合约结算和规则。传入决策时点只暴露当时已完成的记录。"""
+        code = normalize_futures_symbol(symbol)
+        self._validate_futures_lookup(ReleaseDatasetKind.FUTURES_EXECUTION_DAILY, decision_at)
+        raw = await self._fetch_futures_rows(code, start, end)
+        records = [FuturesExecutionDaily.from_dict(row) for row in raw]
+        validate_futures_daily_sequence(records, symbol=code, source=self._release.source)
+        if decision_at is not None:
+            return [record for record in records if record.available_at <= decision_at]
+        return records
+
+    async def fetch_futures_intraday(
+        self, symbol: str, start: date, end: date, *, decision_at: datetime | None = None,
+    ) -> list[FuturesMarketEvent]:
+        """按交易日读取期货盘中样本。行包含分钟 Bar 或一档快照的明确标识。"""
+        code = normalize_futures_symbol(symbol)
+        self._validate_futures_lookup(ReleaseDatasetKind.FUTURES_INTRADAY, decision_at)
+        raw = await self._fetch_futures_rows(code, start, end)
+        records = [FuturesMarketEvent.from_dict(row) for row in raw]
+        validate_futures_market_sequence(records, symbol=code, source=self._release.source)
+        if decision_at is not None:
+            return [record for record in records if record.available_at <= decision_at]
+        return records
+
+    def _validate_futures_lookup(self, kind: ReleaseDatasetKind, at: datetime | None) -> None:
+        if self._release.dataset_kind is not kind:
+            raise ReleaseCapabilityError(f"期货数据必须绑定 {kind.value} 发布")
+        if at is not None and at.utcoffset() is None:
+            raise ValueError("decision_at 必须带时区")
+
+    async def _fetch_futures_rows(
+        self, code: str, start: date, end: date,
+    ) -> list[dict[str, object]]:
+        if start > end:
+            raise ValueError("期货数据窗口 start 必须 <= end")
+        item = self._validate_fetch_request(Symbol(code, Market.FUTURE), BarPeriod.D1, start, end, "none")
+        if (
+            item.instrument_type is not InstrumentType.FUTURES
+            or item.exchange != code.rsplit(".", 1)[1]
+        ):
+            raise ReleaseIntegrityError(f"期货合约属性与代码不一致: {code}")
+        path = await self._verified_artifact(item)
+        return await asyncio.to_thread(_read_futures_rows, path, start, end)
+
     async def _research_artifact(
         self, kind: ReleaseDatasetKind, symbol: Symbol, decision_at: datetime,
     ) -> Path:
@@ -4132,6 +4195,15 @@ class FrozenReleaseProvider:
             else:
                 result.append(row)
         return result
+
+
+def _read_futures_rows(path: Path, start: date, end: date) -> list[dict[str, object]]:
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(
+        path, filters=[("trade_date", ">=", start), ("trade_date", "<=", end)], use_threads=False,
+    )
+    return cast("list[dict[str, object]]", table.to_pylist())
 
 
 def load_dataset_release(
