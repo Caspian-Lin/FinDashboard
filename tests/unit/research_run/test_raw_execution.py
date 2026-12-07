@@ -103,6 +103,35 @@ def test_raw_halt_index_does_not_mask_duplicate_constraint_days(tmp_path: Path) 
         market.mark(SYMBOL, DAYS[0])
 
 
+def test_parallel_halt_scan_reports_release_order_and_keeps_prior_index_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    market = _market(tmp_path, pa.table({"trade_date": [DAYS[1]], "suspension_events": [["S:"]]}))
+    symbols = [f"{600001 + index}.SH" for index in range(17)]
+    instrument = market._instruments["daily_constraints"][SYMBOL]
+    market._instruments["daily_constraints"] = dict.fromkeys(symbols, instrument)
+    records = market.full_session_halts()
+    assert [symbol for _, symbol, _ in records] == symbols
+    prior_index = market._full_session_halt_days
+    assert all(prior_index[symbol] == {DAYS[1]} for symbol in symbols)
+
+    later_failed = Event()
+
+    def project(symbol: str) -> tuple[list[date], bool]:
+        if symbol == symbols[0]:
+            assert later_failed.wait(timeout=3)
+            raise OSError("first artifact failure")
+        if symbol == symbols[1]:
+            later_failed.set()
+            raise OSError("second artifact failure")
+        return [], True
+
+    monkeypatch.setattr(market, "_halt_projection", project)
+    with pytest.raises(OSError, match="first artifact failure"):
+        market.full_session_halts()
+    assert market._full_session_halt_days is prior_index
+
+
 def test_raw_constraints_read_only_the_requested_session_values(tmp_path: Path) -> None:
     market = _market(tmp_path, pa.table({
         "trade_date": DAYS[:4],

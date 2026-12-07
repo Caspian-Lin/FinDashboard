@@ -3701,8 +3701,10 @@ class SignalEnginePipelineAdapter:
         if self._input_iterator is None:
             if not self._suspension_loaded:
                 if verified_market is not None:
+                    halt_scan_started = perf_counter()
                     records = await asyncio.to_thread(verified_market.full_session_halts)
                     self._suspension_view = SuspensionView(records)
+                    record_stage_timing("decision_verified_halt_scan", halt_scan_started)
                 else:
                     self._suspension_view = await self._load_suspension_view()
                 self._suspension_loaded = True

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from functools import lru_cache
-from itertools import islice
+from itertools import batched, islice
 from typing import Any, cast
 
 import numpy as np
@@ -34,6 +34,8 @@ _MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
 _BAR_COLUMNS = ("open", "close", "volume")
 _BAR_PREFETCH_WORKERS = 4
 _BAR_PREFETCH_WINDOW = 2 * _BAR_PREFETCH_WORKERS
+_HALT_SCAN_WORKERS = 4
+_HALT_SCAN_BATCH = 4 * _HALT_SCAN_WORKERS
 _CONSTRAINT_COLUMN_TYPES = {
     "trade_date": (pa.date32(),),
     "limit_status": (pa.string(), pa.large_string(), pa.null()),
@@ -419,33 +421,50 @@ class VerifiedExecutionMarket:
         row = self.constraints(symbol).get(day, {})
         return _is_suspended(row.get("suspension_events") or ())
 
+    def _halt_projection(self, symbol: str) -> tuple[list[date], bool]:
+        rows = self._read_columns("daily_constraints", symbol, ["trade_date", "suspension_events"])
+        if rows is None:
+            return [], False
+        populated = rows.filter(pc.greater(pc.list_value_length(rows["suspension_events"]), 0))
+        halt_days = [
+            _day(row["trade_date"]) for row in populated.to_pylist()
+            if _is_full_session_halt(row["suspension_events"] or ())
+        ]
+        # mark() can reuse the projection only if _read_constraints would accept the day keys.
+        indexable = (
+            self._strict_halts and "trade_date" in rows.column_names
+            and _can_index_halt_days(rows["trade_date"])
+        )
+        return halt_days, indexable
+
+    def _iter_halt_projections(self) -> Generator[tuple[str, list[date], bool], None, None]:
+        symbols = self._instruments["daily_constraints"]
+        if len(symbols) < _HALT_SCAN_BATCH:
+            for symbol in symbols:
+                halt_days, indexable = self._halt_projection(symbol)
+                yield symbol, halt_days, indexable
+            return
+        executor = ThreadPoolExecutor(max_workers=_HALT_SCAN_WORKERS, thread_name_prefix="research-halts")
+        try:
+            for batch in batched(symbols, _HALT_SCAN_BATCH):
+                # Read ahead within one batch and report results and failures in release order.
+                for symbol, (halt_days, indexable) in zip(
+                    batch, executor.map(self._halt_projection, batch), strict=True,
+                ):
+                    yield symbol, halt_days, indexable
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+
     def full_session_halts(self) -> list[tuple[date, str, datetime]]:
-        records = []
+        records: list[tuple[date, str, datetime]] = []
         halt_days_by_symbol: dict[str, frozenset[date]] = {}
-        provider = self._providers["daily_constraints"]
-        for symbol, item in self._instruments["daily_constraints"].items():
-            path = provider.verified_artifact_path(item)
-            rows = pq.ParquetFile(path).read(
-                columns=["trade_date", "suspension_events"], use_threads=False,
-            )
-            populated = rows.filter(pc.greater(pc.list_value_length(rows["suspension_events"]), 0))
-            halt_days = []
-            for row in populated.to_pylist():
-                if _is_full_session_halt(row["suspension_events"] or ()):
-                    day = _day(row["trade_date"])
-                    records.append((day, symbol, datetime.combine(day, time(1, 30), UTC)))
-                    halt_days.append(day)
-            # Reuse the verified projection for mark() only after proving the
-            # same day-key invariant as _read_constraints. Older encodings or
-            # malformed keys retain that reader's validation and error timing.
-            if (
-                self._strict_halts
-                and "trade_date" in rows.column_names
-                and _can_index_halt_days(rows["trade_date"])
-            ):
-                halt_days_by_symbol[symbol] = (
-                    frozenset(halt_days) if halt_days else _NO_FULL_SESSION_HALTS
-                )
+        with closing(self._iter_halt_projections()) as projections:
+            for symbol, halt_days, indexable in projections:
+                records.extend((day, symbol, datetime.combine(day, time(1, 30), UTC)) for day in halt_days)
+                if indexable:
+                    halt_days_by_symbol[symbol] = (
+                        frozenset(halt_days) if halt_days else _NO_FULL_SESSION_HALTS
+                    )
         # Publish only a complete scan, including entries with no full halt.
         self._full_session_halt_days = halt_days_by_symbol
         return records
