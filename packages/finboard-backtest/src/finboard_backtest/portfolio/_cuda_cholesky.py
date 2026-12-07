@@ -10,6 +10,7 @@ from contextlib import AbstractContextManager, ExitStack
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 
 import numpy as np
 import numpy.typing as npt
@@ -142,12 +143,20 @@ def cuda_cholesky_check(shifted: npt.NDArray[np.float64]) -> bool | None:
     ):
         return None
 
+    from finboard_backtest.research_run.stage_timing import record_stage_timing
+
+    started = perf_counter()
     with _cuda_lock:
         if bin_dir in _unavailable:
+            record_stage_timing("covariance_cuda_unavailable", started)
             return None
         try:
-            return _backend(bin_dir).check(shifted)
+            certified = _backend(bin_dir).check(shifted)
         except (AttributeError, OSError, _CudaError) as exc:
             _unavailable.add(bin_dir)
             _logger.warning("portfolio.cuda_cholesky_unavailable", error=str(exc))
+            record_stage_timing("covariance_cuda_unavailable", started)
             return None
+    phase = "covariance_cuda_certified" if certified else "covariance_cuda_inconclusive"
+    record_stage_timing(phase, started)
+    return certified

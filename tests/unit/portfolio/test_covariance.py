@@ -19,6 +19,7 @@ from finboard_backtest.portfolio.covariance import (
     estimate_covariance,
     pairwise_aligned_returns,
 )
+from finboard_backtest.research_run.stage_timing import collect_stage_timings
 
 
 def _make_returns(
@@ -180,11 +181,17 @@ def test_gpu_dependency_failure_falls_back_to_cpu(
     monkeypatch.setattr(_cuda_cholesky, "_backend", missing)
 
     matrix = np.eye(96) * 0.0004 + 0.00001
-    with patch.object(np.linalg, "cholesky", wraps=np.linalg.cholesky) as cpu_cholesky:
+    with (
+        collect_stage_timings() as timings,
+        patch.object(np.linalg, "cholesky", wraps=np.linalg.cholesky) as cpu_cholesky,
+    ):
         assert _has_positive_definite_margin(matrix, PSD_MIN_EIGENVALUE)
         assert _has_positive_definite_margin(matrix, PSD_MIN_EIGENVALUE)
     assert cpu_cholesky.call_count == 2
     missing.assert_called_once()
+    fallback = timings.as_dict()["covariance_cuda_unavailable"]
+    assert isinstance(fallback, dict)
+    assert fallback["calls"] == 2
 
 
 def test_gpu_uncertain_margin_uses_original_cpu_eigensolver(
@@ -199,6 +206,7 @@ def test_gpu_uncertain_margin_uses_original_cpu_eigensolver(
 
     matrix = np.eye(96) * 0.0004 + 0.00001
     with (
+        collect_stage_timings() as timings,
         patch.object(np.linalg, "cholesky", side_effect=AssertionError),
         patch.object(np.linalg, "eigh", wraps=np.linalg.eigh) as cpu_eigh,
     ):
@@ -206,3 +214,6 @@ def test_gpu_uncertain_margin_uses_original_cpu_eigensolver(
     cpu_eigh.assert_called_once()
     backend.check.assert_called_once()
     assert result.tobytes() == matrix.tobytes()
+    fallback = timings.as_dict()["covariance_cuda_inconclusive"]
+    assert isinstance(fallback, dict)
+    assert fallback["calls"] == 1
