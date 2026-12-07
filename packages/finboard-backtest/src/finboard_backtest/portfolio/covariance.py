@@ -96,6 +96,27 @@ class CovarianceEstimate(_CovarianceCertificateSlot):
             and sha256(memoryview(matrix)).digest() == digest
         )
 
+    def _validation_matrix(self) -> npt.NDArray[np.float64]:
+        matrix = self.matrix
+        if (
+            self.n_assets < _MIN_CERTIFICATE_ASSETS
+            or matrix.dtype != np.float64
+            or not matrix.flags.c_contiguous
+        ):
+            return matrix
+        # 校验后的摘要绑定被求解器实际读到的矩阵。调用者仍可修改原数组。
+        return matrix.copy(order="C")
+
+    def _remember_positive_definite_certificate(self, matrix: npt.NDArray[np.float64]) -> None:
+        if (
+            self.n_assets >= _MIN_CERTIFICATE_ASSETS
+            and matrix.shape == (self.n_assets, self.n_assets)
+            and matrix.dtype == np.float64
+            and matrix.flags.c_contiguous
+        ):
+            digest = sha256(memoryview(matrix)).digest()
+            object.__setattr__(self, "_positive_definite_digest", digest)
+
     @property
     def n_assets(self) -> int:
         return len(self.tickers)
@@ -287,10 +308,8 @@ def _estimate_from_covariance_matrix(
 ) -> CovarianceEstimate:
     repaired, certified = _repair_covariance(matrix, PSD_MIN_EIGENVALUE)
     estimate = CovarianceEstimate(repaired, tickers, shrinkage, n_observations, method)
-    if certified and estimate.n_assets >= _MIN_CERTIFICATE_ASSETS and repaired.flags.c_contiguous:
-        # 矩阵保留既有可写行为。仅能复用逐字节匹配的正定证明。
-        digest = sha256(memoryview(repaired)).digest()
-        object.__setattr__(estimate, "_positive_definite_digest", digest)
+    if certified:
+        estimate._remember_positive_definite_certificate(repaired)
     return estimate
 
 

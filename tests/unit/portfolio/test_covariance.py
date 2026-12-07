@@ -205,6 +205,28 @@ def test_proved_covariance_is_validated_again_after_mutation() -> None:
     cpu_eigenvalues.assert_called_once()
 
 
+def test_turnover_reuses_spectral_validation_for_the_same_matrix() -> None:
+    size = 512
+    matrix = np.eye(size) * 0.0004
+    matrix[0, 1] = matrix[1, 0] = matrix[0, 0] - PSD_MIN_EIGENVALUE
+    covariance = CovarianceEstimate(matrix, [str(i) for i in range(size)], 0.5, 40)
+    with (
+        patch(
+            "finboard_backtest.portfolio.builder._has_positive_definite_margin",
+            return_value=False,
+        ),
+        patch.object(np.linalg, "eigvalsh", wraps=np.linalg.eigvalsh) as spectral_check,
+    ):
+        assert _covariance_problem(covariance, {"0", "1"}) is None
+        assert _covariance_problem(covariance, {"1"}) is None
+        assert _covariance_problem(covariance, {"missing"}) is not None
+        spectral_check.assert_called_once()
+
+        covariance.matrix[0, 0] = -1.0
+        assert _covariance_problem(covariance, {"1"}) is not None
+        assert spectral_check.call_count == 2
+
+
 def test_imputed_covariance_reuses_validated_matrix() -> None:
     size = 512
     estimate = CovarianceEstimate(

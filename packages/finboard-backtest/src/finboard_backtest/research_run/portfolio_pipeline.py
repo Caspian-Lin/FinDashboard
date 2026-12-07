@@ -1078,14 +1078,15 @@ class PortfolioPipelineAdapter:
                     TURNOVER_PROJECTION_POLICY_VERSION
                 )
                 signal_symbols = {signal.symbol for signal in signals}
-                built_with_turnover = _build_turnover_target(
-                    build_input, target_after_constraints.weights, turnover_limit,
-                    reserve_budget=projection_version is not None,
-                    no_signal_weight_caps={
-                        symbol: current_weights[symbol]
-                        for symbol in current_weights.keys() - signal_symbols
-                    } if records_retention else None,
-                )
+                with measure_stage("decision_turnover_projection"):
+                    built_with_turnover = _build_turnover_target(
+                        build_input, target_after_constraints.weights, turnover_limit,
+                        reserve_budget=projection_version is not None,
+                        no_signal_weight_caps={
+                            symbol: current_weights[symbol]
+                            for symbol in current_weights.keys() - signal_symbols
+                        } if records_retention else None,
+                    )
                 target_after_constraints = built_with_turnover.target_after_constraints
                 built = replace(built, adjustments=built_with_turnover.adjustments)
                 if records_retention:

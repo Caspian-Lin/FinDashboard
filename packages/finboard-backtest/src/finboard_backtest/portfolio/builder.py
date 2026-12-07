@@ -159,12 +159,12 @@ def _covariance_problem(
         return f"协方差缺少信号标的: {missing}"
     if len(covariance.tickers) != len(covariance_tickers):
         return "协方差标的列表存在重复"
-    # 估计器的正定证明使用 PSD_MIN_EIGENVALUE,高于此处的校验门槛。
+    # 估计器以更高门槛出具证明。换手投影也可复用同一矩阵已通过的本层校验。
     started = perf_counter()
     if covariance._matches_positive_definite_certificate():
         record_stage_timing("covariance_pd_certificate_reused", started)
         return None
-    matrix = covariance.matrix
+    matrix = covariance._validation_matrix()
     if not np.isfinite(matrix).all():
         return "协方差矩阵包含非有限值"
     if not (
@@ -185,6 +185,7 @@ def _covariance_problem(
         PSD_MIN_EIGENVALUE / 2.0,
     )
     if _has_positive_definite_margin(matrix, eigenvalue_tolerance):
+        covariance._remember_positive_definite_certificate(matrix)
         return None
     started = perf_counter()
     try:
@@ -195,6 +196,8 @@ def _covariance_problem(
         record_stage_timing("covariance_eigvalsh", started)
     if min_eigenvalue <= eigenvalue_tolerance:
         return f"协方差矩阵奇异或非正定: min_eigenvalue={min_eigenvalue:.3e}"
+    if np.isfinite(min_eigenvalue):
+        covariance._remember_positive_definite_certificate(matrix)
     return None
 
 
