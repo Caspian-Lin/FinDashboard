@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     ("symbol", "month", "expected"),
     [
         ("if2506.cfx", None, "IF2506.CFFEX"),
+        ("CFFEX.if2506", None, "IF2506.CFFEX"),
         ("au2508.shf", None, "AU2508.SHFE"),
         ("sc2512.ine", None, "SC2512.INE"),
         ("m2509.dce", None, "M2509.DCE"),

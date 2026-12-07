@@ -52,7 +52,11 @@ def normalize_futures_exchange(value: str) -> str:
 
 def normalize_futures_symbol(symbol: str, *, delivery_month: date | None = None) -> str:
     """统一六所月份合约。三位郑商所代码须附交易所公布的交割月份。"""
-    match = _CONTRACT.fullmatch(symbol.strip().upper())
+    value = symbol.strip().upper()
+    prefix, separator, contract = value.partition(".")
+    if separator and prefix in _EXCHANGE_ALIASES:
+        value = f"{contract}.{prefix}"
+    match = _CONTRACT.fullmatch(value)
     if match is None:
         raise ValueError(f"futures_monthly_contract_required: {symbol}")
     product, month, raw_exchange = match.groups()
