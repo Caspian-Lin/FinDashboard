@@ -950,18 +950,19 @@ class PortfolioPipelineAdapter:
             execution_prices: dict[str, float] = {}
             lot_info = dict(item.lot_info)
             # Reuse each symbol's verified bars for both dates and its volume estimate.
-            for symbol in sorted(symbols):
-                if (price := market.bar_price(symbol, execution_day, price_field)) is not None:
-                    execution_prices[symbol] = float(price)
-                prices[symbol] = float(market.mark(symbol, item.business_date))
-                lot_info[symbol] = replace(
-                    lot_info[symbol],
-                    available_volume=market.prior_volume(
-                        symbol, item.business_date + timedelta(days=1)
-                        if open_policy is not None else execution_day,
-                    ),
-                    max_participation=execution_model.max_volume_participation,
-                )
+            with market.prefetch_bars(sorted(symbols)) as ordered_symbols:
+                for symbol in ordered_symbols:
+                    if (price := market.bar_price(symbol, execution_day, price_field)) is not None:
+                        execution_prices[symbol] = float(price)
+                    prices[symbol] = float(market.mark(symbol, item.business_date))
+                    lot_info[symbol] = replace(
+                        lot_info[symbol],
+                        available_volume=market.prior_volume(
+                            symbol, item.business_date + timedelta(days=1)
+                            if open_policy is not None else execution_day,
+                        ),
+                        max_participation=execution_model.max_volume_participation,
+                    )
             bound_ids = (ref[0] for ref in frozen_execution_refs(manifest.parameters).values())
             item = replace(
                 item,

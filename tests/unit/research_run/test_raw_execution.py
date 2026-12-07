@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Event, current_thread
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
@@ -206,6 +207,48 @@ def test_raw_bars_use_utc_day_numbers_for_unsorted_subday_timestamps(tmp_path: P
     market._bars.cache_clear()
     with pytest.raises(ValueError, match=f"duplicate_raw_execution_day: {SYMBOL}"):
         market.bar_price(SYMBOL, date(1970, 1, 1), "open")
+
+
+@pytest.mark.parametrize(
+    ("day", "error", "message"),
+    [
+        (DAYS[2], ValueError, "unverified_raw_mark"),
+        (DAYS[0], OSError, "later bar read failed"),
+    ],
+)
+def test_prefetched_bars_keep_decision_failure_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    day: date,
+    error: type[Exception],
+    message: str,
+) -> None:
+    market = _market(tmp_path, pa.table({"trade_date": DAYS, "suspension_events": [[] for _ in DAYS]}))
+    symbols = [f"{600001 + index}.SH" for index in range(12)]
+    later_failed = Event()
+    original_read = market._bars
+    worker_threads = []
+
+    def read(symbol: str) -> object:
+        worker_threads.append(current_thread())
+        if symbol == symbols[1]:
+            later_failed.set()
+            raise OSError("later bar read failed")
+        if symbol == SYMBOL:
+            assert later_failed.wait(timeout=3)
+        return original_read(symbol)
+
+    monkeypatch.setattr(market, "_bars", read)
+
+    def mark_all() -> None:
+        with market.prefetch_bars(symbols) as ordered:
+            for symbol in ordered:
+                market.mark(symbol, day)
+
+    with pytest.raises(error, match=message):
+        mark_all()
+    assert later_failed.is_set()
+    assert all(not thread.is_alive() for thread in worker_threads if thread is not current_thread())
 
 
 def test_prior_volume_reads_exactly_twenty_traded_sessions(monkeypatch: pytest.MonkeyPatch) -> None:

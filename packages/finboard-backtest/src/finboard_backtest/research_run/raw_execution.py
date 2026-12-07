@@ -2,11 +2,14 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from functools import lru_cache
+from itertools import islice
 from typing import Any, cast
 
 import numpy as np
@@ -30,6 +33,8 @@ _MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
 _UTC_BAR_TIMESTAMP = pa.timestamp("us", tz="UTC")
 _MICROSECONDS_PER_DAY = 86_400_000_000
 _BAR_COLUMNS = ("open", "close", "volume")
+_BAR_PREFETCH_WORKERS = 4
+_BAR_PREFETCH_WINDOW = 2 * _BAR_PREFETCH_WORKERS
 _CONSTRAINT_COLUMN_TYPES = {
     "trade_date": (pa.date32(),),
     "limit_status": (pa.string(), pa.large_string(), pa.null()),
@@ -269,6 +274,8 @@ class ActionAccount:
 class VerifiedExecutionMarket:
     """Read the exact release refs bound at submission, with a bounded symbol cache."""
 
+    _loaded_bar_symbols: set[str] | None = None
+
     def __init__(
         self,
         provider_for: Callable[[str], FrozenReleaseProvider],
@@ -293,6 +300,8 @@ class VerifiedExecutionMarket:
         }
         # Keep up to one A-share universe as compact, verified Arrow columns.
         self._bars = lru_cache(maxsize=6_000)(self._read_bars)
+        # A warm hint only. The bounded cache can still reload a previously seen symbol.
+        self._loaded_bar_symbols = set()
         self.constraints = lru_cache(maxsize=256)(self._read_constraints)
         self.actions = lru_cache(maxsize=256)(self._read_actions)
         self._full_session_halt_days: dict[str, frozenset[date]] = {}
@@ -323,7 +332,47 @@ class VerifiedExecutionMarket:
             bars = bars.take(order)
         if (day_numbers[1:] == day_numbers[:-1]).any():
             raise ValueError(f"duplicate_raw_execution_day: {symbol}")
-        return day_numbers, bars.select(_BAR_COLUMNS)
+        prices = bars.select(_BAR_COLUMNS)
+        if self._loaded_bar_symbols is not None:
+            self._loaded_bar_symbols.add(symbol)
+        return day_numbers, prices
+
+    @contextmanager
+    def prefetch_bars(self, symbols: Sequence[str]) -> Iterator[Iterable[str]]:
+        """Warm cold symbol reads while yielding symbols in decision order."""
+        seen = self._loaded_bar_symbols
+        cold = [symbol for symbol in symbols if symbol not in seen] if seen is not None else []
+        if len(cold) < _BAR_PREFETCH_WINDOW:
+            yield symbols
+            return
+        executor = ThreadPoolExecutor(
+            max_workers=_BAR_PREFETCH_WORKERS, thread_name_prefix="research-raw-bars",
+        )
+        try:
+            with closing(self._ordered_bar_reads(executor, symbols, cold)) as ordered:
+                yield ordered
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    def _ordered_bar_reads(
+        self,
+        executor: ThreadPoolExecutor,
+        symbols: Sequence[str],
+        cold: Sequence[str],
+    ) -> Generator[str, None, None]:
+        remaining = iter(cold)
+        pending = {
+            symbol: executor.submit(self._bars, symbol)
+            for symbol in islice(remaining, _BAR_PREFETCH_WINDOW)
+        }
+        for symbol in symbols:
+            future = pending.pop(symbol, None)
+            if future is not None:
+                future.result()
+            # Finish this symbol's entire decision quote before observing a later read error.
+            yield symbol
+            if future is not None and (next_symbol := next(remaining, None)) is not None:
+                pending[next_symbol] = executor.submit(self._bars, next_symbol)
 
     def _read_constraints(self, symbol: str) -> Mapping[date, Mapping[str, Any]]:
         rows = self._read_columns("daily_constraints", symbol, list(_CONSTRAINT_COLUMN_TYPES))
