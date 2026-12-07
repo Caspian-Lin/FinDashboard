@@ -16,7 +16,7 @@
 | 因子实验室 | 12 | factor_catalog、feature_snapshot list/get/create/job_start/job_status、factor_signal list/get、factor_experiment list/get/create/sync_validation | 因子目录 / 特征快照 / 因子信号 / 因子实验(8 只读 + 4 写,✅ #125;job_start/status 在 #136 迁移到持久化队列;factor_catalog 为唯一因子事实来源,v1 选股目录自其投影生成,#214) |
 | 策略规格 | 16 | strategy registry/template/list/history/version_get/diff、preset list/get(只读);strategy validate/draft_create/supersede/publish/rollback、preset create/update/delete(写) | 无代码版本化生命周期(8 只读 + 8 写,✅ #126);validate 返回 universe_precheck(依赖字段缺失 warning + 空池预览,#186) |
 | 回测 | 7 | backtest_strategy_list、backtest_history_list/get、backtest_grid_get(只读);backtest_run(同步/异步 + strategy_spec 路由)、backtest_history_delete、backtest_grid_submit(写) | 行情回放 + 纸面撮合 + 批量参数网格(4 只读 + 3 写,✅ #127 + #175;strategy_spec 形态多期再平衡回放 execution_mode,#183;benchmark_symbol 显式基准 + 基准缺失 null,#184;strategy_spec 形态入队 universe 候选池预检,#186;strategy 形态 run_async=true 或按估算工作量自动切换入队 backtest_run 后台任务返回 job_id,#189;selection.factor_version 报错列合法枚举 + grid_get 默认不返回曲线(显式 equity_mode 才返回),#190;因子目录收敛为 FACTOR_LAB_CATALOG 唯一事实来源,v1 选股目录为投影层,#214) |
-| 模拟盘 | 21 | sim_account list/get/create、sim_session list/get/create/start/pause/stop/archive/reset、sim_orders/fills/positions/ledger/audit/report(只读);sim_decision_submit、sim_market_event、sim_session_evaluate、sim_order_cancel(写) | 持久化隔离模拟盘(10 只读 + 11 写,✅ #127 + #139) |
+| 模拟盘 | 23 | sim_account list/get/create、sim_session list/get/create/start/pause/stop/archive/reset、sim_orders/fills/positions/ledger/audit/report(只读);sim_decision_submit、sim_decision_forward、sim_market_event、sim_corporate_action、sim_session_evaluate、sim_order_cancel(写) | 持久化隔离模拟盘(10 只读 + 13 写,✅ #127 + #139) |
 | portfolio | 4 | portfolio_allocate / sizing / feasibility / attribution | 组合计算(纯计算,无 DB 写入,✅ #128) |
 | `finboard.job.*` | 6 | job list/get(只读);job enqueue/cancel/archive/unarchive(写) | 统一后台任务队列监控与提交(2 只读 + 4 写,✅ #136;archive/unarchive 归档隐藏不删除 + `archived=exclude\|only\|all` 列表过滤 + 批量归档回计数,✅ #221) |
 | 数据写操作 | 12 | data_fetch(同步)、fetch_all/sync_universe/bulk_download_start/quality_repair/dataset_release_publish(任务化)、data_config_get/update、etf_sync/batch_confirm/update/review_queue | 数据准备闭环:拉取/批量下载/同步/质量修复/数据集发布/调度配置/ETF 元数据(2 只读 + 10 写,✅ #137) |
@@ -238,6 +238,12 @@ agent 现在能跑通完整生命周期:创建账户+会话 → start → 投 K 
 回放(如回测数据驱动模拟)不在本批,后续可扩展批量工具或接入 #117 任务化。
 不触及交易安全红线。回滚:移除 `sim_session_archive` / `sim_market_event` /
 `sim_session_evaluate` 三个工具即可,不影响 REST 端点 / 领域服务 / 既有工具。
+
+### #636 期货研究的历史模拟回放
+
+`finboard_sim_decision_forward` 复用 v2 历史会话绑定的已完成 `futures_tsmom`
+运行。在当日结算或收盘达到冻结时点后，按正式调仓计划生成整数手目标并保存
+来源 trace。重复提交同一研究决策可取得已有订单。 [操作手册](../../docs/simulation_trading.md#期货研究历史回放)
 
 ### ✅ #140 自选股工具(已完成)
 7 个工具(2 只读 + 5 写),把 REST `/api/watchlists`(routes/watchlist.py)的 7 个
@@ -690,6 +696,8 @@ L3 沙箱路线第四环:agent 编写的**策略**代码进入回测。用户决
 
 ### ✅ #509 全局数据目录
 
+期货执行日表与盘中样本通过 `finboard_data_catalog_list/get` 查询。合约、规则和结算来自本机 CLI 构建并登记的冻结包。盘中覆盖率仅统计有数据的交易日，仍保留样本完整性待核状态。
+
 5 个只读工具,把数据目录服务(REST `/api/data/catalog` 同源)暴露给外置
 agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
 
@@ -780,3 +788,21 @@ HTTP MCP 采用可撤销的按客户端 Bearer 凭据。stdio 默认只授予 `r
 ### #630 原价开盘与行业趋势
 
 研究运行预检冻结开盘与续单交易日。策略注册表登记 `industry_trend_v1`，发布和数据目录支持行业成员，数据同步接受单季合并报表及行业区间。日频全收益支持上一收盘股票敞口基准。 [原价开盘研究](../../docs/research/industry-trend-raw-open.md)
+
+### #637 双 ETF 原价研究
+
+`finboard_etf_sync` 接受受控目录中的两只沪市 ETF，允许定向预览与登记。原价
+日线通过 `finboard_data_backfill_preview/submit` 显式选择 `tushare` 和 `none`。
+`finboard_strategy_template(kind="fixed_etf")` 使用正式组合管线，运行继续由
+`finboard_run_queue` 提交。执行时绑定原价、日状态和公司行动的校验和。
+[输入契约与验收](../../docs/research/fixed-etf-verified-raw.md)
+
+模拟会话可提交时点行情、月末前瞻决策和公司行为。ETF 账本记录 IOPV、全佣
+和可选经手费分项。模拟报告提供完整持仓月进度和纳指 ETF 溢价贡献。
+[操作与交接](../../docs/research/etf-futures-handoff.md)
+
+### #636 具体月份期货研究与回放
+
+期货日表和盘中样本可从本地发布包导入。`futures_tsmom` 以具体合约运行正式
+研究和验证。日级回测使用已冻结的执行规则和交易所结算。历史分钟可导出为
+模拟行情事件，盘口样本留作观测。[数据与回放](../../docs/research/futures-data-import.md)

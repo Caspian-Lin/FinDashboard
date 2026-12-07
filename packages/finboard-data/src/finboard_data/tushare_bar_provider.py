@@ -6,9 +6,8 @@
 2026-09-09 起期货(issue #395,拍板更新 #267「fut_daily 属另档积分」
 旧记录)第四类:``fut_daily`` —— 主连 ``IF0.CFFEX`` 走 tushare 主力
 连续 ``IF.CFX``(连续合约代码直取,零拼接),具体合约
-``IF2601.CFFEX`` → ``IF2601.CFX``,无复权概念原始价落盘。ETF
-(``fund_daily`` 2000 档实测可调,但复权口径与 akshare qfq 对齐未定稿)
-fail-visible 指路 akshare,不静默误路由。指数 ``index_daily`` 的基日行
+``IF2601.CFFEX`` → ``IF2601.CFX``,无复权概念原始价落盘。ETF 从 ``fund_daily`` 下载未复权日线,
+复权 ETF 日线仍由 AkShare 提供。指数 ``index_daily`` 的基日行
 open/high/low 为 NaN、close 正常时单行跳过并发具名 warning(issue #346)。
 """
 
@@ -398,14 +397,10 @@ class TushareBarProvider(AkShareProvider):
             # IF2601.CFX。无复权概念:缓存键沿用请求 adjust(键存在但语义
             # 为 no-op,#265/#341 同策略)。
             return await self._fetch_futures_daily(symbol, start, end)
-        if is_etf_code(symbol.code):
-            # ETF(issue #341):fund_daily 2000 积分档实测可调,但 akshare
-            # fund_etf_hist_em 落 qfq 复权价、tushare fund_daily 是原始价,
-            # 复权口径(fund_adj)对齐未定稿前 fail-visible 指路 akshare 源,
-            # 不静默走股票 daily 误路由(此前静默返回空,#267 同策略)。
+        if is_etf_code(symbol.code) and adjust != "none":
             raise ValueError(
-                f"tushare 源暂不提供 ETF 行情: {symbol.code};"
-                "ETF 日线请使用 akshare 源(fund_etf_hist_em,#341 复权口径对齐中)"
+                f"tushare 源暂不提供 ETF 行情的复权口径: {symbol.code},"
+                "未复权请指定 adjustment=none,复权请使用 akshare。"
             )
         async with self._semaphore:
             bars = await self._fetch_daily_chunks(symbol, start, end, adjust)
@@ -492,6 +487,8 @@ class TushareBarProvider(AkShareProvider):
                 # 的行单行跳过 + 具名 warning;close 坏行仍整段拒绝。
                 lenient_ohlc=True,
             )
+        is_fund = is_etf_code(symbol.code)
+        endpoint = "fund_daily" if is_fund else "daily"
         daily_rows: list[Mapping[str, object]] = []
         factor_rows: list[Mapping[str, object]] = []
         cursor = start
@@ -502,11 +499,18 @@ class TushareBarProvider(AkShareProvider):
                 "start_date": cursor.strftime("%Y%m%d"),
                 "end_date": chunk_end.strftime("%Y%m%d"),
             }
-            daily_rows.extend(await self._call("daily", fields=_DAILY_FIELDS, **params))
+            rows = await self._call(endpoint, fields=_DAILY_FIELDS, **params)
+            if is_fund and any(
+                row.get("ts_code") != symbol.code
+                or not cursor <= _trade_date(row, endpoint) <= chunk_end
+                for row in rows
+            ):
+                raise ValueError(f"fund_daily_scope_mismatch: {symbol.code}")
+            daily_rows.extend(rows)
             if adjust != "none":
                 factor_rows.extend(await self._call("adj_factor", fields=_ADJ_FIELDS, **params))
             cursor = chunk_end + timedelta(days=1)
-        return _build_bars(symbol, daily_rows, factor_rows, adjust)
+        return _build_bars(symbol, daily_rows, factor_rows, adjust, endpoint=endpoint)
 
     async def _fetch_futures_daily(
         self,
@@ -752,7 +756,7 @@ def _build_bars(
     的 vol 单位亦为手,但可转债 1 手=10 张(issue #265),传 10;fut_daily
     的 vol 单位为手(1 手=1 张合约),传 1(issue #395)。
 
-    ``amount_multiplier``:daily / cb_daily / index_daily 的 amount 单位为
+    ``amount_multiplier``:daily / cb_daily / index_daily / fund_daily 的 amount 单位为
     千元(x1000);fut_daily 的 amount 单位为**万元**(x10000,issue #395
     实测对账锁定)。
 

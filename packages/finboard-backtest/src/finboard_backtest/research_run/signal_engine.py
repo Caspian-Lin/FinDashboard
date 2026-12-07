@@ -167,7 +167,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 #: 信号引擎当前支持的策略类型(其余 kind 继续明确报 not_implemented)。
-SIGNAL_ENGINE_STRATEGY_KINDS: frozenset[str] = frozenset({"multi_factor"})
+SIGNAL_ENGINE_STRATEGY_KINDS: frozenset[str] = frozenset({"multi_factor", "fixed_etf"})
 
 #: 交易日历进程内缓存:provider → 发布交易日历(升序去重)。
 #: 发布不可变且 checksum 已由 manifest 冻结锚定,同一 provider 的日历恒定;
@@ -2746,6 +2746,12 @@ async def iter_decision_load_contexts(
                 )
             )
         signalable = included.intersection(context.prices, context.lot_info)
+        if manifest.strategy_kind == "fixed_etf":
+            missing = set(manifest.strategy_spec.universe.explicit_symbols) - signalable
+            if missing:
+                raise ValueError(
+                    f"fixed_etf_decision_uncovered: {decision_at.date()} {sorted(missing)}"
+                )
         if not manifest.requires_execution_session_bar:
             # 历史清单在信号前即滤掉不可执行标的,新清单由成交层拒单。
             signalable = signalable.intersection(context.execution_prices)
@@ -4231,6 +4237,11 @@ def build_signal_engine_adapter_factory(
             trading_days_memo["days"] = days
             return days
 
+        if manifest.strategy_kind == "futures_tsmom":
+            from finboard_backtest.research_run.futures_engine import FuturesResearchAdapter
+
+            return FuturesResearchAdapter(_release_factory)
+
         if manifest.strategy_kind == "user_code":
             from finboard_backtest.research_run.user_code_engine import (
                 UserCodeStrategyAdapter,
@@ -4256,7 +4267,7 @@ def build_signal_engine_adapter_factory(
                 code="signal_engine_not_implemented",
                 summary=(
                     f"信号引擎当前仅支持 {sorted(SIGNAL_ENGINE_STRATEGY_KINDS)}"
-                    f"+user_code 规格;{manifest.strategy_kind} 尚未实现"
+                    f"+user_code+futures_tsmom 规格;{manifest.strategy_kind} 尚未实现"
                 ),
                 retryable=False,
             )

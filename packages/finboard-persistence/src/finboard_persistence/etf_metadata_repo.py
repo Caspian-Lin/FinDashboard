@@ -19,17 +19,37 @@ from decimal import Decimal
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_data.assets.classifier import EtfClassification
-from finboard_persistence.models import EtfMetadataAuditModel, EtfMetadataModel
+from finboard_data.releases import research_etf_catalog_entry
+from finboard_persistence.models import EtfMetadataAuditModel, EtfMetadataModel, InstrumentModel
 from finboard_shared.types import (
     EtfExecutionProfile,
+    EtfStrategyType,
+    InstrumentType,
+    Market,
     ReviewStatus,
+    UnderlyingMarket,
     asset_class_from_execution_profile,
 )
 
 logger = structlog.get_logger(__name__)
+
+_CATALOG_CLASSIFICATIONS = {
+    "513100.SH": (
+        EtfExecutionProfile.CROSS_BORDER_ETF,
+        UnderlyingMarket.OVERSEAS,
+        "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-19/513100_20260319_RA9X.pdf",
+    ),
+    "518880.SH": (
+        EtfExecutionProfile.COMMODITY_ETF,
+        UnderlyingMarket.DOMESTIC,
+        "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-06/518880_20260306_F316.pdf",
+    ),
+}
+_CATALOG_SOURCE = "research_etf_catalog"
 
 _T0_PROFILES = frozenset(
     {
@@ -70,6 +90,64 @@ class EtfMetadataRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def register_catalog(
+        self, symbols: list[str], *, dry_run: bool,
+    ) -> list[dict[str, object]]:
+        """显式登记首批双 ETF,保留已有合法标的和人工分类。"""
+        codes = sorted({item.strip().upper() for item in symbols})
+        if not codes or any(code not in _CATALOG_CLASSIFICATIONS for code in codes):
+            raise ValueError("定向注册只接受 513100.SH 或 518880.SH")
+        results: list[dict[str, object]] = []
+        for code in codes:
+            catalog = research_etf_catalog_entry(code)
+            assert catalog is not None
+            profile, underlying_market, evidence = _CATALOG_CLASSIFICATIONS[code]
+            lookup = select(InstrumentModel).where(InstrumentModel.code == code)
+            instrument = (await self._session.execute(lookup)).scalar_one_or_none()
+            needs_registration = instrument is None
+            if instrument is None and not dry_run:
+                result = await self._session.execute(
+                    insert(InstrumentModel).values(
+                        code=code, name=catalog.name, market=Market.A_SHARE.value,
+                        instrument_type=InstrumentType.ETF.value, exchange="SSE",
+                        list_date=catalog.list_date, status="active",
+                    ).on_conflict_do_nothing(index_elements=[InstrumentModel.code])
+                    .returning(InstrumentModel.code)
+                )
+                needs_registration = result.scalar_one_or_none() is not None
+                instrument = (await self._session.execute(lookup)).scalar_one()
+            if instrument is not None and (
+                instrument.instrument_type != InstrumentType.ETF.value
+                or instrument.market != Market.A_SHARE.value
+                or instrument.exchange not in ("SSE", None)
+            ):
+                raise ValueError(f"ETF 标的登记冲突: {code}")
+            metadata = await self.get(code)
+            if metadata is None and not dry_run:
+                bare = code.split(".", 1)[0]
+                await self._session.execute(
+                    insert(EtfMetadataModel).values(
+                        code=bare, fund_code=bare, category=catalog.category.value,
+                        execution_profile=profile.value, underlying_market=underlying_market.value,
+                        strategy_type=EtfStrategyType.INDEX.value,
+                        underlying_asset_class=catalog.asset_class.value,
+                        underlying_index=catalog.underlying_index, listing_date=catalog.list_date,
+                        source=_CATALOG_SOURCE, rule_version="catalog-v1",
+                        dataset_version="catalog-v1", confidence=Decimal(1),
+                        review_status=ReviewStatus.AUTO_ADOPTED.value, evidence=[evidence],
+                        allows_t_plus_0=True,
+                    ).on_conflict_do_nothing(index_elements=[EtfMetadataModel.code])
+                )
+                metadata = await self.get(code)
+            if metadata is not None and metadata.execution_profile not in (None, profile.value):
+                raise ValueError(f"ETF 分类与现有记录冲突: {code}")
+            results.append({
+                "code": code, "exchange": "SSE", "listing_date": catalog.list_date.isoformat(),
+                "execution_profile": profile.value, "asset_class": catalog.asset_class.value,
+                "needs_registration": needs_registration, "evidence_url": evidence,
+            })
+        return results
 
     # -- 查询 -------------------------------------------------------------
 
@@ -123,7 +201,7 @@ class EtfMetadataRepository:
         to_insert = to_update = skipped = needs_review = auto_adopted = 0
         for cls in classifications:
             row = existing.get(cls.code)
-            if row is not None and row.manual_override:
+            if row is not None and (row.manual_override or row.source == _CATALOG_SOURCE):
                 skipped += 1
                 continue
             if row is None:
@@ -165,6 +243,7 @@ class EtfMetadataRepository:
             if row is not None and (
                 row.manual_override
                 or row.review_status == ReviewStatus.MANUALLY_CONFIRMED.value
+                or row.source == _CATALOG_SOURCE
             ):
                 skipped += 1
                 continue

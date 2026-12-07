@@ -442,6 +442,25 @@ async def test_persistent_cash_simulation_full_lifecycle_and_isolation(
     )
     assert evaluation["promotion_status"] == "eligible"
     assert evaluation["automatic_live_promotion"] is False
+    old_fill_ledger = [
+        row
+        for row in await repo.list_ledger(simulation_session.simulation_session_id)
+        if row.event_type == "fill"
+    ]
+    assert old_fill_ledger
+    assert all(
+        set(row.payload)
+        == {
+            "order_id",
+            "symbol",
+            "position_side",
+            "position_effect",
+            "quantity",
+            "price",
+            "slippage_cost",
+        }
+        for row in old_fill_ledger
+    )
     report = await service.build_report(simulation_session.simulation_session_id)
     assert report["simulation_is_not_return_proof"] is True
     assert report["reference_backtest_final_equity"] == "105000"

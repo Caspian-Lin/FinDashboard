@@ -174,8 +174,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   新研究统一冻结fee_policy_version=explicit_overrides_v2,逐标的费率共用于可行性、手数和成交。
   显式覆盖保留免税资产,压力倍率按逐标的费率计算,滑点独立。
   压力配置≠执行证据,completed≠达到门槛;失败/不支持/未知不能称全通过。
-  validation_trial_runner.kind=research_spec 服务端从completed发布multi_factor基线冻结
-  完整manifest,同一PortfolioPipelineAdapter跑IS/WF/最终窗口;kind=registry显式传统入口。
+  validation_trial_runner.kind=research_spec 从已完成的 multi_factor、fixed_etf 或
+  futures_tsmom 已发布基线绑定完整manifest,用原正式流水线跑 IS/WF/最终窗口。
+  futures_tsmom 冻结具体月份执行日表,按交易所结算价日结;主连只供研究和基准。
+  kind=registry 是传统策略实验入口。
   正式入口只支持冻结参数单点,非空参数网格具名拒绝;需要used_windows,服务端加入基线已用
   区间,重叠最终窗口拒绝;因子覆盖/成交尾段前置检查,预热不计绩效,揭盲执行前持久化。
   默认2Bar延迟和未实现参数邻域阻断全通过,不能改名替代注册表载体OOS。操作手册:
@@ -321,6 +323,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   分页 limit 1..500、offset>=0,missing_preview 只是预览不是全量缺口清单。
   equity_execution_daily 与 corporate_actions 由冻结发布包导入,分别保留日频约束
   和公司行动证据。独立原价仍使用 adjustment=none 的 bars 发布。
+  futures_execution_daily 和 futures_intraday 由本地期货数据包导入。
+  前者记录月份合约执行规则和官方结算,后者记录分钟或一档快照样本。
   单标的日线可显式选 source=baostock 拉取沪深股票行情,缓存按来源隔离。
 - 统一数据范围(1,✅ #510,只读):finboard_data_scope_preview 把一份
   DataScopeSpec(universe / decision / warmup+tail / benchmarks / datasets /
@@ -425,11 +429,16 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   指标/权益,组合差异由 label 承载,#206/#259)。
 - 模拟盘(21,✅ #127+#139):sim_account list/get/create(写)、
   sim_session list/get/create(写)/start/pause/stop/archive(写)/reset(写)、
-  sim_decision_submit(写,结构化目标仓位 → 生成订单,不直接创建订单)、
-  sim_market_event(写,投递 OHLCV K 线驱动撮合,仅 running 会话,source_event_id
+  sim_decision_submit(写,历史目标仓位 → 生成订单)、
+  sim_decision_forward(写,只读行情 v2 会话生成前瞻目标和 trace。期货 v2 历史
+  会话在当日冻结时点从绑定的 completed futures_tsmom 运行读取调仓计划的整数手
+  目标,提供 source_run_id 和 source_decision_id)、
+  sim_corporate_action(写,v2 模拟的 ETF 分红登记、到账及拆分)、
+  sim_market_event(写,投递行情事件驱动撮合,仅 running 会话,source_event_id
   幂等)、sim_session_evaluate(写,晋级评估,仅 stopped 会话,automatic_live_promotion
   恒 false)、sim_order_cancel(写)、sim_orders/fills/positions/ledger/audit/report
-  (只读)。
+  (只读)。固定双 ETF 前瞻报告提供完整持仓月进度和 IOPV 归因。
+  v2 期货同品种换月在旧腿全部成交后撮合新腿。旧腿终止且有余量时撤销新腿并记审计。
   完整生命周期:创建账户+会话 → start → 投 K 线撮合 → 提交决策 → stop →
   evaluate(eligible/failed)→ archive。
 - portfolio(4,✅ #128+#266):portfolio_allocate(目标权重分配,纯计算;
@@ -491,6 +500,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   invalid_argument)、
   data_config_get/update(调度器配置,可用 revision 保护并发更新)、etf_sync(默认 dry_run)/
   etf_batch_confirm / etf_update(人工覆盖)/ etf_review_queue(只读)。
+  #637 定向登记使用 etf_sync 的 catalog_symbols(513100.SH / 518880.SH)。
+  data_backfill_preview/submit 显式 source=tushare,adjustment=none 时从 fund_daily
+  补有界 ETF 原价。fixed_etf 模板以 monthly + verified_raw 入队,并冻结日状态
+  和公司行动发布。按名义 50/50 核对时须明确指定组合风险及 sleeve 上限。
   指数链路(#256/#394):sync_universe 自动登记指数(instrument_type=index,
   登记源 tushare index_basic 全量、按 is_index_code 收窄 A 股三所指数;
   BENCHMARK_INDEX_REGISTRY 白名单只裁决「谁可作 benchmark」),

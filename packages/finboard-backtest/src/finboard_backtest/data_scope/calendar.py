@@ -8,9 +8,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from datetime import date
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_backtest.data_scope.contracts import (
@@ -18,6 +21,8 @@ from finboard_backtest.data_scope.contracts import (
     ScopeDecisionWindow,
     ScopeWindow,
 )
+from finboard_data.futures_inputs import normalize_futures_symbol
+from finboard_persistence.models import TradeCalModel
 from finboard_persistence.trade_calendar_repo import TradeCalRepository
 from finboard_shared.types import AssetClass, Market
 
@@ -69,11 +74,14 @@ def exchanges_for(markets: tuple[Market, ...]) -> tuple[str, ...]:
 
 
 async def load_union_calendar(
-    session: AsyncSession, markets: tuple[Market, ...]
+    session: AsyncSession, markets: tuple[Market, ...], *, futures_exchanges: tuple[str, ...] = (),
 ) -> tuple[list[date], tuple[str, ...]]:
     """读取各市场交易日并集;任一交易所无日历时抛错。"""
 
     exchanges = exchanges_for(markets)
+    if futures_exchanges:
+        other_exchanges = set(exchanges) - set(MARKET_EXCHANGES[Market.FUTURE])
+        exchanges = tuple(sorted(other_exchanges.union(futures_exchanges)))
     repo = TradeCalRepository(session)
     days: set[date] = set()
     for exchange in exchanges:
@@ -85,6 +93,53 @@ async def load_union_calendar(
             )
         days |= set(exchange_days)
     return sorted(days), exchanges
+
+
+def futures_contracts_for(spec: DataScopeSpec, markets: tuple[Market, ...]) -> tuple[str, ...]:
+    """识别 scope 明确指定的月份合约。"""
+    if Market.FUTURE not in markets:
+        return ()
+    suffixes = MARKET_EXCHANGES[Market.FUTURE]
+    contracts = tuple(
+        code for code in spec.universe.explicit_symbols
+        if markets == (Market.FUTURE,) or code.rpartition(".")[2] in suffixes
+    )
+    if not contracts:
+        raise ScopeCalendarError(
+            "scope_futures_explicit_contracts_required", "期货范围需要明确列出真实月份合约",
+        )
+    for code in contracts:
+        try:
+            if normalize_futures_symbol(code) != code:
+                raise ValueError(code)
+        except ValueError as exc:
+            raise ScopeCalendarError(
+                "scope_futures_monthly_contract_invalid", f"期货范围需要规范的月份合约代码: {code}",
+            ) from exc
+    return contracts
+
+
+async def futures_calendar_checksum(
+    session: AsyncSession, exchanges: tuple[str, ...], *, start: date, end: date,
+) -> str:
+    """复验指定场所逐自然日证据并冻结开闭市指纹。"""
+    rows = (await session.execute(
+        select(TradeCalModel.exchange, TradeCalModel.cal_date, TradeCalModel.is_open)
+        .where(
+            TradeCalModel.exchange.in_(exchanges), TradeCalModel.cal_date.between(start, end),
+        )
+        .order_by(TradeCalModel.exchange, TradeCalModel.cal_date)
+    )).all()
+    counts = Counter(row.exchange for row in rows)
+    expected = (end - start).days + 1
+    for exchange in exchanges:
+        if counts[exchange] != expected:
+            raise ScopeCalendarError(
+                "scope_calendar_incomplete",
+                f"trade_cal 缺少交易所 {exchange} 在 {start}~{end} 的日历证据",
+            )
+    payload = "\n".join(f"{row.exchange}|{row.cal_date}|{int(row.is_open)}" for row in rows)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def build_window(
@@ -135,6 +190,8 @@ __all__ = [
     "ScopeCalendarError",
     "build_window",
     "exchanges_for",
+    "futures_calendar_checksum",
+    "futures_contracts_for",
     "load_union_calendar",
     "markets_for",
 ]

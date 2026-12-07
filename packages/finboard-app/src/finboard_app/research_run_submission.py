@@ -118,6 +118,11 @@ from finboard_backtest.research_run.fee_schedule import (
     STAMP_DUTY_SCHEDULE_KEY,
     freeze_stamp_duty_schedule,
 )
+from finboard_backtest.research_run.futures_policy import (
+    FUTURES_INPUT_KEY,
+    bind_futures_release,
+    futures_spec_error,
+)
 from finboard_backtest.research_run.industry_rotation import (
     SMALL_CAP_BENCHMARK,
     WIDE_BENCHMARK,
@@ -150,6 +155,7 @@ from finboard_backtest.strategy_spec.universe_precheck import (
 )
 from finboard_data.datasets import CatalogDataset
 from finboard_data.factor_lab import FeatureSnapshot, is_user_factor_name
+from finboard_data.futures_inputs import normalize_futures_exchange
 from finboard_data.index_returns import DAILY_CLOSE_TOTAL_RETURN
 from finboard_data.releases import (
     DatasetReleaseError,
@@ -620,7 +626,7 @@ class ResearchRunSubmissionService:
             for key, value in (scope_parameters if scope_parameters is not None else payload.parameters).items()
             if key not in {
                 "decision_execution_policy_version", "raw_execution_inputs", "turnover_projection_policy_version",
-                RAW_OPEN_CALENDAR_KEY,
+                RAW_OPEN_CALENDAR_KEY, FUTURES_INPUT_KEY,
             }
         }
         if not isinstance(stored_symbol, str) and (scoped_benchmarks or "symbol" in payload.benchmark_config):
@@ -628,13 +634,42 @@ class ResearchRunSubmissionService:
                 primary, benchmark_symbol, submitted_parameters, scoped=payload.data_scope is not None,
             )
         schedule = resolve_decision_schedule(payload.parameters)
+        futures_run = spec.strategy_kind == "futures_tsmom"
+        if futures_run:
+            try:
+                futures_error = futures_spec_error(
+                    spec, submitted_parameters,
+                    portfolio_overrides=payload.portfolio_config,
+                    risk_overrides=payload.risk_config,
+                    fee_overrides=payload.fee_config,
+                )
+                if futures_error:
+                    raise ValueError(futures_error)
+                versioned_parameters[FUTURES_INPUT_KEY] = bind_futures_release(
+                    spec, releases, primary, submitted_parameters,
+                    scope_symbols=tuple(scope_manifest.get("execution_symbols", ()))
+                    if scope_manifest is not None else (),
+                )
+            except ValueError as exc:
+                raise ResearchInvalidInputError(str(exc), code="futures_execution_inputs") from exc
+        fixed_etf_symbols = spec.universe.explicit_symbols if spec.strategy_kind == "fixed_etf" else ()
+        if fixed_etf_symbols and (
+            schedule is None or schedule.kind != "monthly"
+            or submitted_parameters.get("execution_price_mode") != "verified_raw"
+            or spec.execution_model.timing is not ExecutionTiming.NEXT_OPEN
+        ):
+            raise ResearchInvalidInputError(
+                "fixed_etf 需要 monthly 月末决策、verified_raw 原价执行和 next_open 撮合",
+                code="fixed_etf_execution_required",
+            )
         if submitted_parameters.get("execution_price_mode") == "verified_raw":
             versioned_parameters["raw_execution_inputs"] = await _bind_raw_execution_releases(
-                ResearchDatasetReleaseRepository(session), submitted_parameters, primary
+                ResearchDatasetReleaseRepository(session), submitted_parameters, primary,
+                fixed_etf_symbols=fixed_etf_symbols,
             )
             if schedule is None or spec.strategy_kind not in SIGNAL_ENGINE_STRATEGY_KINDS:
                 raise ResearchInvalidInputError(
-                    "未复权撮合需要声明决策日历的 A 股多因子规格",
+                    "未复权撮合需要声明决策日历的 A 股多因子或固定 ETF 规格",
                     code="raw_execution_strategy_unsupported",
                 )
             versioned_parameters["execution_price_adjustment"] = "none"
@@ -879,75 +914,76 @@ class ResearchRunSubmissionService:
                     snapshot_gate_error, code="screen_snapshot_evidence"
                 )
 
-        # issue #186:入队同步候选池非空校验。用 bars 主发布(信号引擎实际使用的
-        # 发布)的 instruments 做静态评估,空池秒级 422(invalid_argument 语义),附
-        # 各过滤条件排除统计与缺失字段名,不再等执行期跑 30 分钟后才报泛化错误。
-        # issue #187:联合发布中研究数据 release(daily_metrics/financial_indicators)
-        # 只提供因子观测,候选池评估必须落在 bars 主发布上。
-        # (issue #361:``primary`` 已在 decision_schedule / u_ 因子门控段前置取得。)
-        modern = versioned_parameters.get("decision_execution_policy_version") == DECISION_EXECUTION_POLICY_VERSION
-        preview_instruments = primary.instruments
-        if modern and scope_manifest is not None:
-            scope_symbols = frozenset(scope_manifest.get("execution_symbols", ()))
-            if scope_symbols:
-                preview_instruments = tuple(item for item in preview_instruments if item.code in scope_symbols)
-        preview_day = primary.end_date
-        if modern and scope_parameters is not None:
-            preview_day = date.fromisoformat(scope_parameters["research_window"]["decision_start"])
-        if modern and schedule is not None and schedule.kind == "custom" and schedule.dates:
-            preview_day = schedule.dates[0]
-        preview = preview_universe_pool(
-            spec.universe,
-            preview_instruments,
-            decision_date=preview_day,
-            market_session_policy=modern,
-            legacy_suspension_count="decision_execution_policy_version" not in versioned_parameters,
-            available_features=resolvable_feature_names(
-                feature_graph_sources=[
-                    node.source
-                    for node in spec.feature_graph.nodes
-                    if node.source is not None
-                ],
-                snapshot_feature_names=[
-                    observation.feature_name
-                    for snapshot in snapshots
-                    for observation in snapshot.observations
-                ]
-                + sorted(series_covered),
-                research_release_kinds=[release.dataset_kind for release in releases],
-            ),
-        )
-        if preview.is_empty:
-            raise ResearchInvalidInputError(
-                "运行数据发布候选池为空,拒绝入队: "
-                f"{describe_empty_pool(preview, decision_date=preview_day)}",
-                code=("universe_st_history_missing" if "st_history_unavailable" in preview.excluded_by_condition
-                      else "universe_empty"),
+        if not futures_run:
+            # issue #186:入队同步候选池非空校验。用 bars 主发布(信号引擎实际使用的
+            # 发布)的 instruments 做静态评估,空池秒级 422(invalid_argument 语义),附
+            # 各过滤条件排除统计与缺失字段名,不再等执行期跑 30 分钟后才报泛化错误。
+            # issue #187:联合发布中研究数据 release(daily_metrics/financial_indicators)
+            # 只提供因子观测,候选池评估必须落在 bars 主发布上。
+            # (issue #361:``primary`` 已在 decision_schedule / u_ 因子门控段前置取得。)
+            modern = versioned_parameters.get("decision_execution_policy_version") == DECISION_EXECUTION_POLICY_VERSION
+            preview_instruments = primary.instruments
+            if modern and scope_manifest is not None:
+                scope_symbols = frozenset(scope_manifest.get("execution_symbols", ()))
+                if scope_symbols:
+                    preview_instruments = tuple(item for item in preview_instruments if item.code in scope_symbols)
+            preview_day = primary.end_date
+            if modern and scope_parameters is not None:
+                preview_day = date.fromisoformat(scope_parameters["research_window"]["decision_start"])
+            if modern and schedule is not None and schedule.kind == "custom" and schedule.dates:
+                preview_day = schedule.dates[0]
+            preview = preview_universe_pool(
+                spec.universe,
+                preview_instruments,
+                decision_date=preview_day,
+                market_session_policy=modern,
+                legacy_suspension_count="decision_execution_policy_version" not in versioned_parameters,
+                available_features=resolvable_feature_names(
+                    feature_graph_sources=[
+                        node.source
+                        for node in spec.feature_graph.nodes
+                        if node.source is not None
+                    ],
+                    snapshot_feature_names=[
+                        observation.feature_name
+                        for snapshot in snapshots
+                        for observation in snapshot.observations
+                    ]
+                    + sorted(series_covered),
+                    research_release_kinds=[release.dataset_kind for release in releases],
+                ),
             )
+            if preview.is_empty:
+                raise ResearchInvalidInputError(
+                    "运行数据发布候选池为空,拒绝入队: "
+                    f"{describe_empty_pool(preview, decision_date=preview_day)}",
+                    code=("universe_st_history_missing" if "st_history_unavailable" in preview.excluded_by_condition
+                          else "universe_empty"),
+                )
 
-        # issue #303:入队组合可行性预检(与 MCP 共用同一门控函数)—— 解析生效
-        # max_risk_contribution(portfolio_config.overrides 可覆盖,默认 0.35)后,
-        # 静态候选池 < ceil(1/阈值) 时秒级 422(附排除统计、生效阈值与键位修复
-        # 路径),不再等执行期组合阶段 RiskBudgetError 才 REJECTED;阈值非法值与
-        # risk_config.overrides 形态错误同样入队即拒(分区键位:组合约束在
-        # portfolio_config,风险退出在 risk_config)。逐期真实买入池入队期不可
-        # 精确预知,运行期 fail-closed 兜底(#91)不变。
-        portfolio_gate_error = research_portfolio_gate_error(
-            preview=preview,
-            risk_exit_policy=spec.risk_exit_policy,
-            portfolio_overrides=payload.portfolio_config,
-            risk_overrides=payload.risk_config,
-            decision_date=primary.end_date,
-            max_positions=(
-                spec.portfolio_policy.max_positions
-                if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION
-                else None
-            ),
-        )
-        if portfolio_gate_error is not None:
-            raise ResearchInvalidInputError(
-                portfolio_gate_error, code="portfolio_infeasible"
+            # issue #303:入队组合可行性预检(与 MCP 共用同一门控函数)—— 解析生效
+            # max_risk_contribution(portfolio_config.overrides 可覆盖,默认 0.35)后,
+            # 静态候选池 < ceil(1/阈值) 时秒级 422(附排除统计、生效阈值与键位修复
+            # 路径),不再等执行期组合阶段 RiskBudgetError 才 REJECTED;阈值非法值与
+            # risk_config.overrides 形态错误同样入队即拒(分区键位:组合约束在
+            # portfolio_config,风险退出在 risk_config)。逐期真实买入池入队期不可
+            # 精确预知,运行期 fail-closed 兜底(#91)不变。
+            portfolio_gate_error = research_portfolio_gate_error(
+                preview=preview,
+                risk_exit_policy=spec.risk_exit_policy,
+                portfolio_overrides=payload.portfolio_config,
+                risk_overrides=payload.risk_config,
+                decision_date=primary.end_date,
+                max_positions=(
+                    spec.portfolio_policy.max_positions
+                    if versioned_parameters.get("position_limit_policy_version") == POSITION_LIMIT_POLICY_VERSION
+                    else None
+                ),
             )
+            if portfolio_gate_error is not None:
+                raise ResearchInvalidInputError(
+                    portfolio_gate_error, code="portfolio_infeasible"
+                )
 
         # issue #482:入队政策覆盖预检(与 MCP 共用同一门控函数)——
         # fee_config.overrides 按费用键名合并进生效执行模型,未知键 / 非法值秒级
@@ -1424,9 +1460,18 @@ class ResearchRunSubmissionService:
         missing: list[date] = []
         if scoped:
             try:
-                days, _ = await load_union_calendar(self._session, (instrument.market,))
+                exchanges = (
+                    (normalize_futures_exchange(instrument.exchange),)
+                    if instrument.market is Market.FUTURE and instrument.exchange
+                    else ()
+                )
+                days, _ = await load_union_calendar(
+                    self._session, (instrument.market,), futures_exchanges=exchanges,
+                )
             except ScopeCalendarError as exc:
                 raise ResearchInvalidInputError(exc.message, code=exc.code) from exc
+            except ValueError as exc:
+                raise ResearchInvalidInputError(str(exc), code="benchmark_calendar_invalid") from exc
             missing = [day for day in days if start <= day <= end and day not in valid_days]
         if len(valid_days) < 2 or missing or len(valid_days) != len(closes):
             raise ResearchInvalidInputError(
@@ -1459,8 +1504,14 @@ async def _bind_raw_execution_releases(
     repository: ResearchDatasetReleaseRepository,
     parameters: dict[str, Any],
     primary: ResearchDatasetRelease,
+    *,
+    fixed_etf_symbols: tuple[str, ...] = (),
 ) -> dict[str, dict[str, str]]:
-    from finboard_backtest.research_run.raw_execution import RAW_EXECUTION_KINDS
+    from finboard_backtest.research_run.raw_execution import (
+        ETF_EXECUTION_EVIDENCE_CONTRACT,
+        RAW_EXECUTION_KINDS,
+        supports_verified_raw_etf,
+    )
     from finboard_backtest.research_run.window import research_window
     from finboard_shared.types import BarPeriod
 
@@ -1476,11 +1527,11 @@ async def _bind_raw_execution_releases(
         raise ResearchInvalidInputError(str(exc), code="raw_execution_window_invalid") from exc
     start = window["decision_start"] if window else primary.start_date
     end = window["valuation_end"] if window else primary.end_date
-    if primary.release_id == refs["raw_bars"] or primary.period != BarPeriod.D1:
+    if primary.period != BarPeriod.D1 or (not fixed_etf_symbols and primary.release_id == refs["raw_bars"]):
         raise ResearchInvalidInputError(
             "未复权撮合需要独立于信号日线的原价发布", code="raw_execution_release_mismatch",
         )
-    bound = {}
+    bound: dict[str, dict[str, str]] = {}
     for role, kind in RAW_EXECUTION_KINDS.items():
         release_id = refs[role]
         if not isinstance(release_id, str) or not release_id:
@@ -1495,6 +1546,31 @@ async def _bind_raw_execution_releases(
             raise ResearchInvalidInputError(f"{role} 发布种类或口径不匹配", code="raw_execution_release_mismatch")
         if release.start_date > start or release.end_date < end:
             raise ResearchInvalidInputError(f"{role} 未覆盖研究估值窗口", code="raw_execution_window_uncovered")
+        if fixed_etf_symbols and role != "raw_bars" and (
+            release.quality_report.get("evidence_contract") != ETF_EXECUTION_EVIDENCE_CONTRACT
+            or release.quality_report.get("raw_release_checksum") != bound["raw_bars"]["checksum"]
+        ):
+            raise ResearchInvalidInputError(
+                f"{role} 证据未绑定本次原价发布",
+                code="fixed_etf_execution_evidence_mismatch",
+            )
+        for symbol in fixed_etf_symbols:
+            try:
+                item = release.instrument(symbol)
+                signal_item = primary.instrument(symbol)
+            except ReleaseCapabilityError as exc:
+                raise ResearchInvalidInputError(
+                    str(exc), code="fixed_etf_execution_symbol_missing",
+                ) from exc
+            if (
+                not supports_verified_raw_etf(item)
+                or not supports_verified_raw_etf(signal_item)
+                or item.etf_category is not signal_item.etf_category
+            ):
+                raise ResearchInvalidInputError(
+                    f"{role} 发布的 {symbol} ETF 分类或交易单位不匹配",
+                    code="fixed_etf_execution_metadata_mismatch",
+                )
         bound[role] = {"release_id": release.release_id, "checksum": release.release_checksum}
     return bound
 

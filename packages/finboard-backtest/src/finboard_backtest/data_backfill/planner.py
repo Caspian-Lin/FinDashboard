@@ -32,8 +32,8 @@
 
 **异源与不同复权不混接**:``source`` 与 ``adjustment`` 是覆盖匹配的必要条件;
 不匹配的既有覆盖不参与复用,item 带 ``source_conflict`` 类 warning 单独成项。
-bars 缓存只写 ``qfq``(``bulk_download`` 契约无 adjust 维度),非 qfq 请求在
-预检即 fail-closed。
+bars 通用批量同步沿用 ``qfq``。Tushare 未复权入口只接受有界且已登记的
+股票与场内 ETF。
 
 纯读边界:本模块不改任何表(不写发布、不建批次、不登记请求);发布是提交后
 执行器的事。质量异常的判定依据是**已发布读模型里逐标的质量计数**,不重新
@@ -81,6 +81,7 @@ from finboard_backtest.data_backfill.support import (
     BackfillSupport,
     probe_capabilities,
     support_for,
+    supports_tushare_raw_bars,
 )
 from finboard_backtest.data_scope.calendar import (
     ScopeCalendarError,
@@ -452,13 +453,14 @@ async def plan_backfill(
         raw_tushare_bars = (support.sync_mode == "bulk_download"
                             and source == "tushare" and adjustment == "none")
         if raw_tushare_bars and (
-            not frozen_symbols or any(item_types.get(code) != InstrumentType.STOCK.value
-                                      or not code.endswith((".SH", ".SZ", ".BJ"))
-                                      for code in frozen_symbols)
+            not frozen_symbols or any(
+                not supports_tushare_raw_bars(code, item_types.get(code))
+                for code in frozen_symbols
+            )
         ):
             item_blockers.append(BackfillBlocker(
                 code="backfill_raw_stock_scope_required",
-                message="Tushare 未复权日线须冻结可枚举的已登记沪深北股票范围",
+                message="Tushare 未复权日线须冻结可枚举的已登记沪深北股票或沪深场内 ETF",
                 dataset=dataset_spec.dataset,
             ))
         if support.requires_a_share_stock and item_types:
@@ -827,7 +829,7 @@ def _item_blockers(
             BackfillBlocker(
                 code="backfill_adjustment_unsupported",
                 message=(
-                    f"bars 缓存补数支持 {_SUPPORTED_BARS_ADJUSTMENT} 和 Tushare 未复权股票日线,"
+                    f"bars 缓存补数支持 {_SUPPORTED_BARS_ADJUSTMENT} 和 Tushare 未复权股票与场内 ETF 日线,"
                     f"请求 source={source}, adjustment={adjustment} 不受支持。"
                 ),
                 dataset=dataset,

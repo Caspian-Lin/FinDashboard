@@ -33,6 +33,7 @@ from finboard_api.schemas import (
     DatasetReleaseSymbolDiffOut,
     EtfAuditOut,
     EtfBatchConfirmRequest,
+    EtfCatalogRegisterRequest,
     EtfClassificationUpdate,
     EtfMetadataOut,
     EtfMetadataSummaryOut,
@@ -234,6 +235,23 @@ async def update_etf_classification(
     )
     await session.commit()
     return _etf_to_out(row)
+
+
+@router.post("/etf-register")
+async def etf_catalog_register(
+    request: EtfCatalogRegisterRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, object]:
+    """使用受控目录定向登记纳指与黄金 ETF。"""
+    try:
+        items = await EtfMetadataRepository(session).register_catalog(
+            request.symbols, dry_run=request.dry_run,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not request.dry_run:
+        await session.commit()
+    return {"items": items, "dry_run": request.dry_run}
 
 
 @router.post("/etf-sync", response_model=EtfSyncPreviewOut)

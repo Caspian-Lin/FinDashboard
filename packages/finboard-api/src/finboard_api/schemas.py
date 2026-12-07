@@ -1001,6 +1001,11 @@ class EtfSyncPreviewOut(BaseSchema):
     auto_adopted: int
 
 
+class EtfCatalogRegisterRequest(BaseSchema):
+    symbols: list[str] = Field(min_length=1, max_length=2)
+    dry_run: bool = True
+
+
 class EtfSyncRequest(BaseSchema):
     """触发 ETF 元数据批量同步(dry-run 预览或实际写入)。"""
 

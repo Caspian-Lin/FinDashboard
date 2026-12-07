@@ -47,7 +47,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 `null`，事件未记录时返回空数组。分页使用 `next_offset`，并用 `result_checksum`
 核对冻结结果。`ledger_available=false` 表示运行无已保存日权益。超限时缩小日期窗口或页长。
 首发研究统一冻结 explicit_overrides_v2，逐标的费率贯穿可行性、手数和成交，免税资产保留零税。成本倍率独立于滑点。既有不同版本的基线须先核对 cost_x1 控制。
-validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。当前multi_factor仅支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
+validation_experiment_create 的 selection_config.validation_trial_runner 显式kind=registry或research_spec。正式入口提供completed baseline_run_id+used_windows；服务端冻结manifest并加基线已用区间，最终窗重叠拒绝；覆盖/成交尾段前置检查。multi_factor、fixed_etf 与 futures_tsmom 支持冻结参数单点，非空网格unsupported。warmup从冻结发布起点，不计入绩效；最终揭盲执行前落库，取消/恢复不重开。请求参数邻域而无真实扫描则unsupported，WF最差窗不能冒充邻域。
 异步任务返回job_id后统一优先finboard_job_wait；超时继续同job，终态看error_summary/result_ref，缓存命中复用。job_get仅用于按需状态检查，旧轮询表述不授权重复入队或全量载荷。
 
 `final_test_unsealed=true` 明确表示**已揭盲、最终窗口已使用，禁止重做**，不是“未揭盲”。验证实验读侧 `final_test_state` 给出同源中文解释，不改变历史状态/checksum；结论仍先看 `oos_outcome`。
@@ -116,8 +116,9 @@ validation_experiment_create 的 selection_config.validation_trial_runner 显式
 issue #170 起 `multi_factor` 已发布规格可由 worker 端到端执行
 (信号引擎 + 组合流水线 → 14 stage artifacts → COMPLETED);issue #218 起
 `user_code`(沙箱策略代码,见「用户代码策略执行」节)同样端到端;
-其余 strategy kind(etf_rotation / mean_reversion / convertible_double_low /
-futures_tsmom / ma_cross)仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
+`futures_tsmom` 需要同窗未复权 bars 主发布与 `futures_execution_daily`，
+用具体月份合约生成多空、换月和交易所结算产物。其余 strategy kind
+(etf_rotation / mean_reversion / convertible_double_low / ma_cross) 仍报 not_implemented。执行失败(如快照缺因子源)时 `finboard_run_get`
 可见 error_code / error_summary,`research_runs` 不停留在 QUEUED。
 **多期再平衡回放**通过决策日历声明
 `parameters.decision_schedule = {"kind": daily|weekly|monthly|quarterly|custom,
@@ -431,7 +432,8 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 - 参数:`dataset?`(bars | daily_metrics | financial_indicators |
   convertible_metrics | income_statements | balance_sheets |
   cashflow_statements | dividends | profiles | suspensions |
-  equity_execution_daily | corporate_actions)/
+  equity_execution_daily | corporate_actions | futures_execution_daily |
+  futures_intraday)/
   `status?`(usable | ingested_not_published | blocked | not_ingested |
   stale | unknown)/ `q?`(标题模糊,截断 128)/
   `limit?: int = 50`(1..500)/ `offset?: int = 0`
@@ -440,6 +442,7 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
   batch/warnings 等
 - 未知 dataset / status → `invalid_argument`
 - `equity_execution_daily` 和 `corporate_actions` 通过冻结发布包导入，分别保存日频执行约束和实施事件。回测的独立原价绑定与公司行动账本仍按 `verified_raw` 拒绝规则处理。
+- 期货数据通过本机 CLI `finboard data bundle build-futures` 构包。`futures_execution_daily` 保留真实月份合约、交易日规则及官方结算。`futures_intraday` 保留分钟或一档快照样本及按交易日的覆盖率。
 
 ### finboard_data_catalog_get
 查询单个数据集的目录详情(按 dataset key,无分页)。
@@ -650,7 +653,9 @@ dataset_release_publish)登记 `queued` 任务返回 `job_id`,实际执行由 wo
   (额外拉单基金档案补充的标的列表)
 - 返回:`{total, to_insert, to_update, skipped_override, needs_review,
   auto_adopted, dry_run}`
-- 错误:`unavailable`(数据源依赖未安装 / 同步失败)
+- 可传 `catalog_symbols: list[str]` 定向登记 513100.SH 与 518880.SH，沿用
+  `dry_run` 预览。此模式读取受控目录，返回 `{items, dry_run}`，与 `enrich_codes` 互斥。
+- 错误 `unavailable` 表示数据源依赖未安装或同步失败。标的或分类冲突返回 `invalid_argument`。
 
 ### finboard_etf_batch_confirm **[写]**
 批量确认待复核 ETF(needs_review → manually_confirmed)。
@@ -904,6 +909,8 @@ supported=best trial OOS 门过且揭盲达标;not_supported=best trial OOS 被
 - 参数:`kind: str`、`strategy_id: str`、`dataset_release_ids: list[str]`
 - 返回:完整 `ResearchStrategySpec` payload;未知 kind → `invalid_argument`
 - `user_code` 用手工规格声明 `strategy_kind=user_code` 和 `code_artifact={name, commit}`，再调用 `finboard_strategy_validate`。
+- `fixed_etf` 提供纳指和黄金 ETF 月末等权规格。入队需声明 `monthly`、`verified_raw`
+  并绑定原价、日状态和公司行动三份发布。[接入与复核](../../../../docs/research/fixed-etf-verified-raw.md)
 
 ### finboard_strategy_list
 列出策略规格(每个 strategy_id 的最新版本)。
@@ -1263,7 +1270,10 @@ research_run 管线轻路由(#174)。
 创建模拟会话(绑定已发布策略版本 + completed ResearchRun + 数据发布)。
 - 参数:`simulation_account_id: str`(SIM-A-)、`strategy_id: str`、
   `strategy_version: int`、`validation_run_id: str`(RR-)、`data_release_id: str`、
-  `source_mode: str`、`actor: str`、`matching?: dict`、`risk?: dict`、`clock_speed: str = "1"`
+  `source_mode: str`、`actor: str`、`matching?: dict`、`risk?: dict`、`clock_speed: str = "1"`、
+  `forward_decisions?: bool`、`schema_version?: "v1" | "v2"`
+- v2 撮合可通过 `matching.etf_exchange_fee_rate` 配置全佣内含经手费率。
+  模拟成交账本按委托累计展示费用估算，现金按全佣增量扣款。
 - 返回:`SimulationSessionOut`
 - 错误:`invalid_argument`、`conflict`(账户非 active / 已有活动会话 / 策略未发布)
 
@@ -1294,12 +1304,35 @@ research_run 管线轻路由(#174)。
 ### finboard_sim_decision_submit **[写]** ⭐
 提交结构化目标仓位决策(→ 模拟 runner 生成订单)。**agent 不直接创建订单**。
 - 参数:`session_id: str`、`decision: dict`(字段:decision_id / source_run_id(RR-)/
-  source_decision_id / targets[{symbol, target_quantity(期望总仓位,非增量),
+  source_decision_id / targets[{symbol, market, instrument_type, asset_rule_key,
+  target_quantity(期望总仓位,非增量),
   signal_trace_id, reason, ...}] / actor)
 - 返回:`{decision: SimulationDecisionOut, orders: list[SimulationOrderOut], duplicate: bool}`
 - 幂等:相同 decision_id + checksum 返回已有 + 其订单(duplicate=true)
 
+### finboard_sim_decision_forward **[写]** ⭐
+
+运行中的会话用该工具生成受控目标决策。返回来源证据、模拟订单和幂等标记。
+
+- `historical_replay` v2 期货会话提供 `session_id`、`actor`、会话绑定的
+  `source_run_id` 和当日 `source_decision_id`。等待已处理收盘或正式结算达到
+  冻结决策时点。服务端复核准入发布和三份阶段工件后，按
+  `rebalance_plan.instructions` 保留合约、多空与绝对目标手数。空计划只记录证据。
+- `readonly_market` 会话启用 `forward_decisions=true`。提供 `session_id`、`actor`
+  和可选 `trade_date`，服务端根据双 ETF 等权策略和已处理的月末收盘生成前瞻。
+  成对提供来源 ID 时，读取另一份已完成、同策略版本且晚于准入验证窗口的冻结
+  信号和风险后目标。
+
 ### finboard_sim_market_event **[写]** ⭐
+
+日线 `period` 传 `1d`。v2 事件还需 `trade_date`、`available_at` 与 `phase`。
+`open` 和 `continuous` 读取 `tradable` 与 `observable_volume`。`close` 提供收盘价
+和全天成交额，`settlement` 提交具体月码和已可见的正式 `settlement_price`。ETF 可成对传入 `iopv` 与
+`iopv_available_at`。
+
+v2 期货同一决策内同交易所、同品种的新腿等待旧腿全部成交，随后按新行情撮合。
+旧腿终止仍有未成交量时新腿撤销，模拟审计会记录旧腿订单及成交量。
+
 投递单条 OHLCV K 线驱动撮合(仅 running 会话接受)——**agent 推进模拟盘撮合
 的唯一入口**。对应 `POST /api/simulation/sessions/:id/market-events`。
 - 参数:`session_id: str`、`bar: dict`(字段:source_event_id(幂等)/symbol/market/
@@ -1309,6 +1342,14 @@ research_run 管线轻路由(#174)。
   rejected_order_ids, equity, clock_at}`
 - 幂等:同 source_event_id + 同内容 → duplicate=true;同 id 不同内容 → conflict
 - 错误:`conflict`(非 running 会话 / 市场时钟倒退 / checksum 冲突)、`invalid_argument`(bar 校验失败)
+
+### finboard_sim_corporate_action **[写]** ⭐
+
+向运行中的 v2 ETF 模拟会话投递公司行为。事件包含 `symbol`、公告
+`action_id`、`source`、调用者 `actor`、`trade_date`、`available_at` 与 `kind`。
+现金权益登记用 `cash_record`；实际到账用 `cash_payment` 并传
+`net_cash_per_unit`，沿用相同公告 ID 与来源。拆分用 `split` 并传
+`split_ratio`，应在生效日首条行情之前处理。
 
 ### finboard_sim_session_evaluate **[写]**
 模拟晋级评估(仅 stopped 会话)。对应 `POST /api/simulation/sessions/:id/evaluate`。
@@ -1348,6 +1389,8 @@ research_run 管线轻路由(#174)。
 - 返回:`dict`(含 initial_cash/final_equity/simulation_return/max_drawdown/
   order_count/fill_count/`simulation_is_not_return_proof=true`/
   `automatic_live_promotion=false`)
+- 固定双 ETF 前瞻会话附 `fixed_etf_observation`，报告完整持仓月数、日历与收盘缺失日、
+  月度净收益、日终回撤、费用、委托终止原因以及纳指 ETF 溢价贡献。缺 IOPV 按日期列证据。
 
 ## finboard_portfolio_*(✅ #128)
 

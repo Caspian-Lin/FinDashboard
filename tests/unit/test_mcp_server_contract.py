@@ -148,6 +148,7 @@ _EXPECTED_TOOLS = {
     "finboard_sim_session_stop",
     "finboard_sim_session_reset",
     "finboard_sim_decision_submit",
+    "finboard_sim_decision_forward",
     "finboard_sim_order_cancel",
     "finboard_sim_orders",
     "finboard_sim_fills",
@@ -158,6 +159,7 @@ _EXPECTED_TOOLS = {
     # #139 模拟盘补全工具(3 写:archive / market_event / evaluate)
     "finboard_sim_session_archive",
     "finboard_sim_market_event",
+    "finboard_sim_corporate_action",
     "finboard_sim_session_evaluate",
     # #128 portfolio 计算工具(4 个纯计算)
     "finboard_portfolio_allocate",

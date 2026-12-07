@@ -48,6 +48,7 @@ def manifest_factory():
             "ma_cross": ("stock",),
             "multi_factor": ("stock",),
             "etf_rotation": ("etf:index",),
+            "fixed_etf": ("etf:cross_border", "etf:commodity"),
             "mean_reversion": ("etf:index",),
             "convertible_double_low": ("convertible",),
             "futures_tsmom": ("futures",),

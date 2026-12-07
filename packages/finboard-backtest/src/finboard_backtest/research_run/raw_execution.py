@@ -20,8 +20,13 @@ from pyarrow import compute as pc
 
 from finboard_backtest.research_run.contracts import JsonValue
 from finboard_data.cache import utc_timestamp_days
-from finboard_data.releases import FrozenReleaseProvider, ReleaseDatasetKind
-from finboard_shared.types import BarPeriod, InstrumentType
+from finboard_data.releases import (
+    FrozenReleaseProvider,
+    ReleaseDatasetKind,
+    ReleasedInstrument,
+    research_etf_catalog_entry,
+)
+from finboard_shared.types import AssetClass, BarPeriod, EtfCategory, InstrumentType, Market
 
 RAW_EXECUTION_KINDS = {
     "raw_bars": ReleaseDatasetKind.BARS,
@@ -47,6 +52,28 @@ _CONSTRAINT_COLUMN_TYPES = {
 _NO_FULL_SESSION_HALTS: frozenset[date] = frozenset()
 RAW_OPEN_POLICY_VERSION = "settled_open_retry_v1"
 RAW_OPEN_CALENDAR_KEY = "raw_open_calendar"
+ETF_EXECUTION_EVIDENCE_CONTRACT = "etf_execution_evidence_v1"
+
+
+def supports_verified_raw_etf(item: ReleasedInstrument) -> bool:
+    known = research_etf_catalog_entry(item.code)
+    asset_class = (
+        AssetClass.COMMODITY if item.etf_category is EtfCategory.COMMODITY else AssetClass.EQUITY
+    )
+    return (
+        item.market is Market.A_SHARE
+        and item.instrument_type is InstrumentType.ETF
+        and item.etf_category in (EtfCategory.CROSS_BORDER, EtfCategory.COMMODITY)
+        and item.asset_class is asset_class
+        and (known is None or item.etf_category is known.category)
+        and item.execution.lot_size == 100
+        and item.execution.price_tick == Decimal("0.001")
+        and item.execution.settlement_days == 0
+        and item.execution.multiplier == 1
+        and item.execution.margin_rate is None
+        and not item.execution.allows_short
+        and item.execution.stamp_tax_rate == 0
+    )
 
 
 def uses_verified_raw(parameters: Mapping[str, object]) -> bool:
@@ -146,6 +173,20 @@ def _is_full_session_halt(events: Sequence[str]) -> bool:
 
 def _is_suspended(events: Sequence[str]) -> bool:
     return any(event.startswith("S:") for event in events)
+
+
+def _etf_suspended_at_open(events: Sequence[str]) -> bool:
+    for event in events:
+        if event.startswith("S:"):
+            start, separator, end = event[2:].partition("-")
+            if not separator:
+                return True
+            try:
+                if time.fromisoformat(start) <= time(9, 30) < time.fromisoformat(end):
+                    return True
+            except ValueError:
+                return True
+    return False
 
 
 def _are_sorted_unique_days(values: NDArray[np.int32]) -> bool:
@@ -321,7 +362,19 @@ class VerifiedExecutionMarket:
         raw = self._instruments["raw_bars"].get(symbol)
         if raw is None:
             return np.empty(0, dtype=np.int32), pa.table({name: [] for name in _BAR_COLUMNS})
-        if raw.instrument_type != InstrumentType.STOCK:
+        if raw.instrument_type is InstrumentType.ETF:
+            if not supports_verified_raw_etf(raw):
+                raise ValueError(f"raw_execution_etf_classification_unsupported: {symbol}")
+            for role in ("daily_constraints", "corporate_actions"):
+                evidence = self._instruments[role].get(symbol)
+                report = self._providers[role].release.quality_report
+                if (
+                    evidence is None or not evidence.ready or evidence.etf_category is not raw.etf_category
+                    or report.get("evidence_contract") != ETF_EXECUTION_EVIDENCE_CONTRACT
+                    or report.get("raw_release_checksum") != self._providers["raw_bars"].release.release_checksum
+                ):
+                    raise ValueError(f"raw_execution_etf_evidence_missing: {symbol} {role}")
+        elif raw.instrument_type is not InstrumentType.STOCK:
             raise ValueError(f"raw_execution_stock_required: {symbol}")
         path = self._providers["raw_bars"].verified_artifact_path(raw)
         bars = pq.ParquetFile(path).read(columns=["timestamp", *_BAR_COLUMNS], use_threads=False)
@@ -539,7 +592,14 @@ class VerifiedExecutionMarket:
         self, symbol: str, day: date, price: Decimal | None, *, buy: bool,
     ) -> str | None:
         row = self.constraints(symbol).get(day, {})
-        if _is_suspended(row.get("suspension_events") or ()):
+        events = row.get("suspension_events") or ()
+        raw = self._instruments["raw_bars"].get(symbol)
+        halted = (
+            _etf_suspended_at_open(events)
+            if raw is not None and raw.instrument_type is InstrumentType.ETF
+            else _is_suspended(events)
+        )
+        if halted:
             return "停牌或时段未核实(execution_suspended)"
         if price is None:
             return "执行日缺少原始成交行情(execution_bar_missing)"

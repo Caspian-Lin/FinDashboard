@@ -59,6 +59,10 @@ from finboard_backtest.research_run.failure_context import (
     FailureContext,
     build_failure_summary,
 )
+from finboard_backtest.research_run.futures_policy import (
+    FUTURES_INPUT_KEY,
+    FUTURES_PIPELINE_VERSION,
+)
 from finboard_backtest.research_run.raw_execution import frozen_raw_open_calendar, raw_open_policy
 from finboard_backtest.research_run.stage_timing import collect_stage_timings
 from finboard_backtest.research_run.store import CheckpointChecksumStore, ResearchRunStore
@@ -1018,7 +1022,12 @@ class ResearchRunCoordinator:
             raise ResearchConstraintViolationError(
                 "缺少正式组合流水线证据,禁止跳过目标/约束/退出/sizing 阶段"
             )
-        if evidence.pipeline_version != RESEARCH_PORTFOLIO_PIPELINE_VERSION:
+        expected_pipeline = (
+            FUTURES_PIPELINE_VERSION
+            if manifest.strategy_kind == "futures_tsmom" and FUTURES_INPUT_KEY in manifest.parameters
+            else RESEARCH_PORTFOLIO_PIPELINE_VERSION
+        )
+        if evidence.pipeline_version != expected_pipeline:
             raise ResearchConstraintViolationError(
                 f"不支持的组合流水线版本: {evidence.pipeline_version}"
             )
@@ -1137,6 +1146,12 @@ class ResearchRunCoordinator:
             position_quantities[key] += credited
         fill_quantities: dict[str, Decimal] = defaultdict(Decimal)
         for fill in decision.fills:
+            if expected_pipeline == FUTURES_PIPELINE_VERSION and (
+                fill.trading_date is None or fill.trading_date <= decision.business_date
+                or fill.filled_at <= decision.decision_at
+                or fill.quantity != fill.quantity.to_integral_value()
+            ):
+                raise ResearchRunConflictError("期货成交必须由后续交易日的可见行情和整手数量驱动")
             if fill.research_fill_id in seen_fill_ids:
                 raise ResearchRunConflictError(f"重复成交: {fill.research_fill_id}")
             seen_fill_ids.add(fill.research_fill_id)

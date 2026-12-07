@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from finboard_data.futures_inputs import FUTURES_EXECUTION_DAILY_FIELDS, FUTURES_INTRADAY_FIELDS
 from finboard_data.releases import (
     BALANCE_SHEETS_FIELDS,
     CASHFLOW_STATEMENTS_FIELDS,
@@ -46,6 +47,8 @@ class CatalogDataset(StrEnum):
     SUSPENSIONS = "suspensions"
     EQUITY_EXECUTION_DAILY = "equity_execution_daily"
     CORPORATE_ACTIONS = "corporate_actions"
+    FUTURES_EXECUTION_DAILY = "futures_execution_daily"
+    FUTURES_INTRADAY = "futures_intraday"
 
 
 class CatalogStorage(StrEnum):
@@ -345,10 +348,10 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.EQUITY_EXECUTION_DAILY,
-        title="股票日频执行约束",
-        title_en="Equity daily execution constraints",
+        title="股票及场内 ETF 日频执行约束",
+        title_en="Equity and ETF daily execution constraints",
         storage=CatalogStorage.IMPORTED_RELEASE,
-        asset_classes=_STOCK,
+        asset_classes=(AssetClass.EQUITY, AssetClass.COMMODITY),
         release_kind=ReleaseDatasetKind.EQUITY_EXECUTION_DAILY,
         sync_dataset=None,
         table=None,
@@ -358,15 +361,15 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         pit_rule="日频证据整行按交易日 17:00 可见; 不用于盘前信号",
         calendar_market="SSE",
         fields=EQUITY_EXECUTION_DAILY_FIELDS,
-        unit_notes=("限价为元/股; 无有效限价时保持空值和状态", "复权因子为无单位比例"),
+        unit_notes=("限价为元/股或元/份; 无有效限价时保持空值和状态", "复权因子为无单位比例"),
         gap_denominator="独立未复权日线的交易记录与已观测停复牌事件",
     ),
     CatalogDatasetSpec(
         key=CatalogDataset.CORPORATE_ACTIONS,
-        title="股票公司行动",
-        title_en="Equity corporate actions",
+        title="股票及场内 ETF 公司行动",
+        title_en="Equity and ETF corporate actions",
         storage=CatalogStorage.IMPORTED_RELEASE,
-        asset_classes=_STOCK,
+        asset_classes=(AssetClass.EQUITY, AssetClass.COMMODITY),
         release_kind=ReleaseDatasetKind.CORPORATE_ACTIONS,
         sync_dataset=None,
         table=None,
@@ -376,8 +379,44 @@ _DATASETS: tuple[CatalogDatasetSpec, ...] = (
         pit_rule="整条事件按公告及全部已冻结日期的保守时点可见; 不作为历史盘口",
         calendar_market="SSE",
         fields=CORPORATE_ACTION_FIELDS,
-        unit_notes=("现金和配股价为元/股; 送转和配股为每一旧股获得的新股数",),
+        unit_notes=("股票金额为元/股; ETF 分配为元/份,拆分按每一旧份额新增份额",),
         gap_denominator="复权因子变化与公告交叉核对; 无事件行的标的不代表无事件",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.FUTURES_EXECUTION_DAILY,
+        title="期货逐合约日行情与结算",
+        title_en="Futures contract daily execution and settlement",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=(AssetClass.DERIVATIVE,),
+        release_kind=ReleaseDatasetKind.FUTURES_EXECUTION_DAILY,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source=None,
+        adjustment="none",
+        pit_rule="撮合规则按 rules_available_at,日行情和结算按 available_at",
+        calendar_market="CFFEX/SHFE/INE/DCE/CZCE/GFEX",
+        fields=FUTURES_EXECUTION_DAILY_FIELDS,
+        unit_notes=("成交量、持仓量为手,成交额为人民币元", "保证金和费率为小数比例"),
+        gap_denominator="合约上市至最后交易日内的交易所开市日",
+    ),
+    CatalogDatasetSpec(
+        key=CatalogDataset.FUTURES_INTRADAY,
+        title="期货逐合约盘中行情",
+        title_en="Futures contract intraday market data",
+        storage=CatalogStorage.IMPORTED_RELEASE,
+        asset_classes=(AssetClass.DERIVATIVE,),
+        release_kind=ReleaseDatasetKind.FUTURES_INTRADAY,
+        sync_dataset=None,
+        table=None,
+        publishable=False,
+        source=None,
+        adjustment="none",
+        pit_rule="按交易日分区,event_at 为行情时间,available_at 为可见时间",
+        calendar_market="CFFEX/SHFE/INE/DCE/CZCE/GFEX",
+        fields=FUTURES_INTRADAY_FIELDS,
+        unit_notes=("分钟量为该分钟成交手数,盘口量为累计手数和档位手数",),
+        gap_denominator="盘中样本涉及的合约在发布窗内的交易所开市日",
     ),
 )
 

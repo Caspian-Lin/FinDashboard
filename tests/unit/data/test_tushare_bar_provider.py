@@ -68,6 +68,10 @@ class FakeTushareBarClient:
         self.calls.append(("daily", kwargs))
         return self.daily_rows
 
+    def fund_daily(self, **kwargs: str) -> object:
+        self.calls.append(("fund_daily", kwargs))
+        return self.daily_rows
+
     def cb_daily(self, **kwargs: str) -> object:
         self.calls.append(("cb_daily", kwargs))
         return []
@@ -161,6 +165,35 @@ async def test_none_adjustment_uses_one_request() -> None:
     assert bars[0].close == Decimal("10.5")
     assert [name for name, _ in client.calls] == ["daily"]
     assert budget.calls == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("code", ["513100.SH", "518880.SH"])
+async def test_etf_raw_fund_daily_normalizes_volume_and_amount(code: str) -> None:
+    client = FakeTushareBarClient()
+    client.daily_rows = [{**row, "ts_code": code} for row in client.daily_rows]
+    provider, budget = _provider(client)
+
+    bars = await provider.fetch_bars(
+        make_symbol(code), BarPeriod.D1, date(2024, 1, 2), date(2024, 1, 3), adjust="none",
+    )
+    assert [(bar.close, bar.volume, bar.amount) for bar in bars] == [
+        (Decimal("10.5"), Decimal("1000"), Decimal("20000")),
+        (Decimal("21"), Decimal("1200"), Decimal("34500")),
+    ]
+    assert {bar.source for bar in bars} == {"tushare"}
+    assert [name for name, _ in client.calls] == ["fund_daily"]
+    assert budget.calls == 1
+
+
+@pytest.mark.unit
+async def test_etf_raw_rejects_rows_from_another_symbol() -> None:
+    client = FakeTushareBarClient()
+    provider, _ = _provider(client)
+    with pytest.raises(ValueError, match="fund_daily_scope_mismatch"):
+        await provider.fetch_bars(
+            make_symbol("518880.SH"), BarPeriod.D1, date(2024, 1, 2), date(2024, 1, 3), adjust="none",
+        )
 
 
 @pytest.mark.unit
