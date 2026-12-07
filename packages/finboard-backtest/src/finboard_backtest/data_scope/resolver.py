@@ -25,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finboard_backtest.data_scope.calendar import (
     ScopeCalendarError,
     build_window,
+    futures_calendar_checksum,
+    futures_contracts_for,
     load_union_calendar,
     markets_for,
 )
@@ -52,9 +54,10 @@ from finboard_data.releases import ReleaseDatasetKind
 from finboard_persistence.catalog_repo import CatalogRepository, ReleaseHeader
 from finboard_persistence.models import (
     InstrumentModel,
+    ResearchDatasetReleaseInstrumentModel,
     ResearchStrategySpecModel,
 )
-from finboard_shared.types import AssetClass, InstrumentType
+from finboard_shared.types import AssetClass, InstrumentType, Market
 
 _PREVIEW_LIMIT = 50
 _MISSING_PREVIEW = 200
@@ -88,8 +91,11 @@ async def resolve_data_scope(
     alternatives: list[ScopeAlternative] = []
 
     markets = markets_for(spec)
+    calendar_checksum = None
     try:
-        days, exchanges = await load_union_calendar(session, markets)
+        futures_contracts = futures_contracts_for(spec, markets)
+        futures_exchanges = tuple(sorted({code.rsplit(".", 1)[1] for code in futures_contracts}))
+        days, exchanges = await load_union_calendar(session, markets, futures_exchanges=futures_exchanges)
         window = build_window(
             spec.decision,
             days,
@@ -97,6 +103,12 @@ async def resolve_data_scope(
             tail_sessions=spec.tail_sessions,
             exchanges=exchanges,
         )
+        if futures_exchanges:
+            calendar_checksum = await futures_calendar_checksum(
+                session, futures_exchanges, start=min(spec.decision.start, window.warmup_start),
+                end=max(spec.decision.end, window.valuation_end),
+            )
+            resolver_version = f"{resolver_version}-futures1"
     except ScopeCalendarError as exc:
         raise ScopeResolutionError(exc.code, exc.message) from exc
 
@@ -146,6 +158,7 @@ async def resolve_data_scope(
             resolved_symbols,
             warnings,
             symbol_coverage=symbol_coverage,
+            futures_contracts=frozenset(futures_contracts),
         )
     )
     blockers.extend(release_blockers)
@@ -162,6 +175,10 @@ async def resolve_data_scope(
             ))
 
     bars = chosen.get(CatalogDataset.BARS)
+    if futures_contracts:
+        await _verify_futures_scope_instruments(
+            session, (bars, chosen.get(CatalogDataset.FUTURES_EXECUTION_DAILY)), futures_contracts, blockers,
+        )
     gaps = ScopeGaps(
         missing_in_bars=missing_by_dataset.get(CatalogDataset.BARS, ()),
         missing_in_research={
@@ -213,7 +230,8 @@ async def resolve_data_scope(
 
     release_ids = tuple(sorted(item.artifact_id for item in chosen.values()))
     resolution_id = _resolution_id(
-        checksum, release_ids, resolver_version, window, symbols=tuple(resolved_symbols)
+        checksum, release_ids, resolver_version, window, symbols=tuple(resolved_symbols),
+        calendar_checksum=calendar_checksum,
     )
     return ScopeResolution(
         resolution_id=resolution_id,
@@ -288,6 +306,7 @@ async def _resolve_universe(
             )
     if (
         filters.exclude_benchmark_only
+        and not spec.universe.explicit_symbols
         and allowed_types == {InstrumentType.FUTURES.value}
     ):
         # 商品/衍生品 scope 与「排除 benchmark-only」默认值冲突:期货/商品
@@ -477,6 +496,7 @@ async def _select_releases(
     warnings: list[str],
     *,
     symbol_coverage: SymbolCoverage,
+    futures_contracts: frozenset[str],
 ) -> tuple[
     dict[CatalogDataset, ResolvedRelease],
     dict[CatalogDataset, tuple[str, ...]],
@@ -519,25 +539,37 @@ async def _select_releases(
             continue
 
         is_bars = dataset_spec.release_kind is ReleaseDatasetKind.BARS
+        is_futures_execution = dataset is CatalogDataset.FUTURES_EXECUTION_DAILY
+        required = dataset in spec.datasets.required
+        strict_coverage = is_bars or (is_futures_execution and required)
+        covered_symbols = (
+            tuple(code for code in symbol_tuple if code in futures_contracts) if is_futures_execution else symbol_tuple
+        )
+        if is_futures_execution and not covered_symbols:
+            if required:
+                blockers.append(_make_blocker(
+                    "scope_futures_execution_without_contracts", "期货执行日表需要解析出的月份合约", dataset,
+                ))
+            continue
         expected_adjustment = spec.bars_adjustment if is_bars else None
         best: tuple[ResolvedRelease, tuple[str, ...]] | None = None
-        best_bars_missing: tuple[ReleaseHeader, tuple[str, ...]] | None = None
+        best_strict_missing: tuple[ReleaseHeader, tuple[str, ...]] | None = None
         for header in headers:
             missing = await _check_header(
                 repo,
                 header,
                 window,
-                symbol_tuple,
+                covered_symbols,
                 expected_adjustment=expected_adjustment,
             )
             if missing is None:
                 continue
-            if is_bars and missing:
+            if strict_coverage and missing:
                 if (
-                    best_bars_missing is None
-                    or len(missing) < len(best_bars_missing[1])
+                    best_strict_missing is None
+                    or len(missing) < len(best_strict_missing[1])
                 ):
-                    best_bars_missing = (header, missing)
+                    best_strict_missing = (header, missing)
                 continue
             if best is None or len(missing) < len(best[1]):
                 best = (
@@ -552,7 +584,7 @@ async def _select_releases(
                         end_date=header.end_date,
                         coverage_pct=header.coverage_pct,
                         symbol_count=header.symbol_count,
-                        reason=_release_reason(symbol_coverage, len(symbols), len(missing)),
+                        reason=_release_reason(symbol_coverage, len(covered_symbols), len(missing)),
                         symbol_coverage=symbol_coverage,
                     ),
                     missing,
@@ -562,12 +594,12 @@ async def _select_releases(
                 # missing_symbols,50 份候选逐个自愈是纯浪费。
                 break
         if best is None:
-            if is_bars and best_bars_missing is not None:
-                missing_by_dataset[dataset] = best_bars_missing[1][:_MISSING_PREVIEW]
+            if strict_coverage and best_strict_missing is not None:
+                missing_by_dataset[dataset] = best_strict_missing[1][:_MISSING_PREVIEW]
             if dataset in spec.datasets.required:
                 detail = (
-                    f",最少缺 {len(best_bars_missing[1])} 只标的"
-                    if is_bars and best_bars_missing is not None
+                    f",最少缺 {len(best_strict_missing[1])} 只标的"
+                    if best_strict_missing is not None
                     else ""
                 )
                 blockers.append(
@@ -677,6 +709,35 @@ def _make_blocker(
     code: str, message: str, dataset: CatalogDataset | None = None
 ) -> ScopeBlocker:
     return ScopeBlocker(code=code, message=message, dataset=dataset)
+
+
+async def _verify_futures_scope_instruments(
+    session: AsyncSession, releases: tuple[ResolvedRelease | None, ...],
+    symbols: tuple[str, ...], blockers: list[ScopeBlocker],
+) -> None:
+    for release in releases:
+        if release is None:
+            continue
+        model = ResearchDatasetReleaseInstrumentModel
+        rows = (await session.execute(
+            select(model.code, model.market, model.instrument_type, model.exchange).where(
+                model.release_id == release.artifact_id, model.code.in_(symbols),
+            )
+        )).all()
+        invalid = sorted(
+            row.code for row in rows
+            if (
+                row.market != Market.FUTURE.value
+                or row.instrument_type != InstrumentType.FUTURES.value
+                or row.exchange != row.code.rsplit(".", 1)[1]
+            )
+        )
+        if invalid:
+            blockers.append(_make_blocker(
+                "scope_futures_release_identity_mismatch",
+                f"发布 {release.artifact_id} 的合约类型或交易所不一致: " + ", ".join(invalid[:_MISSING_PREVIEW]),
+                release.dataset,
+            ))
 
 
 async def _validate_locked_bars(
@@ -789,6 +850,7 @@ def _resolution_id(
     window: ScopeWindow,
     *,
     symbols: tuple[str, ...] = (),
+    calendar_checksum: str | None = None,
 ) -> str:
     """内容指纹:scope + 发布集合 + 解析器版本 + **解析出的窗口**。
 
@@ -806,6 +868,8 @@ def _resolution_id(
     identity = f"{checksum}|{','.join(release_ids)}|{resolver_version}|{window_key}"
     if symbols:
         identity += "|" + ",".join(symbols)
+    if calendar_checksum is not None:
+        identity += "|" + calendar_checksum
     digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     return f"SC-{digest}"
 
