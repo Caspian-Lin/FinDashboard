@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
-from time import perf_counter
+from time import perf_counter, thread_time
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -128,7 +128,7 @@ from finboard_backtest.research_run.raw_execution import (
     raw_open_policy,
     uses_verified_raw,
 )
-from finboard_backtest.research_run.stage_timing import record_stage_timing
+from finboard_backtest.research_run.stage_timing import measure_stage, record_stage_timing
 from finboard_backtest.strategy_spec.contracts import (
     AllocationMethod,
     ConstraintName,
@@ -925,7 +925,9 @@ class PortfolioPipelineAdapter:
         open_policy: RawOpenPolicy | None = None,
     ) -> DecisionBundle:
         if self._raw is not None:
-            self._raw.advance(state, item.business_date)
+            with measure_stage("decision_raw_advance"):
+                self._raw.advance(state, item.business_date)
+            raw_started, raw_cpu_started = perf_counter(), thread_time()
             if rank_buffer is not None:
                 assert manifest.max_positions is not None
                 item = replace(item, signals=_rank_buffer_signals(
@@ -971,6 +973,7 @@ class PortfolioPipelineAdapter:
                 # Sizing sees only completed volume through the decision session.
                 lot_info=lot_info,
             )
+            record_stage_timing("decision_raw_prepare", raw_started, cpu_started=raw_cpu_started)
         order_minimums = _research_order_minimums(manifest, item)
         if order_minimums:
             item = replace(item, lot_info={
@@ -1060,9 +1063,9 @@ class PortfolioPipelineAdapter:
                 max_positions=max_positions,
                 position_scores=item.position_scores,
         )
-        build_started = perf_counter()
+        build_started, build_cpu_started = perf_counter(), thread_time()
         built = build_portfolio(build_input)
-        record_stage_timing("decision_portfolio_build", build_started)
+        record_stage_timing("decision_portfolio_build", build_started, cpu_started=build_cpu_started)
         target_after_constraints = built.target_after_constraints
         turnover_limit = _turnover_limit(manifest)
         turnover_outcomes: tuple[ConstraintOutcome, ...] = ()
@@ -1231,11 +1234,12 @@ class PortfolioPipelineAdapter:
         marks: dict[str, float] | None
         if open_policy is not None:
             assert self._raw is not None
-            orders, fills, marks = _execute_raw_open_plan(
-                manifest, item, index, plan, instructions, state, execution_model,
-                timeline=self._raw, policy=open_policy, turnover_notional_cap=execution_turnover_cap,
-                forced_sales=forced_sales, historical_stamp_duty=historical_stamp_duty,
-            )
+            with measure_stage("decision_raw_open_plan"):
+                orders, fills, marks = _execute_raw_open_plan(
+                    manifest, item, index, plan, instructions, state, execution_model,
+                    timeline=self._raw, policy=open_policy, turnover_notional_cap=execution_turnover_cap,
+                    forced_sales=forced_sales, historical_stamp_duty=historical_stamp_duty,
+                )
         else:
             corporate_events = self._raw.open_day(state, item.execution_at.date()) if self._raw else []
             orders, fills = _execute_research_plan(
@@ -1308,7 +1312,7 @@ class PortfolioPipelineAdapter:
         # features/candidates 截面的 canonical 文本片段 —— 随 bundle 交给
         # persist 阶段直接拼接,artifact 落库不再对同一截面二次编码
         # (checksum 值不变:同一份文本的 sha256,回归测试逐字节钉死)。
-        encode_started = perf_counter()
+        encode_started, encode_cpu_started = perf_counter(), thread_time()
         input_fragments: dict[str, str] = {}
         checksum_payload = item._checksum_payload(None)
         checksum_covariance = item.covariance
@@ -1325,7 +1329,7 @@ class PortfolioPipelineAdapter:
         input_checksum = canonical_json_digest(
             checksum_payload, fragments=covariance_fragments, capture=input_fragments,
         )
-        record_stage_timing("decision_input_checksum", encode_started)
+        record_stage_timing("decision_input_checksum", encode_started, cpu_started=encode_cpu_started)
         evidence = ResearchPipelineEvidence(
             manifest_input_checksum=manifest.input_checksum,
             input_checksum=input_checksum,

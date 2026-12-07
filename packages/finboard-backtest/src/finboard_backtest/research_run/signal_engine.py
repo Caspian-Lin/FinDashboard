@@ -47,7 +47,7 @@ from decimal import Decimal
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, thread_time
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -1243,11 +1243,11 @@ def _estimate_covariance(
 def _timed_covariance(
     price_series: Mapping[str, Sequence[float]], stage: str
 ) -> CovarianceEstimate | None:
-    started = perf_counter()
+    started, cpu_started = perf_counter(), thread_time()
     try:
         return _estimate_covariance(price_series)
     finally:
-        record_stage_timing(stage, started)
+        record_stage_timing(stage, started, cpu_started=cpu_started)
 
 
 def _validate_skipped_covariance(
