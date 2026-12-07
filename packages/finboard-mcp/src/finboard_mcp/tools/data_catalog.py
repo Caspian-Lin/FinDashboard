@@ -589,7 +589,8 @@ def register(mcp: MCPServer) -> None:
             "利润表、资产负债表、现金流量表的 coverage_pct 是逐代码报告期覆盖率的平均值。"
             "可选 dataset(bars|daily_metrics|financial_indicators|"
             "convertible_metrics|income_statements|industry_memberships|balance_sheets|"
-            "cashflow_statements|dividends|profiles|suspensions)/ "
+            "cashflow_statements|dividends|profiles|suspensions|equity_execution_daily|corporate_actions|"
+            "futures_execution_daily|futures_intraday)/ "
             "status(usable|ingested_not_published|blocked|not_ingested|"
             "stale|unknown)/ q(标题模糊)。分页 limit 1..500(默认 50)、"
             "offset>=0。目录只读:不触发 dataset_sync、不发布数据集、"
@@ -619,7 +620,8 @@ def register(mcp: MCPServer) -> None:
             "只读:查询单个数据集的目录详情(按 dataset key,无分页)。返回 "
             "entry + fields/unit_notes/pit_rule/calendar_market/adjustment/"
             "publishable + 最近 releases/batches/failures。未知 dataset → "
-            "invalid_argument。只读:不触发 dataset_sync、不发布数据集。"
+            "invalid_argument。futures_execution_daily 为月份合约执行日表。"
+            "futures_intraday 为分钟和一档快照样本。只读:不触发 dataset_sync、不发布数据集。"
         ),
     )
     async def _data_catalog_get(
