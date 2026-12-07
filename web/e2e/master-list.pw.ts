@@ -90,6 +90,60 @@ test("long run list supports keyboard scrolling, collapse and returning to selec
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
 });
 
+test("long research run tabs scroll in a single detail pane", async ({ page }) => {
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 640 });
+  await preferences(page, "en", "light");
+  const detailPath = `/api/research/runs/${evidenceRun.run_id}`;
+  await mockApi(page, ({ url }) => {
+    if (url.pathname === detailPath) {
+      return { json: {
+        ...evidenceRun,
+        result: { ...evidenceRun.result, equity_curve: [
+          { trade_date: "2026-10-29", equity: "100000" },
+          { trade_date: "2026-10-30", equity: "102200" },
+        ] },
+      } };
+    }
+    if (url.pathname === `${detailPath}/artifacts`) {
+      return { json: [{
+        artifact_id: "fixture-artifact", sequence: 1, stage: "signals",
+        decision_id: null, trace_id: "fixture-trace", parent_trace_ids: [], checksum: "fixture",
+        payload: { points: Array.from({ length: 40 }, (_, index) => `fixture-point-${index}`) },
+      }] };
+    }
+  });
+
+  const detail = page.locator("[data-master-detail]");
+  const main = page.getByRole("main");
+  const tabs = [
+    { id: "overview", name: "Overview", end: page.getByRole("button", { name: "Replay", exact: true }) },
+    { id: "report", name: "Performance report", end: page.getByRole("heading", { name: "Trade summary", exact: true }) },
+  ];
+  for (const { id, name, end } of tabs) {
+    await page.goto(`/research/runs?run=${evidenceRun.run_id}&tab=${id}`);
+    const content = page.getByRole("tabpanel", { name, exact: true });
+    await expect(content.getByRole("region", { name: "Result overview" })).toBeVisible();
+    if (id === "overview") {
+      await content.getByRole("button", { name: "Decision artifacts", exact: true }).click();
+      await content.getByRole("row", { name: /signals/ }).click();
+      const payload = content.locator("pre").filter({ hasText: "fixture-point-39" });
+      await payload.hover({ position: { x: 16, y: 16 } });
+      const beforeWheel = await detail.evaluate((element) => element.scrollTop);
+      await page.mouse.wheel(0, 180);
+      await expect.poll(() => detail.evaluate((element) => element.scrollTop)).toBeGreaterThan(beforeWheel);
+    }
+    const extraScrollbars = await detail.evaluate((element) => Array.from(element.querySelectorAll("*"))
+      .filter((node) => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1 &&
+        /^(auto|scroll)$/.test(getComputedStyle(node).overflowY))
+      .map((node) => node.getAttribute("class")));
+    expect.soft(extraScrollbars, `${name} has nested vertical scrollbars`).toEqual([]);
+    await detail.focus();
+    await page.keyboard.press("End");
+    await expect(end).toBeInViewport();
+    expect(await main.evaluate((element) => element.scrollTop)).toBe(0);
+  }
+});
+
 test("run overview fetches decision artifacts only when the user opens the section", async ({ page }) => {
   await preferences(page, "en", "light");
   const path = "/api/research/runs/" + evidenceRun.run_id + "/artifacts";
