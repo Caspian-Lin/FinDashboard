@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finboard_app.research_diagnostics import bounded_read, frozen_input
 from finboard_app.research_run_store import SqlAlchemyResearchRunStore
 from finboard_app.spec_validation import (
+    effective_spec_fee_policy,
     preflight_frozen_policies,
     stress_fee_configuration,
 )
 from finboard_backtest.research_run.config_overrides import (
     FEE_POLICY_VERSION,
-    merge_fee_overrides,
     section_overrides,
 )
 from finboard_backtest.research_run.contracts import (
@@ -136,7 +136,7 @@ async def stress_matrix(
                          "overrides": child.parameters["stress_binding"],
                          "fee": {"spec": child.strategy_spec.execution_model.model_dump(mode="json"),
                                  "override": section_overrides(child.fee_config), "cost_multiplier": child.fee_config.get("cost_multiplier", 1), "effective":
-                                 merge_fee_overrides(child.strategy_spec.execution_model, section_overrides(child.fee_config)).model_dump(mode="json")},
+                                 effective_spec_fee_policy(child)},
                          "capital": str(child.initial_capital)})
         if operation == "queue":
             await session.commit()
@@ -145,7 +145,10 @@ async def stress_matrix(
             "operation": operation, "planned_count": len(rows) + len(unsupported),
             "comparison_control": "source uses the same fee policy" if source.parameters.get("fee_policy_version") == FEE_POLICY_VERSION else "legacy baseline: execute cost_x1 control before attributing stress effects",
             "probes": rows + unsupported, "all_completed": not unsupported and all(r["status"] == "completed" for r in rows),
-            "limitations": ["cost scales commission rate/minimum and sell tax; slippage stays fixed",
+            "limitations": [
+                "cost scales frozen contract opening/closing rate and fixed fees; slippage stays fixed"
+                if source.strategy_kind == "futures_tsmom" else
+                "cost scales commission rate/minimum and sell tax; slippage stays fixed",
                             "capacity changes capital only; no order-book impact or exact capacity claim",
                             "completed is workflow state; compare inputs and metrics before accepting robustness",
                             "no break-even interpolation from discrete stress levels"]}

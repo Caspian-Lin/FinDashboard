@@ -151,6 +151,7 @@ async def _compile_with_releases(
         active_user_factor_names,
         active_user_strategy_names,
     )
+    from finboard_backtest.research_run.futures_policy import preview_futures_universe
     from finboard_backtest.strategy_spec import (
         StrategySpecError,
         compile_registered_strategy_spec,
@@ -186,6 +187,11 @@ async def _compile_with_releases(
         return plan
     primary = next((release for release in releases
                     if release.dataset_kind is ReleaseDatasetKind.BARS), releases[0])
+    if spec.strategy_kind == "futures_tsmom":
+        try:
+            return replace(plan, universe_precheck=preview_futures_universe(spec, releases, primary))
+        except ValueError as exc:
+            raise McpToolError("invalid_argument", f"策略规格校验失败: {exc}") from exc
     return replace(
         plan,
         universe_precheck=preview_universe_pool(

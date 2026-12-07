@@ -4231,6 +4231,11 @@ def build_signal_engine_adapter_factory(
             trading_days_memo["days"] = days
             return days
 
+        if manifest.strategy_kind == "futures_tsmom":
+            from finboard_backtest.research_run.futures_engine import FuturesResearchAdapter
+
+            return FuturesResearchAdapter(_release_factory)
+
         if manifest.strategy_kind == "user_code":
             from finboard_backtest.research_run.user_code_engine import (
                 UserCodeStrategyAdapter,
@@ -4256,7 +4261,7 @@ def build_signal_engine_adapter_factory(
                 code="signal_engine_not_implemented",
                 summary=(
                     f"信号引擎当前仅支持 {sorted(SIGNAL_ENGINE_STRATEGY_KINDS)}"
-                    f"+user_code 规格;{manifest.strategy_kind} 尚未实现"
+                    f"+user_code+futures_tsmom 规格;{manifest.strategy_kind} 尚未实现"
                 ),
                 retryable=False,
             )

@@ -38,6 +38,7 @@ from finboard_backtest.research_code import (
     factor_series_anchor_warnings,
     user_factor_anchor_warnings,
 )
+from finboard_backtest.research_run.futures_policy import preview_futures_universe
 from finboard_backtest.strategy_spec import (
     FEATURE_SOURCE_CATALOG,
     LIFECYCLE_STAGES,
@@ -198,6 +199,12 @@ async def _compile_with_releases(
     # issue #186 联合 #187:universe 静态预检 —— 依赖字段存在性 + 候选池空池
     # 诊断,评估必须落在 bars 主发布(研究数据发布只提供因子观测)。
     primary = _bars_release(releases)
+
+    if spec.strategy_kind == "futures_tsmom":
+        try:
+            return replace(plan, universe_precheck=preview_futures_universe(spec, releases, primary))
+        except ValueError as exc:
+            raise _strategy_error(exc) from exc
     return replace(
         plan,
         universe_precheck=preview_universe_pool(
