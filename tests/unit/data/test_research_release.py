@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -377,7 +378,33 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path,
         await provider_after_corruption.fetch_latest_financial_indicator(symbol, decision_at=anchor)
 
 
-def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:
+def test_cached_financial_timeline_preserves_revision_ties(tmp_path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from finboard_data.releases import _read_latest_financial_indicators
+
+    path = tmp_path / "revisions.parquet"
+    first, later = datetime(2024, 8, 2, tzinfo=UTC), datetime(2024, 8, 3, tzinfo=UTC)
+    pq.write_table(pa.table({
+        "report_period": ["2024-03-31", "2024-06-30", "2024-03-31", "2024-06-30", "2024-03-31"],
+        "announcement_date": ["2024-08-01"] * 5,
+        "available_at": [item.isoformat() for item in (later, first, first, later, later)],
+        "return_on_equity": [1, 2, 3, 4, 5],
+    }), path)
+    checksums = {
+        "release_checksum": "test-release",
+        "artifact_checksum": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    dates = (later, first - timedelta(microseconds=1), first, later, first)
+    legacy = _read_latest_financial_indicators(path, "600001.SH", dates)
+    result = _read_latest_financial_indicators(path, "600001.SH", dates, **checksums)
+    assert result == legacy
+    assert [item.return_on_equity if item else None for item in result] == [1, None, 2, 1, 2]
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_single_financial_lookup_ignores_later_invalid_period(tmp_path, verify) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -392,11 +419,15 @@ def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:
         "observed_at": [first, later],
     }), path)
 
-    selected, = _read_latest_financial_indicators(path, "600001.SH", (first,))
+    checksums = {
+        "release_checksum": "test-release",
+        "artifact_checksum": hashlib.sha256(path.read_bytes()).hexdigest(),
+    } if verify else {}
+    selected, = _read_latest_financial_indicators(path, "600001.SH", (first,), **checksums)
     assert selected is not None
     assert selected.report_period == date(2024, 3, 31)
     with pytest.raises(ValueError, match="invalid_later_period"):
-        _read_latest_financial_indicators(path, "600001.SH", (first, later))
+        _read_latest_financial_indicators(path, "600001.SH", (first, later), **checksums)
 
 
 @pytest.mark.asyncio
