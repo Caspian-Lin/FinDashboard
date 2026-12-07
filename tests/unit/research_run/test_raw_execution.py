@@ -17,6 +17,7 @@ from finboard_backtest.research_run.raw_execution import (
     RAW_EXECUTION_KINDS,
     RAW_OPEN_POLICY_VERSION,
     VerifiedExecutionMarket,
+    _bar_day_numbers,
 )
 from finboard_data.releases import FrozenReleaseProvider
 from finboard_shared.types import BarPeriod, InstrumentType
@@ -170,6 +171,41 @@ def test_raw_constraints_reject_undecodable_column_on_first_access(tmp_path: Pat
     }))
     with pytest.raises(UnicodeDecodeError):
         market.factor(SYMBOL, DAYS[0])
+
+
+def test_raw_bar_days_keep_non_utc_calendar_conversion() -> None:
+    timestamps = pa.chunked_array([[-3_600_000_000, 0]], pa.timestamp("us", tz="Asia/Shanghai"))
+    assert _bar_day_numbers(timestamps, SYMBOL).tolist() == [0, 0]
+
+
+def test_raw_bar_days_keep_null_check() -> None:
+    timestamps = pa.chunked_array([[0, None]], pa.timestamp("us", tz="UTC"))
+    with pytest.raises(ValueError, match=f"invalid_raw_execution_day: {SYMBOL}"):
+        _bar_day_numbers(timestamps, SYMBOL)
+
+
+def test_raw_bars_use_utc_day_numbers_for_unsorted_subday_timestamps(tmp_path: Path) -> None:
+    market = _market(tmp_path, pa.table({"trade_date": [], "suspension_events": []}))
+    path = tmp_path / "raw_bars.parquet"
+    timestamp_type = pa.timestamp("us", tz="UTC")
+    bars = pa.table({
+        "timestamp": pa.array([1, -1, -86_400_000_001, 86_400_000_001], timestamp_type),
+        "open": [9.0, 10.0, 11.0, 12.0],
+        "close": [9.5, 10.5, 11.5, 12.5],
+        "volume": [10, 0, 20, 30],
+    })
+    pq.write_table(bars, path)
+    assert market.bar_price(SYMBOL, date(1969, 12, 30), "open") == Decimal("11")
+    assert market.bar_price(SYMBOL, date(1969, 12, 31), "open") is None
+    assert market.bar_price(SYMBOL, date(1970, 1, 1), "open") == Decimal("9")
+    assert market.prior_close(SYMBOL, date(1970, 1, 1)) == Decimal("11.5")
+    assert market.prior_volume(SYMBOL, date(1970, 1, 2)) == 15
+
+    duplicate = pa.array([1, -1, -2, 86_400_000_001], timestamp_type)
+    pq.write_table(bars.set_column(0, "timestamp", duplicate), path)
+    market._bars.cache_clear()
+    with pytest.raises(ValueError, match=f"duplicate_raw_execution_day: {SYMBOL}"):
+        market.bar_price(SYMBOL, date(1970, 1, 1), "open")
 
 
 def test_prior_volume_reads_exactly_twenty_traded_sessions(monkeypatch: pytest.MonkeyPatch) -> None:

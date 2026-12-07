@@ -27,6 +27,8 @@ RAW_EXECUTION_KINDS = {
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _MIN_DAY_NUMBER = date.min.toordinal() - _EPOCH_ORDINAL
 _MAX_DAY_NUMBER = date.max.toordinal() - _EPOCH_ORDINAL
+_UTC_BAR_TIMESTAMP = pa.timestamp("us", tz="UTC")
+_MICROSECONDS_PER_DAY = 86_400_000_000
 _BAR_COLUMNS = ("open", "close", "volume")
 _CONSTRAINT_COLUMN_TYPES = {
     "trade_date": (pa.date32(),),
@@ -120,6 +122,17 @@ def _day(value: date | datetime | str) -> date:
     if isinstance(value, datetime):
         return value.date()
     return value if isinstance(value, date) else date.fromisoformat(value)
+
+
+def _bar_day_numbers(timestamps: pa.ChunkedArray, symbol: str) -> NDArray[np.int32]:
+    if timestamps.type == _UTC_BAR_TIMESTAMP and not timestamps.null_count:
+        # UTC has no offset. Floor division preserves the preceding day for negative instants.
+        microseconds = pc.cast(timestamps, pa.int64()).to_numpy()
+        return cast(NDArray[np.int32], (microseconds // _MICROSECONDS_PER_DAY).astype(np.int32))
+    dates = pc.cast(pc.cast(timestamps, pa.date32()), pa.int32())
+    if dates.null_count:
+        raise ValueError(f"invalid_raw_execution_day: {symbol}")
+    return cast(NDArray[np.int32], dates.to_numpy())
 
 
 def _is_full_session_halt(events: Sequence[str]) -> bool:
@@ -303,10 +316,7 @@ class VerifiedExecutionMarket:
             raise ValueError(f"raw_execution_stock_required: {symbol}")
         path = self._providers["raw_bars"].verified_artifact_path(raw)
         bars = pq.ParquetFile(path).read(columns=["timestamp", *_BAR_COLUMNS], use_threads=False)
-        dates = pc.cast(pc.cast(bars["timestamp"], pa.date32()), pa.int32())
-        if dates.null_count:
-            raise ValueError(f"invalid_raw_execution_day: {symbol}")
-        day_numbers = cast(NDArray[np.int32], dates.to_numpy())
+        day_numbers = _bar_day_numbers(bars["timestamp"], symbol)
         if (day_numbers[1:] < day_numbers[:-1]).any():
             order = day_numbers.argsort(kind="stable")
             day_numbers = day_numbers[order]
