@@ -2036,49 +2036,43 @@ async def _load_financial_features(
                 by_period[item.report_period] = item
         return max(by_period.values(), key=lambda item: item.available_at, default=None)
 
-    async def _one(
-        candidate: UniverseCandidate,
-    ) -> tuple[FactorInputRecord | None, bool]:
-        if precomputed is not None and candidate.symbol in precomputed:
-            observation = precomputed[candidate.symbol]
-            if isinstance(observation, ReleaseCapabilityError):
-                return None, True
-            latest = observation
-        else:
-            async with semaphore:
-                symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
-                try:
-                    latest = await _latest(symbol)
-                except ReleaseCapabilityError:
-                    return None, True
-        if latest is None:
-            return None, False
-        return (
-            FactorInputRecord(
-                symbol=candidate.symbol,
-                profile=None,
-                daily=None,
-                financial=latest,
-                industry=None,
-            ),
-            False,
-        )
+    async def _one(candidate: UniverseCandidate) -> FinancialObservation:
+        async with semaphore:
+            symbol = Symbol(code=candidate.symbol, market=_market_from_value(candidate.market))
+            try:
+                return await _latest(symbol)
+            except ReleaseCapabilityError as exc:
+                return exc
 
-    # issue #287:逐候选并发读取(gather + 信号量);结果与异常都按候选顺序
-    # 组装/抛出,与串行实现逐值一致。
-    results = await asyncio.gather(
-        *(_one(candidate) for candidate in candidates), return_exceptions=True
+    # 仅为未预取的标的创建读取任务。按候选顺序消费结果与异常(#287)。
+    pending = [
+        candidate for candidate in candidates
+        if precomputed is None or candidate.symbol not in precomputed
+    ]
+    results = iter(
+        await asyncio.gather(*(_one(candidate) for candidate in pending), return_exceptions=True)
+        if pending else ()
     )
     factor_rows: list[FactorInputRecord] = []
     missing: list[str] = []
-    for candidate, result in zip(candidates, results, strict=True):
-        if isinstance(result, BaseException):
-            raise result
-        record, is_missing = result
-        if is_missing:
+    for candidate in candidates:
+        result = (
+            precomputed[candidate.symbol]
+            if precomputed is not None and candidate.symbol in precomputed
+            else next(results)
+        )
+        if isinstance(result, ReleaseCapabilityError):
             missing.append(candidate.symbol)
-        elif record is not None:
-            factor_rows.append(record)
+        elif isinstance(result, BaseException):
+            raise result
+        elif result is not None:
+            factor_rows.append(FactorInputRecord(
+                symbol=candidate.symbol,
+                profile=None,
+                daily=None,
+                financial=result,
+                industry=None,
+            ))
     if not factor_rows:
         return [], tuple(missing)
     batch = FactorInputBatch(records=tuple(factor_rows), source="tushare", dataset_versions={"research_release": "frozen"})

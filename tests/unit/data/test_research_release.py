@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from finboard_data import releases as release_module
 from finboard_data.releases import (
     DAILY_METRICS_FIELDS,
     FINANCIAL_INDICATORS_FIELDS,
@@ -28,6 +29,7 @@ from finboard_data.releases import (
     ImmutableReleaseError,
     ReleaseDatasetKind,
     ReleaseInstrumentSpec,
+    ReleaseIntegrityError,
 )
 from finboard_data.research import (
     BalanceSheet,
@@ -292,7 +294,7 @@ async def test_financial_indicators_release_freezes_and_reads_latest(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path) -> None:
+async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path, monkeypatch) -> None:
     """#212 PIT 回归:公告锚点 = 公告日次日 00:00(上海时区)。
 
     锚点由 ``TushareResearchDataProvider._parse_financial`` 锚定(ann_date+1);
@@ -339,6 +341,15 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
     assert before == []
     after = await provider.fetch_financial_indicators(symbol, decision_at=anchor)
     assert [item.report_period for item in after] == [date(2024, 3, 31)]
+
+    reads = []
+    read_table = release_module._read_financial_table
+
+    def _count_table_read(path, *, expected_checksum=None):
+        reads.append(path)
+        return read_table(path, expected_checksum=expected_checksum)
+
+    monkeypatch.setattr(release_module, "_read_financial_table", _count_table_read)
     assert await provider.fetch_latest_financial_indicator(
         symbol, decision_at=anchor - timedelta(minutes=1),
     ) is None
@@ -346,6 +357,24 @@ async def test_financial_indicators_pit_gate_hides_unannounced_reports(tmp_path)
     assert await provider.fetch_latest_financial_indicators(symbol, decision_ats=(
         anchor - timedelta(minutes=1), anchor, anchor + timedelta(days=10),
     )) == (None, after[0], after[0])
+
+    other_run = FrozenReleaseProvider(
+        release_root=tmp_path / "releases",
+        release_id="fina-pit-v1",
+        expected_checksum=release.release_checksum,
+    )
+    observation = await other_run.fetch_latest_financial_indicator(symbol, decision_at=anchor)
+    assert observation == after[0]
+    assert len(reads) == 1
+
+    reads[0].write_bytes(b"broken")
+    provider_after_corruption = FrozenReleaseProvider(
+        release_root=tmp_path / "releases",
+        release_id="fina-pit-v1",
+        expected_checksum=release.release_checksum,
+    )
+    with pytest.raises(ReleaseIntegrityError, match="文件校验和不一致"):
+        await provider_after_corruption.fetch_latest_financial_indicator(symbol, decision_at=anchor)
 
 
 def test_single_financial_lookup_ignores_later_invalid_period(tmp_path) -> None:

@@ -23,7 +23,7 @@ import re
 import shutil
 import tempfile
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -31,6 +31,7 @@ from decimal import Decimal
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
 
@@ -1256,6 +1257,15 @@ class ResearchDatasetRelease:
     # issue #253:发布时可派生的特征名(按 kind 从 RESEARCH_RELEASE_FEATURE_NAMES
     # 推导冻结)。bars 发布为空元组。
     derived_features: tuple[str, ...] = ()
+    _instruments_by_code: dict[str, ReleasedInstrument] = field(
+        init=False, repr=False, compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        by_code: dict[str, ReleasedInstrument] = {}
+        for item in self.instruments:
+            by_code.setdefault(item.code, item)
+        object.__setattr__(self, "_instruments_by_code", by_code)
 
     @property
     def symbol_count(self) -> int:
@@ -1313,16 +1323,16 @@ class ResearchDatasetRelease:
         )
 
     def instrument(self, code: str) -> ReleasedInstrument:
-        for item in self.instruments:
-            if item.code == code:
-                if not item.ready:
-                    raise ReleaseCapabilityError(
-                        f"标的 {code} 在发布 {self.release_id} 中未就绪: {item.issues}"
-                    )
-                return item
-        raise ReleaseCapabilityError(
-            f"标的 {code} 不在发布 {self.release_id} 中,禁止回退到外部数据源"
-        )
+        item = self._instruments_by_code.get(code)
+        if item is None:
+            raise ReleaseCapabilityError(
+                f"标的 {code} 不在发布 {self.release_id} 中,禁止回退到外部数据源"
+            )
+        if not item.ready:
+            raise ReleaseCapabilityError(
+                f"标的 {code} 在发布 {self.release_id} 中未就绪: {item.issues}"
+            )
+        return item
 
     def require_capability(self, key: str) -> AssetCapability:
         for capability in self.capabilities:
@@ -2813,13 +2823,74 @@ def _read_research_records(
     return rows
 
 
-def _read_latest_financial_indicators(
-    path: Path, symbol: str, decision_ats: Sequence[datetime],
-) -> tuple[FinancialIndicator | None, ...]:
-    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
+def _read_financial_table(path: Path, *, expected_checksum: str | None = None) -> pa.Table:
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
-    table = pq.read_table(path, use_threads=False, pre_buffer=False)
+    source: Path | pa.BufferReader = path
+    if expected_checksum is not None:
+        payload = path.read_bytes()
+        actual = hashlib.sha256(payload).hexdigest()
+        if actual != expected_checksum:
+            raise ReleaseIntegrityError(f"发布文件校验和不一致: {path.name}")
+        source = pa.BufferReader(payload)
+    with pq.ParquetFile(source, pre_buffer=False) as parquet:
+        return parquet.read(use_threads=False)
+
+
+type _FinancialTableKey = tuple[Path, str, str, int, int, int]
+
+
+class _FinancialTableCache:
+    """复用已验证的不可变 Arrow 缓冲区。时点选择仍在每次读取时执行。"""
+
+    def __init__(self, *, max_bytes: int, max_entries: int) -> None:
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._size = 0
+        self._entries: OrderedDict[_FinancialTableKey, tuple[pa.Table, int]] = OrderedDict()
+        self._lock = Lock()
+        self._read_locks = tuple(Lock() for _ in range(64))
+
+    def read(self, path: Path, *, release_checksum: str, artifact_checksum: str) -> pa.Table:
+        stat = path.stat()
+        key = (path, release_checksum, artifact_checksum, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        with self._read_locks[hash(key) % len(self._read_locks)]:
+            with self._lock:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    self._entries.move_to_end(key)
+                    return cached[0]
+            # SHA 校验与 Parquet 解码消费同一份字节,防止文件在两次读取之间被替换。
+            table = _read_financial_table(path, expected_checksum=artifact_checksum)
+            size = table.get_total_buffer_size()
+            if size > self._max_bytes:
+                return table
+            with self._lock:
+                while len(self._entries) >= self._max_entries or self._size + size > self._max_bytes:
+                    _, (_, evicted_size) = self._entries.popitem(last=False)
+                    self._size -= evicted_size
+                self._entries[key] = (table, size)
+                self._size += size
+            return table
+
+
+# 约可容纳一份全市场财报发布。容量压力以 Arrow 缓冲区和文件数共同限制。
+_FINANCIAL_TABLES = _FinancialTableCache(max_bytes=256 * 1024**2, max_entries=8192)
+
+
+def _read_latest_financial_indicators(
+    path: Path, symbol: str, decision_ats: Sequence[datetime],
+    *,
+    release_checksum: str | None = None,
+    artifact_checksum: str | None = None,
+) -> tuple[FinancialIndicator | None, ...]:
+    """精确复用同一冻结文件,逐时点保留旧版同日修订选择顺序。"""
+    table = (
+        _FINANCIAL_TABLES.read(path, release_checksum=release_checksum, artifact_checksum=artifact_checksum)
+        if release_checksum is not None and artifact_checksum is not None
+        else _read_financial_table(path)
+    )
     keys = [key for key in ("report_period", "announcement_date", "available_at", "observed_at")
             if key in table.column_names]
     last_decision_at = max(decision_ats)
@@ -3824,7 +3895,16 @@ class FrozenReleaseProvider:
         artifact = await self._research_artifact(
             ReleaseDatasetKind.FINANCIAL_INDICATORS, symbol, decision_ats[0],
         )
-        return await asyncio.to_thread(_read_latest_financial_indicators, artifact, symbol.code, decision_ats)
+        return await asyncio.to_thread(
+            _read_latest_financial_indicators,
+            artifact,
+            symbol.code,
+            decision_ats,
+            release_checksum=self._release.release_checksum if self._verify_files else None,
+            artifact_checksum=(
+                self._release.instrument(symbol.code).artifact_checksum if self._verify_files else None
+            ),
+        )
 
     async def fetch_income_statements(
         self,
