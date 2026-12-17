@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api";
 import { scanCarry, type CarryPage, type CarryProgress } from "@/lib/carry-scan";
 import { studyLink } from "@/lib/single-opportunity";
 import { useText } from "./opportunity-labels";
+import { FlatOpenExample } from "./FlatOpenExample";
 import { RankingTable } from "./SingleDecision";
 
 const cacheKey = ["opportunities", "carry-scan"];
@@ -98,6 +99,7 @@ export function CarryScan({ returnDay }: { returnDay: string }) {
         `核对 ${page.total} 只 · 数据距今 ${page.age_days} 天`,
         `Checked ${page.total} stocks · Data age ${page.age_days} days`,
       )}{page.quality?.includes("warnings") && " · " + t("发布含质量警告", "Data quality warnings")}</p>
+      <FlatOpenExample example={page.ranking.reference} first={page.ranking.top[0]?.symbol} />
       {page.ranking.top.length ? <RankingTable
         ranking={{ day: page.as_of, pool: page.ranking.matched, top: page.ranking.top }}
         factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true) }} />

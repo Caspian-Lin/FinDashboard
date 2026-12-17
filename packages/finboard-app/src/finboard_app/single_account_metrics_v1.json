@@ -1,0 +1,155 @@
+{
+  "original": {
+    "source_sha256": "9ed2343d9ddeef72d57e73f317c9f5b8cc318752e094315c7b5a6160dc4e5e17",
+    "validation": {
+      "F": {
+        "annualized_return": 0.038656413380197874,
+        "annualized_return_calendar": 0.03732849282302797,
+        "sharpe_rf0_ddof1": 0.2744564918296487
+      },
+      "G": {
+        "annualized_return": -0.16250720190873302,
+        "annualized_return_calendar": -0.15748247861299547,
+        "sharpe_rf0_ddof1": -0.37396373431881647
+      },
+      "H": {
+        "annualized_return": -0.2782897920622761,
+        "annualized_return_calendar": -0.2703068124779694,
+        "sharpe_rf0_ddof1": -1.2363187366166855
+      },
+      "I": {
+        "annualized_return": -0.13426729103346424,
+        "annualized_return_calendar": -0.1300468204227847,
+        "sharpe_rf0_ddof1": -0.6268947051906462
+      },
+      "J": {
+        "annualized_return": -0.11256422174981096,
+        "annualized_return_calendar": -0.10898239839516866,
+        "sharpe_rf0_ddof1": -0.3721983201075377
+      },
+      "K": {
+        "annualized_return": 0.1010351037470385,
+        "annualized_return_calendar": 0.09746633142699834,
+        "sharpe_rf0_ddof1": 0.5195446280508796
+      },
+      "L": {
+        "annualized_return": -0.11911180516451159,
+        "annualized_return_calendar": -0.11533545886216579,
+        "sharpe_rf0_ddof1": -0.6528411930254481
+      },
+      "M": {
+        "annualized_return": 0.0028345529780757772,
+        "annualized_return_calendar": 0.002738812248833433,
+        "sharpe_rf0_ddof1": 0.10240625110769723
+      },
+      "N": {
+        "annualized_return": -0.05952946198879627,
+        "annualized_return_calendar": -0.05758049541369026,
+        "sharpe_rf0_ddof1": -0.23599085713657744
+      },
+      "O": {
+        "annualized_return": 0.11028662079412,
+        "annualized_return_calendar": 0.1063755588976063,
+        "sharpe_rf0_ddof1": 0.6755820009949022
+      },
+      "P": {
+        "annualized_return": -0.29672961369605766,
+        "annualized_return_calendar": -0.2883295746794522,
+        "sharpe_rf0_ddof1": -1.623691956092291
+      },
+      "Q": {
+        "annualized_return": 0.0021069299367340033,
+        "annualized_return_calendar": 0.0020357905665826515,
+        "sharpe_rf0_ddof1": 0.08816280049150241
+      },
+      "R": {
+        "annualized_return": -0.04095593653967455,
+        "annualized_return_calendar": -0.03960221539470876,
+        "sharpe_rf0_ddof1": -0.3319027673534638
+      },
+      "S": {
+        "annualized_return": -0.03511121877858481,
+        "annualized_return_calendar": -0.03394724922722114,
+        "sharpe_rf0_ddof1": -0.035408153861092556
+      },
+      "T": {
+        "annualized_return": 0.058679877050590745,
+        "annualized_return_calendar": 0.05664558416451926,
+        "sharpe_rf0_ddof1": 0.5394381141980095
+      },
+      "U": {
+        "annualized_return": -0.017131556918830726,
+        "annualized_return_calendar": -0.016558518047417148,
+        "sharpe_rf0_ddof1": -0.12716102556798345
+      },
+      "V": {
+        "annualized_return": 0.011323149479524952,
+        "annualized_return_calendar": 0.01093913655725598,
+        "sharpe_rf0_ddof1": 0.15204395530333145
+      },
+      "W": {
+        "annualized_return": -0.06736681896456498,
+        "annualized_return_calendar": -0.06517026048591701,
+        "sharpe_rf0_ddof1": -0.513065583042074
+      }
+    },
+    "selected": {
+      "standard": {
+        "annualized_return": -0.06811434552617424,
+        "annualized_return_calendar": -0.06547370095933569,
+        "sharpe_rf0_ddof1": -0.30937327584702884
+      },
+      "stress": {
+        "annualized_return": -0.08990109920483669,
+        "annualized_return_calendar": -0.08645573615330693,
+        "sharpe_rf0_ddof1": -0.46688209298614136
+      }
+    },
+    "baseline": {
+      "standard": {
+        "annualized_return": 0.0022705736210717475,
+        "annualized_return_calendar": 0.002179399048970243,
+        "sharpe_rf0_ddof1": 0.08269858449683638
+      },
+      "stress": {
+        "annualized_return": -0.0415928781230086,
+        "annualized_return_calendar": -0.03995833300662621,
+        "sharpe_rf0_ddof1": -0.24346954387431463
+      }
+    }
+  },
+  "carry": {
+    "source_sha256": "e66af59944549a109d836a9b52f770b4a77e9634ad9d6eeb7122f5b7a8acf49d",
+    "validation": {},
+    "first_name": "格力电器",
+    "early": {
+      "annualized_return": 0.08629296955470145,
+      "annualized_return_calendar": 0.08314556324521494,
+      "sharpe_rf0_ddof1": 0.6644503405326464
+    },
+    "selected": {
+      "standard": {
+        "annualized_return": 0.12209060000839789,
+        "annualized_return_calendar": 0.11726091630894797,
+        "sharpe_rf0_ddof1": 0.7850889236776831
+      },
+      "stress": {
+        "annualized_return": 0.07821031302730863,
+        "annualized_return_calendar": 0.07517432593960427,
+        "sharpe_rf0_ddof1": 0.544717438202214
+      }
+    },
+    "baseline": {
+      "standard": {
+        "annualized_return": -0.12365428919299692,
+        "annualized_return_calendar": -0.11931214421132563,
+        "sharpe_rf0_ddof1": -0.4237615982001535
+      },
+      "stress": {
+        "annualized_return": -0.19488972850696884,
+        "annualized_return_calendar": -0.18832783206275738,
+        "sharpe_rf0_ddof1": -0.6664420358043738
+      }
+    }
+  }
+}

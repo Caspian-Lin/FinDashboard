@@ -64,6 +64,41 @@ it("探索报告分开续持与开仓，并说明冻结日空仓假设", async (
   expect(requests).toHaveBeenCalledTimes(1);
 });
 
+it("展示账户年化与夏普，并将次日平开示例和持仓价分列", async () => {
+  const user = userEvent.setup();
+  const report = structuredClone(carryFixture);
+  Object.assign(report.selected, {
+    annualized_return: 0.12209, annualized_return_calendar: 0.117261, sharpe_rf0_ddof1: 0.7850889,
+    stress_metrics: { annualized_return: 0.07821, sharpe_rf0_ddof1: 0.54471 },
+  });
+  report.baseline.annualized_return = -0.12365;
+  report.baseline.sharpe_rf0_ddof1 = -0.423761;
+  report.baseline.stress_metrics = { annualized_return: -0.19489, sharpe_rf0_ddof1: -0.66644 };
+  report.fee_model = {
+    basis: "fixed_research", buy_lot: 100, commission_rate: 0.0003, minimum_commission: 5,
+    transfer_rate: 0.00001, slippage_rate: 0.001, sell_stamp_rate: 0.001, stress_multiplier: 2,
+  };
+  show(report, "?mode=single&study=carry&watch=1");
+  const table = within(await screen.findByRole("table", { name: "综合分与代码顺序对照" }));
+  expect(table.getByRole("row", { name: /年化净收益/ })).toHaveTextContent("+12.21%-12.37%");
+  expect(table.getByRole("row", { name: /日历年化/ })).toHaveTextContent("+11.73%—");
+  expect(table.getByRole("row", { name: /夏普比率/ })).toHaveTextContent("0.785-0.424");
+  expect(table.getByRole("row", { name: /双倍成本夏普/ })).toHaveTextContent("0.545-0.666");
+  expect(screen.getByText(/空仓示例/)).toHaveTextContent("收盘确认价 ¥10.45");
+  expect(screen.getByText(/持仓账本/)).toHaveTextContent("收盘确认价 ¥10.50");
+  expect(screen.getByText(/此处未成交/)).toHaveTextContent("预计买入费用 ¥10.02");
+  await user.click(screen.getByText(/评分规则、续持与成本/));
+  expect(screen.getByText(/全期用固定假设/)).toHaveTextContent("过户费 0.001%");
+  expect(screen.getByText(/全期用固定假设/)).toHaveTextContent("印花税 0.10%");
+});
+
+it("旧响应缺少年化和夏普时保留缺失标记", async () => {
+  show();
+  const table = within(await screen.findByRole("table", { name: "综合分与代码顺序对照" }));
+  expect(table.getByRole("row", { name: /夏普比率/ })).toHaveTextContent("——");
+  expect(table.getByRole("row", { name: /年化净收益/ })).toHaveTextContent("——");
+});
+
 it("用原始顺序比较加权贡献，保留候选缺失与单一候选的边界", () => {
   const { top } = data.trades[0];
   expect(largestLead(top)).toEqual({ index: 0, points: 9.5 });

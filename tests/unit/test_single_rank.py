@@ -221,6 +221,97 @@ def test_published_ranking_read_model_and_independent_cash_arithmetic() -> None:
         single_page("2100-01-01")
 
 
+@pytest.mark.parametrize(
+    ("study", "expected", "control", "stress"),
+    [
+        ("carry", (0.12209060, 0.11726092, 0.78508892), -0.42376160, 0.54471744),
+        ("original", (-0.06811435, -0.06547370, -0.30937328), 0.08269858, -0.46688209),
+    ],
+)
+def test_single_performance_includes_cash_days_and_open_positions(
+    study, expected, control, stress
+) -> None:
+    data = single_report(study)
+    row = data["selected"]
+    values = np.array([q["value"] for q in data["equity"]])
+    daily = np.diff(values) / values[:-1]
+    years = (len(values) - 1) / 252
+    assert row["annualized_return"] == pytest.approx(
+        (values[-1] / data["budget"]) ** (1 / years) - 1
+    )
+    sharpe = np.sqrt(252) * daily.mean() / daily.std(ddof=1)
+    assert row["sharpe_rf0_ddof1"] == pytest.approx(sharpe)
+    assert (row["annualized_return"], row["annualized_return_calendar"], sharpe) == pytest.approx(
+        expected
+    )
+    assert data["baseline"]["sharpe_rf0_ddof1"] == pytest.approx(control)
+    assert row["stress_metrics"]["sharpe_rf0_ddof1"] == pytest.approx(stress)
+    for stats in (row, data["baseline"]):
+        assert stats["stress_metrics"]["annualized_return"] == pytest.approx(
+            (1 + stats["stress_return"]) ** (1 / years) - 1
+        )
+    for variant in data["validation"]:
+        assert np.isfinite(variant["sharpe_rf0_ddof1"])
+        assert variant["annualized_return_calendar"] == pytest.approx(
+            (1 + variant["total_return"])
+            ** (
+                365.25
+                / int((np.datetime64(variant["end"]) - np.datetime64(variant["start"])).astype(int))
+            )
+            - 1
+        )
+    model = data["fee_model"]
+    assert model["basis"] == "fixed_research"
+    for t in data["trades"]:
+        if t["qty"]:
+            assert t["qty"] % model["buy_lot"] == 0
+            assert t["qty"] == lots(t["cash_before"], t["entry"], 1)
+            assert t["invested"] <= t["cash_before"]
+            gross = round(t["entry"] * t["qty"], 2)
+            cost = max(model["minimum_commission"], gross * model["commission_rate"])
+            cost += gross * (model["transfer_rate"] + model["slippage_rate"])
+            assert t["invested"] == pytest.approx(gross + round(cost, 2))
+            for sale in t["sales"]:
+                gross = round(sale["price"] * sale["shares"], 2)
+                cost = max(model["minimum_commission"], gross * model["commission_rate"])
+                cost += gross * (
+                    model["transfer_rate"] + model["slippage_rate"] + model["sell_stamp_rate"]
+                )
+                assert sale["charge"] == round(cost, 2)
+
+
+def test_frozen_reference_is_not_an_entry_or_a_new_position() -> None:
+    from finboard_app.single_account_metrics import enrich_single, entry_reference
+
+    data = single_page(day="2026-11-27", study="carry")
+    assert not data["trades"]
+    assert data["early"]["sharpe_rf0_ddof1"] == pytest.approx(0.66445034)
+    assert data["latest"]["position"] == {
+        "symbol": "000651.SZ",
+        "entry_day": "2026-11-19",
+        "qty": 300,
+        "entry": 40.65,
+        "target": 42.69,
+    }
+    assert data["watch"]["reference"] == {
+        "basis": "if_next_open_equals_close",
+        "filled": False,
+        "symbol": "000651.SZ",
+        "name": "格力电器",
+        "entry": 40.26,
+        "qty": 100,
+        "fees": 9.07,
+        "target": 42.28,
+    }
+    small = entry_reference(data["watch"]["top"][0], 4026, 5)
+    assert small["qty"] == 0
+    assert small["fees"] is None
+    assert small["target"] is None
+    assert "position" not in single_report("original")["latest"]
+    with pytest.raises(ValueError, match="single_metrics_source"):
+        enrich_single(data, "changed", "carry")
+
+
 def test_scan_requires_complete_matching_pages_and_orders_by_score() -> None:
     from finboard_app.opportunity_ranking import RankingCache
     from finboard_backtest.single_rank import RankSignal

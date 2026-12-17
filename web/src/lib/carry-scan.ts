@@ -1,5 +1,6 @@
 import { fetchJSON } from "@/lib/api";
 import type { RankedPool } from "@/lib/opportunities";
+import type { EntryReference } from "@/lib/single-opportunity";
 
 export interface CarryPage {
   as_of: string;
@@ -11,7 +12,7 @@ export interface CarryPage {
   next_offset: number | null;
   verified: false;
   quality: string[] | string;
-  ranking: RankedPool & { complete: boolean; matched: number };
+  ranking: RankedPool & { complete: boolean; matched: number; reference?: EntryReference };
 }
 
 export interface CarryProgress {

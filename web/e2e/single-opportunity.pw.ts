@@ -28,12 +28,16 @@ test("探索账户默认打开，续持、冻结日空仓榜和留段复核保�
   });
   await page.goto("/research/opportunities");
   await expect(page.getByText(/尚未正式验证/)).toBeVisible();
+  await expect(page.getByRole("row", { name: /年化净收益/ })).toContainText("+12.34%");
+  await expect(page.getByRole("row", { name: /夏普比率/ })).toContainText("0.567");
   await expect(page.getByRole("button", { name: /D · 连续分红/ })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "首次续持" }).click();
   await expect(page.getByText(/到期仍未确认止盈/)).toBeVisible();
   await expect(page).toHaveURL(/study=carry&date=2024-01-05/);
   await page.getByText(/冻结日空仓排名/).click();
   await expect(page.getByText(/不能另开仓/)).toBeVisible();
+  await expect(page.getByText(/持仓账本/)).toContainText("¥10.50");
+  await expect(page.getByText(/空仓示例/)).toContainText("¥10.45");
   await checkWidth(page);
   await page.getByRole("link", { name: /第 1 名/ }).click();
   await page.getByRole("link", { name: "返回原止盈复盘" }).click();
@@ -66,6 +70,7 @@ test("本地 D 复排仅由用户启动，锁定四份发布并从日线返回�
   await expect(panel.getByText(/2025-04-16 · 假设空仓/)).toBeVisible();
   await expect(panel.getByText(/核对 81 只/)).toBeVisible();
   await expect(panel.getByText(/7 只候选，展示前 3 名/)).toBeVisible();
+  await expect(panel.getByText(/空仓示例/)).toContainText("¥10.45");
   await checkWidth(page);
   await panel.getByRole("link", { name: /第 1 名/ }).click();
   await expect(page).toHaveURL(/date=2025-04-16/);
