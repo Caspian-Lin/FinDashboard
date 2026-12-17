@@ -24,6 +24,9 @@ from finboard_backtest.data_catalog import (
     TopicReleaseCoverage,
 )
 from finboard_backtest.data_catalog import contracts as catalog_contracts
+from finboard_backtest.data_catalog.sample_fields import field_label
+from finboard_backtest.data_catalog.symbol import dataset_sample, symbol_review
+from finboard_backtest.data_catalog.symbol_sources import ReviewError, find_symbols
 from finboard_data.datasets import CatalogDataset
 from finboard_persistence.catalog_repo import (
     BatchHeader,
@@ -35,6 +38,125 @@ from finboard_persistence.catalog_repo import (
 from finboard_shared.types import AssetClass
 
 router = APIRouter(prefix="/api/data/catalog", tags=["data-catalog"])
+
+
+class SymbolChoiceOut(BaseSchema):
+    symbol: str
+    name: str
+    market: str
+    instrument_type: str
+    release_id: str
+    end_date: date
+
+
+class ReviewReleaseOut(BaseSchema):
+    release_id: str
+    kind: str
+    source: str
+    version: str
+    adjustment: str
+    start_date: date
+    end_date: date
+    release_checksum: str
+    quality_status: str
+    published_at: datetime
+
+
+class ObservationSourceOut(ReviewReleaseOut):
+    symbol: str
+    name: str
+    market: str
+    instrument_type: str
+    listing_board: str
+    first_date: date
+    last_date: date
+    row_count: int
+
+
+class ReviewBarOut(BaseSchema):
+    date: date
+    available_at: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float | None
+    amount: float | None
+    change: float | None
+    dif: float
+    dea: float
+    macd: float
+
+
+class SymbolReviewOut(BaseSchema):
+    symbol: str
+    as_of: datetime
+    run: str | None
+    sources: dict[str, ObservationSourceOut]
+    releases: list[ReviewReleaseOut]
+    visible_rows: int
+    bars: list[ReviewBarOut]
+    daily_metrics: list[dict[str, Any]]
+    financial_indicators: list[dict[str, Any]]
+    warnings: list[dict[str, str]]
+    url: str
+
+
+class SampleFieldOut(BaseSchema):
+    key: str
+    label: str
+    type: str
+    unit: str
+
+
+class DatasetSampleOut(BaseSchema):
+    as_of: datetime
+    source: ObservationSourceOut
+    visible_rows: int
+    fields: list[SampleFieldOut]
+    rows: list[dict[str, Any]]
+    url: str
+
+
+@router.get("/symbols", response_model=list[SymbolChoiceOut])
+async def symbols(
+    q: str = Query(default="", max_length=64),
+    release: str | None = Query(default=None, min_length=1, max_length=128),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[dict[str, Any]]:
+    try:
+        return await find_symbols(session, q, release)
+    except ReviewError as exc:
+        raise HTTPException(exc.status, detail=f"{exc.code}: {exc}") from exc
+
+
+@router.get("/symbol", response_model=SymbolReviewOut)
+async def review_symbol(
+    symbol: str = Query(min_length=1, max_length=64),
+    day: date | None = Query(default=None, alias="date"),
+    release: str | None = Query(default=None, min_length=1, max_length=128),
+    run: str | None = Query(default=None, min_length=1, max_length=96),
+    limit: int = Query(default=60, ge=1, le=250),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    try:
+        return await symbol_review(session, symbol, day=day, release=release, run=run, limit=limit)
+    except ReviewError as exc:
+        raise HTTPException(exc.status, detail=f"{exc.code}: {exc}") from exc
+
+
+@router.get("/sample", response_model=DatasetSampleOut)
+async def preview_sample(
+    release: str = Query(min_length=1, max_length=128),
+    symbol: str | None = Query(default=None, min_length=1, max_length=64),
+    as_of: datetime | None = Query(default=None),
+    limit: int = Query(default=3, ge=1, le=10),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    try:
+        return await dataset_sample(session, release, symbol=symbol, as_of=as_of, limit=limit)
+    except ReviewError as exc:
+        raise HTTPException(exc.status, detail=f"{exc.code}: {exc}") from exc
 
 
 # ------------------------------------------------------------------ 响应模型
@@ -109,6 +231,7 @@ class CatalogPageOut(BaseSchema):
 class DatasetDetailOut(BaseSchema):
     entry: CatalogEntryOut
     fields: list[str]
+    field_labels: dict[str, str]
     unit_notes: list[str]
     pit_rule: str
     calendar_market: str
@@ -429,6 +552,7 @@ async def get_dataset(
     return DatasetDetailOut(
         entry=_entry_out(detail.entry),
         fields=list(detail.spec.fields),
+        field_labels={key: field_label(key) for key in detail.spec.fields},
         unit_notes=list(detail.spec.unit_notes),
         pit_rule=detail.spec.pit_rule,
         calendar_market=detail.spec.calendar_market,

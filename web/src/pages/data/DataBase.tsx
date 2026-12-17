@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { LayoutGrid, ListTree, SlidersHorizontal, Wrench } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageContainer } from "@/components/ui/page-container";
@@ -81,6 +81,7 @@ export default function DataBase() {
     (id: string) => {
       const search = new URLSearchParams(params);
       search.set("release", id);
+      for (const key of ["symbol", "as_of", "review_run", "review_date", "review_release"]) search.delete(key);
       if (!search.get("tab")) search.set("tab", "datasets");
       setSearchParams(search, { replace: true });
     },
@@ -90,6 +91,7 @@ export default function DataBase() {
   const closeRelease = React.useCallback(() => {
     const search = new URLSearchParams(params);
     search.delete("release");
+    for (const key of ["symbol", "as_of", "review_run", "review_date", "review_release"]) search.delete(key);
     setSearchParams(search, { replace: true });
   }, [params, setSearchParams]);
 
@@ -128,20 +130,26 @@ export default function DataBase() {
     <PageContainer>
       <PageHeader
         title={tl({ zh: "数据基座", en: "Shared Data Base" })}
+        wrapActions
         description={tl({
           zh: "共享研究数据的唯一入口:能用哪些、缺什么、怎样补。目录只读,同步与发布仍走既有任务与发布入口。",
           en: "The single entry point for shared research data: what is usable, what is missing, and how to backfill. The catalog is read-only; sync and publish keep their existing entry points.",
         })}
         actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={reload}
-            disabled={all.isFetching}
-            aria-label={tl({ zh: "刷新目录", en: "Refresh catalog" })}
-          >
-            {tl({ zh: "刷新", en: "Refresh" })}
-          </Button>
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/research/symbol">{tl({ zh: "查股与复盘", en: "Symbol review" })}</Link>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={reload}
+              disabled={all.isFetching}
+              aria-label={tl({ zh: "刷新目录", en: "Refresh catalog" })}
+            >
+              {tl({ zh: "刷新", en: "Refresh" })}
+            </Button>
+          </>
         }
       />
 
