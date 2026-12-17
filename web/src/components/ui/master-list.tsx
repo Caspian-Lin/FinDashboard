@@ -135,6 +135,8 @@ export function MasterDetailLayout({
               aria-controls={mobilePane === "list" ? detailId : sidebarId}
               onClick={() => {
                 const next = mobilePane === "list" ? "detail" : "list";
+                // A router transition can commit the selected ID after the user already went back.
+                if (next === "list" && !linkedDetail && detailKey != null) previousLink.current = String(detailKey);
                 focusPane.current = next;
                 setMobilePane(next);
               }}
