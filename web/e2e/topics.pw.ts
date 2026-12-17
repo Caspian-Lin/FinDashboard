@@ -49,6 +49,42 @@ test("create and activate a manual topic without starting work", async ({ page }
   ]);
 });
 
+test("resume an interview in an external assistant without copying private answers", async ({ page, context }) => {
+  await preferences(page, "zh", "light");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === `/api/research/topics/${topicId}`) {
+      return {
+        json: {
+          ...activeTopic, goal: null, status: "draft", title: "自选股未来走势", summary: "待核对",
+          question: "接下来 20 个交易日里，这只股票有多大比例触及目标？",
+          next_step: "你通常什么时候方便看行情？",
+          interview: {
+            schema_version: "investor_interview_v1", ready: false,
+            answers: { symbols: ["000001.SZ"], budget_cny: 34567 },
+            review: { 范围: "000001.SZ", 观察期: "20 个交易日", 单笔预算: "34,567 元" },
+            assumptions: ["期间触及目标价格不能证明能以该价格卖出。"],
+          },
+        },
+      };
+    }
+  });
+  await page.goto(`/research/topics?topic=${topicId}`);
+  await expect(page.getByRole("heading", { name: "访谈草稿" })).toBeVisible();
+  await expect(page.getByText("34,567 元")).toBeVisible();
+  await page.getByText("检验假设与限制").click();
+  await expect(page.getByText(/期间触及目标价格/)).toBeVisible();
+  await page.getByRole("button", { name: "复制续谈指令" }).click();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toContain(`finboard_topic_interview_preview(topic_id="${topicId}")`);
+  expect(text).not.toMatch(/34567|34,567|000001/);
+  await expect(page.getByRole("link", { name: "查看 000001.SZ 走势" })).toHaveAttribute(
+    "href", "/research/symbol?symbol=000001.SZ",
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(wire.writes()).toEqual([]);
+});
+
 test("topic handoff copies context from a direct topic link", async ({ page, context }) => {
   await preferences(page, "zh", "dark");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);

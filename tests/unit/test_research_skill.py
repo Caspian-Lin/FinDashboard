@@ -24,6 +24,7 @@ _SKILL_DIR = _SKILLS_ROOT / "finboard-research"
 _LEGACY_DIR = _SKILLS_ROOT / "finboard-opencode-research"
 
 _REFERENCE_FILES = (
+    "interview.md",
     "tools.md",
     "workflow.md",
     "memory.md",
@@ -123,6 +124,8 @@ class TestCanonicalSkill:
         for required in (
             "finboard_topic_read",
             "finboard_topic_write",
+            "finboard_topic_interview_preview",
+            "finboard_topic_interview_save",
             "finboard_source_check",
             "finboard_run_list",
             "finboard_memory_remember",

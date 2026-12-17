@@ -301,6 +301,62 @@ describe("研究解释与课题的可核验界面", () => {
     };
   }
 
+  it("访谈草稿显示目标与交接，不加载尚未生成的实验与运行", async () => {
+    const interview = {
+      schema_version: "investor_interview_v1",
+      answers: { symbols: ["000001.SZ"] },
+      review: { 范围: "000001.SZ", 观察期: "20 个交易日" },
+      assumptions: ["触及价格不保证成交"],
+      ready: false,
+      next_question: { key: "check", prompt: "什么时候看盘?" },
+    };
+    vi.mocked(workspaceApi.topic).mockResolvedValue({
+      ...draftTopic, interview, next_step: interview.next_question.prompt,
+    });
+    vi.mocked(workspaceApi.entries).mockResolvedValue(emptyPage);
+    show(<ResearchTopics />, "/research/topics?topic=RT-draft");
+    expect(await screen.findByRole("heading", { name: "访谈草稿" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "复制续谈指令" })).toBeVisible();
+    expect(screen.getByText("20 个交易日")).toBeVisible();
+    expect(screen.getByText(/什么时候看盘/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "补齐目标并激活" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "编辑草稿" })).toBeNull();
+    expect(screen.getByRole("link", { name: "查看 000001.SZ 走势" })).toHaveAttribute(
+      "href", "/research/symbol?symbol=000001.SZ",
+    );
+    expect(screen.getByRole("link", { name: "浏览机会与历史检验" })).toHaveAttribute(
+      "href", "/research/opportunities",
+    );
+    expect(workspaceApi.context).not.toHaveBeenCalled();
+    expect(fetchJSON).not.toHaveBeenCalled();
+  });
+
+  it("激活后访谈目标核验对应归档，保留生命周期操作", async () => {
+    const interview = {
+      schema_version: "investor_interview_v1",
+      answers: {},
+      review: { 范围: "沪深主板" },
+      assumptions: ["需核对数据覆盖"],
+      ready: true,
+      next_question: null,
+    };
+    const goal = {
+      version: "interview-r2",
+      criteria: "到期扣费后盈利",
+      source: { kind: "interview", ref_id: "RT-draft", version: "interview-r2", checksum: "a".repeat(64) },
+    };
+    vi.mocked(workspaceApi.topic).mockResolvedValue({ ...activeTopic, interview, goal });
+    vi.mocked(workspaceApi.entries).mockResolvedValue(emptyPage);
+    vi.mocked(workspaceApi.context).mockResolvedValue(contextPayload({ goal }));
+    show(<ResearchTopics />, "/research/topics?topic=RT-draft");
+    expect(await screen.findByRole("heading", { name: "已归档的访谈目标" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "暂停课题" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "更新记录" })).toBeNull();
+    expect(fetchJSON).toHaveBeenCalledWith(
+      "/research/topics/source?kind=interview&ref_id=RT-draft&version=interview-r2&checksum=" + "a".repeat(64),
+    );
+  });
+
   it("两步建题：先保存草稿，再补齐目标激活", async () => {
     vi.mocked(workspaceApi.createDraft).mockResolvedValue(draftTopic);
     vi.mocked(workspaceApi.topic).mockResolvedValue(draftTopic);

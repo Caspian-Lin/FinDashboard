@@ -65,10 +65,18 @@ sha256 摘要。**不要把 token 写进仓库 / 客户端配置文件 / 日志*
 
 ### 1.3 会话交接
 
+可以直接对已接入的助手说“我只在收盘后看盘，想研究自选股在 20 个交易日内上涨 5% 的可能性，帮我建个课题”。
+助手会区分盘中触价和期末达标，逐项补齐信息后回显完整预览。研究读权限可预览，写权限可保留草稿和确认后的版本。
+不必手填文档位置。若客户端看不到 `finboard_topic_interview_preview`，先检查服务端版本、重新连接并刷新客户端技能副本。
+
+在 Web 课题页可「复制访谈指令」开始，已有访谈用「复制续谈指令」。
+助手直接回复已核验的结果，需要看详情时再给相应链接。详细步骤见 [访谈指南](../.agents/skills/finboard-research/references/interview.md)。
+
 在 Web 课题详情选择「复制课题交接指令」，将指令交给已接入的 Harness。也可分享当前课题链接或提供 `RT-` 编号。
 
 | 场景 | 做法 |
 |---|---|
+| 只建题或修订访谈 | `finboard_topic_interview_preview` 读取或生成预览，`finboard_topic_interview_save` 暂存或确认。纯访谈无需追加研究轮次与记忆 |
 | 用户给 `RT-` 或深链 `/research/topics?topic=RT-…` | 先 `finboard_topic_read(topic_id="RT-…", view="context")`:目标版本 / 生命周期 / 开放问题 / 最近轮次 / 断链引用 / `next_actions`(≤64 KiB,截断 `excerpted=true`) |
 | 只有标题 / 关键词 | `finboard_topic_read(limit=…, offset=…, view="list")` 找候选,再进 `context` |
 | 续等原后台任务 `BJ-` | `finboard_job_wait(job_id="BJ-…")`;超时返回 `completed=false`,**续同一个 job**,不重新入队 |

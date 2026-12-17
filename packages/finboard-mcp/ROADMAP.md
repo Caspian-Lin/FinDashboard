@@ -7,6 +7,12 @@
 
 `finboard_opportunities` 通过 `research.read` 提供固定历史报告、主板按股复盘、分页扫描与后续行情复核。外部 Harness 可直接解释或返回深链。观察结果不进入交易内核或正式验证。见[试验与边界](../../docs/research/rounds/2026-12-17-opportunities/report.md)。
 
+## 外部助手访谈建题（#640）
+
+`finboard_topic_interview_preview` 用已有答案逐问，`finboard_topic_interview_save` 保存草稿、
+激活或修订。`finboard_source_check` 检查归档目标版本，`finboard_topic_read` 供跨会话交接。
+不接入模型或启动任务。详见 [课题契约](../../docs/research/workspace-contract.md)。
+
 ## 历史阶段索引(2026-08;当前能力见末尾新增阶段及注册schema)
 
 **该阶段已实现以下工具族(当前数量以实际注册schema为准)**(issue #108 / #110 / #124 / #125 / #126 / #127 / #128 / #136 / #137 / #138 / #139 / #140 / #141;#170 / #171 / #172 / #173 / #174 / #175 / #183 / #184 / #186 / #189 / #190 / #203 / #214 / #215 / #216 / #217 / #218 / #219 / #221 为既有工具的执行语义与契约增强 / 新增网格工具):
