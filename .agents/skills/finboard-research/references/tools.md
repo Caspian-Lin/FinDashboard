@@ -38,9 +38,18 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 | finboard_run_compare | run_ids（2–6个）,allowed_differences | 返回 `controlled_difference`、`confounded` 或 `incomparable`。维度可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`，长值返回摘要。 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL 白名单投影分页，最多 200 条/256 KiB，带总数、偏移、原 trace 和 checksum。`orders` 可选 `raw_open` 和 `instruction_id`。 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
+| finboard_run_day | run_id,trade_date?,stage=orders,symbol?,limit=20,offset=0 | 只读复盘，精确观察日账本和最近一次决策。省略日期取最后决策，阶段与投影一致，每页最多 100 行。返回 `link`、前后决策日及原始追踪信息 |
 | finboard_research_stress | baseline_run_id,plan_key,operation=plan/get/queue,cost_multipliers?,slippage_bps?,capitals?,execution_delay_bars? | plan/get只读，queue才入队；最多24档，资金10–50万元；子run/job、spec/override/effective、执行状态；delay2 unsupported，all_completed不是验收通过 |
 
 投影阶段：universe/features/signals/targets_before_constraints/constraints/targets_after_constraints/risk_exits/targets_after_risk/rebalance_plan/orders/fills/ledger。没有decisions/ranking通用阶段。字段取当前schema描述与服务端白名单，超限缩字段/limit或分页，不下载全量绕行。
+
+用户问某天为何涨跌或为什么没买时，用 `finboard_run_day`（`research.read`）查当天账本。
+先简述观察日、决策日和实际执行日期，再给出 `link`，按用户当前的 Web 地址拼接。
+需要逐股解释时把 `decision.decision_id` 和标的代码传给 `finboard_decision_explain`，
+按因子值、信号、约束、目标、订单和成交核对。订单拒绝看 `reject_reason`，实际成交看
+`fills.filled_at`。阶段行可能发生在观察日之后，不能用来还原更早的已知信息。
+`stage_recorded=false` 表示证据缺失。有归档且未加标的过滤时，
+`stage=fills`、`projection.total=0` 才表示该决策没有研究成交。
 
 日账本使用 `research.read`。每条记录含 `trade_date`、`equity`、`cash`、
 `corporate_action_receivable` 和 `corporate_action_events`。旧运行未记录的金额返回
@@ -78,6 +87,7 @@ validation_experiment_create 的 selection_config.validation_trial_runner 显式
 
 ### finboard_run_list
 列出 ResearchRun。
+- 挑选历史运行时传 `compact=true`，按状态和策略类型筛选最近 1–500 条记录，仅取运行标识、策略版本、资金、状态、时间、发起人和错误摘要前 300 字。不会加载整批权益曲线。精确版本规则与执行证据另查 `finboard_strategy_explain` 和 `finboard_run_day`。
 - 参数:`statuses?: list[str]`、`strategy_kind?: str`、`limit?: int = 50`
 - 返回:`list[{run_id, strategy_id, strategy_kind, status, execution_mode, ...}]`
   (`execution_mode`: single_shot | multi_period,#183)
@@ -1033,6 +1043,11 @@ research_run 管线轻路由(#174)。
   事件驱动引擎),`execution_hint` 给出直达入口
 
 ### finboard_backtest_run **[写]**
+
+读探索回测结果时，`metrics.win_rate_version=fifo_symbol_net_v2` 表示按标的、买入先后顺序配对。
+同时给出 `profitable_pairs/realized_pairs`。部分平仓匹配的每个成交片段计一次，佣金与税按原始数量分摊，
+成交价已含滑点。未平仓部分不计，无样本 `win_rate=null`。无版本的历史值未扣费，可能跨标的错配，
+保留原始记录并避免和新版排名比较。该统计不能用作未来涨幅、目标价命中率或样本外验证结论。
 双形态(二选一,互斥,同时给出报 `invalid_argument`):
 - **形态 1(strategy)**:事件驱动回测(纸面撮合,**不发真实订单**),默认同步
   返回 metrics/equity/fills 并落库。**同步形态只适用于小规模**(数只标的 x 短

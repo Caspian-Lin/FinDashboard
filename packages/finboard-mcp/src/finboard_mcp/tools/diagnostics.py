@@ -11,6 +11,7 @@ from finboard_app.research_diagnostics import (
     daily_ledger,
     decision_projection,
     interval_report,
+    run_day,
 )
 from finboard_app.research_stress import stress_matrix
 from finboard_mcp.context import McpAppContext, app_context
@@ -33,6 +34,8 @@ async def call(app: McpAppContext, operation: str, args: dict[str, Any]) -> Tool
                     return await compare_runs(session, **args)
                 if operation == "daily_ledger":
                     return await daily_ledger(session, **args)
+                if operation == "day":
+                    return await run_day(session, **args)
                 return await decision_projection(session, **args)
             except ValueError as exc:
                 raise McpToolError(
@@ -118,6 +121,24 @@ def register(mcp: MCPServer) -> None:
                 "offset": offset,
             },
         )
+
+    @mcp.tool(
+        name="finboard_run_day",
+        description=(
+            "按观察日 trade_date 查询当日账本和截至当日最近决策。省略日期取最后一次决策。"
+            "stage 如 orders/fills/signals,按 symbol 可选过滤,最多100行。"
+            "阶段行包含决策后的执行,成交看 filled_at。返回可打开的复盘链接。"
+        ),
+    )
+    async def day(
+        run_id: str, trade_date: str | None = None, stage: str = "orders",
+        symbol: str | None = None, limit: int = 20, offset: int = 0,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(app_context(ctx), "day", {
+            "run_id": run_id, "trade_date": trade_date, "stage": stage,
+            "symbol": symbol, "limit": limit, "offset": offset,
+        })
 
     @mcp.tool(
         name="finboard_run_daily_ledger",

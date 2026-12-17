@@ -163,6 +163,11 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   finboard_decision_projection SQL白名单字段分页(200行/256KiB,单决策也有护栏)。
   finboard_run_daily_ledger 按交易日查询冻结权益、现金、公司行动应收及事件,覆盖无调仓日。
   账本每页最多200行/256KiB,附结果校验和及下一页偏移。
+  finboard_run_day 按 trade_date 查观察日账本和最近决策,不填日期取最后一次决策。给用户返回 link。
+  挑选历史运行可先用 finboard_run_list(compact=true) 读取版本和资金等摘要,仅对选中的运行查详情。
+  核对阶段是否留档(stage_recorded)再解释空行。orders 看拒绝原因,fills 按 filled_at 确认实际成交时间。
+  探索回测胜率仅在 win_rate_version=fifo_symbol_net_v2 时按标的 FIFO 扣费配对,
+  报告 profitable_pairs/realized_pairs。无平仓为 null,无版本的旧值可能跨标的错配,不可混比。
   finboard_report_run 的 detail 和 finboard_report_export 使用同一 SQL 过滤条件估算和加载工件。
   超限可用 finboard_decision_projection 缩字段和分页。
   final_test_unsealed=true表示已揭盲/最终窗已使用/禁止重做,不是未揭盲;读final_test_state同源解释。

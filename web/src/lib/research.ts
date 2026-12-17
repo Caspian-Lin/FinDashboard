@@ -21,14 +21,14 @@ export interface ResearchRunSummary {
   strategy_id: string;
   status: ResearchRunStatus;
   strategy_kind: string;
-  /** 研究运行 API 将版本冻结在 manifest.strategy_version 中。 */
-  strategy_version?: number;
+  /** 选择器直接返回冻结版本。完整详情从 manifest.strategy_version 读取。 */
+  strategy_version?: number | null;
   requested_by: string;
   created_at: string;
   started_at?: string;
   completed_at?: string;
   updated_at?: string;
-  initial_capital?: number;
+  initial_capital?: number | string | null;
   manifest?: Record<string, unknown>;
   result?: Record<string, unknown> | null;
   result_checksum?: string | null;
@@ -131,12 +131,13 @@ export const researchRunApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  list: (params?: { status?: string[]; strategy_kind?: string; limit?: number }) => {
+  list: (params?: { status?: string[]; strategy_kind?: string; limit?: number; compact?: boolean }) => {
     const q = new URLSearchParams();
     // status 是多值查询参数,用 append 逐个拼接(后端 list[str] Query)。
     params?.status?.forEach((s) => q.append("status", s));
     if (params?.strategy_kind) q.set("strategy_kind", params.strategy_kind);
     if (params?.limit) q.set("limit", String(params.limit));
+    if (params?.compact) q.set("compact", "true");
     return fetchJSON<ResearchRunSummary[]>(
       `/research/runs${q.toString() ? "?" + q : ""}`,
     );

@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from finboard_shared.models import Bar, Fill
+from finboard_shared.models import Bar, Fill, Symbol
+from finboard_shared.types import Side
 
 #: 事件驱动引擎的默认年化无风险利率(issue #262:该取值必须随指标显式序列化,
 #: 避免低收益策略的 Sharpe 被默认 rf 拖近 0 后被误读为「无风险调整价值」)。
@@ -160,37 +162,52 @@ def max_drawdown(equity_curve: Sequence[tuple[date, Decimal]]) -> float:
     return max_dd
 
 
-def win_rate(fills: Sequence[Fill]) -> float:
-    """胜率 —— 基于完整的买卖配对。
+WIN_RATE_VERSION = "fifo_symbol_net_v2"
 
-    简化 FIFO 配对:先买入的仓位,先与后续卖出配对。
-    """
-    buy_queue: list[tuple[Decimal, Decimal]] = []  # (qty, price)
-    wins = 0
-    total_pairs = 0
 
+@dataclass(frozen=True, slots=True)
+class RealizedWinRate:
+    profitable_pairs: int
+    realized_pairs: int
+
+    @property
+    def rate(self) -> float | None:
+        return self.profitable_pairs / self.realized_pairs if self.realized_pairs else None
+
+
+def realized_win_rate(fills: Sequence[Fill]) -> RealizedWinRate:
+    """探索回测按成交顺序逐标的 FIFO 配对,统计已实现净盈利的配对片段占比。"""
+    queues: dict[Symbol, deque[tuple[Fill, Decimal]]] = defaultdict(deque)
+    wins = pairs = 0
     for fill in fills:
-        if fill.side.value == "buy":
-            buy_queue.append((fill.quantity, fill.price))
-        else:
-            remaining = fill.quantity
-            sell_price = fill.price
-            while remaining > 0 and buy_queue:
-                buy_qty, buy_price = buy_queue[0]
-                matched = min(remaining, buy_qty)
-                if sell_price > buy_price:
-                    wins += 1
-                total_pairs += 1
-                remaining -= matched
-                buy_qty -= matched
-                if buy_qty <= 0:
-                    buy_queue.pop(0)
-                else:
-                    buy_queue[0] = (buy_qty, buy_price)
+        if fill.quantity <= 0:
+            continue
+        queue = queues[fill.symbol]
+        if fill.side == Side.BUY:
+            queue.append((fill, fill.quantity))
+            continue
+        remaining = fill.quantity
+        while remaining > 0 and queue:
+            buy, available = queue[0]
+            matched = min(available, remaining)
+            # 每笔费用按原始成交量分摊。比较单位净收益时交叉相乘,避免除法舍入。
+            # 成交价已含滑点。未配对的买入或超卖部分都不构成已平仓样本。
+            gross = (fill.price - buy.price) * buy.quantity * fill.quantity
+            fees = (buy.commission + buy.tax) * fill.quantity + (
+                fill.commission + fill.tax
+            ) * buy.quantity
+            wins += int(gross > fees)
+            pairs += 1
+            remaining -= matched
+            if matched == available:
+                queue.popleft()
+            else:
+                queue[0] = (buy, available - matched)
+    return RealizedWinRate(wins, pairs)
 
-    if total_pairs == 0:
-        return 0.0
-    return wins / total_pairs
+
+def win_rate(fills: Sequence[Fill]) -> float | None:
+    return realized_win_rate(fills).rate
 
 
 def total_commission(fills: Sequence[Fill]) -> Decimal:

@@ -201,6 +201,20 @@ def _no_existing_grid(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_win_rate_ranking_excludes_legacy_and_no_pairs() -> None:
+    ranks, best = grid_tools._rank_succeeded([
+        {"combo_index": 0, "label": "legacy", "metrics": {"win_rate": 1.0}},
+        {"combo_index": 1, "label": "no-samples", "metrics": {
+            "win_rate": None, "win_rate_version": "fifo_symbol_net_v2",
+        }},
+        {"combo_index": 2, "label": "net", "metrics": {
+            "win_rate": 0.4, "win_rate_version": "fifo_symbol_net_v2",
+        }},
+    ])
+    assert ranks["win_rate"] == {2: 1}
+    assert best["win_rate"]["label"] == "net"
+
+
 class TestGridSubmitValidation:
     async def test_write_disabled_rejects(self, readonly_mcp: Callable[[], None]) -> None:
         readonly_mcp()

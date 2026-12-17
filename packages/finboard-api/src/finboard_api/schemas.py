@@ -434,7 +434,12 @@ class BacktestMetricsOut(BaseSchema):
         description="sharpe_ratio 实际使用的年化无风险利率",
     )
     max_drawdown: float = 0.0
-    win_rate: float = 0.0
+    win_rate: float | None = Field(
+        default=None, description="逐标的 FIFO 配对片段扣费胜率,无平仓样本为空。无版本为历史口径。"
+    )
+    win_rate_version: str | None = None
+    profitable_pairs: int | None = None
+    realized_pairs: int | None = None
     trade_count: int = 0
     turnover: float = 0.0
     commission_paid: Decimal = Decimal("0")
@@ -460,6 +465,7 @@ class BacktestFillOut(BaseSchema):
     quantity: Decimal
     price: Decimal
     commission: Decimal
+    tax: Decimal | None = None
 
 
 class FactorSnapshotOut(BaseSchema):

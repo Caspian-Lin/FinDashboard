@@ -717,7 +717,12 @@ export default function Backtest() {
               <MetricCard label={tl({ zh: "年化", en: "Annualized" })} value={`${(m.annualized_return * 100).toFixed(2)}%`} positive={m.annualized_return >= 0} />
               <MetricCard label={tl({ zh: "夏普", en: "Sharpe" })} value={m.sharpe_ratio.toFixed(2)} />
               <MetricCard label={tl({ zh: "最大回撤", en: "Max drawdown" })} value={`${(m.max_drawdown * 100).toFixed(2)}%`} positive={false} />
-              <MetricCard label={tl({ zh: "胜率", en: "Win rate" })} value={`${(m.win_rate * 100).toFixed(1)}%`} />
+              <MetricCard
+                label={m.win_rate_version === "fifo_symbol_net_v2"
+                  ? tl({ zh: "扣费胜率", en: "Net win rate" })
+                  : tl({ zh: "历史胜率", en: "Legacy win rate" })}
+                value={m.win_rate == null ? "—" : `${(m.win_rate * 100).toFixed(1)}%`}
+              />
               <MetricCard label={tl({ zh: "交易次数", en: "Trades" })} value={String(m.trade_count)} />
               <MetricCard label={tl({ zh: "换手率", en: "Turnover" })} value={m.turnover.toFixed(2)} />
               <MetricCard
@@ -731,6 +736,17 @@ export default function Backtest() {
               />
             </div>
 
+            <p className="text-sm text-muted-foreground">
+              {m.win_rate_version === "fifo_symbol_net_v2"
+                ? tl({
+                  zh: `${m.realized_pairs ? `盈利 ${m.profitable_pairs} / ${m.realized_pairs} 个已平仓配对。` : "尚无已平仓配对。"}同一标的按买入先后配对，每次部分平仓单独计数，扣除双边佣金和税费。成交价已含滑点。`,
+                  en: `${m.realized_pairs ? `${m.profitable_pairs} / ${m.realized_pairs} profitable pairs.` : "No realized pairs yet."} FIFO by symbol, counting each partial match separately after commissions and taxes. Fill prices include slippage.`,
+                })
+                : tl({
+                  zh: "旧版胜率未扣费，跨标的成交可能错配。请重新回测后再比较。",
+                  en: "Legacy rates exclude fees and may mix symbols. Rerun before comparing.",
+                })}
+            </p>
             {result.selection_snapshots.length > 0 && (
               <div className="rounded-lg border border-border bg-card p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -817,6 +833,7 @@ export default function Backtest() {
                       <th className="px-4 py-2 text-right">{tl({ zh: "数量", en: "Quantity" })}</th>
                       <th className="px-4 py-2 text-right">{tl({ zh: "价格", en: "Price" })}</th>
                       <th className="px-4 py-2 text-right">{tl({ zh: "佣金", en: "Commission" })}</th>
+                      <th className="px-4 py-2 text-right">{tl({ zh: "税费", en: "Tax" })}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -835,6 +852,7 @@ export default function Backtest() {
                         <td className="px-4 py-2 text-right">{f.quantity}</td>
                         <td className="px-4 py-2 text-right font-mono">{Number(f.price).toFixed(2)}</td>
                         <td className="px-4 py-2 text-right text-muted-foreground">{Number(f.commission).toFixed(2)}</td>
+                        <td className="px-4 py-2 text-right text-muted-foreground">{f.tax == null ? "—" : Number(f.tax).toFixed(2)}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -15,6 +15,12 @@ beforeEach(() => {
 });
 
 describe("researchRunApi.list", () => {
+  it("只为选择器请求有界字段", async () => {
+    fetchJSON.mockResolvedValue([]);
+    await researchRunApi.list({ status: ["completed"], limit: 20, compact: true });
+    expect(fetchJSON).toHaveBeenCalledWith("/research/runs?status=completed&limit=20&compact=true");
+  });
+
   it("把 status 数组拼接为重复查询参数", async () => {
     fetchJSON.mockResolvedValue([]);
     await researchRunApi.list({ status: ["completed"], limit: 100 });

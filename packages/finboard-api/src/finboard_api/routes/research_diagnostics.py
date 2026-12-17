@@ -12,6 +12,7 @@ from finboard_app.research_diagnostics import (
     compare_runs,
     decision_projection,
     interval_report,
+    run_day,
 )
 from finboard_app.research_stress import stress_matrix
 
@@ -26,6 +27,8 @@ async def call(session: AsyncSession, operation: str, arguments: dict[str, Any])
             return await interval_report(session, **arguments)
         if operation == "compare":
             return await compare_runs(session, **arguments)
+        if operation == "day":
+            return await run_day(session, **arguments)
         return await decision_projection(session, **arguments)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -73,6 +76,22 @@ async def comparison(
     body: Comparison, session: AsyncSession = Depends(get_db_session)
 ) -> dict[str, Any]:
     return await call(session, "compare", body.model_dump())
+
+
+@router.get("/{run_id}/day")
+async def day(
+    run_id: str,
+    trade_date: str | None = None,
+    stage: str = "orders",
+    symbol: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=100000),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    return await call(session, "day", {
+        "run_id": run_id, "trade_date": trade_date, "stage": stage,
+        "symbol": symbol, "limit": limit, "offset": offset,
+    })
 
 
 @router.get("/{run_id}/projection")

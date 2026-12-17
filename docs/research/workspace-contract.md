@@ -20,6 +20,28 @@ ResearchRun 是冻结输入后执行的离线研究回放，不等同所有研�
 
 `GET /api/research/explanation/{run_id}/decisions` 无 symbol 时列有界决策目录；指定 symbol 与 decision_id 或 business_date 时，投影该标的候选→特征→信号→目标→约束→风险→订单→成交证据，同时保留组合级约束。默认100、最多200、offset最多100000，每条投影16KiB护栏；SQL过滤与投影先于Python加载，statement_timeout120秒、客户端150秒。空阶段不猜成交或拒单原因；响应保留 trace_id/checksum。此处交付 #499 必需下钻；#501 的年度诊断、指标分段、可比性和其他扩展仍独立开发。
 
+## 按日复盘与探索胜率
+
+运行列表和选择器使用 `GET /api/research/runs?compact=true`，与 `finboard_run_list(compact=true)` 同源。
+该模式从数据库投影策略、版本、初始资金字符串、状态、发起人、时间与错误摘要前 300 字，
+不读取整批运行的结果曲线。默认列表返回结构保持兼容。选中后再单独读取运行详情。
+
+`GET /api/research/diagnostics/{run_id}/day` 与 MCP `finboard_run_day` 使用同一只读接口。
+参数 `trade_date` 为 YYYY-MM-DD，省略时定位最后决策。可选 `symbol` 精确过滤，
+`stage` 默认 `orders`，沿用诊断投影的 12 个可展开阶段。每页默认 20 条、最多 100 条，
+`offset` 取 0 到 100000。投影和账本各限 256 KiB。参数错误返回 422，运行缺失返回 404，超限返回 413。
+
+- `ledger` 只取观察日权益、现金、公司行动应收和事件。无当日记录为 null，`ledger_available` 表示是否存在每日账本。无决策又未指定日期时没有观察日，账本可用性也返回 null。
+- `decision` 是截至观察日最近一次决策。早于首次决策时为空。`previous_date` 和 `next_date` 供前后切换。成交以 `filled_at` 为准，可能晚于决策或观察日。整期执行只能用于事后复盘。
+- `stage_recorded=false` 表示没有该阶段的有效数组，`projection=null`。已归档时 `projection` 给出分页、总数、原始校验和和 trace。查看成交应同时检查 `orders` 和 `fills`，部分成交与拒绝按归档状态解释。
+- `link` 跳转 `/research/runs?run=RR-…&tab=report&date=YYYY-MM-DD&stage=orders&symbol=000001.SZ`。点击标的按决策 ID 读取有界证据，行情与财务链接传决策日和运行 ID。
+
+探索回测 REST 与 MCP 的 `metrics` 新增 `win_rate_version=fifo_symbol_net_v2`、`profitable_pairs`、
+`realized_pairs`，成交行补充 `tax`。每个标的按成交顺序 FIFO 配对，部分成交的每个匹配片段为一个样本。
+分子是扣除双边佣金和税后净收益严格为正的样本数。按原成交量分摊费用，成交价已含滑点。
+未匹配成交不计，无样本 `win_rate=null`，已平仓全部亏损或持平才是 0。
+无版本的旧值未扣费且可能跨标的错配，读取不重算，不参加新版胜率排名。研究运行、模拟盘和机会目标达成率各用自身证据。
+
 ## 课题与轮次
 
 课题是跨会话持续更新的研究锚点与逻辑证据目录；当前目录由追加轮次的source_refs组成，`#514` 起可用 `/branches` 看分支聚合、`/refs/check` 逐条核验断链、`/context` 一次取回有界续接上下文；`#515` 起课题经 `research_topic_links` 显式关联研究运行，并可用 `GET /api/research/runs/{run_id}/topics` 反向归属（一个 run 可被多个课题引用）；`#516` 起同一链接表还承载因子实验 / 沙箱运行 / OOS 验证实验，并以 `entry_type=plan|review` 区分计划与复核结论。已有运行、记忆和实验用 `entry_type=evidence` 引用关联，保留原产物和历史状态，一个产物可被多个课题引用。完整操作见 [课题组织与已有证据归档](topic-organization.md)。

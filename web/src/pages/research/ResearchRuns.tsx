@@ -115,7 +115,7 @@ function strategyVersionLabel(run: ResearchRunSummary): LocalizedText {
 
 function initialCapital(run: ResearchRunSummary): number | null {
   if (typeof run.initial_capital === "number") return run.initial_capital;
-  const value = run.manifest?.initial_capital;
+  const value = run.initial_capital ?? run.manifest?.initial_capital;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -412,11 +412,12 @@ export default function ResearchRuns() {
 
   // 状态过滤走服务端(status 多值查询参数);"all" 不传,由后端返回全部。
   const listQuery = useQuery({
-    queryKey: ["research-runs", "list", { status: statusFilter, limit: 50 }],
+    queryKey: ["research-runs", "list", { status: statusFilter, limit: 50, compact: true }],
     queryFn: () =>
       researchRunApi.list({
         status: statusFilter === "all" ? undefined : [statusFilter],
         limit: 50,
+        compact: true,
       }),
     // 存在非终态运行(queued/running)时自动轮询,worker 推进后列表自动刷新。
     refetchInterval: (query) => {
@@ -730,6 +731,14 @@ export default function ResearchRuns() {
                     <TabsContent value="explanation"><StrategyExplanation key={detail.run_id} runId={detail.run_id} /></TabsContent>
                     <TabsContent value="overview" className="space-y-5">
                       <RunResultSummary detail={detail} />
+                      {reportAvailable && (
+                        <Button variant="outline" onClick={() => {
+                          handleTabChange("report");
+                          requestAnimationFrame(() => document.getElementById("run-day")?.scrollIntoView?.());
+                        }}>
+                          {tl({ zh: "按日复盘决策与成交", en: "Review decisions and fills by date" })}
+                        </Button>
+                      )}
                       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
                         <InfoItem label={tl({ zh: "运行 ID", en: "Run ID" })}>
                           <span className="break-all font-mono text-xs">
@@ -1125,7 +1134,7 @@ export default function ResearchRuns() {
                       </div>
                     </TabsContent>
                     <TabsContent value="report">
-                      <RunReportView runId={detail.run_id} />
+                      <RunReportView runId={detail.run_id} detail={detail} />
                     </TabsContent>
                   </Tabs>
                 ) : null}

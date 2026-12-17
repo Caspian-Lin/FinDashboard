@@ -30,6 +30,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from pydantic import ValidationError
 
+from finboard_backtest.metrics import WIN_RATE_VERSION
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
@@ -62,6 +63,9 @@ _METRIC_FIELDS: tuple[str, ...] = (
     "sharpe_rf0",
     "max_drawdown",
     "win_rate",
+    "win_rate_version",
+    "profitable_pairs",
+    "realized_pairs",
     "trade_count",
     "turnover",
     "commission_paid",
@@ -218,6 +222,8 @@ def _rank_succeeded(
     for metric in _RANK_METRICS:
         scored: list[tuple[int, float]] = []
         for row in succeeded:
+            if metric == "win_rate" and row.get("metrics", {}).get("win_rate_version") != WIN_RATE_VERSION:
+                continue
             try:
                 value = float(row["metrics"][metric])
             except (KeyError, TypeError, ValueError):

@@ -709,6 +709,7 @@ async def backtest_run(
                     "quantity": to_jsonable(f.quantity),
                     "price": to_jsonable(f.price),
                     "commission": to_jsonable(f.commission),
+                    "tax": to_jsonable(f.tax),
                 }
                 for f in result.fills
             ]
@@ -722,6 +723,9 @@ async def backtest_run(
                 "risk_free_annual": result.risk_free_annual,
                 "max_drawdown": result.max_drawdown,
                 "win_rate": result.win_rate,
+                "win_rate_version": result.win_rate_version,
+                "profitable_pairs": result.profitable_pairs,
+                "realized_pairs": result.realized_pairs,
                 "trade_count": result.trade_count,
                 "turnover": result.turnover,
                 "commission_paid": to_jsonable(result.commission_paid),

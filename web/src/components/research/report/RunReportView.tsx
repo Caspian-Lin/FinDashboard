@@ -5,7 +5,7 @@
  */
 import { type ReactNode, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   BarChart3,
@@ -24,10 +24,14 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
+  usePlotArea,
+  useXAxisInverseDataSnapScale,
   XAxis,
   YAxis,
+  ZIndexLayer,
 } from "recharts";
 import {
   Card,
@@ -52,6 +56,8 @@ import {
   timeAgo,
 } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
+import { runSchedule } from "@/lib/research-semantics";
+import { RunDayReview, type ReviewNavigation } from "./RunDayReview";
 
 export interface EquityPoint {
   timestamp: string;
@@ -110,7 +116,7 @@ export function runVersion(run: ResearchRunSummary): number | null {
 
 export function runCapital(run: ResearchRunSummary): number | null {
   if (typeof run.initial_capital === "number") return run.initial_capital;
-  const value = Number(run.manifest?.initial_capital);
+  const value = Number(run.initial_capital ?? run.manifest?.initial_capital);
   return Number.isFinite(value) ? value : null;
 }
 
@@ -293,7 +299,29 @@ function DrawdownTooltip({ active, payload, label }: ChartTooltipProps) {
   );
 }
 
-export function EquityChart({ data }: { data: EquityPoint[] }) {
+// 触屏和快速单击时，上一帧 tooltip 的日期可能还未更新。直接按本次点击坐标选择数据点。
+function DatePickerLayer({ review }: { review: ReviewNavigation }) {
+  const plot = usePlotArea();
+  const invert = useXAxisInverseDataSnapScale();
+  if (!plot || !invert) return null;
+  // 触屏可能把边缘轻触吸附到坐标轴刻度。覆盖刻度线，日期仍限制在绘图区内。
+  const padding = 8;
+  const width = plot.width + 2 * padding;
+  return (
+    <ZIndexLayer zIndex={2000}>
+      <rect {...plot} x={plot.x - padding} width={width} fill="transparent" className="cursor-pointer"
+        onClick={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const x = (event.clientX - bounds.left) * width / bounds.width - padding;
+          const label = invert(plot.x + Math.max(0, Math.min(plot.width, x)));
+          if (typeof label === "string") review.pickDay(label.slice(0, 10));
+        }}
+      />
+    </ZIndexLayer>
+  );
+}
+
+export function EquityChart({ data, review }: { data: EquityPoint[]; review?: ReviewNavigation }) {
   const { tl } = useT();
   const tickFormatter = useMemo(
     () => (spansOverAYear(data.map((p) => p.timestamp)) ? monthYearDate : shortDate),
@@ -335,6 +363,7 @@ export function EquityChart({ data }: { data: EquityPoint[] }) {
             domain={["auto", "auto"]}
           />
           <Tooltip content={<EquityTooltip />} />
+          {review?.date && <ReferenceLine x={review.date} stroke="hsl(var(--primary))" strokeDasharray="4 3" />}
           <Line
             type="monotone"
             dataKey="equity"
@@ -345,6 +374,7 @@ export function EquityChart({ data }: { data: EquityPoint[] }) {
             activeDot={{ r: 3 }}
             isAnimationActive={false}
           />
+          {review && <DatePickerLayer review={review} />}
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -353,8 +383,10 @@ export function EquityChart({ data }: { data: EquityPoint[] }) {
 
 export function DrawdownChart({
   data,
+  review,
 }: {
   data: { timestamp: string; drawdown: number }[];
+  review?: ReviewNavigation;
 }) {
   const { tl } = useT();
   const tickFormatter = useMemo(
@@ -411,6 +443,7 @@ export function DrawdownChart({
             domain={["auto", 0]}
           />
           <Tooltip content={<DrawdownTooltip />} />
+          {review?.date && <ReferenceLine x={review.date} stroke="hsl(var(--primary))" strokeDasharray="4 3" />}
           <Area
             type="monotone"
             dataKey="drawdown"
@@ -420,6 +453,7 @@ export function DrawdownChart({
             fill="url(#drawdownFill)"
             isAnimationActive={false}
           />
+          {review && <DatePickerLayer review={review} />}
         </AreaChart>
       </ResponsiveContainer>
     </div>
@@ -537,6 +571,7 @@ export interface ReportContentProps {
   sourceId: string;
   meta?: ReactNode;
   summary?: ReactNode;
+  review?: ReviewNavigation;
   extra?: ReactNode;
   /** 报告导出下载基础路径(#157;仅 run/backtest 报告提供,模拟盘无导出)。 */
   exportBasePath?: string;
@@ -551,6 +586,7 @@ export function ReportContent({
   sourceId,
   meta,
   summary,
+  review,
   extra,
   exportBasePath,
 }: ReportContentProps) {
@@ -561,6 +597,9 @@ export function ReportContent({
   );
   const realizedMaxDrawdown =
     maxDrawdown > 0 ? maxDrawdown : metrics.max_drawdown;
+  const worstDay = maxDrawdown > 0
+    ? series.find((p) => p.drawdown === -maxDrawdown)?.timestamp.slice(0, 10)
+    : undefined;
   // 运行区间:权益曲线首末点即策略起止交易日,直接可见省得从刻度反推。
   const curveInterval = useMemo(() => {
     if (equityCurve.length < 2) return null;
@@ -645,7 +684,15 @@ export function ReportContent({
           </div>
         </CardHeader>
         <CardContent>
-          <EquityChart data={equityCurve} />
+          {review && equityCurve.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              {tl({ zh: "点击权益或回撤曲线上的日期，查看当日账本和最近一次决策。", en: "Click a point on either chart to review the ledger and latest decision." })}
+              <Button size="sm" variant="outline" onClick={() => document.getElementById("run-day")?.scrollIntoView()}>
+                {tl({ zh: "跳到按日复盘", en: "Go to daily review" })}
+              </Button>
+            </div>
+          )}
+          <EquityChart data={equityCurve} review={review} />
         </CardContent>
       </Card>
 
@@ -662,10 +709,11 @@ export function ReportContent({
           </div>
         </CardHeader>
         <CardContent>
-          <DrawdownChart data={series} />
+          <DrawdownChart data={series} review={review} />
         </CardContent>
       </Card>
 
+      {review && <RunDayReview {...review} worstDay={worstDay} />}
       <div>
         <h3 className="mb-2 text-sm font-semibold text-foreground">
           {tl({ zh: "交易明细摘要", en: "Trade summary" })}
@@ -707,8 +755,21 @@ interface RunResultSummaryProps {
 }
 
 export function RunResultSummary({ detail }: RunResultSummaryProps) {
-  const { tl } = useT();
+  const { tl, lang } = useT();
   const result = detail.result ?? undefined;
+  const schedule = runSchedule(detail, lang);
+  const frequency: Record<string, LocalizedText> = {
+    daily: { zh: "每个交易日", en: "Daily" },
+    weekly: { zh: "每周", en: "Weekly" },
+    monthly: { zh: "每月", en: "Monthly" },
+    quarterly: { zh: "每季度", en: "Quarterly" },
+    custom: { zh: "指定日期", en: "Custom dates" },
+  };
+  const timing = field(field(detail.manifest?.strategy_spec, "execution_model"), "timing");
+  const points = Array.isArray(result?.equity_curve) ? result.equity_curve.length : 0;
+  const cadence = schedule.mode === "single_shot"
+    ? tl({ zh: "单快照", en: "Single snapshot" })
+    : frequency[schedule.frequency] ? tl(frequency[schedule.frequency]) : schedule.frequency;
   const benchmark = result?.benchmark_symbol ?? field(detail.manifest?.benchmark_config, "symbol");
   const benchmarkReturn = getMetric(result, "benchmark_return", null);
   const excessReturn = getMetric(result, "excess_return", null);
@@ -750,6 +811,24 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
           </p>
         )}
         <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
+          <div><dt className="text-muted-foreground">{tl({ zh: "决策频率", en: "Decision schedule" })}</dt>
+            <dd className="font-medium">{cadence}
+              {typeof result?.decision_count === "number" && tl({ zh: ` · 实际 ${result.decision_count} 次`, en: ` · ${result.decision_count} decisions` })}
+            </dd>
+          </div>
+          <div><dt className="text-muted-foreground">{tl({ zh: "计划撮合", en: "Planned execution" })}</dt>
+            <dd className="font-medium">
+              {timing === "next_open" ? tl({ zh: "下一交易日开盘", en: "Next session open" })
+                : timing === "next_close" ? tl({ zh: "下一交易日收盘", en: "Next session close" })
+                : tl({ zh: "未记录", en: "Not recorded" })}
+            </dd>
+          </div>
+          <div><dt className="text-muted-foreground">{tl({ zh: "账本估值", en: "Valuation" })}</dt>
+            <dd className="font-medium">
+              {points ? tl({ zh: `每日收盘 · ${points} 天`, en: `Daily close · ${points} days` })
+                : tl({ zh: "未归档每日估值", en: "No daily valuations" })}
+            </dd>
+          </div>
           <div><dt className="text-muted-foreground">{tl({ zh: "策略收益", en: "Strategy return" })}</dt><dd className="font-medium tabular-nums">{formatPercent(returnValue)}</dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "基准收益", en: "Benchmark return" })}</dt><dd className="break-all font-medium tabular-nums">{typeof benchmark === "string" ? benchmark : "—"} · {formatPercent(benchmarkReturn)}</dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "相对基准", en: "Benchmark comparison" })}</dt><dd className="font-medium tabular-nums">
@@ -770,6 +849,10 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
           </div>
         </dl>
         <p className="text-xs text-muted-foreground">
+          {points > 0 && tl({
+            zh: "账本在实际成交日更新，按交易日收盘价估值。",
+            en: "The ledger updates on fill dates and revalues positions at each session close. ",
+          })}
           {tl({
             zh: "比较其他运行前，核对冻结发布、窗口、基准及费用口径。",
             en: "Check the frozen release, window, benchmark, and fee policy before comparing runs.",
@@ -781,15 +864,18 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
 }
 
 /**
- * 按研究运行 ID 渲染完整绩效报告;数据由组件内部自取
- * (与 Reports 聚合页共用同一 query key,缓存互通)。
+ * 研究运行页复用已载入的详情，报告聚合页独立使用时共享同一缓存。
  */
-export function RunReportView({ runId }: { runId: string }) {
+export function RunReportView({ runId, detail: supplied }: { runId: string; detail?: ResearchRunSummary }) {
   const { tl, lang } = useT();
+  const [params, setParams] = useSearchParams();
   const detailQuery = useQuery({
-    queryKey: ["reports", "run-detail", runId],
+    queryKey: ["research-runs", "detail", runId],
     queryFn: () => researchRunApi.get(runId),
+    enabled: !supplied,
   });
+  const detail = supplied ?? detailQuery.data;
+  const equityCurve = useMemo(() => getEquityCurve(detail?.result ?? undefined), [detail?.result]);
 
   if (detailQuery.isLoading) return <LoadingState rows={6} />;
   if (detailQuery.isError) {
@@ -801,9 +887,8 @@ export function RunReportView({ runId }: { runId: string }) {
     );
   }
 
-  const detail = detailQuery.data;
   if (!detail) return null;
-  const result = detail.result;
+  const result = detail.result ?? undefined;
   const releases = detail.manifest?.dataset_releases;
   const usesSyntheticData = Array.isArray(releases) && releases.some(
     (release) => release?.artifact_id === "synthetic-starter-v1",
@@ -818,7 +903,6 @@ export function RunReportView({ runId }: { runId: string }) {
     win_rate: getMetric(result, "win_rate", null),
     total_trades: getMetric(result, ["total_trades", "fill_count"], null),
   };
-  const equityCurve = getEquityCurve(result);
   const extras: ExtraMetric[] = EXTRA_METRIC_DEFS.filter((d) =>
     hasMetric(result, d.key),
   ).map((d) => ({
@@ -836,6 +920,19 @@ export function RunReportView({ runId }: { runId: string }) {
       sourceLabel={tl({ zh: "研究运行", en: "research run" })}
       sourceId={detail.run_id}
       summary={<RunResultSummary detail={detail} />}
+      review={{
+        runId,
+        date: params.get("date") ?? "",
+        pickDay: (date) => {
+          const next = new URLSearchParams(params);
+          if (date) next.set("date", date);
+          else next.delete("date");
+          next.delete("offset");
+          next.delete("symbol");
+          setParams(next, { replace: true });
+          document.getElementById("run-day")?.scrollIntoView?.({ block: "start" });
+        },
+      }}
       exportBasePath={`/api/research/runs/${encodeURIComponent(detail.run_id)}/report/export`}
       meta={
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

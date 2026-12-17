@@ -34,18 +34,19 @@ from finboard_backtest.clock import SimulatedClock, market_close
 from finboard_backtest.config import BacktestConfig
 from finboard_backtest.context import BacktestContext
 from finboard_backtest.metrics import (
+    WIN_RATE_VERSION,
     annualized_return,
     buy_and_hold_return,
     equal_weight_selection_pool_return,
     equal_weight_universe_return,
     max_drawdown,
+    realized_win_rate,
     sharpe_ratio,
     sharpe_ratio_rf0,
     total_commission,
     total_return,
     total_tax,
     turnover_ratio,
-    win_rate,
 )
 from finboard_backtest.result import BacktestResult
 from finboard_backtest.selection import PointInTimeFactorSelector
@@ -181,7 +182,10 @@ class BacktestEngine:
                 parquet_stats=parquet_stats,
             )
             logger.warning("backtest.no_data", **no_data_timing)
-            return BacktestResult(timing=no_data_timing)
+            return BacktestResult(
+                timing=no_data_timing, win_rate_version=WIN_RATE_VERSION,
+                profitable_pairs=0, realized_pairs=0,
+            )
 
         logger.info(
             "backtest.starting",
@@ -678,7 +682,7 @@ class BacktestEngine:
         # issue #262:rf=0 对照口径随报告序列化,与 research_run 报告同屏可比。
         sharpe_rf0 = sharpe_ratio_rf0(equity_curve)
         mdd = max_drawdown(equity_curve)
-        wr = win_rate(fills)
+        wr = realized_win_rate(fills)
         comm = total_commission(fills)
         tax = total_tax(fills)
         turn = turnover_ratio(fills, equity_curve)
@@ -714,7 +718,10 @@ class BacktestEngine:
             sharpe_ratio=sharpe,
             sharpe_rf0=sharpe_rf0,
             max_drawdown=mdd,
-            win_rate=wr,
+            win_rate=wr.rate,
+            win_rate_version=WIN_RATE_VERSION,
+            profitable_pairs=wr.profitable_pairs,
+            realized_pairs=wr.realized_pairs,
             trade_count=len(fills),
             turnover=turn,
             commission_paid=comm,
