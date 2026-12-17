@@ -79,8 +79,8 @@ function RankedScreen({ page, ranked, drill }: {
     <div className="space-y-3 lg:order-2">
       <h3 className="text-base font-semibold">{t("本次扫描首位", "Top of this scan")} · {first.symbol}</h3>
       <p className="leading-6">{t(
-        "规则 C 筛选，按 F 的多因子权重排名。个股走势未经验证，不能套用单只回测方案 O 的业绩。",
-        "Rule C filters the universe, then F weights rank the matches. No verified forecast. Results from account study O do not apply.",
+        "规则 C 筛选，按 F 的多因子权重排名。个股走势未经验证，不能套用单只回测方案 D 或 O 的业绩。",
+        "Rule C filters the universe, then F weights rank the matches. No verified forecast. Results from studies D and O do not apply.",
       )}</p>
       <p className="leading-6">{t("若下一开盘价等于收盘价", "If next open equals the close")} ¥{price(first.close)}{t("，", ", ")}
         {t("试算目标价", "hypothetical target")} <strong>¥{price(targetPrice(first.close, page.plan.target))}</strong>
@@ -198,7 +198,7 @@ function StockLookup() {
       sessions: String(page.plan.sessions), target: String(page.plan.target) }, { state: { budget: page.plan.budget } });
   };
   return <div className="space-y-4">
-    <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与方案 O 的单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from account study O.")}</p>
+    <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与 D、O 两个单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from studies D and O.")}</p>
     <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit}>
       <div className="grid min-w-0 grid-cols-3 gap-2 text-xs sm:gap-3 sm:text-sm md:grid-cols-6 xl:grid-cols-[2fr_1.2fr_1fr_1fr_1fr] [&_label]:min-w-0 [&_label]:space-y-1.5">
         <label className="col-span-3 xl:col-span-1"><span>{t("股票代码，最多 20 只", "Stock codes, up to 20")}</span>

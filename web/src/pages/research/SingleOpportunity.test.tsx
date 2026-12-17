@@ -3,13 +3,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { decisionAt, largestLead, type SingleReport } from "@/lib/single-opportunity";
-import { singleFixture as data } from "@/test/single-report";
+import { decisionAt, largestLead, singleReport, studyFrom, type SingleReport } from "@/lib/single-opportunity";
+import { carryFixture, singleFixture as data } from "@/test/single-report";
 import Opportunities from "./Opportunities";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function show(report: SingleReport = data, search = "") {
+function show(report: SingleReport = data, search = "?mode=single&study=original") {
   const requests = vi.fn(async () => Response.json(report));
   vi.stubGlobal("fetch", requests);
   render(<QueryClientProvider client={new QueryClient()}>
@@ -17,6 +17,52 @@ function show(report: SingleReport = data, search = "") {
   </QueryClientProvider>);
   return requests;
 }
+
+it("默认探索 D，既有日期链接进入 O，显式方案优先", () => {
+  expect(studyFrom(new URLSearchParams())).toBe("carry");
+  expect(studyFrom(new URLSearchParams("mode=single&date=2024-01-02"))).toBe("original");
+  expect(studyFrom(new URLSearchParams("mode=single&study=carry&date=2026-11-27"))).toBe("carry");
+});
+
+it("旧服务忽略探索参数时明确展示 O，不能冒充 D", async () => {
+  const requests = show(data, "");
+  expect(await screen.findByText(/当前服务未提供 D/)).toBeVisible();
+  expect(screen.getByRole("button", { name: /O · 市场转强/ })).toHaveAttribute("aria-pressed", "true");
+  expect(requests).toHaveBeenCalledTimes(1);
+  expect(requests).toHaveBeenCalledWith("/api/research/opportunities/single?study=carry", expect.anything());
+});
+
+it("旧服务拒绝 study 参数时回到原始接口，服务异常不静默改用另一份报告", async () => {
+  const requests = vi.fn()
+    .mockResolvedValueOnce(Response.json({ detail: "unknown_parameter" }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json(data))
+    .mockResolvedValueOnce(Response.json({ detail: "unavailable" }, { status: 503 }));
+  vi.stubGlobal("fetch", requests);
+  await expect(singleReport("carry")).resolves.toMatchObject({ selected: { id: "O" } });
+  await expect(singleReport("carry")).rejects.toMatchObject({ status: 503 });
+  expect(requests.mock.calls.map(args => args[0])).toEqual([
+    "/api/research/opportunities/single?study=carry", "/api/research/opportunities/single", "/api/research/opportunities/single?study=carry",
+  ]);
+});
+
+it("探索报告分开续持与开仓，并说明冻结日空仓假设", async () => {
+  const user = userEvent.setup();
+  const requests = show(carryFixture, "");
+  expect(await screen.findByText(/尚未正式验证/)).toBeVisible();
+  expect(screen.queryByText(/未通过历史检验|早期检验未通过/)).not.toBeInTheDocument();
+  expect(screen.getByText(/资金与持仓均未重置/)).toBeVisible();
+  expect(screen.getByText(/计划最长 60 个交易日/)).toBeVisible();
+  expect(screen.getByText(/0 笔收盘确认止盈/)).toHaveTextContent("扣费后净收益达到 5% 的有 1 笔");
+  await user.click(screen.getByRole("button", { name: "首次续持" }));
+  expect(screen.getByLabelText("复盘日期")).toHaveValue("2024-01-05");
+  expect(screen.getByText(/到期仍未确认止盈/)).toHaveTextContent("¥5,180.00");
+  expect(screen.getByRole("link", { name: /续持日行情/ }).getAttribute("href")).toContain("date=2024-01-05");
+  expect(screen.queryByText("后续执行试算")).not.toBeInTheDocument();
+  await user.click(screen.getByText(/冻结日空仓排名/));
+  expect(await screen.findByText(/不能另开仓/)).toHaveTextContent("600010.SH");
+  expect(screen.getByRole("link", { name: /第 1 名/ })).toHaveAttribute("href", carryFixture.watch!.top[0].link);
+  expect(requests).toHaveBeenCalledTimes(1);
+});
 
 it("用原始顺序比较加权贡献，保留候选缺失与单一候选的边界", () => {
   const { top } = data.trades[0];

@@ -1,5 +1,19 @@
-import { fetchJSON } from "@/lib/api";
+import { ApiError, fetchJSON } from "@/lib/api";
 import type { RankedPool, Rate } from "@/lib/opportunities";
+
+export type SingleStudy = "carry" | "original";
+
+export function studyFrom(params: URLSearchParams): SingleStudy {
+  const study = params.get("study");
+  // Date-only links predate the exploratory study and refer to the original holdout.
+  return study === "original" || (!study && params.has("date")) ? "original" : "carry";
+}
+
+export function studyLink(study: SingleStudy, date: string, watch = false) {
+  const params = new URLSearchParams({ mode: "single", study, date });
+  if (watch) params.set("watch", "1");
+  return "/research/opportunities?" + params;
+}
 
 export interface SingleStats {
   name: string; en: string; id: string;
@@ -27,6 +41,10 @@ export interface SingleTrade extends Ranking {
   exit_day: string | null; exit_price: Rate; delay: number;
   fees: Rate; profit: Rate; cash_before: number; cash_after: Rate;
   invested?: Rate; net?: Rate;
+  extensions?: {
+    day: string; pool: number; budget: number; symbol: string; score: number; parts: number[];
+    link?: string; close?: number;
+  }[];
   distributions?: { day: string; cash: number; shares: number }[];
   sales?: { day: string; shares: number; price: number; charge: number }[];
 }
@@ -41,6 +59,7 @@ export interface SingleReport {
   sessions: number;
   target_pct: number;
   factors: RankedPool["factors"];
+  early?: SingleStats;
   selected: SingleStats;
   baseline: SingleStats;
   validation: SingleStats[];
@@ -50,11 +69,21 @@ export interface SingleReport {
   policy: string;
   policy_en: string;
   latest: Ranking & { holding: string | null };
+  watch?: Ranking & { budget: number };
 }
 
-export async function singleReport() {
-  const data = await fetchJSON<SingleReport>("/research/opportunities/single");
-  if (!data?.selected || !data.baseline || !data.latest ||
+export async function singleReport(study: SingleStudy) {
+  const path = "/research/opportunities/single";
+  let data: SingleReport;
+  try {
+    data = await fetchJSON<SingleReport>(study === "carry" ? path + "?study=carry" : path);
+  } catch (error) {
+    // Older services may reject a study argument, or ignore it and return O.
+    if (study !== "carry" || !(error instanceof ApiError) || ![400, 404, 422].includes(error.status)) throw error;
+    data = await fetchJSON<SingleReport>(path);
+  }
+  if (!data?.selected || !["O", "D"].includes(data.selected.id) ||
+      (study === "original" && data.selected.id !== "O") || !data.baseline || !data.latest ||
       ![data.trades, data.equity, data.factors, data.validation, data.gaps].every(Array.isArray)) {
     throw new Error("missing_single_report");
   }

@@ -1,16 +1,16 @@
 import { Link } from "react-router-dom";
 import { Table } from "@/components/ui/table";
 import { price } from "@/lib/opportunities";
-import { decisionAt, largestLead, type Ranking, type SingleReport, type SingleTrade } from "@/lib/single-opportunity";
+import { decisionAt, largestLead, studyLink, type Ranking, type SingleReport, type SingleTrade } from "@/lib/single-opportunity";
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
 import { useText, useTradeStatus } from "./opportunity-labels";
 
 export function RankingTable({ ranking, factors, origin }: {
   ranking: Ranking; factors: SingleReport["factors"];
-  origin?: { opportunity: string; budget: number };
+  origin: { opportunity: string; budget?: number };
 }) {
   const t = useText();
-  const { day, top, pool } = ranking;
+  const { top, pool } = ranking;
   const [first, runnerUp] = top;
   const lead = largestLead(top);
   const strongest = lead && factors[lead.index];
@@ -25,7 +25,8 @@ export function RankingTable({ ranking, factors, origin }: {
     </div>
     {first && <p className="text-sm leading-6">
       <strong>{first.symbol}</strong>{" "}
-      {!runnerUp ? t("是当天唯一的候选。", "was the only candidate.")
+      {!runnerUp && pool > 1 ? t("排第一，暂无其他名次的分数。", "ranks first. Other scores are unavailable.")
+        : !runnerUp ? t("是当天唯一的候选。", "was the only candidate.")
         : margin === 0 ? t("与第二名并列，按证券代码决定先后，同分不代表更有把握。", "tied with the runner-up. Symbol order breaks the tie and conveys no extra confidence.")
         : price(first.score) === price(runnerUp.score) ? t("与第二名的显示分数相同，按未舍入分数排名。", "and the runner-up have equal displayed scores. The original unrounded scores determine the order.")
         : margin < 0.005 ? t("领先第二名不足 0.01 分。", "led by less than 0.01 points.")
@@ -42,7 +43,7 @@ export function RankingTable({ ranking, factors, origin }: {
         {top.map((candidate, i) => <th scope="col" key={candidate.symbol}>
           <Link className="inline-flex min-h-11 flex-col justify-center py-1.5 text-primary underline underline-offset-2 sm:min-h-9"
             aria-label={t(`第 ${i + 1} 名 ${candidate.symbol} 日线与财务`, `Rank ${i + 1}, ${candidate.symbol}, chart and financials`)}
-            to={candidate.link} state={origin ?? { opportunity: "/research/opportunities?mode=single&date=" + day }}>
+            to={candidate.link} state={origin}>
             <span className="text-foreground">#{i + 1}</span>
             <span className="whitespace-nowrap font-mono">{candidate.symbol}</span>
           </Link>
@@ -127,6 +128,39 @@ function CashFlow({ trade }: { trade: SingleTrade }) {
   </section>;
 }
 
+function Renewals({ trade, report, day, choose }: {
+  trade: SingleTrade; report: SingleReport; day: string; choose: (value: string) => void;
+}) {
+  const t = useText();
+  return <>{trade.extensions?.map((check, i) => {
+    if (trade.day !== day && check.day !== day) return null;
+    return <details key={check.day} open={day === check.day} className="border-t text-sm">
+      <summary className="cursor-pointer py-2 leading-6">
+        {t(`第 ${i + 1} 次续持`, `Extension ${i + 1}`)} · {check.day} · {t(
+          `${check.pool} 只候选中仍排第一`, `Still first of ${check.pool} candidates`,
+        )}
+      </summary>
+      <p className="leading-6">{t(
+        `${check.symbol} 到期仍未确认止盈，按 ¥${formatCurrency(check.budget)} 复核得 ${price(check.score)} 分，续持 ${report.sessions} 个交易日。`,
+        `${check.symbol} had no confirmed target at expiry. Its score was ${price(check.score)} with ¥${formatCurrency(check.budget)}. The holding period extended by ${report.sessions} sessions.`,
+      )}</p>
+      <dl className="my-2 flex flex-wrap gap-x-4 gap-y-2 text-xs">
+        {report.factors.map((factor, j) => <div key={factor.name}>
+          <dt className="text-muted-foreground">{t(factor.name, factor.en)}</dt>
+          <dd>{price(check.parts[j])} / {factor.weight}</dd>
+        </div>)}
+      </dl>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {check.day !== day && <button type="button" className="min-h-11 text-primary underline underline-offset-4 sm:min-h-8"
+          onClick={() => choose(check.day)}>{t("查看续持日", "Review extension date")} · {check.day}</button>}
+        {check.link && <Link className="inline-flex min-h-11 items-center text-primary underline underline-offset-4 sm:min-h-8"
+          to={check.link} state={{ opportunity: studyLink("carry", check.day) }}>{t("续持日行情", "Extension day chart")}
+          {check.close != null && " · ¥" + price(check.close)}</Link>}
+      </div>
+    </details>;
+  })}</>;
+}
+
 export function SingleDecision({ report, day, choose }: {
   report: SingleReport; day: string; choose: (value: string) => void;
 }) {
@@ -141,8 +175,12 @@ export function SingleDecision({ report, day, choose }: {
     </div>
     {ranking && ranking.top.length > 0 ? (
       <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-        <RankingTable ranking={ranking} factors={report.factors} />
-        {trade ? <CashFlow trade={trade} /> : <p className="text-sm">{t(
+        <RankingTable ranking={ranking} factors={report.factors}
+          origin={{ opportunity: studyLink(report.selected.id === "D" ? "carry" : "original", day) }} />
+        {trade ? <div className="min-w-0">
+          <CashFlow trade={trade} />
+          <Renewals trade={trade} report={report} day={day} choose={choose} />
+        </div> : <p className="text-sm">{t(
           "样本末日仅有历史排名，没有后续成交数据。",
           "The final ranking has no subsequent fill data.",
         )}</p>}
@@ -155,5 +193,6 @@ export function SingleDecision({ report, day, choose }: {
         {t("查看上次选股", "Previous pick")} · {previous.day}
       </button>}
     </div>}
+    {holding && previous && <Renewals trade={previous} report={report} day={day} choose={choose} />}
   </div>;
 }

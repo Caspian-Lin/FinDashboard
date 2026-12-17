@@ -2,7 +2,7 @@ import type { Observations } from "@/lib/opportunities";
 import type { SingleReport, SingleStats, SingleTrade } from "@/lib/single-opportunity";
 
 const selected: SingleStats = {
-  name: "测试组合", en: "Fixture factors", id: "S",
+  name: "测试组合", en: "Fixture factors", id: "O",
   start: "2024-01-02", end: "2024-01-10", signals: 2, closed: 1, wins: 1, skipped: 1,
   win_rate: 1, mean_net: 0.053, win_ci: null, open: false,
   total_return: 0.042, max_drawdown: 0.013, ending_equity: 5210, stress_return: 0.036,
@@ -45,6 +45,22 @@ export const singleFixture: SingleReport = {
   ],
   gaps: ["small_sample", "fresh_oos"], policy: "仅供测试", policy_en: "Fixture only",
   latest: { day: "2024-01-10", pool: 0, top: [], holding: null },
+};
+
+const frozen = picks("2024-01-10");
+export const carryFixture: SingleReport = {
+  ...singleFixture, version: "carry-test-only", historical_passed: false,
+  selected: { ...selected, id: "D", start: "2023-12-29", skipped: 0, open: true, sessions: 20 },
+  early: { ...selected, id: "D", start: "2023-12-29", end: "2023-12-29", closed: 0, wins: 0, total_return: 0 },
+  sessions: 20, gaps: ["unstable", "small_sample", "fresh_oos"], validation: [],
+  trades: [
+    { ...trade, confirmed: null, delay: 0, net: 0.052, extensions: [{
+      ...picks("2024-01-05")[0], day: "2024-01-05", pool: 19, budget: 5180,
+    }] },
+    { ...skipped, status: "open", entry: 10, entry_day: "2024-01-09", qty: 500, target: 10.5, cash_after: null },
+  ],
+  latest: { ...singleFixture.latest, holding: "600010.SH" },
+  watch: { day: "2024-01-10", pool: 102, budget: 5000, top: frozen },
 };
 
 export function scanBatch(offset: number): Observations {
