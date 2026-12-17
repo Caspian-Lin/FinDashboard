@@ -337,22 +337,6 @@ class TestToolExposure:
 
 
 class TestCallToolContract:
-    async def test_opportunity_evidence_is_available_read_only(self) -> None:
-        from finboard_mcp.scopes import set_default_identity
-
-        async with Client(build_mcp_server()) as client:
-            set_default_identity(
-                McpClientIdentity(
-                    client_id="MC-pytest", name="pytest", scopes=frozenset({"research.read"})
-                )
-            )
-            result = await client.call_tool("finboard_opportunities", {})
-        content = result.structured_content
-        assert content is not None
-        assert content["status"] == "ok"
-        assert not content["data"]["verified"]
-        assert content["data"]["holdout"]["C"]["wins"] == 2563
-
     async def test_interview_wire_schema_and_readonly_scope(self) -> None:
         from finboard_mcp.scopes import set_default_identity
 
@@ -371,6 +355,18 @@ class TestCallToolContract:
             assert denied.structured_content is not None
             assert denied.structured_content["status"] == "denied"
             assert denied.structured_content["error"]["kind"] == "permission_denied"
+
+    async def test_opportunity_evidence_is_available_read_only(self) -> None:
+        from finboard_mcp.scopes import set_default_identity
+
+        async with Client(build_mcp_server()) as client:
+            set_default_identity(_READONLY_IDENTITY)
+            result = await client.call_tool("finboard_opportunities", {})
+        content = result.structured_content
+        assert content is not None
+        assert content["status"] == "ok"
+        assert not content["data"]["verified"]
+        assert content["data"]["holdout"]["C"]["wins"] == 2563
 
     async def test_run_list_returns_envelope(self) -> None:
         mcp = build_mcp_server()
