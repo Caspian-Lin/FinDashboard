@@ -3,7 +3,7 @@
 `final_test_unsealed=true` = 已揭盲，最终窗口已使用、禁止重做；先看 `oos_outcome`，再核对 `final_test_state` 和流程 `status`。禁止把 true 翻译为“未揭盲”。
 
 FinDashboard 是事实来源；外置模型操作工具并解释来源，数值交给服务端计算。
-本手册适用于日频、long-only、多期 multi_factor。注册表实验、screen 载体和正式规格验证分别记录，不能互相替代。
+本手册适用于日频多期的 multi_factor、fixed_etf 与 futures_tsmom 正式规格。注册表实验、screen 载体和正式规格验证分别记录，不能互相替代。
 
 ## 能力与停止条件
 

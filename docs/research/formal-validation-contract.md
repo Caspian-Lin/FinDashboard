@@ -12,7 +12,7 @@
 {"kind":"registry","strategy":"ma_cross","symbols":["600000.SH"],"params":{"short_window":5,"long_window":20},"capital":100000,"stress_schema":"executed_v1"}
 ```
 
-正式入口要求已发布multi_factor版本，冻结整份基线manifest及checksum，包括唯一bars主发布、研究发布、因子引用、日历、资金、代码、组合与风险覆盖。服务端拒绝客户端frozen_manifest、未知字段和非空strategy_params_space；当前支持冻结参数单点，不能用不生效的网格消耗预算。传统provider版本声明不等于物理冻结数据，registry证据注明此限制，不能用于正式规格代验。
+正式入口接受已发布的 multi_factor、fixed_etf 和 futures_tsmom 版本。服务端冻结整份基线 manifest 及 checksum，包括唯一bars主发布、研究发布、因子引用、日历、资金、代码、组合与风险覆盖。服务端拒绝客户端frozen_manifest、未知字段和非空strategy_params_space；当前支持冻结参数单点，不能用不生效的网格消耗预算。传统provider版本声明不等于物理冻结数据，registry证据注明此限制，不能用于正式规格代验。
 
 used_windows必须显式提供，最多100个区间且start/end须为日期字符串；服务器加入基线权益的实际观测范围。最终test与任一已用闭区间相交即test_window_already_used。正式train/validation/test闭区间不得相交；benchmark必须与冻结基线一致。当前v13完整历史已用于开发/评估，在2024–2026重做仅属回顾敏感性。新OOS需尚未用的冻结发布与因子覆盖，不能重开旧已揭盲实验。
 

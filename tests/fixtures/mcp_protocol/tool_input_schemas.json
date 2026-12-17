@@ -85,6 +85,156 @@
       "type": "object"
     }
   },
+  "finboard_sim_decision_forward": {
+    "input_schema": {
+      "properties": {
+        "actor": {
+          "title": "Actor",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "source_decision_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Decision Id"
+        },
+        "source_run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Run Id"
+        },
+        "trade_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trade Date"
+        }
+      },
+      "required": [
+        "session_id",
+        "actor"
+      ],
+      "title": "_decision_forwardArguments",
+      "type": "object"
+    }
+  },
+  "finboard_sim_session_create": {
+    "input_schema": {
+      "properties": {
+        "actor": {
+          "title": "Actor",
+          "type": "string"
+        },
+        "clock_speed": {
+          "default": "1",
+          "title": "Clock Speed",
+          "type": "string"
+        },
+        "data_release_id": {
+          "title": "Data Release Id",
+          "type": "string"
+        },
+        "forward_decisions": {
+          "default": false,
+          "title": "Forward Decisions",
+          "type": "boolean"
+        },
+        "matching": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "v2 可用 etf_exchange_fee_rate 记录全佣内含经手费率。",
+          "title": "Matching"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Risk"
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Schema Version"
+        },
+        "simulation_account_id": {
+          "title": "Simulation Account Id",
+          "type": "string"
+        },
+        "source_mode": {
+          "title": "Source Mode",
+          "type": "string"
+        },
+        "strategy_id": {
+          "title": "Strategy Id",
+          "type": "string"
+        },
+        "strategy_version": {
+          "title": "Strategy Version",
+          "type": "integer"
+        },
+        "validation_run_id": {
+          "title": "Validation Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "simulation_account_id",
+        "strategy_id",
+        "strategy_version",
+        "validation_run_id",
+        "data_release_id",
+        "source_mode",
+        "actor"
+      ],
+      "title": "_session_createArguments",
+      "type": "object"
+    }
+  },
   "finboard_source_check": {
     "input_schema": {
       "properties": {

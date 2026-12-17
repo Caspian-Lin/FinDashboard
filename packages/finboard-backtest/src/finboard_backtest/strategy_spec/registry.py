@@ -44,6 +44,9 @@ from finboard_backtest.strategy_spec.contracts import (
 )
 from finboard_shared.types import AssetClass, Market
 
+FIXED_ETF_SYMBOLS = ("513100.SH", "518880.SH")
+_FIXED_ETF_ASSETS = (AssetClass.EQUITY, AssetClass.COMMODITY)
+
 
 @dataclass(frozen=True, slots=True)
 class StrategyCapability:
@@ -78,6 +81,14 @@ _REGISTRY: dict[str, StrategyCapability] = {
         description="价值、质量、低风险、流动性、动量及市场输入的复合评分。",
         issue=60,
         asset_classes=(AssetClass.EQUITY,),
+        supports_short=False,
+    ),
+    "fixed_etf": StrategyCapability(
+        kind="fixed_etf",
+        name="纳指与黄金 ETF 等权",
+        description="固定持有两只 ETF,月末各给 50% 名义目标权重。",
+        issue=637,
+        asset_classes=_FIXED_ETF_ASSETS,
         supports_short=False,
     ),
     "etf_rotation": StrategyCapability(
@@ -179,6 +190,21 @@ def compile_registered_strategy_spec(
         and not capability.supports_short
     ):
         raise StrategySpecError(f"{capability.kind} 不支持把 sell 信号映射为空头目标仓位")
+    if capability.kind == "fixed_etf":
+        spec = plan.spec
+        fixed = _fixed_etf_template(spec.strategy_id, spec.validation_plan.dataset_release_ids)
+        if (
+            spec.universe != fixed.universe
+            or spec.feature_graph != fixed.feature_graph
+            or spec.signal_rules != fixed.signal_rules
+            or spec.portfolio_policy != fixed.portfolio_policy
+            or spec.risk_exit_policy != fixed.risk_exit_policy
+            or spec.execution_model != fixed.execution_model
+        ):
+            raise StrategySpecError(
+                "fixed_etf 须保持 513100.SH 与 518880.SH 各 50% 的固定模板。"
+                "运行期费用请通过 fee_config 显式覆盖。"
+            )
     return plan
 
 
@@ -199,6 +225,7 @@ def build_strategy_template(
         )
     builders = {
         "multi_factor": _multi_factor_template,
+        "fixed_etf": _fixed_etf_template,
         "etf_rotation": _etf_rotation_template,
         "mean_reversion": _mean_reversion_template,
         "convertible_double_low": _convertible_template,
@@ -435,6 +462,81 @@ def _multi_factor_template(
             issue=60,
             legacy_kind="multi_factor",
             legacy_config_version="v1",
+        ),
+    )
+
+
+def _fixed_etf_template(
+    strategy_id: str,
+    release_ids: tuple[str, ...],
+) -> ResearchStrategySpec:
+    return ResearchStrategySpec(
+        strategy_id=strategy_id,
+        name="纳指与黄金 ETF 月末等权",
+        description="月末以冻结行情确认两只 ETF,目标各 50%,由组合风控和原价撮合执行。",
+        strategy_kind="fixed_etf",
+        universe=UniverseSpec(
+            markets=(Market.A_SHARE,),
+            asset_classes=_FIXED_ETF_ASSETS,
+            explicit_symbols=FIXED_ETF_SYMBOLS,
+            min_listing_days=0,
+            exclude_suspended=False,
+            exclude_st=False,
+            required_data_fields=("price",),
+            min_data_completeness=0,
+            selection_limit=2,
+        ),
+        feature_graph=FeatureGraph(
+            nodes=(
+                FeatureNode(
+                    node_id="close",
+                    label="当日收盘价",
+                    kind=FeatureKind.MARKET_INPUT,
+                    operator=FeatureOperator.IDENTITY,
+                    source="close",
+                ),
+                FeatureNode(
+                    node_id="close_reference",
+                    label="同日收盘价作为归一化基准",
+                    kind=FeatureKind.MARKET_INPUT,
+                    operator=FeatureOperator.IDENTITY,
+                    source="close",
+                ),
+                FeatureNode(
+                    node_id="eligible_score",
+                    label="有价标的统一得分为 1",
+                    kind=FeatureKind.COMPOSITE,
+                    operator=FeatureOperator.RATIO,
+                    inputs=("close", "close_reference"),
+                ),
+            ),
+            outputs=("eligible_score",),
+        ),
+        signal_rules=SignalRules(rules=(SignalRule(
+            rule_id="eligible_etf",
+            feature_id="eligible_score",
+            comparator=SignalComparator.GREATER_THAN,
+            threshold=0,
+            action=SignalAction.BUY,
+            rationale="标的在决策日有可核实的价格。",
+        ),)),
+        portfolio_policy=PortfolioPolicy(
+            allocation_method=AllocationMethod.EQUAL_WEIGHT,
+            max_positions=2,
+            max_target_weight=0.5,
+            target_gross_exposure=1,
+            target_net_exposure=1,
+            cash_buffer=0,
+            rebalance_threshold=0,
+            constraint_refs=(
+                _constraint(ConstraintName.LONG_ONLY, "仅持有两只 ETF 多头。"),
+                _constraint(ConstraintName.LOT_SIZE, "按发布冻结的 ETF 整手规则生成订单。"),
+            ),
+        ),
+        risk_exit_policy=RiskExitPolicy(rules=()),
+        execution_model=ExecutionModel(sell_tax_rate=0, max_volume_participation=0.01),
+        validation_plan=_validation(release_ids).model_copy(
+            update={"benchmark_symbol": FIXED_ETF_SYMBOLS[0]}
         ),
     )
 

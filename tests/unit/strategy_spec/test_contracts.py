@@ -31,6 +31,7 @@ def test_registry_adapts_issue_60_to_64_and_ma_cross() -> None:
     assert {item.kind for item in capabilities} == {
         "multi_factor",
         "etf_rotation",
+        "fixed_etf",
         "mean_reversion",
         "convertible_double_low",
         "futures_tsmom",
@@ -49,13 +50,28 @@ def test_registry_adapts_issue_60_to_64_and_ma_cross() -> None:
             continue
         spec = _template(capability.kind)
         plan = compile_registered_strategy_spec(spec)
-        assert spec.compatibility is not None
+        assert (spec.compatibility is None) == (capability.kind == "fixed_etf")
         assert plan.can_execute is False
         assert plan.lifecycle_stages == LIFECYCLE_STAGES
         assert plan.feature_order
         assert plan.dataset_release_ids == ("frozen-release-v1",)
         assert spec.portfolio_policy.constraint_refs
         assert all(rule.rationale for rule in spec.risk_exit_policy.rules)
+
+
+def test_fixed_etf_template_has_two_equal_etf_targets_and_cash_equity_fees() -> None:
+    spec = _template("fixed_etf")
+    assert spec.universe.explicit_symbols == ("513100.SH", "518880.SH")
+    assert spec.portfolio_policy.target_gross_exposure == 1
+    assert spec.portfolio_policy.max_target_weight == 0.5
+    assert spec.portfolio_policy.cash_buffer == 0
+    assert spec.execution_model.sell_tax_rate == 0
+    assert spec.execution_model.minimum_commission == 5
+    assert spec.risk_exit_policy.rules == ()
+    payload = spec.canonical_payload()
+    payload["universe"]["explicit_symbols"] = ["600000.SH", "518880.SH"]
+    with pytest.raises(StrategySpecError, match=r"513100\.SH"):
+        compile_registered_strategy_spec(payload)
 
 
 def test_factor_graph_rejects_cycle_unknown_reference_and_illegal_operator() -> None:

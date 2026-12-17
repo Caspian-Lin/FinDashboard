@@ -24,7 +24,7 @@ from .conftest import fixed_report, replace_pipeline_evidence
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", registered_adapter_kinds())
-async def test_all_six_strategies_share_complete_lifecycle(
+async def test_registered_strategies_share_complete_lifecycle(
     manifest_factory, decision_factory, kind: str
 ) -> None:
     manifest = manifest_factory(kind)

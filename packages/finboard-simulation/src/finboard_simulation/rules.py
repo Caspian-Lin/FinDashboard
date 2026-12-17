@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import cast
 
 from finboard_backtest.asset_rules import (
     A_SHARE_STOCK,
@@ -42,6 +43,31 @@ class SimulationAssetRule:
             "rule": self.rule.as_dict(),
         }
 
+    @classmethod
+    def from_dict(cls, snapshot: dict[str, object]) -> SimulationAssetRule:
+        raw = cast(dict[str, object], snapshot["rule"])
+        limit = raw.get("price_limit_pct")
+        instrument_type = InstrumentType(str(snapshot["instrument_type"]))
+        return cls(
+            key=str(snapshot["key"]),
+            market=Market(str(snapshot["market"])),
+            instrument_type=instrument_type,
+            multiplier=Decimal(str(snapshot["multiplier"])),
+            margin_rate=Decimal(str(snapshot["margin_rate"])),
+            rule=AssetRule(
+                instrument_type=instrument_type,
+                lot_size=Decimal(str(raw["lot_size"])),
+                enforce_t_plus_1=bool(raw["enforce_t_plus_1"]),
+                stamp_tax_rate=Decimal(str(raw["stamp_tax_rate"])),
+                commission_rate=Decimal(str(raw["commission_rate"])),
+                commission_min=Decimal(str(raw["commission_min"])),
+                price_limit_pct=Decimal(str(limit)) if limit is not None else None,
+                price_tick=Decimal(str(raw["price_tick"])),
+                allow_short=bool(raw["allow_short"]),
+                description=str(raw["description"]),
+            ),
+        )
+
 
 _CASH_RULES: dict[str, SimulationAssetRule] = {
     "a_share_stock": SimulationAssetRule(
@@ -53,6 +79,12 @@ _CASH_RULES: dict[str, SimulationAssetRule] = {
         Market.A_SHARE,
         InstrumentType.ETF,
         CROSS_BORDER_ETF,
+    ),
+    "commodity_etf": SimulationAssetRule(
+        "commodity_etf",
+        Market.A_SHARE,
+        InstrumentType.ETF,
+        replace(CROSS_BORDER_ETF, description="商品 ETF:100 份/手、T+0、免印花税。"),
     ),
     "bond_etf": SimulationAssetRule("bond_etf", Market.A_SHARE, InstrumentType.ETF, BOND_ETF),
     "money_market_etf": SimulationAssetRule(

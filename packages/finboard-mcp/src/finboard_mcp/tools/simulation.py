@@ -1,11 +1,11 @@
 """``finboard.sim.*`` 工具 —— 持久化模拟盘(issue #127,边界 #83)。
 
-- 只读(10):sim_account_list / sim_account_get / sim_session_list /
+- 只读:sim_account_list / sim_account_get / sim_session_list /
   sim_session_get / sim_orders / sim_fills / sim_positions / sim_ledger /
   sim_audit / sim_report
-- 写(11):sim_account_create / sim_session_create / sim_session_start /
+- 写:sim_account_create / sim_session_create / sim_session_start /
   sim_session_pause / sim_session_stop / sim_session_archive / sim_session_reset /
-  sim_decision_submit / sim_market_event / sim_session_evaluate / sim_order_cancel
+  sim_decision_submit / sim_decision_forward / sim_market_event / sim_session_evaluate / sim_order_cancel
 
 复用现有 ``SimulationService`` / ``SimulationRepository`` +
 ``simulation_schemas`` 的 Pydantic 模型(复用 ``to_domain()`` /
@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
+from pydantic import Field
 
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
@@ -247,6 +248,8 @@ async def sim_session_create(
     matching: dict[str, Any] | None = None,
     risk: dict[str, Any] | None = None,
     clock_speed: str = "1",
+    forward_decisions: bool = False,
+    schema_version: str | None = None,
     actor: str,
 ) -> ToolEnvelope:
     async def _do() -> dict[str, Any]:
@@ -271,6 +274,8 @@ async def sim_session_create(
                     "matching": matching or {},
                     "risk": risk or {},
                     "clock_speed": clock_speed,
+                    "forward_decisions": forward_decisions,
+                    "schema_version": schema_version,
                     "actor": actor,
                 }
             )
@@ -305,6 +310,8 @@ async def sim_session_create(
             "validation_run_id": validation_run_id,
             "data_release_id": data_release_id,
             "source_mode": source_mode,
+            "forward_decisions": forward_decisions,
+            "schema_version": schema_version,
             "actor": actor,
         },
         handler=_do,
@@ -333,9 +340,9 @@ async def _session_transition(
         _validate_id("session", session_id)
         async with app.session_maker() as session:
             try:
-                row = await SimulationService(
-                    SimulationRepository(session)
-                ).transition_session(session_id, target=target_enum, actor=actor)
+                row = await SimulationService(SimulationRepository(session)).transition_session(
+                    session_id, target=target_enum, actor=actor
+                )
                 await session.commit()
             except Exception as exc:
                 await session.rollback()
@@ -350,27 +357,19 @@ async def _session_transition(
     )
 
 
-async def sim_session_start(
-    app: McpAppContext, session_id: str, *, actor: str
-) -> ToolEnvelope:
+async def sim_session_start(app: McpAppContext, session_id: str, *, actor: str) -> ToolEnvelope:
     return await _session_transition(app, session_id, "running", actor)
 
 
-async def sim_session_pause(
-    app: McpAppContext, session_id: str, *, actor: str
-) -> ToolEnvelope:
+async def sim_session_pause(app: McpAppContext, session_id: str, *, actor: str) -> ToolEnvelope:
     return await _session_transition(app, session_id, "paused", actor)
 
 
-async def sim_session_stop(
-    app: McpAppContext, session_id: str, *, actor: str
-) -> ToolEnvelope:
+async def sim_session_stop(app: McpAppContext, session_id: str, *, actor: str) -> ToolEnvelope:
     return await _session_transition(app, session_id, "stopped", actor)
 
 
-async def sim_session_archive(
-    app: McpAppContext, session_id: str, *, actor: str
-) -> ToolEnvelope:
+async def sim_session_archive(app: McpAppContext, session_id: str, *, actor: str) -> ToolEnvelope:
     """归档模拟会话(stopped → archived,账户同步归档)。"""
     return await _session_transition(
         app, session_id, "archived", actor, tool_name="finboard.sim.session_archive"
@@ -457,9 +456,7 @@ async def sim_decision_submit(
                 raise _map_sim_error(exc) from exc
             out = SimulationDecisionResultOut(
                 decision=SimulationDecisionOut.model_validate(decision_row),
-                orders=[
-                    SimulationOrderOut.model_validate(o) for o in orders
-                ],
+                orders=[SimulationOrderOut.model_validate(o) for o in orders],
                 duplicate=duplicate,
             )
             return cast(
@@ -475,6 +472,70 @@ async def sim_decision_submit(
     )
 
 
+async def sim_decision_forward(
+    app: McpAppContext,
+    session_id: str,
+    *,
+    actor: str,
+    trade_date: str | None = None,
+    source_run_id: str | None = None,
+    source_decision_id: str | None = None,
+) -> ToolEnvelope:
+    async def _do() -> dict[str, Any]:
+        from finboard_api.simulation_schemas import (
+            SimulationDecisionOut,
+            SimulationDecisionResultOut,
+            SimulationForwardDecisionIn,
+            SimulationOrderOut,
+        )
+        from finboard_simulation import SimulationRepository, SimulationService
+
+        _validate_id("session", session_id)
+        try:
+            body = SimulationForwardDecisionIn.model_validate(arguments)
+        except Exception as exc:
+            raise _map_sim_error(exc) from exc
+        async with app.session_maker() as session:
+            service = SimulationService(SimulationRepository(session))
+            try:
+                if body.source_run_id is not None and body.source_decision_id is not None:
+                    row, orders, duplicate = await service.submit_forward_decision(
+                        session_id,
+                        source_run_id=body.source_run_id,
+                        source_decision_id=body.source_decision_id,
+                        actor=body.actor,
+                    )
+                else:
+                    row, orders, duplicate = await service.run_fixed_etf_forward(
+                        session_id,
+                        actor=body.actor,
+                        trade_date=body.trade_date,
+                    )
+                await session.commit()
+            except Exception as exc:
+                await session.rollback()
+                raise _map_sim_error(exc) from exc
+            out = SimulationDecisionResultOut(
+                decision=SimulationDecisionOut.model_validate(row),
+                orders=[SimulationOrderOut.model_validate(order) for order in orders],
+                duplicate=duplicate,
+            )
+            return cast(dict[str, Any], to_jsonable(out.model_dump(mode="json")))
+
+    arguments = {
+        "actor": actor,
+        "trade_date": trade_date,
+        "source_run_id": source_run_id,
+        "source_decision_id": source_decision_id,
+    }
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.sim.decision_forward",
+        arguments={"session_id": session_id, **arguments},
+        handler=_do,
+    )
+
+
 async def sim_market_event(
     app: McpAppContext,
     session_id: str,
@@ -482,6 +543,7 @@ async def sim_market_event(
     bar: dict[str, Any],
 ) -> ToolEnvelope:
     """投递单条 OHLCV K 线驱动撮合(#139,仅 running 会话接受)。"""
+
     async def _do() -> dict[str, Any]:
         from finboard_api.simulation_schemas import SimulationBarIn, SimulationProcessOut
         from finboard_simulation import SimulationRepository, SimulationService
@@ -493,9 +555,9 @@ async def sim_market_event(
             raise _map_sim_error(exc) from exc
         async with app.session_maker() as session:
             try:
-                result = await SimulationService(
-                    SimulationRepository(session)
-                ).process_bar(session_id, body.to_domain())
+                result = await SimulationService(SimulationRepository(session)).process_bar(
+                    session_id, body.to_domain()
+                )
                 await session.commit()
             except Exception as exc:
                 await session.rollback()
@@ -514,6 +576,43 @@ async def sim_market_event(
     )
 
 
+async def sim_corporate_action(
+    app: McpAppContext,
+    session_id: str,
+    *,
+    event: dict[str, Any],
+) -> ToolEnvelope:
+    async def _do() -> dict[str, Any]:
+        from finboard_api.simulation_schemas import (
+            SimulationCorporateActionIn,
+            SimulationProcessOut,
+        )
+        from finboard_simulation import SimulationRepository, SimulationService
+
+        _validate_id("session", session_id)
+        try:
+            body = SimulationCorporateActionIn.model_validate(event)
+            async with app.session_maker() as session:
+                try:
+                    service = SimulationService(SimulationRepository(session))
+                    result = await service.process_corporate_action(session_id, body.to_domain())
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+        except Exception as exc:
+            raise _map_sim_error(exc) from exc
+        out = SimulationProcessOut.model_validate(result, from_attributes=True)
+        return cast(dict[str, Any], to_jsonable(out.model_dump(mode="json")))
+
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.sim.corporate_action",
+        arguments={"session_id": session_id, "event": event},
+        handler=_do,
+    )
+
+
 async def sim_session_evaluate(
     app: McpAppContext,
     session_id: str,
@@ -522,22 +621,19 @@ async def sim_session_evaluate(
     minimum_trading_days: int = 2,
 ) -> ToolEnvelope:
     """模拟晋级评估(#139,仅 stopped 会话,automatic_live_promotion 恒 False)。"""
+
     async def _do() -> dict[str, Any]:
         from finboard_api.simulation_schemas import SimulationEvaluateIn
         from finboard_simulation import SimulationRepository, SimulationService
 
         _validate_id("session", session_id)
         try:
-            body = SimulationEvaluateIn(
-                actor=actor, minimum_trading_days=minimum_trading_days
-            )
+            body = SimulationEvaluateIn(actor=actor, minimum_trading_days=minimum_trading_days)
         except Exception as exc:
             raise _map_sim_error(exc) from exc
         async with app.session_maker() as session:
             try:
-                result = await SimulationService(
-                    SimulationRepository(session)
-                ).evaluate_session(
+                result = await SimulationService(SimulationRepository(session)).evaluate_session(
                     session_id,
                     actor=body.actor,
                     minimum_trading_days=body.minimum_trading_days,
@@ -574,9 +670,9 @@ async def sim_order_cancel(
         _validate_id("session", session_id)
         async with app.session_maker() as session:
             try:
-                row = await SimulationService(
-                    SimulationRepository(session)
-                ).cancel_order(session_id, order_id, actor=actor)
+                row = await SimulationService(SimulationRepository(session)).cancel_order(
+                    session_id, order_id, actor=actor
+                )
                 await session.commit()
             except Exception as exc:
                 await session.rollback()
@@ -738,9 +834,9 @@ async def sim_report(app: McpAppContext, session_id: str) -> ToolEnvelope:
         _validate_id("session", session_id)
         async with app.session_maker() as session:
             try:
-                report = await SimulationService(
-                    SimulationRepository(session)
-                ).build_report(session_id)
+                report = await SimulationService(SimulationRepository(session)).build_report(
+                    session_id
+                )
             except Exception as exc:
                 raise _map_sim_error(exc) from exc
             return cast(dict[str, Any], to_jsonable(report))
@@ -833,7 +929,8 @@ def register(mcp: MCPServer) -> None:
         description=(
             "创建模拟会话(写)。绑定已发布策略版本 + completed ResearchRun(RR- 前缀)"
             "+ 数据发布。源模式 source_mode(historical_replay / readonly_market)。"
-            "matching/risk 为撮合与风控配置(省略用默认)。"
+            "matching/risk 为撮合与风控配置。readonly_market 可启用 forward_decisions,"
+            "v2 行情事件通过 schema_version='v2' 启用。"
         ),
     )
     async def _session_create(
@@ -844,9 +941,14 @@ def register(mcp: MCPServer) -> None:
         data_release_id: str,
         source_mode: str,
         actor: str,
-        matching: dict[str, Any] | None = None,
+        matching: Annotated[
+            dict[str, Any] | None,
+            Field(description="v2 可用 etf_exchange_fee_rate 记录全佣内含经手费率。"),
+        ] = None,
         risk: dict[str, Any] | None = None,
         clock_speed: str = "1",
+        forward_decisions: bool = False,
+        schema_version: str | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await sim_session_create(
@@ -860,6 +962,8 @@ def register(mcp: MCPServer) -> None:
             matching=matching,
             risk=risk,
             clock_speed=clock_speed,
+            forward_decisions=forward_decisions,
+            schema_version=schema_version,
             actor=actor,
         )
 
@@ -931,10 +1035,10 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_sim_decision_submit",
         description=(
-            "提交结构化目标仓位决策(写)。输入 decision(含 decision_id/"
-            "source_run_id(RR-)/targets 列表),模拟 runner 据此生成订单——"
-            "agent 不直接创建订单。targets 含 symbol/target_quantity(期望总仓位,"
-            "非增量)/signal_trace_id/reason。"
+            "历史决策提交。decision 必填 decision_id、source_run_id(RR-)、"
+            "source_decision_id、actor、targets。目标必填 symbol、market、instrument_type、"
+            "asset_rule_key、target_quantity(目标总仓位)、signal_trace_id、reason。"
+            "前瞻和正式期货历史回放使用 finboard_sim_decision_forward。"
         ),
     )
     async def _decision_submit(
@@ -942,19 +1046,44 @@ def register(mcp: MCPServer) -> None:
         decision: dict[str, Any],
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
-        return await sim_decision_submit(
-            app_context(ctx), session_id, decision=decision
+        return await sim_decision_submit(app_context(ctx), session_id, decision=decision)
+
+    @mcp.tool(
+        name="finboard_sim_decision_forward",
+        description=(
+            "推进运行中会话的受控研究决策。v2 historical_replay 的期货会话必填 "
+            "actor、绑定的 source_run_id 和 source_decision_id。待当日收盘或结算达到 "
+            "futures_tsmom 冻结时点,按调仓计划原样读取整数手目标并生成追溯。"
+            "只读行情会话启用 forward_decisions 后,传 actor 和可选 trade_date 生成双 ETF "
+            "月末前瞻。成对传来源 ID 则读取另一份同版本已完成运行的冻结目标和信号。"
+        ),
+    )
+    async def _decision_forward(
+        session_id: str,
+        actor: str,
+        trade_date: str | None = None,
+        source_run_id: str | None = None,
+        source_decision_id: str | None = None,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await sim_decision_forward(
+            app_context(ctx),
+            session_id,
+            actor=actor,
+            trade_date=trade_date,
+            source_run_id=source_run_id,
+            source_decision_id=source_decision_id,
         )
 
     @mcp.tool(
         name="finboard_sim_market_event",
         description=(
-            "投递单条 OHLCV K 线驱动撮合(写,仅 running 会话接受)——agent 推进"
-            "模拟盘撮合的唯一入口。bar 字段:source_event_id(幂等)/symbol/market/"
-            "period(D1)/timestamp(ISO 带时区)/open/high/low/close/volume/amount/"
-            "actor/contract_id(期货必填)。返回 source_event_id/duplicate/fill_ids/"
-            "rejected_order_ids/equity/clock_at;同 source_event_id+同内容 → "
-            "duplicate=true,不同内容 → conflict;市场时钟禁止倒退。"
+            "投递单条行情(写,仅 running 会话)。bar 必填 source_event_id、symbol、market、"
+            "timestamp(带时区)、open、high、low、close。period 日线填 1d。期货必填 contract_id。"
+            "v2 另带 trade_date、available_at、phase(open/continuous/close/settlement),"
+            "开盘和连续交易带 tradable 与当时可见数量 observable_volume,期货结算带 "
+            "settlement_price。ETF 可记录 iopv 和 iopv_available_at。同一事件可幂等补投。"
+            "v2 期货同品种换月等旧腿全部成交后才用新观测撮合新腿。"
         ),
     )
     async def _market_event(
@@ -963,6 +1092,22 @@ def register(mcp: MCPServer) -> None:
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await sim_market_event(app_context(ctx), session_id, bar=bar)
+
+    @mcp.tool(
+        name="finboard_sim_corporate_action",
+        description=(
+            "向运行中的 v2 模拟会话投递 ETF 权益登记、现金到账或拆分。"
+            "event 必填 symbol、action_id、source、actor、trade_date、available_at、kind。"
+            "kind 为 cash_record、cash_payment 或 split。现金到账带 net_cash_per_unit,"
+            "拆分带 split_ratio。现金到账沿用登记事件的公告 ID 和来源。"
+        ),
+    )
+    async def _corporate_action(
+        session_id: str,
+        event: dict[str, Any],
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await sim_corporate_action(app_context(ctx), session_id, event=event)
 
     @mcp.tool(
         name="finboard_sim_session_evaluate",
@@ -996,9 +1141,7 @@ def register(mcp: MCPServer) -> None:
         actor: str,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
-        return await sim_order_cancel(
-            app_context(ctx), session_id, order_id, actor=actor
-        )
+        return await sim_order_cancel(app_context(ctx), session_id, order_id, actor=actor)
 
     @mcp.tool(
         name="finboard_sim_orders",
@@ -1068,6 +1211,7 @@ def register(mcp: MCPServer) -> None:
             "生成模拟会话绩效报告(只读)。含初始资金/最终权益/收益率/"
             "回撤/手续费/订单数/成交数,以及 simulation_is_not_return_proof="
             "true / automatic_live_promotion=false。"
+            "固定双 ETF 前瞻会话可读持仓月进度、月度权益和 IOPV 溢价贡献。"
         ),
     )
     async def _report(

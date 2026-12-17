@@ -273,8 +273,13 @@ def freeze(
     code_version: str,
     known_limitations: tuple[str, ...],
     report: dict[str, object],
+    release_id: str | None = None,
+    verified_scope: tuple[str, ...] = (),
+    source: str | None = None,
+    published_at: datetime | None = None,
 ) -> ResearchDatasetRelease:
-    release_id = f"desktop-full-{kind.value}-{base.end_date:%Y%m%d}-v2"
+    version = release_id or f"full-{base.end_date:%Y%m%d}-v2"
+    release_id = release_id or f"desktop-full-{kind.value}-{base.end_date:%Y%m%d}-v2"
     final = root / release_id
     if final.is_dir():
         return verify_dataset_release(final)
@@ -286,14 +291,18 @@ def freeze(
     with tempfile.TemporaryDirectory(dir=root, prefix=".execution-") as temporary:
         target = Path(temporary) / release_id
         (target / kind.value).mkdir(parents=True)
-        for group in frame.partition_by("symbol", maintain_order=True):
-            code = group["symbol"][0]
+        groups = (
+            [(code, frame.filter(pl.col("symbol") == code)) for code in verified_scope]
+            if verified_scope
+            else [(group["symbol"][0], group) for group in frame.partition_by("symbol", maintain_order=True)]
+        )
+        for code, group in groups:
             instrument = instruments[code]
             path = target / kind.value / f"{code}.parquet"
             group.write_parquet(path, compression="zstd")
             observed = group[event_day].drop_nulls()
             first_day, last_day = observed.min(), observed.max()
-            sources = tuple(sorted(set(group["source"])))
+            sources = tuple(sorted(set(group["source"]))) or ((source,) if source else ())
             warnings = []
             if daily:
                 issues = group.filter(
@@ -301,7 +310,7 @@ def freeze(
                 ).height
                 if issues:
                     warnings.append(f"rows_with_unresolved_evidence:{issues}")
-            else:
+            elif not verified_scope:
                 warnings.append("event_coverage_not_established")
             released.append(
                 replace(
@@ -310,8 +319,8 @@ def freeze(
                     artifact_checksum=_sha256_file(path),
                     artifact_size=path.stat().st_size,
                     row_count=group.height,
-                    start_date=first_day if isinstance(first_day, date) else base.start_date,
-                    end_date=last_day if isinstance(last_day, date) else base.end_date,
+                    start_date=first_day if not verified_scope and isinstance(first_day, date) else base.start_date,
+                    end_date=last_day if not verified_scope and isinstance(last_day, date) else base.end_date,
                     expected_sessions=group.height if daily else 0,
                     missing_sessions=0,
                     suspended_sessions=0,
@@ -319,7 +328,7 @@ def freeze(
                     duplicate_count=0,
                     pre_list_bars=0,
                     post_delist_bars=0,
-                    coverage_pct=Decimal("1") if daily else Decimal("0"),
+                    coverage_pct=Decimal("1") if daily or verified_scope else Decimal("0"),
                     ready=True,
                     issues=tuple(warnings),
                     sources=sources,
@@ -330,12 +339,12 @@ def freeze(
             release_id=release_id,
             storage_uri=release_id,
             dataset_name=kind.value,
-            version=f"full-{base.end_date:%Y%m%d}-v2",
-            source="tushare" if daily else "mixed",
+            version=version,
+            source=source or ("tushare" if daily else "mixed"),
             fields=fields,
             dataset_kind=kind,
             code_version=code_version,
-            published_at=datetime.now(UTC),
+            published_at=published_at or datetime.now(UTC),
             instruments=tuple(released),
             capabilities=tuple(_build_capabilities(released, ())),
             quality_status=DatasetQualityStatus.WARNINGS,

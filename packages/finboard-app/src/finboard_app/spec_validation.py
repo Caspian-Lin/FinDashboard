@@ -30,6 +30,8 @@ from finboard_backtest.research_run.contracts import (
     manifest_from_json,
     stable_checksum,
 )
+from finboard_backtest.research_run.futures_engine import FuturesResearchAdapter
+from finboard_backtest.research_run.futures_policy import FUTURES_INPUT_KEY
 from finboard_backtest.research_run.runner import ResearchRunCoordinator
 from finboard_backtest.research_run.signal_engine import build_signal_engine_adapter_factory
 from finboard_backtest.result import BacktestResult
@@ -57,8 +59,10 @@ async def freeze_spec_runner(
         if source["status"] != "completed":
             raise ValueError("spec_validation_requires_completed_baseline")
         manifest = manifest_from_json(source["manifest"])
-        if manifest.strategy_version is None or manifest.strategy_kind != "multi_factor":
-            raise ValueError("unsupported_spec_runner: published multi_factor version required")
+        if manifest.strategy_version is None or manifest.strategy_kind not in {
+            "multi_factor", "fixed_etf", "futures_tsmom",
+        }:
+            raise ValueError("unsupported_spec_runner: published research strategy version required")
         if experiment.version_stamp.strategy_kind != manifest.strategy_kind:
             raise ValueError("validation_strategy_kind_must_match_frozen_source")
         if experiment.strategy_params_space:
@@ -136,7 +140,8 @@ def preflight_frozen_policies(source: ResearchRunManifest) -> None:
     )
     from finboard_data.releases import FrozenReleaseProvider
 
-    _constraints_from_manifest(source)
+    if source.strategy_kind != "futures_tsmom":
+        _constraints_from_manifest(source)
     error = research_policy_gate_error(execution_model=source.strategy_spec.execution_model,
         fee_overrides=section_overrides(source.fee_config), execution_overrides=section_overrides(source.execution_config),
         validation_overrides=section_overrides(source.validation_config))
@@ -145,6 +150,9 @@ def preflight_frozen_policies(source: ResearchRunManifest) -> None:
     def provider(release_id: str) -> FrozenReleaseProvider:
         return FrozenReleaseProvider(release_root=os.getenv("FINBOARD_DATA_RELEASE_ROOT", "data_releases"),
             release_id=release_id, expected_checksum=next(r.checksum for r in source.dataset_releases if r.artifact_id == release_id))
+    if source.strategy_kind == "futures_tsmom":
+        FuturesResearchAdapter(provider).validate_manifest(source)
+        return
     bars = provider(_bars_release_ref(source, provider).artifact_id)
     preview = preview_universe_pool(source.strategy_spec.universe, bars.release.instruments,
         legacy_suspension_count=not source.requires_execution_session_bar,
@@ -218,6 +226,17 @@ async def preflight_spec_window(session: AsyncSession, source: ResearchRunManife
     missing = {node.source for node in source.strategy_spec.feature_graph.nodes if node.source and node.source.startswith(("p_", "u_")) and f"factor:{node.source}" not in covered}
     if missing:
         raise ValueError(f"validation_factor_series_required: {sorted(missing)}")
+
+
+def effective_spec_fee_policy(manifest: ResearchRunManifest) -> dict[str, Any]:
+    overrides = section_overrides(manifest.fee_config)
+    if manifest.strategy_kind == "futures_tsmom":
+        return {
+            "rules": manifest.parameters[FUTURES_INPUT_KEY],
+            "cost_multiplier": manifest.fee_config.get("cost_multiplier", 1),
+            "slippage_bps": overrides.get("slippage_bps", manifest.strategy_spec.execution_model.slippage_bps),
+        }
+    return merge_fee_overrides(manifest.strategy_spec.execution_model, overrides).model_dump(mode="json")
 
 
 def stress_fee_configuration(source: ResearchRunManifest, overrides: dict[str, object]) -> dict[str, Any]:
@@ -406,9 +425,7 @@ async def spec_trial_runner_factory(
                 "result_checksum": record.result_checksum,
                 "baseline_run_id": source.run_id,
                 "window": manifest.parameters["research_window"],
-                "effective_fee": merge_fee_overrides(
-                    source.strategy_spec.execution_model, section_overrides(manifest.fee_config)
-                ).model_dump(mode="json"),
+                "effective_fee": effective_spec_fee_policy(manifest),
                 "overrides": config_overrides or {},
                 "fill_count": report.fill_count,
                 "research_metrics": {"annualized_return": report.annualized_return,

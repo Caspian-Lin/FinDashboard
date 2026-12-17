@@ -63,6 +63,8 @@ const portableKinds = new Set([
   "industry_memberships",
   "equity_execution_daily",
   "corporate_actions",
+  "futures_execution_daily",
+  "futures_intraday",
 ]);
 
 function uploadForPreview(file: File, onProgress: (percent: number) => void): Promise<BundlePreview> {

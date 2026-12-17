@@ -114,6 +114,7 @@ const SIMULATION_TARGET_RULES = [
   { key: "equity_etf", label: { zh: "股票 ETF（100 份/手）", en: "Stock ETF (100 shares/lot)" }, instrumentType: "etf" },
   { key: "a_share_stock", label: { zh: "A 股股票（100 股/手）", en: "A-share stock (100 shares/lot)" }, instrumentType: "stock" },
   { key: "cross_border_etf", label: { zh: "跨境 ETF（T+0）", en: "Cross-border ETF (T+0)" }, instrumentType: "etf" },
+  { key: "commodity_etf", label: { zh: "商品 ETF（100 份/手）", en: "Commodity ETF (100 shares/lot)" }, instrumentType: "etf" },
   { key: "bond_etf", label: { zh: "债券 ETF（10 份/手）", en: "Bond ETF (10 shares/lot)" }, instrumentType: "etf" },
   { key: "money_market_etf", label: { zh: "货币 ETF（T+0）", en: "Money market ETF (T+0)" }, instrumentType: "etf" },
 ] as const;
@@ -243,6 +244,9 @@ function SessionDetail({
   const [actionActor, setActionActor] = useState("console");
   const [tab, setTab] = useState("positions");
   const [decisionOpen, setDecisionOpen] = useState(false);
+  const [replayDecisionOpen, setReplayDecisionOpen] = useState(false);
+  const forwardDecisions = session.config.forward_decisions === true;
+  const sessionEvidenceV2 = session.config.schema_version === "v2";
   const [marketEventOpen, setMarketEventOpen] = useState(false);
   const [decisionId, setDecisionId] = useState("");
   const [sourceDecisionId, setSourceDecisionId] = useState("");
@@ -307,6 +311,14 @@ function SessionDetail({
     }
   };
 
+  const forwardMutation = useMutation({
+    mutationFn: () => simulationApi.advanceForwardDecision(session.session_id, actionActor.trim()),
+    onSuccess: (result) => {
+      setDecisionResult({ orderCount: result.orders.length, duplicate: result.duplicate });
+      invalidateSession();
+    },
+  });
+
   const startMutation = useMutation({
     mutationFn: () => simulationApi.startSession(session.session_id, actionActor),
     onSuccess: invalidateSession,
@@ -329,6 +341,21 @@ function SessionDetail({
   const status = detail.status;
   const actorInvalid = actionActor.trim() === "";
   const sourceRunId = detail.validation_run_id ?? session.validation_run_id ?? "";
+  const replayDecisionAvailable = sessionEvidenceV2 && detail.source_mode === "historical_replay";
+  const replayDecisionValid = status === "running" && !actorInvalid &&
+    /^RR-/.test(sourceRunId) && sourceDecisionId.trim() !== "";
+  const replayDecisionMutation = useMutation({
+    mutationFn: () => simulationApi.advanceForwardDecision(session.session_id, actionActor.trim(), {
+      source_run_id: sourceRunId,
+      source_decision_id: sourceDecisionId.trim(),
+    }),
+    onSuccess: (result) => {
+      setDecisionResult({ orderCount: result.orders.length, duplicate: result.duplicate });
+      setReplayDecisionOpen(false);
+      setSourceDecisionId("");
+      invalidateSession();
+    },
+  });
   const targetRule =
     SIMULATION_TARGET_RULES.find((item) => item.key === targetRuleKey) ??
     SIMULATION_TARGET_RULES[0];
@@ -562,24 +589,52 @@ function SessionDetail({
                     {archiveMutation.isPending ? tl({ zh: "归档中…", en: "Archiving…" }) : tl({ zh: "归档", en: "Archive" })}
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={status !== "running" || actorInvalid}
-                  onClick={openDecisionDialog}
-                >
-                  <Plus className="h-4 w-4" />
-                  {tl({ zh: "提交目标仓位", en: "Submit target position" })}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={status !== "running"}
-                  onClick={() => setMarketEventOpen(true)}
-                >
-                  <Play className="h-4 w-4" />
-                  {tl({ zh: "推进一根行情", en: "Advance one bar" })}
-                </Button>
+                {replayDecisionAvailable && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid}
+                    onClick={() => {
+                      replayDecisionMutation.reset();
+                      setReplayDecisionOpen(true);
+                    }}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "回放期货决策", en: "Replay futures decision" })}
+                  </Button>
+                )}
+                {forwardDecisions ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid || forwardMutation.isPending}
+                    onClick={() => forwardMutation.mutate()}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "生成月末决策", en: "Generate month-end decision" })}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running" || actorInvalid}
+                    onClick={openDecisionDialog}
+                  >
+                    <Plus className="h-4 w-4" />
+                    {tl({ zh: "提交目标仓位", en: "Submit target position" })}
+                  </Button>
+                )}
+                {!sessionEvidenceV2 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={status !== "running"}
+                    onClick={() => setMarketEventOpen(true)}
+                  >
+                    <Play className="h-4 w-4" />
+                    {tl({ zh: "推进一根行情", en: "Advance one bar" })}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -595,6 +650,16 @@ function SessionDetail({
                   {tl({ zh: "刷新数据", en: "Refresh data" })}
                 </Button>
               </div>
+              {sessionEvidenceV2 && (
+                <p className="text-xs text-muted-foreground">
+                  {tl({ zh: "通过行情事件 API 提交开盘、盘中、收盘或结算数据。", en: "Send open, intraday, close or settlement data through the market-events API." })}
+                </p>
+              )}
+              {forwardMutation.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {errorMessage(forwardMutation.error, tl({ zh: "无法生成月末决策", en: "Unable to generate month-end decision" }))}
+                </p>
+              )}
               {startMutation.isError && (
                 <p className="text-sm text-destructive">
                   {errorMessage(startMutation.error, tl({ zh: "启动失败", en: "Failed to start" }))}
@@ -892,6 +957,44 @@ function SessionDetail({
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        <Dialog open={replayDecisionOpen} onOpenChange={setReplayDecisionOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{tl({ zh: "回放期货决策", en: "Replay futures decision" })}</DialogTitle>
+              <DialogDescription>
+                {tl({
+                  zh: "先提交决策当日收盘行情。服务端从绑定的期货运行提取冻结目标。",
+                  en: "Send the decision day's close first. The server reads frozen targets from the bound futures run.",
+                })}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="replay-decision-source">{tl({ zh: "来源决策 ID", en: "Source decision ID" })}</Label>
+              <Input
+                id="replay-decision-source"
+                value={sourceDecisionId}
+                onChange={(event) => setSourceDecisionId(event.target.value)}
+                className="font-mono text-xs"
+              />
+              {replayDecisionMutation.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {errorMessage(replayDecisionMutation.error, tl({ zh: "无法回放决策", en: "Unable to replay decision" }))}
+                </p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setReplayDecisionOpen(false)}>
+                {tl({ zh: "取消", en: "Cancel" })}
+              </Button>
+              <Button
+                disabled={!replayDecisionValid || replayDecisionMutation.isPending}
+                onClick={() => replayDecisionMutation.mutate()}
+              >
+                {tl({ zh: "回放", en: "Replay" })}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
         <ReplayBarDialog
           session={detail}
           open={marketEventOpen}
@@ -1111,6 +1214,13 @@ function LedgerTable({ rows }: { rows: SimulationLedgerEntry[] }) {
 
 function ReportView({ report }: { report: SimulationReport }) {
   const { tl } = useT();
+  const observation = report.fixed_etf_observation;
+  const monthStatus: Record<string, string> = {
+    complete: tl({ zh: "完整", en: "Complete" }),
+    incomplete: tl({ zh: "持仓或收盘缺口", en: "Position or close missing" }),
+    in_progress: tl({ zh: "进行中", en: "In progress" }),
+    calendar_missing: tl({ zh: "日历待补", en: "Calendar needed" }),
+  };
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
@@ -1143,6 +1253,59 @@ function ReportView({ report }: { report: SimulationReport }) {
           value={formatNumber(report.total_trades, 0)}
         />
       </div>
+
+      {observation && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">
+              {tl({ zh: "完整持仓月", en: "Full holding months" })}{" "}
+              {observation.complete_holding_months} / {observation.target_holding_months}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {observation.months.length > 0 ? (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tl({ zh: "月份", en: "Month" })}</TableHead>
+                    <TableHead>{tl({ zh: "状态", en: "Status" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "权益", en: "Equity" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "净收益", en: "Net return" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "回撤", en: "Drawdown" })}</TableHead>
+                    <TableHead className="text-right">{tl({ zh: "佣金", en: "Commission" })}</TableHead>
+                    <TableHead className="text-right">
+                      {tl({ zh: "纳指 ETF 溢价贡献", en: "Nasdaq ETF premium impact" })}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {observation.months.map((month) => (
+                    <TableRow key={month.month}>
+                      <TableCell>{month.month}</TableCell>
+                      <TableCell>{monthStatus[month.status] ?? month.status}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(month.closing_equity)}</TableCell>
+                      <TableCell className="text-right">{formatPercent(month.net_return)}</TableCell>
+                      <TableCell className="text-right">{formatPercent(month.max_drawdown)}</TableCell>
+                      <TableCell className="text-right">{formatCurrency(month.commission_paid)}</TableCell>
+                      <TableCell className="text-right" title={month.nasdaq_iopv_missing_dates.join(", ")}>
+                        {month.nasdaq_iopv_missing_dates.length > 0
+                          ? tl({ zh: "IOPV 缺失", en: "IOPV missing" })
+                          : formatPercent(month.nasdaq_premium_return)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {observation.status === "ledger_window_limit"
+                  ? tl({ zh: "账本超过报告读取上限", en: "Ledger exceeds the report read limit" })
+                  : tl({ zh: "等待首次 ETF 持仓收盘", en: "Waiting for the first ETF holding close" })}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-3">
@@ -1317,6 +1480,17 @@ function CreateSessionDialog({
   const [strategyId, setStrategyId] = useState("");
   const [strategyVersion, setStrategyVersion] = useState("1");
   const [sourceMode, setSourceMode] = useState("historical_replay");
+  const [timedEvidence, setTimedEvidence] = useState(false);
+  const [monthEnd, setMonthEnd] = useState(false);
+  const [stress, setStress] = useState(false);
+  const [allowShort, setAllowShort] = useState(false);
+  const [maxOrderValue, setMaxOrderValue] = useState("100000");
+  const [maxSymbolValue, setMaxSymbolValue] = useState("150000");
+  const forward = timedEvidence && sourceMode === "readonly_market" && monthEnd;
+  const validLimits = [maxOrderValue, maxSymbolValue].every((value) => {
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount > 0;
+  });
   const [validationRunId, setValidationRunId] = useState("");
   const [dataReleaseId, setDataReleaseId] = useState("");
   const [actor, setActor] = useState("console");
@@ -1335,6 +1509,24 @@ function CreateSessionDialog({
         data_release_id: dataReleaseId.trim(),
         source_mode: sourceMode,
         actor: actor.trim(),
+        ...(timedEvidence ? {
+          schema_version: "v2",
+          forward_decisions: forward,
+          matching: forward ? {
+            max_prior_turnover_share: stress ? 0.0025 : 0.01,
+            max_open_trading_days: 5,
+            slippage_bps: stress ? 20 : 5,
+            minimum_slippage_ticks: 0.5,
+            defer_sale_proceeds: true,
+            etf_commission_rate: 0.0003,
+            etf_commission_min: 5,
+          } : {},
+          risk: {
+            max_order_value: Number(maxOrderValue),
+            max_symbol_position_value: Number(maxSymbolValue),
+            allow_short: !forward && allowShort,
+          },
+        } : {}),
       }),
     onSuccess: (sess) => {
       void queryClient.invalidateQueries({
@@ -1356,7 +1548,8 @@ function CreateSessionDialog({
     dataReleaseId.trim() !== "" &&
     actor.trim() !== "" &&
     strategyVersion.trim() !== "" &&
-    !Number.isNaN(Number(strategyVersion));
+    !Number.isNaN(Number(strategyVersion)) &&
+    (!timedEvidence || validLimits);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1438,6 +1631,47 @@ function CreateSessionDialog({
                 className="font-mono"
               />
             </div>
+          </div>
+          <div className="space-y-3">
+            <Label className="flex items-center gap-2 leading-normal">
+              <input
+                type="checkbox"
+                checked={timedEvidence}
+                onChange={(e) => setTimedEvidence(e.target.checked)}
+              />
+              {tl({ zh: "使用开盘、盘中和结算行情", en: "Use timed market and settlement data" })}
+            </Label>
+            {timedEvidence && sourceMode === "readonly_market" && (
+              <Label className="flex items-center gap-2 leading-normal">
+                <input type="checkbox" checked={monthEnd} onChange={(e) => setMonthEnd(e.target.checked)} />
+                {tl({ zh: "固定等权 ETF 月末前瞻", en: "Forward month-end decisions for fixed-weight ETFs" })}
+              </Label>
+            )}
+            {timedEvidence && (
+              <>
+                {forward ? (
+                  <Label className="flex items-center gap-2 leading-normal">
+                    <input type="checkbox" checked={stress} onChange={(e) => setStress(e.target.checked)} />
+                    {tl({ zh: "压力档（0.25% 容量、20 bp 滑点）", en: "Stress case (0.25% capacity, 20 bp slippage)" })}
+                  </Label>
+                ) : (
+                  <Label className="flex items-center gap-2 leading-normal">
+                    <input type="checkbox" checked={allowShort} onChange={(e) => setAllowShort(e.target.checked)} />
+                    {tl({ zh: "允许期货空头", en: "Allow short futures positions" })}
+                  </Label>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="sess-max-order">{tl({ zh: "单笔委托上限（元）", en: "Max order value (CNY)" })}</Label>
+                    <Input id="sess-max-order" type="number" min="1" value={maxOrderValue} onChange={(e) => setMaxOrderValue(e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="sess-max-symbol">{tl({ zh: "单标的持仓上限（元）", en: "Max position value (CNY)" })}</Label>
+                    <Input id="sess-max-symbol" type="number" min="1" value={maxSymbolValue} onChange={(e) => setMaxSymbolValue(e.target.value)} />
+                  </div>
+                </div>
+              </>
+            )}
           </div>
           <div className="space-y-2">
             <Label htmlFor="sess-release">{tl({ zh: "数据发布 ID（必填）", en: "Data release ID (required)" })}</Label>

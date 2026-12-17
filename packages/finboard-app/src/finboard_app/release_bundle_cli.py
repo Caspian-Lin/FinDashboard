@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -21,8 +22,10 @@ from finboard_app.release_bundle import (
 from finboard_app.research_audit import ResearchAuditEvent, ResearchAuditRecorder
 from finboard_app.research_operation import OperationSource, ResearchOperationContext
 from finboard_backtest.research_run import ResearchActorType
+from finboard_data.futures_bundle import build_futures_bundle
+from finboard_data.futures_replay import futures_replay_events
 from finboard_data.release_bundle import ReleaseBundleError
-from finboard_data.releases import DatasetReleaseError
+from finboard_data.releases import DatasetReleaseError, FrozenReleaseProvider
 from finboard_persistence import create_async_engine, session_factory
 
 bundle_cli = typer.Typer(help="导入或导出不可变的研究数据发布")
@@ -31,6 +34,58 @@ _CLI_CONTEXT = ResearchOperationContext("user:cli", ResearchActorType.HUMAN, Ope
 
 def _output(value: object) -> None:
     typer.echo(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+@bundle_cli.command("build-futures")
+def build_futures_command(
+    output: Annotated[Path, typer.Argument(help="输出 ZIP 路径")],
+    contracts: Annotated[Path, typer.Option("--contracts", help="合约 JSONL")],
+    daily: Annotated[Path, typer.Option("--daily", help="逐日行情和规则 JSONL")],
+    calendar: Annotated[Path, typer.Option("--calendar", help="交易所日历 JSONL")],
+    source: Annotated[str, typer.Option("--source", help="执行日表行情供应源 ID")],
+    release_prefix: Annotated[str, typer.Option("--release-prefix", help="新发布 ID 前缀")],
+    start: Annotated[datetime, typer.Option("--start", formats=["%Y-%m-%d"])],
+    end: Annotated[datetime, typer.Option("--end", formats=["%Y-%m-%d"])],
+    intraday: Annotated[Path | None, typer.Option("--intraday", help="分钟或一档快照 JSONL")] = None,
+    intraday_source: Annotated[str | None, typer.Option("--intraday-source", help="盘中样本供应源 ID")] = None,
+) -> None:
+    """验证本地期货文件并离线构包。用 bundle preview/import 登记。"""
+    try:
+        result = build_futures_bundle(
+            output, contracts_file=contracts, daily_file=daily, calendar_file=calendar,
+            release_prefix=release_prefix, source=source, start=start.date(), end=end.date(),
+            intraday_file=intraday, intraday_source=intraday_source,
+        )
+    except (ValueError, OSError) as exc:
+        typer.echo(f"期货数据构包失败: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    _output(result.summary())
+
+
+
+@bundle_cli.command("export-futures-replay")
+def export_futures_replay_command(
+    execution_release: Annotated[str, typer.Option("--execution-release")],
+    intraday_release: Annotated[str, typer.Option("--intraday-release")],
+    symbols: Annotated[list[str], typer.Option("--symbol")],
+    start: Annotated[datetime, typer.Option("--start", formats=["%Y-%m-%d"])],
+    end: Annotated[datetime, typer.Option("--end", formats=["%Y-%m-%d"])],
+) -> None:
+    """导出有真实可见时点的历史分钟和结算事件。输出 JSONL。"""
+    try:
+        root = release_root()
+        rows, snapshots = asyncio.run(futures_replay_events(
+            FrozenReleaseProvider(release_root=root, release_id=execution_release),
+            FrozenReleaseProvider(release_root=root, release_id=intraday_release),
+            symbols, start.date(), end.date(),
+        ))
+    except (ValueError, DatasetReleaseError, OSError) as exc:
+        typer.echo(f"期货回放导出失败: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for event in rows:
+        typer.echo(json.dumps(event, ensure_ascii=False))
+    if snapshots:
+        typer.echo(f"冻结一档快照 {snapshots} 条。保留作查询。回放成交只使用完整分钟。", err=True)
 
 
 @bundle_cli.command("export")

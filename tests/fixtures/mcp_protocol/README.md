@@ -5,7 +5,7 @@
 | 文件 | 锁定内容 | 何时需要更新 |
 |---|---|---|
 | `envelope.schema.json` | 统一响应信封 `ToolEnvelope` 的字段、`status` / `error.kind` 枚举、`OP-` ID 形态 | 改 `finboard_mcp/envelope.py` 的信封 / 错误分类 |
-| `tool_input_schemas.json` | 少量**入口工具**的调用参数 JSON Schema 快照(topic_read / topic_write / source_check / run_list / run_queue / job_wait) | 改对应工具的入参签名 |
+| `tool_input_schemas.json` | 少量**入口工具**的调用参数 JSON Schema 快照(topic_read / topic_write / source_check / run_list / run_queue / job_wait / sim_session_create / sim_decision_forward) | 改对应工具的入参签名 |
 
 约定:
 

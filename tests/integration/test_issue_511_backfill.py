@@ -92,6 +92,7 @@ from finboard_persistence.models import (
     TradeCalModel,
 )
 from finboard_persistence.trade_calendar_repo import TradeCalRepository
+from finboard_shared.types import InstrumentType, Market
 from tests.integration.test_report_export_mcp_e2e import _make_app
 
 pytestmark = pytest.mark.asyncio
@@ -739,6 +740,45 @@ class TestSourceIsolation:
         assert published["release_id"] != release_id_for("bars", result.request_id, "qfq", "tushare")
         retry = await _submit(db_session, spec, key="tushare-raw-bars")
         assert retry.request_id == result.request_id
+
+    async def test_tushare_raw_etf_uses_a_bounded_registered_scope(
+        self, db_session: AsyncSession, calendar: None,
+        maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from finboard_persistence import EtfMetadataRepository
+
+        symbols = ("513100.SH", "518880.SH")
+        await EtfMetadataRepository(db_session).register_catalog(list(symbols), dry_run=False)
+        await db_session.commit()
+        spec = BackfillRequestSpec(
+            scope=DataScopeSpec(
+                universe=ScopeUniverse(
+                    explicit_symbols=symbols, markets=(Market.A_SHARE,), instrument_types=(InstrumentType.ETF,),
+                ),
+                decision=ScopeDecisionWindow(start=_SEED_START, end=_SEED_END),
+                datasets=ScopeDatasets(required=(CatalogDataset.BARS,)),
+                bars_adjustment="none",
+            ),
+            datasets=(BackfillDatasetSpec(
+                dataset=CatalogDataset.BARS, source="tushare", adjustment="none", publish=True,
+            ),),
+        )
+        result = await _submit(db_session, spec, key="tushare-raw-etf")
+        assert result.plan.blockers == ()
+        assert result.plan.items[0].symbols == symbols
+        update_cache = AsyncMock(return_value=True)
+        monkeypatch.setattr(
+            "finboard_backtest.background_jobs.executors._providers.build_bar_provider",
+            Mock(return_value=Mock(update_cache=update_cache)),
+        )
+        harness = _StrictHarness(maker)
+        outcome, error = await _execute(maker, result.request_id, harness=harness)
+        assert error is None, error
+        assert outcome is not None
+        assert outcome.status == "succeeded"
+        assert [call.args[0].code for call in update_cache.await_args_list] == list(symbols)
+        assert all(call.kwargs["adjust"] == "none" for call in update_cache.await_args_list)
+        assert harness.calls["dataset_publish"][0]["publish_source"] == "tushare"
 
     @pytest.mark.parametrize("source", ["tushare", "Tushare"])
     async def test_tushare_bars_reuses_only_same_source_coverage(

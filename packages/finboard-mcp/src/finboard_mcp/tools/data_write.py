@@ -792,13 +792,28 @@ async def etf_sync(
     *,
     dry_run: bool = True,
     enrich_codes: list[str] | None = None,
+    catalog_symbols: list[str] | None = None,
 ) -> ToolEnvelope:
-    """批量同步 ETF 元数据(akshare → 分类 → 写库 / 预览)。
+    """使用受控目录定向登记,或从 akshare 批量同步 ETF 元数据。
 
     ``dry_run=True``(默认)只预览不写入;``dry_run=False`` 实际写库。
     """
 
     async def _do() -> dict[str, Any]:
+        if catalog_symbols is not None:
+            if enrich_codes:
+                raise McpToolError("invalid_argument", "catalog_symbols 与 enrich_codes 互斥")
+            async with app.session_maker() as session:
+                try:
+                    items = await EtfMetadataRepository(session).register_catalog(
+                        catalog_symbols, dry_run=dry_run,
+                    )
+                except ValueError as exc:
+                    raise McpToolError("invalid_argument", str(exc)) from exc
+                if not dry_run:
+                    await session.commit()
+                return {"items": items, "dry_run": dry_run}
+
         from finboard_data.assets import (
             AkShareEtfMetadataSource,
             EtfClassifier,
@@ -857,7 +872,10 @@ async def etf_sync(
     return await run_tool(
         audit=app.audit,
         tool_name="finboard.etf.sync",
-        arguments={"dry_run": dry_run, "enrich_codes": enrich_codes},
+        arguments={
+            "dry_run": dry_run, "enrich_codes": enrich_codes,
+            **({"catalog_symbols": catalog_symbols} if catalog_symbols is not None else {}),
+        },
         handler=_do,
     )
 
@@ -1256,6 +1274,8 @@ def register(mcp: MCPServer) -> None:
             "[写] 批量同步 ETF 元数据(akshare → 分类 → 写库 / 预览)。"
             "参数:dry_run(默认 True 只预览不写入,显式 False 才写库)/ "
             "enrich_codes(额外拉单基金档案补充的标的列表)。"
+            "传 catalog_symbols=[513100.SH,518880.SH] 可定向登记并分类,不调用上游,"
+            "与 enrich_codes 互斥,返回 {items, dry_run}。"
             "返回 {total, to_insert, to_update, skipped_override, needs_review, "
             "auto_adopted, dry_run}。写操作需要对应客户端作用域。"
         ),
@@ -1263,10 +1283,12 @@ def register(mcp: MCPServer) -> None:
     async def _etf_sync(
         dry_run: bool = True,
         enrich_codes: list[str] | None = None,
+        catalog_symbols: list[str] | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await etf_sync(
-            app_context(ctx), dry_run=dry_run, enrich_codes=enrich_codes
+            app_context(ctx), dry_run=dry_run, enrich_codes=enrich_codes,
+            catalog_symbols=catalog_symbols,
         )
 
     @mcp.tool(

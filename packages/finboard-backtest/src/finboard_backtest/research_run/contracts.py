@@ -647,6 +647,8 @@ class ResearchFill:
     tax: Decimal = Decimal("0")
     slippage: Decimal = Decimal("0")
     filled_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    trading_date: date | None = None
+    contract_multiplier: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not self.research_fill_id.startswith("RR-"):
@@ -656,6 +658,12 @@ class ResearchFill:
         if min(self.commission, self.tax, self.slippage) < 0:
             raise ValueError("成交费用不能为负")
         _require_aware(self.filled_at, "ResearchFill.filled_at")
+        if (self.trading_date is None) != (self.contract_multiplier is None):
+            raise ValueError("期货成交须同时记录交易日和合约乘数")
+        if self.contract_multiplier is not None and (
+            not self.contract_multiplier.is_finite() or self.contract_multiplier <= 0
+        ):
+            raise ValueError("期货成交合约乘数必须是有限正数")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1576,6 +1584,9 @@ def _to_json_value(value: object) -> JsonValue:
             payload.pop("stamp_duty_schedule", None)
         if isinstance(value, ResearchRunReport) and value.exposure_benchmark is None:
             payload.pop("exposure_benchmark", None)
+        if isinstance(value, ResearchFill) and value.trading_date is None:
+            payload.pop("trading_date", None)
+            payload.pop("contract_multiplier", None)
         if isinstance(value, ResearchOrder) and value.raw_open is None:
             payload.pop("raw_open", None)
         if isinstance(value, LedgerSnapshot):

@@ -1023,6 +1023,10 @@ def _rebuild_fill(value: object, label: str) -> ResearchFill:
         filled_at=_as_datetime(
             _field(item, "filled_at", label), f"{label}.filled_at"
         ),
+        trading_date=_as_date(item["trading_date"], f"{label}.trading_date")
+        if "trading_date" in item else None,
+        contract_multiplier=_as_decimal(item["contract_multiplier"], f"{label}.contract_multiplier")
+        if "contract_multiplier" in item else None,
     )
 
 

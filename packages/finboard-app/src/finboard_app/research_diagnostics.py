@@ -181,14 +181,15 @@ async def interval_report(
                     await session.execute(
                         text("""
                 SELECT count(*) AS fill_count,
-                  COALESCE(sum((f->>'quantity')::numeric*(f->>'price')::numeric),0) AS notional,
+                  COALESCE(sum((f->>'quantity')::numeric*(f->>'price')::numeric
+                    *COALESCE((f->>'contract_multiplier')::numeric,1)),0) AS notional,
                   COALESCE(sum((f->>'commission')::numeric),0) AS commission,
                   COALESCE(sum((f->>'tax')::numeric),0) AS tax,
                   COALESCE(sum((f->>'slippage')::numeric),0) AS slippage
                 FROM research_run_artifacts a CROSS JOIN LATERAL
                   jsonb_array_elements(a.payload::jsonb->'fills') f
                 WHERE a.run_id=:run_id AND a.stage='fills'
-                  AND left(f->>'filled_at',10) BETWEEN :start AND :end
+                  AND COALESCE(f->>'trading_date',left(f->>'filled_at',10)) BETWEEN :start AND :end
             """),
                         {"run_id": run_id, "start": lo.isoformat(), "end": hi.isoformat()},
                     )
@@ -227,7 +228,7 @@ async def interval_report(
             metrics["shortfall"] = {
                 "amount": str(shortfall["shortfall"]), "requested_notional": str(denominator),
                 "ratio": float(shortfall["shortfall"] / denominator) if denominator else None,
-                "axis": "business_date of matching decision ledger/rebalance plan; fills above use actual filled_at",
+                "axis": "decision business_date for shortfall; futures trading_date or filled_at date for fills",
                 "denominator_definition": "sum(abs(rebalance instruction estimated_value)); includes rejected and partial orders",
                 "order_reasons": [dict(r) for r in reasons],
                 "limitation": "shortfall is modeled unfilled value, not PnL, realized slippage or capacity limit",
