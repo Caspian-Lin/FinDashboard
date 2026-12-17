@@ -8,6 +8,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
 from finboard_app.research_explanation import decision_evidence, explain
+from finboard_app.research_interview import preview_interview
 from finboard_app.research_operation import ResearchOperationContext
 from finboard_app.research_topic_lifecycle import TopicWriteConflictError
 from finboard_app.research_workspace import (
@@ -37,16 +38,33 @@ async def call(app: McpAppContext, operation: str, arguments: dict[str, Any]) ->
 
     async def perform() -> dict[str, Any]:
         async with app.session_maker() as session:
-            if operation == "write":
+            if operation == "interview_preview":
+                return await preview_interview(session, **args)
+            if operation in {"write", "interview_save"}:
                 identity = getattr(app, "identity", None)
                 # issue #518:服务端身份上下文(actor/source/client_id 不可由载荷覆盖)。
                 context = ResearchOperationContext.for_mcp(
                     client_id=identity.client_id if identity is not None else None
                 )
                 try:
-                    return await workspace_write(
-                        session, actor="agent:mcp", context=context, **args
-                    )
+                    if operation == "interview_save":
+                        return await workspace_write(
+                            session,
+                            actor="agent:mcp",
+                            context=context,
+                            operation="interview_save",
+                            topic_id=args.get("topic_id"),
+                            expected_revision=args.get("expected_revision"),
+                            idempotency_key=args.get("idempotency_key"),
+                            payload={
+                                "mode": args.get("mode"),
+                                "answers": args.get("answers", {}),
+                                "preview_checksum": args.get("preview_checksum"),
+                            },
+                        )
+                    if args.get("operation") == "interview_save":
+                        raise ValueError("请使用 finboard_topic_interview_save 保存访谈")
+                    return await workspace_write(session, actor="agent:mcp", context=context, **args)
                 except TopicWriteConflictError as exc:
                     # Structured 409 equivalent: state/revision conflicts are not
                     # invalid arguments. ToolError has no details field, so the
@@ -69,16 +87,80 @@ async def call(app: McpAppContext, operation: str, arguments: dict[str, Any]) ->
                 return await source_fact(session, args, Path(app.settings.research_docs_dir))
             return await decision_evidence(session, **args)
 
+    # The generic sensitive-value summary still stores a prefix. Keep all
+    # answers, including short budgets and rejected fields, out of audit logs.
+    audit_args = args
+    if operation.startswith("interview_") or args.get("operation") == "interview_save":
+        audit_args = {
+            "topic_id": args.get("topic_id"),
+            "expected_revision": args.get("expected_revision"),
+            "mode": args.get("mode") if args.get("mode") in ("draft", "confirm") else None,
+        }
     return await run_tool(
         audit=app.audit,
         tool_name=f"finboard.workspace.{operation}",
-        arguments=args,
+        arguments=audit_args,
         handler=perform,
-        sensitive=("payload",),
+        sensitive=("payload", "answers"),
     )
 
 
 def register(mcp: MCPServer) -> None:
+    @mcp.tool(
+        name="finboard_topic_interview_preview",
+        description=(
+            "外部助手访谈。只读,无需文档或目标版本。不传参数取首问,传 topic_id 续接,"
+            "answers 是新增或修正的结构化答案,null 清空单项。只追问 next_question,"
+            "ready 后向用户展示 question、review、criteria、assumptions。"
+            "scope=one|watchlist|main_board|a_shares,前两种给 symbols 如 ['000001.SZ'],"
+            "signal=trend|value|quality|combined|pullback。pullback 是主板五日跌幅至少 8% 加 PE/PB、换手、低波动筛选。"
+            "horizon_sessions 整数 1-250。success=net_gain|touch|close_above|close_confirmed|exit_net_gain,"
+            "除固定持有到期 net_gain 外均填 target_pct 百分数 (0,100]。"
+            "opportunity_fit=check_evidence 仅提示可核对机会证据,其他问题不能套用。"
+            "check=close|intraday|weekly,loss_limit_pct 百分数 (0,100) 或 observe 暂不设线。"
+            "min_success_pct 可选期望达标比例 (0,100],budget_cny 可选整数元。不要传对话、账户或凭据。"
+        ),
+    )
+    async def interview_preview(
+        topic_id: str | None = None,
+        answers: dict[str, Any] | None = None,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(
+            app_context(ctx), "interview_preview", {"topic_id": topic_id, "answers": answers or {}}
+        )
+
+    @mcp.tool(
+        name="finboard_topic_interview_save",
+        description=(
+            "仅保存研究访谈,不启动任务。首次 mode=draft 传 answers 和唯一 idempotency_key,"
+            "续填 draft 或修订 confirm 传 topic_id、expected_revision 和同预览的 answers 增量。"
+            "用户核对后才用 mode=confirm,并带 finboard_topic_interview_preview 的 preview_checksum。"
+            "服务端冻结访谈来源、生成目标版本,冲突须重新预览。回显摘要及 links。"
+        ),
+    )
+    async def interview_save(
+        mode: str,
+        answers: dict[str, Any] | None = None,
+        topic_id: str | None = None,
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
+        preview_checksum: str | None = None,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(
+            app_context(ctx),
+            "interview_save",
+            {
+                "mode": mode,
+                "answers": answers or {},
+                "topic_id": topic_id,
+                "expected_revision": expected_revision,
+                "idempotency_key": idempotency_key,
+                "preview_checksum": preview_checksum,
+            },
+        )
+
     @mcp.tool(
         name="finboard_source_check",
         description="核验引用是否存在、版本/checksum,输出自动事实;研究文档为canonical,不自动接受agent结论。",

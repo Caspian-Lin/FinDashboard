@@ -42,6 +42,7 @@ _EXPECTED_TOOLS = {
     "finboard_decision_projection", "finboard_research_stress",
     "finboard_source_check",
     "finboard_topic_read", "finboard_topic_write", "finboard_memory_page",
+    "finboard_topic_interview_preview", "finboard_topic_interview_save",
     "finboard_strategy_explain", "finboard_decision_explain",
     # #110 研究记忆工具
     "finboard_memory_remember",
@@ -335,6 +336,25 @@ class TestToolExposure:
 
 
 class TestCallToolContract:
+    async def test_interview_wire_schema_and_readonly_scope(self) -> None:
+        from finboard_mcp.scopes import set_default_identity
+
+        async with Client(build_mcp_server()) as client:
+            set_default_identity(_READONLY_IDENTITY)
+            preview = await client.call_tool(
+                "finboard_topic_interview_preview", {"answers": {"scope": "one"}}
+            )
+            assert preview.structured_content is not None
+            assert preview.structured_content["status"] == "ok"
+            assert preview.structured_content["data"]["next_question"]["key"] == "symbols"
+            denied = await client.call_tool(
+                "finboard_topic_interview_save",
+                {"mode": "draft", "idempotency_key": "denied", "answers": {"scope": "one"}},
+            )
+            assert denied.structured_content is not None
+            assert denied.structured_content["status"] == "denied"
+            assert denied.structured_content["error"]["kind"] == "permission_denied"
+
     async def test_run_list_returns_envelope(self) -> None:
         mcp = build_mcp_server()
         async with Client(mcp) as client:

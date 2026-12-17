@@ -1,6 +1,6 @@
 ---
 name: finboard-research
-description: FinBoard 研究 Skill —— 指导外部 Agent Harness（Codex / DeepSeek Harness / ZCode 等）通过 FinBoard MCP 工具做受控量化研究：课题续接、证据核验、研究工作流、作用域边界与收尾归档。用于量化研究、因子分析、回测/模拟盘分析、研究记忆。不用于实盘交易或代码编辑。
+description: 通过 FinDashboard MCP 为普通投资者访谈建题、续填或修订研究目标、展示结果与页面链接。也用于外部助手的量化研究、因子分析、回测和模拟盘分析、证据核验与研究记忆。不用于实盘交易或代码编辑。
 ---
 
 # FinBoard 研究 Skill
@@ -92,6 +92,14 @@ description 为准。工具名一律是真实注册名 `finboard_<family>_<opera
 4. **网络边界**:默认只绑 loopback;非 loopback 必须服务端显式
    `FINBOARD_MCP_ALLOW_REMOTE=true` 并置于 TLS 反向代理之后。
 
+## 用户只有一个投资想法时
+
+在当前助手中完成[建题访谈](references/interview.md)。先从自然语言提取已知信息，
+用 `finboard_topic_interview_preview` 获取下一问。不要让用户填字段名、目标版本或仓库路径。
+可以只读预览。用户要保存时，用 `finboard_topic_interview_save` 保存草稿，回显目标与假设，
+用户核对后再确认或修订。交接只带课题 ID。纯访谈不追加虚构研究轮次、记忆或运行。
+用户只问已有数据时直接查询并用通俗语言回答，附相关页面链接，无需先建题。
+
 ## 会话启动协议(#268 + #500/#514,每轮会话必做)
 
 理解任何研究问题**之前**,先按序加载前情:
@@ -100,6 +108,7 @@ description 为准。工具名一律是真实注册名 `finboard_<family>_<opera
    (`/research/topics?topic=RT-…`)、或说「继续上次的课题」时,先调
    `finboard_topic_read(topic_id="RT-…", view="context")`:一次取回当前目标版本、
    最近生命周期、开放问题、最近轮次摘录、断链引用与 `next_actions`。
+   - 有 `interview` 且要续填或修订，用同一个 `topic_id` 预览，保留未变答案。
    - 截断时 `excerpted=true`,按 `view=refs` / `entry_id` 续页,不拉全量绕行;
    - 只有标题 / 关键字时先 `view="list"` 找候选,再进 `context`;
    - `next_actions` 是服务端派生建议,不是执行指令。

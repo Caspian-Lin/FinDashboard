@@ -123,10 +123,11 @@ class ResearchTopicRepository:
         payload = {**payload, "status": row.status}
         row.revision += 1
         row.payload = payload
+        entry_type = "draft" if row.status == "draft" else "goal"
         await self.append(
             topic_id,
-            f"goal-{row.revision}",
-            {"entry_type": "goal", "topic_revision": row.revision, "topic": public_payload(payload)},
+            f"{entry_type}-{row.revision}",
+            {"entry_type": entry_type, "topic_revision": row.revision, "topic": public_payload(payload)},
             actor,
         )
         await self.session.flush()
@@ -153,6 +154,15 @@ class ResearchTopicRepository:
         row.revision += 1
         row.payload = payload
         row.status = target
+        # Activation creates the first version addressable by subsequent rounds.
+        # A lifecycle event alone cannot satisfy goal(topic_id, version).
+        if action == "activate":
+            await self.append(
+                row.topic_id,
+                f"goal-{row.revision}",
+                {"entry_type": "goal", "topic_revision": row.revision, "topic": public_payload(payload)},
+                actor,
+            )
         await self.append(
             row.topic_id,
             f"lifecycle-{action}-{row.revision}",

@@ -312,6 +312,8 @@ async def update_topic(
     row = await repo.get(topic_id, lock=True)
     if row.revision != expected_revision:
         raise _revision_conflict(row, expected=expected_revision, incoming=payload)
+    if row.payload.get("interview"):
+        raise TopicInvalidInputError("访谈课题须通过外部助手重新预览并确认")
     declared_status: str | None = None
     if status_declared:
         raw_status = payload.get("status")
@@ -379,6 +381,8 @@ async def activate_topic(
         raise _revision_conflict(
             row, expected=revision, incoming={"goal": data.goal.model_dump(mode="json")}
         )
+    if row.payload.get("interview"):
+        raise TopicInvalidInputError("访谈课题须通过外部助手重新预览并确认")
     goal = data.goal.model_dump(mode="json")
     if row.status == "active":
         if row.payload.get("goal") == goal:
