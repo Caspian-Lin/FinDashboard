@@ -17,6 +17,7 @@ LABELS = {
     "defense": ("低波动", "Low volatility"),
     "quiet": ("低换手", "Low turnover"),
     "small": ("较小市值", "Smaller cap"),
+    "large": ("较大市值", "Larger cap"),
     "yield": ("股息率", "Dividend yield"),
     "drop": ("五日回撤", "Five-day pullback"),
     "dry": ("缩量换手", "Turnover contraction"),
@@ -132,6 +133,59 @@ ROUND2 = (
 )
 
 
+ROUND3 = (
+    Rule(
+        "R",
+        "大盘红利与低波动",
+        "Large dividend and low risk",
+        {"large": 25, "yield": 25, "defense": 25, "value": 15, "quality": 10},
+        20,
+        5,
+    ),
+    Rule(
+        "S",
+        "盈利覆盖与回撤",
+        "Covered dividends on a dip",
+        {"yield": 25, "quality": 20, "drop": 25, "large": 15, "defense": 15},
+        10,
+        5,
+    ),
+    Rule(
+        "T",
+        "低估值大盘防御",
+        "Defensive large value",
+        {"large": 30, "book": 25, "value": 20, "defense": 15, "yield": 10},
+        20,
+        3,
+    ),
+    Rule(
+        "U",
+        "普跌后的大盘股",
+        "Large stocks after stress",
+        {"large": 30, "quality": 20, "yield": 15, "defense": 20, "recover": 15},
+        10,
+        5,
+    ),
+    Rule(
+        "V",
+        "高质量低换手",
+        "Earnings and low turnover",
+        {"quality": 30, "defense": 20, "large": 25, "quiet": 15, "yield": 10},
+        20,
+        5,
+    ),
+    Rule(
+        "W",
+        "分红与价格企稳",
+        "Dividend stabilization",
+        {"yield": 30, "large": 20, "book": 15, "quiet": 15, "defense": 20},
+        15,
+        4,
+    ),
+)
+RULES = (*ROUND1, *ROUND2, *ROUND3)
+
+
 def percentile(values: Vector) -> Vector:
     """Midranks share points. A singleton and an all-tied field are neutral."""
     n = len(values)
@@ -165,7 +219,7 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         & (pe <= 40)
         & (pb > 0)
         & (pb <= 5)
-        & (turn >= 0.002)
+        & (turn >= (0.0002 if rule in ROUND3 else 0.002))
         & (turn <= 0.10)
     )
     cheap = (risk <= 0.025) & (pe <= 25)
@@ -184,6 +238,32 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         if base.sum() < 100 or (base & (ret <= -0.05)).sum() < 0.15 * base.sum():
             return np.empty(0, dtype=int)
         pick = (ret <= -0.05) & (row["recovery"] >= 0.35)
+    elif rule in ROUND3:
+        # Large issuers turn over a smaller fraction of outstanding shares.
+        cap = row["cap"]
+        div = row["yield_ttm"]
+        covered = (div > 0) & (div * pe <= 0.8)
+        liquid = (cap >= 20e9) & (turn <= 0.03) & (risk <= 0.025)
+        if base.sum() < 100:
+            return np.empty(0, dtype=int)
+        if key == "R":
+            pick = liquid & covered & (div >= 0.02)
+        elif key == "S":
+            pick = liquid & covered & (ret <= -0.02)
+        elif key == "T":
+            pick = liquid & (pb <= 1.5) & (pe <= 15) & (div >= 0.02)
+        elif key == "U":
+            if (base & (ret <= -0.05)).sum() < 0.25 * base.sum():
+                return np.empty(0, dtype=int)
+            pick = liquid & (ret < 0)
+        elif key == "V":
+            pick = (
+                liquid & (pb / np.where(pe > 0, pe, np.nan) >= 0.12) & (turn <= 0.01) & (ret < 0.03)
+            )
+        else:
+            pick = liquid & covered & (div >= 0.03) & (row["day_move"] > 0) & (ret < 0.02)
+        if (base & pick).sum() < 5:
+            return np.empty(0, dtype=int)
     elif key == "L":
         pick = (ret <= -0.08 + 1e-12) & cheap
         if (base & pick).sum() < 15:
@@ -225,6 +305,7 @@ def choose(
             "defense": -row["risk"],
             "quiet": -row["turnover"],
             "small": -row["cap"],
+            "large": row["cap"],
             "yield": row["yield_ttm"],
             "drop": -row["ret5"],
             "dry": -row["turn_ratio"],
