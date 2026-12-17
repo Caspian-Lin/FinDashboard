@@ -61,6 +61,7 @@ class Ledger:
     pressure: int = 1
     baseline: bool = False
     cash: float = INITIAL
+    opening_balance: float = field(init=False)
     slot: Slot | None = None
     trades: list[Row] = field(default_factory=list)
     equity: list[Row] = field(default_factory=list)
@@ -68,6 +69,12 @@ class Ledger:
     payouts: dict[int, float] = field(default_factory=dict)
     empty_days: int = 0
     exposure: int = 0
+
+    def __post_init__(self) -> None:
+        self.opening_balance = self.cash
+
+    def _buy_quantity(self, sid: int, price: float) -> int:
+        return lots(self.cash, price, self.pressure)
 
     def _enter(self, i: int, s: Slot) -> None:
         m = self.market
@@ -82,7 +89,7 @@ class Ledger:
         elif abs(price / m["close"][s.signal, j] - 1) > 0.03 + 1e-12:
             status = "gap"
         else:
-            s.qty = lots(self.cash, price, self.pressure)
+            s.qty = self._buy_quantity(j, price)
             if not s.qty:
                 status = "budget"
         r["attempt_day"] = str(m.days[i])
@@ -277,12 +284,12 @@ class Ledger:
     def stats(self) -> Row:
         closed = [r for r in self.trades if r["status"] == "closed"]
         net = np.asarray([r["net"] for r in closed])
-        assets = np.array([INITIAL] + [r["value"] for r in self.equity])
+        assets = np.array([self.opening_balance] + [r["value"] for r in self.equity])
         wins = int((net > 0).sum())
         count = len(closed)
         dates = np.array([r["day"] for r in closed], dtype="datetime64[M]")
         years = sorted({r["day"][:4] for r in self.equity})
-        prev = INITIAL
+        prev = self.opening_balance
         yearly: dict[str, Row] = {}
         for y in years:
             cohort = [r for r in closed if r["exit_day"][:4] == y]
@@ -307,7 +314,7 @@ class Ledger:
             ),
             "win_rate": wins / count if count else None,
             "mean_net": float(net.mean()) if count else None,
-            "total_return": float(assets[-1] / INITIAL - 1),
+            "total_return": float(assets[-1] / self.opening_balance - 1),
             "ending_equity": float(assets[-1]),
             "max_drawdown": float((1 - assets / np.maximum.accumulate(assets)).max()),
             "win_ci": win_interval(dates, net > 0),

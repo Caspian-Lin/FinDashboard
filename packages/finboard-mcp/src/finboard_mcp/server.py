@@ -322,6 +322,12 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   两个研究均未独立验证,注明期限、历史集中度和末日,持有中不能添加新仓。
   day 指决定日,offset 和 limit 按日期倒序分页。收盘分数不是未来概率,报告基准、扣费回报、回撤与 gaps。
   根据返回 link 回到单持仓复盘,或按 top 内 link 回到当日查股。无决定不等于空仓。
+  20% 探索用 study=large_move,不要传 day,按 records 方案分页。60 日内 touched、confirmed 与扣费 net_20 分开。
+  account 是滚动账本,capped 单次最多投入 5000,control 去掉量价确认。overlapping_pairs 不是独立交易。
+  capital_50000 为 5 万元重新选股和核算的账户,capped 单次最多 5 万元,rolling 用全部可用现金。
+  两档 S/T/V 的 large_orders 是前 10 日大单与特大单买卖额过滤,对照同档 capped。资金历史修订状态未知。
+  estimates 是当时已成熟路径的条件均值,不是个股预测。科创板和创业板须另外有权限。
+  量价和单笔规模不揭示资金身份。watch 只是假设空仓的冻结观察,无已验证买点。
   本机 D 重排用 finboard_opportunity_carry_scan。每页 80 只,续页传 as_of、4 个 releases 和 next_offset 对应的 offset。
   仅在收齐且末页 ranking.complete 时读 top。ranking.reference 仅示意次日平开。核对日期、检查摘要和已扫数量。假设空仓,没有未来胜率。
 - 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。

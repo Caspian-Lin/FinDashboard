@@ -422,6 +422,19 @@ class TestCallToolContract:
             unanchored = await client.call_tool("finboard_opportunity_carry_scan", {"offset":80})
             assert unanchored.structured_content is not None
             assert unanchored.structured_content["error"]["kind"] == "invalid_argument"
+            large = await client.call_tool(
+                "finboard_opportunity_single", {"study": "large_move", "limit": 2}
+            )
+            assert large.structured_content is not None
+            report = large.structured_content["data"]
+            assert report["verified"] is False
+            assert report["next_offset"] == 2
+            assert report["records"][0]["account"]["net_20"] == 6
+            assert report["records"][1]["id"] == "T"
+            expanded = report["records"][1]["capital_50000"]
+            assert expanded["budget"] == 50_000
+            assert expanded["large_orders"]["counts"]["eligible"] > 0
+            assert report["large_order_source_50000"]["lookback"] == 10
             bad = await client.call_tool("finboard_opportunity_single", {"limit": 11})
             assert bad.structured_content is not None
             assert bad.structured_content["error"]["kind"] == "invalid_argument"

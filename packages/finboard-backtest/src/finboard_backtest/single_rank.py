@@ -12,6 +12,10 @@ from .opportunity_data import Vector
 from .single_market import BARS, Market
 
 LABELS = {
+    "prior_pressure": ("前期换手加权收盘强度或改善", "Prior turnover-weighted close strength or change"),
+    "activity": ("换手放大或回踩缩量", "Turnover expansion or contraction on retest"),
+    "setup": ("相对前高或突破价", "Position vs prior high or breakout"),
+    "prior_move": ("中期涨幅或超跌幅度", "Medium-term return or pullback"),
     "floor": ("过去三年末最低股息率", "Lowest yield across three year-ends"),
     "drawdown": ("半年回撤较低", "Lower six-month drawdown"),
     "downside": ("下行风险较低", "Lower downside deviation"),

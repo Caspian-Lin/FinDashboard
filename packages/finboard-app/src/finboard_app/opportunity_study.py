@@ -112,11 +112,64 @@ def single_report(study: str = "original") -> Row:
     return report
 
 
+def _large_move_page(offset: int, limit: int) -> Row:
+    """Read the seven frozen screens without touching rankings, live accounts or data jobs."""
+    raw = Path(__file__).with_name("large_move_evidence.json").read_text(encoding="utf-8")
+    if hashlib.sha256(raw.encode()).hexdigest() != (
+        "f6c5f3f6cc36a32ccf65d626eb0ef90c31e3c858d73aace3eedc6a95efb81129"
+    ):
+        raise ValueError("opportunity_large_move_checksum")
+    data: Row = json.loads(raw)
+    records = data["records"]
+    extension = Path(__file__).with_name("large_move_flow.json").read_text(encoding="utf-8")
+    if hashlib.sha256(extension.encode()).hexdigest() != (
+        "3855fe452d917ae7decc0b36146cc22166afbb233396dd1c039401f36c7f37ab"
+    ):
+        raise ValueError("opportunity_large_flow_checksum")
+    flow: Row = json.loads(extension)
+    by_id = {r["id"]: r for r in flow.pop("records")}
+    expanded = Path(__file__).with_name("large_move_50k.json").read_text(encoding="utf-8")
+    if hashlib.sha256(expanded.encode()).hexdigest() != (
+        "3a68ba1d76e4b10d434ea1c5873e1a5124d8799168a935a510682422ddd3fe57"
+    ):
+        raise ValueError("opportunity_large_capital_checksum")
+    capital: Row = json.loads(expanded)
+    larger = {r["id"]: r for r in capital["records"]}
+    stop = offset + limit
+    page = records[offset:stop]
+    for record in page:
+        record["capital_50000"] = larger[record["id"]]
+        if extra := by_id.get(record["id"]):
+            if extra.pop("base") != record["capped"]:
+                raise ValueError("opportunity_large_flow_baseline")
+            record["large_orders"] = extra
+    return {
+        **data,
+        "records": page,
+        "total": len(records),
+        "large_order_source": flow,
+        "large_order_source_50000": capital["large_order_source"],
+        "next_offset": stop if stop < len(records) else None,
+        "link": "https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-large-move/report.md",
+        "limitations": [
+            "exploratory_used_history", "small_sample", "fixed_fee_assumptions",
+            "overlapping_pairs_not_independent", "turnover_not_institutional_orders",
+            "star_and_chinext_permission_required", "fixed_industries_2019q4",
+            "unresolved_actions_in_diagnostics", "historical_flow_vintage_unknown",
+            "order_size_does_not_identify_investor", "conditional_mean_not_calibrated",
+        ],
+    }
+
+
 def single_page(
     day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original"
 ) -> Row:
     if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
         raise ValueError("opportunity_single_page")
+    if study == "large_move":
+        if day is not None:
+            raise ValueError("opportunity_large_move_frozen")
+        return _large_move_page(offset, limit)
     data = single_report(study)
     rows = data.pop("trades")
     curve = data.pop("equity")
