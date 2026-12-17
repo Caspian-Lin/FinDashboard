@@ -2052,7 +2052,7 @@ def decide(ctx):
 
 ## 投资者访谈（#640）
 
-在外部助手中逐问。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
+在外部助手中逐问。只说“涨 5%”时先传 `target_pct=5`，暂不填 `success`，按下一问确认达标口径。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
 
 ### finboard_topic_interview_preview
 

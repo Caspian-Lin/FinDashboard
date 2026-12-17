@@ -25,10 +25,12 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
   const asOf = (day: string) => "/research/symbol?" + new URLSearchParams({ symbol: item.symbol, date: day, release: plan.releases[0] });
   return <article className="space-y-2 border-t py-4 text-sm tabular-nums">
     <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-      <Link to={item.link} className="inline-flex min-h-9 items-center gap-2 font-semibold text-primary underline underline-offset-4">
+      <Link to={item.link} state={{ opportunity: plan.link, budget: plan.plan.budget }}
+        className="inline-flex min-h-9 items-center gap-2 font-semibold text-primary underline underline-offset-4">
         {item.name} {item.symbol} · {t("日线与财务", "Chart & fundamentals")}
       </Link>
-      <span>{item.matched ? t("符合观察条件，等待下一开盘", "Matches criteria, awaiting next open")
+      <span>{item.follow ? t("原观察日符合条件", "Matched on the original date")
+        : item.matched ? t("符合观察条件，等待下一开盘", "Matches criteria, awaiting next open")
         : t("未通过 · ", "Excluded · ") + item.blocked_by.map(k => reasons[k] ?? k).join(" / ")}</span>
     </header>
     <p className="text-xs leading-6 text-muted-foreground">
@@ -36,7 +38,7 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
       {t("五日", "5 sessions")} {pct(item.ret5)} · {t("20 日波动", "Volatility")} {pct(item.risk)} ·
       PE TTM {price(item.pe)} · PB {price(item.pb)} · {t("换手", "Turnover")} {pct(item.turnover)}
     </p>
-    {item.matched && item.price != null && <p>{t("若下一开盘价等于本日收盘，试算目标价", "If next open equals the close, hypothetical target")} ¥{price(targetPrice(item.price, plan.plan.target))} · {t("实际按次日参考价重算", "Recalculate at the next open")}</p>}
+    {item.matched && !item.follow && item.price != null && <p>{t("若下一开盘价等于本日收盘，试算目标价", "If next open equals the close, hypothetical target")} ¥{price(targetPrice(item.price, plan.plan.target))} · {t("实际按次日参考价重算", "Recalculate at the next open")}</p>}
     {item.follow && <div className="space-y-1 bg-muted p-3 text-xs leading-relaxed">
       <strong>{t("查看后续", "Follow-up through")} {plan.follow_until} · {label(item.follow.status)}</strong>
       <p>{t("参考开盘", "Entry")} {price(item.follow.entry)} · {t("目标价", "Target")} {price(item.follow.target)} · {t("触价", "Touch")} {item.follow.touch ?? "—"} · {t("收盘确认", "Confirmation")} {item.follow.confirmation ?? "—"}</p>
@@ -105,6 +107,7 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
       <div className="space-y-1">
         <h2 className="font-semibold">{first.as_of} · {t("历史筛查", "Historical screen")} · ¥{first.plan.budget} · {first.plan.sessions} {t("个交易日", "sessions")} · +{first.plan.target}%</h2>
         <p className="text-xs leading-5 text-muted-foreground">{t("历史起点", "Start")} {first.start} · {t("数据距今", "Data age")} {first.age_days} {t("天", "days")} · {first.quality.includes("warnings") && t("发布含质量警告 · ", "Data quality warnings · ")}{t("仅供试算，未验证个股胜率。", "Exploratory only. No verified odds.")}</p>
+        <p className="text-xs leading-5 text-muted-foreground">{t("筛选只用观察日北京时间 17 时前可见的数据。查股页的图表和财报供进一步核对，具体时间以该页为准。", "Screen uses data available by 17:00 China time. Charts and financials show their own cutoff.")}</p>
       </div>
       {query.mode === "study" && !query.follow_until && items.some(i => i.matched) &&
         <Button variant="outline" onClick={() => navigate({ mode: "study", symbols: query.symbols.join(","), date: first.as_of,

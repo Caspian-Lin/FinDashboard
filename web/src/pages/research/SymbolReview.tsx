@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, LoaderCircle, Search } from "lucide-react";
 import { SymbolChart } from "@/components/research/SymbolChart";
 import { Gap, SourceLink, SymbolFundamentals } from "@/components/research/SymbolFundamentals";
@@ -87,6 +87,9 @@ function Review({ data, date, limit, onLimit }: {
 }) {
   const { tl, lang } = useT();
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const originalStudy = typeof state?.opportunity === "string" && state.opportunity.startsWith("/research/opportunities?")
+    ? state.opportunity : null;
   const source = data.sources.bars;
   const last = data.bars.at(-1);
   const target = date ?? shanghaiTime(data.as_of).slice(0, 10);
@@ -157,8 +160,9 @@ function Review({ data, date, limit, onLimit }: {
         </Button>}
         {!data.run && mainBoard && last && (
           <Button variant="outline" size="sm" asChild>
-            <Link to={"/research/opportunities?" + queryString({ mode: "study", symbols: data.symbol, date: last.date })}>
-              {tl({ zh: "止盈复盘", en: "Take-profit study" })}
+            <Link to={originalStudy ?? "/research/opportunities?" + queryString({ mode: "study", symbols: data.symbol, date: last.date })}
+              state={originalStudy ? { budget: state.budget } : null}>
+              {originalStudy ? tl({ zh: "返回原止盈复盘", en: "Return to study" }) : tl({ zh: "止盈复盘", en: "Take-profit study" })}
             </Link>
           </Button>
         )}

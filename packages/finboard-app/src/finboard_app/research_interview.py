@@ -110,7 +110,7 @@ def _answers(previous: dict[str, Any], patch: dict[str, Any]) -> Answers:
             raise TopicInvalidInputError("研究一只股票时须只选一个代码")
         if len(set(answers.symbols)) != len(answers.symbols):
             raise TopicInvalidInputError("自选股代码不能重复")
-    if answers.target_pct is not None and answers.success not in _TARGET_EVENTS:
+    if answers.target_pct is not None and answers.success == "net_gain":
         raise TopicInvalidInputError("触价、收盘达标或按目标退出问题才需要 target_pct")
     return answers
 
@@ -165,6 +165,8 @@ def _snapshot(a: Answers) -> dict[str, Any]:
     signal = _SIGNAL.get(a.signal or "", "待定条件")
     horizon = f"{a.horizon_sessions} 个交易日" if a.horizon_sessions else "待定期限"
     success = _SUCCESS.get(a.success or "", "待定达标条件")
+    if a.success is None and a.target_pct is not None:
+        success = f"目标 +{a.target_pct:g}%,待确认达标口径"
     if a.success in _TARGET_EVENTS:
         target = f"+{a.target_pct:g}%" if a.target_pct else "待定涨幅"
         if a.success == "exit_net_gain":
@@ -220,8 +222,13 @@ def _snapshot(a: Answers) -> dict[str, Any]:
             assumptions.extend(limits or ["参数范围相符,需另查机会页的实际证据与是否通过验证。"])
     next_question = None
     if missing:
-        key = missing[0]
+        key = "success" if a.success is None and a.target_pct is not None else missing[0]
         prompt, choices = _QUESTIONS[key]
+        if key == "success" and a.target_pct is not None:
+            prompt = (
+                f"你提到上涨 {a.target_pct:g}%。盘中碰到就算、看收盘价,"
+                "还是按这个目标试算退出后看扣费盈利?"
+            )
         if a.signal == "pullback" and key == "horizon_sessions":
             prompt = "希望观察多少个交易日? 机会检验支持 5、10、20 天,其他期限可另行研究。"
         if a.signal == "pullback" and key == "target_pct":

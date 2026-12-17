@@ -104,6 +104,22 @@ async def test_preview_only_asks_missing_questions_and_never_writes() -> None:
     assert session.mock_calls == []
 
 
+async def test_target_can_precede_definition_of_success() -> None:
+    session = AsyncMock(spec=AsyncSession)
+    answers = {"scope": "one", "symbols": ["000001.SZ"], "horizon_sessions": 20, "target_pct": 5}
+    preview = await preview_interview(session, answers=answers)
+    assert not preview["ready"]
+    assert preview["next_question"]["key"] == "success"
+    assert "5%" in preview["next_question"]["prompt"]
+    assert "+5%" in preview["review"]["达标口径"]
+    assert "success" not in preview["answers"]
+    follow = await preview_interview(session, answers={**preview["answers"], "success": "touch"})
+    assert "触及" in follow["question"]
+    assert "+5%" in follow["question"]
+    assert follow["next_question"]["key"] == "signal"
+    assert session.mock_calls == []
+
+
 async def test_investor_can_skip_risk_threshold_and_separate_target_from_success_rate() -> None:
     plan = await preview_interview(
         AsyncMock(spec=AsyncSession),

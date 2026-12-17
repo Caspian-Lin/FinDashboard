@@ -72,6 +72,7 @@ export interface Study extends Plan {
 }
 export interface Observations {
   receipt: string;
+  link: string;
   follow_until: string | null;
   rows: Observation[];
   total: number;

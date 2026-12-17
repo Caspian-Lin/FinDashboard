@@ -670,6 +670,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 - 普通投资者建题在外部助手进行。调用 finboard_topic_interview_preview,根据已有回答只追问 next_question。
   用 finboard_topic_interview_save(mode="draft") 保存增量。带 topic_id 预览续接,回显问题、判断口径、风险和假设。
   用户确认后带最新 preview_checksum 与 expected_revision 保存 mode="confirm",仅建题。简明回答并给 links。
+  可先填 target_pct,按 next_question 确认达标口径,不要替用户猜 success。
   不传原对话、账户或凭据。访谈来源只证目标,不能充当复核文档。详见 Skill references/interview.md。
 - finboard_topic_read/write 管理版本化目标与追加式轮次,写入不运行回测。工作摘要/agent解释不是正式结论;docs/research经PR维护,文档冲突时以文档为准。
 - 生命周期(#514):draft --activate(需goal)--> active;active --pause--> paused --resume--> active;
