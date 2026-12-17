@@ -69,11 +69,12 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_opportunity_single",
         description=(
-            "固定 5000 元滚动单持仓历史复核。按多因子排名首选,附对照、限制和前 3 名贡献。"
+            "单持仓历史复核。5000 元两组按多因子排名首选,附对照、限制和前 3 名贡献。"
             "study=carry 查看连续分红的历史探索、到期续持与冻结日空仓排名,original 查看原留段。"
             "含扣费年化、夏普、费用假设与双倍成本。区分持仓目标和假设次日平开的参考价。"
             "上述两组按决定日倒序,day 可选 YYYY-MM-DD。study=large_move 查 60 日 20% 探索,"
             "按方案分页且不传 day,区分触及、确认与扣费达标。含 5000 和 50000 元,S/T/V 另有大单对照。"
+            "study=selective 查 5 万元低频筛选,按方案分页,不传 day。首看主对照和分段,避免从小样本推断胜率。"
             "limit 1-10。只读,未独立验证,不预测未来。"
         ),
     )

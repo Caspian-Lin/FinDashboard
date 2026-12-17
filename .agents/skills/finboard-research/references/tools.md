@@ -19,6 +19,11 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 
 ### finboard_opportunity_single
 
+**5 万元低频单持仓** 用 `{"study":"selective","limit":2}` 对照 B 和 A。以 `next_offset` 续页，不传 day。[四轮比较及逐笔账本](https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-selective/report.md)是反复使用同一历史的探索，`verified=false`。从 `records` 读每组 `sessions`。B、A、B1 均为 60 日，H 为 120 日。金额上限为现金与 5 万元的较小者，按 100 股整手。费用同下文 20% 研究。
+
+- 以 `account.completed` 为分母区分净盈利、盘中触及、收盘确认、净赚至少 20% 和净赚 1 万元。列平仓数、跳空等未买入数、年化、夏普、最大回撤和 `underwater.sessions_since_high`，无成交时胜率无定义。不能用 `original_trades` 里保留的交易替代连续账户，也不把 `overlap` 的重叠日期当独立样本。
+- 低频例子用 `{"study":"selective","offset":20,"limit":1}`，核对 `id=B1`。看 `subset_diagnostic.decisions` 的等待天数、股数、目标和退出。必须并列 `recent` 重新起算和 `double_cost`，说明集中在哪些年份。`subset_diagnostic.fraction` 是组合占比。多方案比较和小样本都限制了结论，不得把命中率、打分或 `last` 写成未来把握或实盘买点。
+
 **20% 高涨幅观察** 用 `{"study":"large_move","limit":7}`，按 `records` 中的方案分页，不能传 day。详见[冻结研究](https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-large-move/report.md)。先说区间和 `verified=false`，60 日、+20% 目标、−8% 收盘保护、下一可卖开盘试算。首选分数没有概率含义。主板、创业板、科创板按权限分组，科创板至少 200 股，其他两板按 100 股整手。历史行业名单固定于 2019 年末。量价代理没有机构身份信息。
 
 - `account` 为初始 5,000 元的单持仓滚动账户。`profitable`、`touched`、`confirmed`、`net_20` 都以 `completed` 平仓笔数为分母。务必同时标明年化、夏普、回撤和 `issues`。阈值不等于预期涨幅。

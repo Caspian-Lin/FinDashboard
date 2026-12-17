@@ -5,6 +5,8 @@
 
 ## 多因子单持仓复核 (#647)
 
+#655 复用 `finboard_opportunity_single(study="selective")`，按组只读查询[5 万元低频单持仓比较](../../docs/research/rounds/2026-12-18-selective/report.md)。同时核对扣费达标、分段、空仓、资金回撤与长时间未恢复的风险。B1 附全部决定日。限已用历史的探索。
+
 `finboard_opportunity_carry_scan` 在本机最新共同交易日或指定日期，分页复排主板 D 方案。保持四份发布身份，完整扫描后返回空仓假设排名。
 
 #653 复用 `finboard_opportunity_single(study="large_move")`，按组只读查询[20% 目标核算](../../docs/research/rounds/2026-12-18-large-move/report.md)。区分净盈利和净赚至少 20%，对照 5,000 和 50,000 元单次上限、量价确认与前十日大单条件。限历史研究。
