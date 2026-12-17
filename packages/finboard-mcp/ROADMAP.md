@@ -710,6 +710,12 @@ agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
 不改任何表;`release_not_found` → `not_found`,其余 `CatalogError` → `conflict`。
 回滚:移除 `register_data_catalog_tools(mcp)` 调用 + `data_catalog.py` 即可。
 
+### #642 查股与冻结样例
+
+`finboard_symbol_review` 查找标的或在指定决策时点核对行情与可见指标。
+`finboard_dataset_sample` 只读单标的真实样例及字段字典。两者均需 `research.read`，
+返回可跳转的 Web 相对链接，详见[标的复盘](../../docs/research/symbol-review.md)。
+
 `_INSTRUCTIONS` / Skill `SKILL.md` + `tools.md` 已同步(工具总数 138 → 143)。
 
 ### ✅ #519 通用研究 Skill 与外部 Harness 接入

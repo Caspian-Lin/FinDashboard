@@ -36,6 +36,13 @@ export interface ResearchTool extends NavItem {
 
 export const researchTools: ResearchTool[] = [
   {
+    to: "/research/symbol", label: { zh: "查股与复盘", en: "Symbol review" }, icon: CandlestickChart,
+    description: {
+      zh: "按日期查看日线、量、MACD、估值与当时可见的财报。",
+      en: "Inspect daily bars, volume, MACD, valuations and visible financials by date.",
+    },
+  },
+  {
     to: "/research/factors", label: { zh: "因子实验室", en: "Factor Lab" }, icon: Atom,
     description: { zh: "查找因子、预览信号和复核冻结实验。", en: "Find factors, preview signals, and inspect frozen experiments." },
   },

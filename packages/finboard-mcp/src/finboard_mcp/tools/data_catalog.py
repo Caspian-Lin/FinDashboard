@@ -37,6 +37,7 @@ from finboard_backtest.data_catalog import (
     DataCatalogService,
 )
 from finboard_backtest.data_catalog.contracts import CATALOG_STATUSES
+from finboard_backtest.data_catalog.sample_fields import field_label
 from finboard_data.datasets import CatalogDataset
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ErrorKind, ToolEnvelope
@@ -379,6 +380,7 @@ async def data_catalog_get(
                 {
                     "entry": _entry_to_dict(detail.entry),
                     "fields": list(detail.spec.fields),
+                    "field_labels": {key: field_label(key) for key in detail.spec.fields},
                     "unit_notes": list(detail.spec.unit_notes),
                     "pit_rule": detail.spec.pit_rule,
                     "calendar_market": detail.spec.calendar_market,
@@ -617,7 +619,7 @@ def register(mcp: MCPServer) -> None:
         name="finboard_data_catalog_get",
         description=(
             "只读:查询单个数据集的目录详情(按 dataset key,无分页)。返回 "
-            "entry + fields/unit_notes/pit_rule/calendar_market/adjustment/"
+            "entry + fields/field_labels/unit_notes/pit_rule/calendar_market/adjustment/"
             "publishable + 最近 releases/batches/failures。未知 dataset → "
             "invalid_argument。只读:不触发 dataset_sync、不发布数据集。"
         ),

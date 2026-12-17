@@ -95,6 +95,7 @@ export interface CatalogPage {
 export interface DatasetDetail {
   entry: CatalogEntry;
   fields: string[];
+  field_labels?: Record<string, string>;
   unit_notes: string[];
   pit_rule: string;
   calendar_market: string;
