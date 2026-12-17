@@ -2021,6 +2021,25 @@ def decide(ctx):
   执行形态研究如需,另行开 issue);纯离线研究域,不连 broker 不下单。
 
 
+## 投资者访谈（#640）
+
+在外部助手中逐问。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
+
+### finboard_topic_interview_preview
+
+`research.read`。可选 `topic_id`、`answers`。无参数返回首问。带 ID 时，按已存答案合并增量，
+`null` 清除字段。返回 `ready`、`missing`、`next_question`、`review`、`question`、`criteria`、
+`assumptions`、`preview_checksum`、`links` 和当前版本。没有任何写入。
+`signal=pullback` 明确指向主板回撤筛选。`opportunity_fit` 只指示能否继续核对该口径的证据，不能据此声称通过验证。
+
+### finboard_topic_interview_save
+
+`research.write`。`mode="draft"` 首次给非空 `answers` 与 `idempotency_key`。
+续填草稿和 `mode="confirm"` 均传 `topic_id` 与 `expected_revision`。确认须给同一预览的
+`answers` 增量与 `preview_checksum`。返回最新预览、`result` 与 `goal`。已确认目标修订生成新版本。
+用 `finboard_source_check` 验证 `goal.source` 的 `kind="interview"`、`ref_id`、`version`、`checksum`。
+它仅验证外部助手归档的目标。正式复核仍须已核验的文档。旧课题继续用原有工具。
+
 ## 研究课题与冻结解释（#499/#500）
 
 本节描述当前真实注册工具，工具数量以 server 注册表为准。没有新执行或晋级能力。

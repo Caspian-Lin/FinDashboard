@@ -113,6 +113,15 @@ async def test_full_lifecycle_chain_appends_entries(db_session: AsyncSession) ->
     assert active["status"] == "active"
     assert active["goal"]["version"] == "v1"
     assert active["revision"] == created["revision"] + 1
+    first_round = await workspace_write(
+        db_session,
+        actor="user:api",
+        operation="append",
+        topic_id=topic_id,
+        idempotency_key="activated-v1-round",
+        payload=round_payload(),
+    )
+    assert first_round["goal_version"] == "v1"
 
     paused = await transition(db_session, topic_id, "pause", active["revision"])
     assert paused["status"] == "paused"

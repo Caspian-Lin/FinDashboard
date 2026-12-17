@@ -39,6 +39,7 @@ _NEW_KINDS = {
     "code_run",
     "validation_experiment",
     "factor_snapshot",
+    "interview",  # #640: verified, versioned client-declared research intent
 }
 _OLD_KINDS = {
     "research_run",
