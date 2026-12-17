@@ -168,7 +168,7 @@ class Sample:
             raise ValueError("opportunity_session_unavailable")
         return cls(root, bars, metrics, execution, days)
 
-    def read(self, code: str) -> Tape:
+    def read(self, code: str, *, check_open: bool = False) -> Tape:
         item = _instrument(self.bars, code)
         if not eligible_stock(item):
             raise ValueError("opportunity_main_board_only")
@@ -192,6 +192,7 @@ class Sample:
                 "up_limit",
                 "down_limit",
                 "suspension_events",
+                *(["limit_status"] if check_open else []),
             ],
         )
         days = self.days
@@ -228,6 +229,31 @@ class Sample:
             & (factor > 0)
             & ~np.isin(days, suspended)
         )
+        if check_open:
+            # The single-position study distinguishes a resumption from a suspension.
+            rows = execution["suspension_events"].to_pylist()
+            blocked = np.array(
+                [any(not str(e).startswith("R:") for e in (row or ())) for row in rows]
+            )
+            reported = _column(execution, "limit_status") == "reported"
+            bad = _dates(execution, "trade_date")[blocked | ~reported]
+            trade = (
+                (volume > 0)
+                & (op > 0)
+                & (close > 0)
+                & (high >= close)
+                & (high >= op)
+                & (low > 0)
+                & (low <= op)
+                & (low <= close)
+                & (up > down)
+                & (down > 0)
+                & (op >= down)
+                & (op <= up)
+                & np.isfinite(factor)
+                & (factor > 0)
+                & ~np.isin(days, bad)
+            )
         valid = np.zeros(len(days), dtype=bool)
         for name, start, stop in item.name_history:
             if name and not is_st_name(name) and "退" not in name:
