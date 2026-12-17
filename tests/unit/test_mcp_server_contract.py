@@ -337,6 +337,42 @@ class TestToolExposure:
 
 
 class TestCallToolContract:
+    async def test_run_list_compact_is_opt_in_and_bounded(self) -> None:
+        """从 MCP 客户端验证旧调用、显式投影、过滤条件与越界错误。"""
+        from unittest.mock import ANY, patch
+
+        from finboard_mcp.scopes import set_default_identity
+        from finboard_mcp.tools import runs
+        from finboard_persistence.research_run_repo import ResearchRunRepository
+
+        choices = [{"run_id": "RR-compact", "strategy_version": 8, "initial_capital": "120000"}]
+        async with Client(build_mcp_server()) as client:
+            set_default_identity(_READONLY_IDENTITY)
+            with (
+                patch.object(runs, "run_choices", return_value=choices) as projection,
+                patch.object(ResearchRunRepository, "list_recent", return_value=[]) as legacy,
+            ):
+                for args in ({}, {"compact": False}):
+                    result = await client.call_tool("finboard_run_list", args)
+                    assert result.structured_content is not None
+                    assert result.structured_content["data"] == []
+                assert legacy.await_count == 2
+                projection.assert_not_awaited()
+                filters = {
+                    "statuses": ["completed"], "strategy_kind": "multi_factor", "limit": 500
+                }
+                result = await client.call_tool("finboard_run_list", {"compact": True, **filters})
+                assert result.structured_content is not None
+                assert result.structured_content["data"] == choices
+                for limit in (0, 501):
+                    result = await client.call_tool(
+                        "finboard_run_list", {"compact": True, "limit": limit}
+                    )
+                    assert result.structured_content is not None
+                    assert result.structured_content["error"]["kind"] == "invalid_argument"
+                projection.assert_awaited_once_with(ANY, **filters)
+                assert legacy.await_count == 2
+
     async def test_interview_wire_schema_and_readonly_scope(self) -> None:
         from finboard_mcp.scopes import set_default_identity
 

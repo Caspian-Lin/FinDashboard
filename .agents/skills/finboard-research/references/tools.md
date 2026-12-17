@@ -88,9 +88,10 @@ validation_experiment_create 的 selection_config.validation_trial_runner 显式
 ### finboard_run_list
 列出 ResearchRun。
 - 挑选历史运行时传 `compact=true`，按状态和策略类型筛选最近 1–500 条记录，仅取运行标识、策略版本、资金、状态、时间、发起人和错误摘要前 300 字。不会加载整批权益曲线。精确版本规则与执行证据另查 `finboard_strategy_explain` 和 `finboard_run_day`。
-- 参数:`statuses?: list[str]`、`strategy_kind?: str`、`limit?: int = 50`
-- 返回:`list[{run_id, strategy_id, strategy_kind, status, execution_mode, ...}]`
-  (`execution_mode`: single_shot | multi_period,#183)
+- 参数:`statuses?: list[str]`、`strategy_kind?: str`、`limit?: int = 50`、`compact?: bool = false`
+- 默认返回 `list[{run_id, strategy_id, strategy_kind, status, execution_mode, ...}]`
+  (`execution_mode`: single_shot | multi_period,#183)。`compact=true` 时列表含
+  `strategy_version` 和 `initial_capital`，省略 `execution_mode`。
 
 ### finboard_run_get
 查询单个 ResearchRun。
