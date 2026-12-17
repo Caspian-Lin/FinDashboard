@@ -743,7 +743,10 @@ export interface BacktestMetrics {
   annualized_return: number;
   sharpe_ratio: number;
   max_drawdown: number;
-  win_rate: number;
+  win_rate: number | null;
+  win_rate_version?: string | null;
+  profitable_pairs?: number | null;
+  realized_pairs?: number | null;
   trade_count: number;
   turnover: number;
   commission_paid: string;
@@ -768,6 +771,7 @@ export interface BacktestFill {
   quantity: string;
   price: string;
   commission: string;
+  tax?: string | null;
 }
 
 export interface BacktestResult {

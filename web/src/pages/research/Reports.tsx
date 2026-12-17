@@ -219,8 +219,8 @@ export default function Reports() {
   const selectedSessionId = source === "simulation" ? params.get("session") : null;
 
   const runsQuery = useQuery({
-    queryKey: ["reports", "runs"],
-    queryFn: () => researchRunApi.list({ status: ["completed"], limit: 100 }),
+    queryKey: ["reports", "runs", "compact"],
+    queryFn: () => researchRunApi.list({ status: ["completed"], limit: 100, compact: true }),
   });
   const sessionsQuery = useQuery({
     queryKey: ["reports", "sessions"],
@@ -250,6 +250,7 @@ export default function Reports() {
     const next = new URLSearchParams(params);
     next.delete("run");
     next.delete("session");
+    for (const key of ["date", "stage", "offset", "symbol"]) next.delete(key);
     if (value === "simulation") next.set("source", "simulation");
     else next.delete("source");
     if (id) next.set(value === "simulation" ? "session" : "run", id);

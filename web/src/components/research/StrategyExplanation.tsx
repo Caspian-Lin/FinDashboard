@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingState, ErrorState } from "@/components/ui/states";
 import { runSchedule } from "@/lib/research-semantics";
-import { workspaceApi } from "@/lib/research-workspace";
+import { STAGES, workspaceApi } from "@/lib/research-workspace";
 
 const LABELS: Record<string, string> = {
   reject_reason: "拒单原因",
@@ -161,22 +161,12 @@ const VALUES: Record<string, string> = {
   rejected: "被拒绝",
   filled: "已成交",
   partial: "部分成交",
+  partially_filled: "部分成交",
+  expired: "已过期",
+  cancelled: "已取消",
+  created: "已创建",
   open_long: "买入开仓",
   close_long: "卖出平仓",
-};
-const STAGES: Record<string, string> = {
-  universe: "候选纳入与排除",
-  features: "因子与特征值",
-  signals: "分数与规则命中",
-  targets_before_constraints: "约束前目标",
-  constraints: "组合与标的约束",
-  targets_after_constraints: "约束后目标",
-  risk_exits: "风险规则触发",
-  targets_after_risk: "风险退出后目标",
-  rebalance_plan: "离散调仓计划",
-  orders: "研究订单与拒单",
-  fills: "实际研究成交",
-  ledger: "成交后持仓",
 };
 export function EvidenceFields({ value }: { value: unknown }) {
   if (value === null || value === undefined)
@@ -468,6 +458,11 @@ export default function StrategyExplanation({
               />
             </div>
             <Button type="submit">查看决策</Button>
+            <Button asChild variant="outline">
+              <Link to={"/research/runs?" + new URLSearchParams({
+                run: runId, tab: "report", ...(date && { date }),
+              })}>按日浏览标的与成交</Link>
+            </Button>
           </form>
           {decisions.data && (
             <div className="my-3 flex flex-wrap gap-2">

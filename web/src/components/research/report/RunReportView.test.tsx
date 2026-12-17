@@ -30,7 +30,7 @@ describe("runVersion", () => {
 
   it("顶层缺失时读 manifest.strategy_version(真实载荷形态)", () => {
     const run = makeRun({
-      strategy_version: null as unknown as undefined,
+      strategy_version: null,
       manifest: { strategy_version: 1 },
     });
     expect(runVersion(run)).toBe(1);
@@ -55,6 +55,20 @@ describe("shortDate", () => {
 });
 
 describe("Run result evidence", () => {
+  it("separates the decision schedule, execution timing and daily valuations", () => {
+    const run = makeRun({
+      manifest: {
+        strategy_spec: { execution_model: { timing: "next_open" } },
+        parameters: { decision_schedule: { kind: "weekly" } },
+      },
+      result: { decision_count: 1, equity_curve: [{ trade_date: "2026-09-17" }, { trade_date: "2026-09-18" }] },
+    });
+    render(<RunResultSummary detail={run} />);
+    expect(screen.getByText("每周 · 实际 1 次")).toBeInTheDocument();
+    expect(screen.getByText("下一交易日开盘")).toBeInTheDocument();
+    expect(screen.getByText("每日收盘 · 2 天")).toBeInTheDocument();
+  });
+
   it("keeps an absent benchmark distinct from a zero return", () => {
     const run = makeRun({ result: { strategy_return: 0, benchmark_return: null } });
     render(<RunResultSummary detail={{ ...run, manifest: {} }} />);

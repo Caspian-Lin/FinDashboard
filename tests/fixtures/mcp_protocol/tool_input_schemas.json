@@ -27,6 +27,11 @@
   "finboard_run_list": {
     "input_schema": {
       "properties": {
+        "compact": {
+          "default": false,
+          "title": "Compact",
+          "type": "boolean"
+        },
         "limit": {
           "default": 50,
           "title": "Limit",

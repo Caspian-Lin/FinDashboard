@@ -60,7 +60,7 @@ export default function FormalExperimentDialog({
   const selectedTopic = topic ?? activeTopics.find((item) => item.topic_id === topicId);
   const bases = useQuery({
     queryKey: ["formal-experiment-baselines"],
-    queryFn: () => researchRunApi.list({ status: ["completed"], strategy_kind: "multi_factor", limit: 100 }),
+    queryFn: () => researchRunApi.list({ status: ["completed"], strategy_kind: "multi_factor", limit: 100, compact: true }),
   });
   const baseline = useQuery({
     queryKey: ["reports", "run-detail", runId],

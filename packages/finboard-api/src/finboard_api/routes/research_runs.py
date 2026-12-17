@@ -25,12 +25,14 @@ from finboard_api.research_run_schemas import (
     FactorSeriesOptionOut,
     ResearchArtifactOut,
     ResearchLineageOut,
+    ResearchRunChoiceOut,
     ResearchRunOut,
     ResearchRunPreflightIn,
     ResearchRunPreflightOut,
     ResearchRunQueueIn,
     ResearchRunReplayIn,
 )
+from finboard_app.research_diagnostics import run_choices
 from finboard_app.research_operation import (
     ResearchOperationContext,
     ResearchOperationError,
@@ -139,16 +141,22 @@ async def queue_research_run(
     return ResearchRunOut.model_validate(fresh)
 
 
-@router.get("", response_model=list[ResearchRunOut])
+@router.get("", response_model=list[ResearchRunOut] | list[ResearchRunChoiceOut])
 async def list_research_runs(
     status: list[str] | None = Query(default=None),
     strategy_kind: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
+    compact: bool = False,
     session: AsyncSession = Depends(get_db_session),
-) -> list[ResearchRunOut]:
+) -> list[ResearchRunOut] | list[ResearchRunChoiceOut]:
     valid = {item.value for item in ResearchRunStatus}
     if status is not None and not set(status).issubset(valid):
         raise HTTPException(status_code=422, detail="未知 ResearchRun 状态")
+    if compact:
+        choices = await run_choices(
+            session, statuses=status, strategy_kind=strategy_kind, limit=limit
+        )
+        return [ResearchRunChoiceOut.model_validate(row) for row in choices]
     rows = await ResearchRunRepository(session).list_recent(
         statuses=status,
         strategy_kind=strategy_kind,

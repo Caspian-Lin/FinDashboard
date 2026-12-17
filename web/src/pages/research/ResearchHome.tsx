@@ -23,7 +23,7 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
   const { lang } = useLanguage();
   const runs = useQuery({
     queryKey: ["research-runs", "home"],
-    queryFn: () => researchRunApi.list({ limit: 5 }),
+    queryFn: () => researchRunApi.list({ limit: 5, compact: true }),
   });
   const releases = useQuery({
     queryKey: ["dataset-releases", "home"],

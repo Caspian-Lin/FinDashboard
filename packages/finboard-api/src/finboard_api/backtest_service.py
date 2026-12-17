@@ -170,6 +170,7 @@ async def run_backtest_and_persist(
             quantity=f.quantity,
             price=f.price,
             commission=f.commission,
+            tax=f.tax,
         )
         for f in result.fills
     ]
@@ -181,6 +182,9 @@ async def run_backtest_and_persist(
         risk_free_annual=result.risk_free_annual,
         max_drawdown=result.max_drawdown,
         win_rate=result.win_rate,
+        win_rate_version=result.win_rate_version,
+        profitable_pairs=result.profitable_pairs,
+        realized_pairs=result.realized_pairs,
         trade_count=result.trade_count,
         turnover=result.turnover,
         commission_paid=result.commission_paid,

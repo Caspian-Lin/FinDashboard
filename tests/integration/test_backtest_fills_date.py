@@ -100,11 +100,17 @@ class TestBacktestFillsDate:
         row = await BacktestRunRepository(db_session).get(run_id)
         assert row is not None
         assert row.fills, "先跌后涨应产生成交"
+        assert row.metrics["win_rate_version"] == "fifo_symbol_net_v2"
+        count = row.metrics["realized_pairs"]
+        assert row.metrics["win_rate"] == (
+            row.metrics["profitable_pairs"] / count if count else None
+        )
 
         trading_days = {str(b.timestamp.date()) for b in _synthetic_bars()}
         fills: list[dict[str, Any]] = row.fills
         for fill in fills:
             assert fill["date"] in trading_days
+            assert "tax" in fill
         # 修复前:fills[].date 全部等于任务运行日(2026 年),不可能落在
         # 2024 交易日内;此处再显式锚定运行日不出现。
         run_day = datetime.now(UTC).date().isoformat()

@@ -6,9 +6,124 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from finboard_app.research_diagnostics import compare_runs, decision_projection, interval_report
+from finboard_app.research_diagnostics import (
+    compare_runs,
+    decision_projection,
+    interval_report,
+    run_day,
+)
 from finboard_persistence.models import ResearchRunArtifactModel, ResearchRunModel
 from tests.integration.test_research_workspace_500 import add_evidence
+
+
+async def test_compact_run_choices_filter_before_loading_large_results(db_session):
+    from sqlalchemy import update
+
+    from finboard_api.routes.research_runs import list_research_runs
+    from finboard_mcp.tools.runs import list_runs
+    from tests.unit.test_mcp_tools_reports import _make_app
+
+    await add_evidence(db_session)
+    await db_session.execute(update(ResearchRunModel).where(
+        ResearchRunModel.run_id == "RR-bounded-explain"
+    ).values(
+        manifest={"strategy_version": 8, "initial_capital": "120000.00", "unused": "x" * 100000},
+        result={"equity_curve": ["x" * 100000]},
+        error_summary="a" * 400,
+    ))
+    await db_session.commit()
+    choices = await list_research_runs(
+        status=["completed"], strategy_kind="multi_factor", limit=1, compact=True, session=db_session,
+    )
+    item = choices[0].model_dump()
+    assert item["strategy_version"] == 8
+    assert item["initial_capital"] == "120000.00"
+    assert len(item["error_summary"]) == 300
+    assert "manifest" not in item
+    assert "result" not in item
+    app = _make_app(async_sessionmaker(db_session.bind, expire_on_commit=False))
+    mcp = await list_runs(app, limit=1, compact=True)
+    assert mcp.status == "ok", mcp.error
+    assert mcp.data[0]["run_id"] == item["run_id"]
+    assert mcp.data[0]["strategy_version"] == 8
+    assert "equity_curve" not in str(mcp.data)
+    other = await list_runs(app, compact=True, statuses=["failed"])
+    assert other.data == []
+
+
+async def test_day_joins_ledger_and_previous_decision_without_lookahead(db_session):
+    from sqlalchemy import update
+
+    from finboard_api.routes.research_diagnostics import call as rest_call
+    from finboard_mcp.tools.diagnostics import call as mcp_call
+    from tests.unit.test_mcp_tools_reports import _make_app
+
+    await add_evidence(db_session)
+    run_id = "RR-bounded-explain"
+    await db_session.execute(update(ResearchRunModel).where(ResearchRunModel.run_id == run_id).values(
+        result={"equity_curve": [{"trade_date": "2026-09-23", "equity": "10000", "cash": "800",
+                                  "corporate_action_events": ["payment"]}]},
+        manifest={"ignored": "x" * 1100000},
+    ))
+    db_session.add(ResearchRunArtifactModel(
+        artifact_id="second-universe", run_id=run_id, decision_id="second",
+        sequence=10, stage="universe", trace_id="second-trace", parent_trace_ids=[],
+        payload={"business_date": "2026-09-24", "candidates": []}, checksum="b" * 64,
+    ))
+    db_session.add(ResearchRunArtifactModel(
+        artifact_id="legacy-fills", run_id=run_id, decision_id="second",
+        sequence=11, stage="fills", trace_id="legacy-trace", parent_trace_ids=[],
+        payload={"fills": []}, checksum="c" * 64,
+    ))
+    await db_session.commit()
+    args = {"run_id": run_id, "trade_date": "2026-09-23", "stage": "orders", "symbol": "A"}
+    report = await rest_call(db_session, "day", args)
+    mcp = await mcp_call(_make_app(async_sessionmaker(db_session.bind, expire_on_commit=False)), "day", args)
+    assert mcp.status == "ok", mcp.error
+    assert mcp.data == report
+    assert report["ledger"]["cash"] == "800"
+    assert report["ledger"]["corporate_action_events"] == ["payment"]
+    assert report["decision"]["business_date"] == "2026-09-22"
+    assert not report["on_decision_date"]
+    assert report["next_date"] == "2026-09-24"
+    assert report["projection"]["items"][0]["item"]["status"] == "rejected"
+    assert "ignored" not in str(report)
+    assert "date=2026-09-23&symbol=A" in report["link"]
+    prior = await run_day(db_session, run_id=run_id, trade_date="2026-09-21")
+    assert prior["decision"] is None
+    assert prior["projection"] is None
+    assert prior["next_date"] == "2026-09-22"
+    assert prior["ledger"] is None
+    assert prior["ledger_available"]
+    latest = await run_day(db_session, run_id=run_id)
+    assert latest["trade_date"] == "2026-09-24"
+    assert latest["on_decision_date"]
+    assert latest["previous_date"] == "2026-09-22"
+    assert not latest["stage_recorded"]
+    assert latest["projection"] is None
+
+
+async def test_day_empty_missing_and_page_bounds(db_session):
+    await add_evidence(db_session)
+    run_id = "RR-bounded-explain"
+    empty = await run_day(db_session, run_id=run_id, stage="fills")
+    assert empty["stage_recorded"]
+    assert empty["projection"]["total"] == 0
+    assert empty["ledger_available"] is False
+    page = await run_day(db_session, run_id=run_id, stage="universe", limit=1)
+    assert page["projection"]["total"] == 2
+    assert page["projection"]["next_offset"] == 1
+    second = await run_day(db_session, run_id=run_id, stage="universe", limit=1, offset=1)
+    assert second["projection"]["items"][0]["item"] == {"symbol": "B", "included": False}
+    assert "offset=1" in second["link"]
+    missing = await run_day(db_session, run_id=run_id, stage="orders", symbol="B")
+    assert missing["stage_recorded"]
+    assert missing["projection"]["total"] == 0
+    for args in ({"stage": "unknown"}, {"limit": 101}, {"offset": -1}, {"trade_date": "not-a-date"}):
+        with pytest.raises(ValueError, match=r"invalid_day|Invalid isoformat"):
+            await run_day(db_session, run_id=run_id, **args)
+    with pytest.raises(LookupError):
+        await run_day(db_session, run_id="RR-missing")
 
 
 async def test_page_filters_large_payload_and_reports_total(db_session):

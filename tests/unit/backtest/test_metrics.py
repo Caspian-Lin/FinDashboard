@@ -10,10 +10,14 @@ import pytest
 from finboard_backtest.metrics import (
     buy_and_hold_return,
     max_drawdown,
+    realized_win_rate,
     sharpe_ratio,
     total_return,
     win_rate,
 )
+from finboard_shared.identifiers import ClientOrderId
+from finboard_shared.models import Fill, Symbol
+from finboard_shared.types import Market, Side
 
 
 class TestTotalReturn:
@@ -90,74 +94,60 @@ class TestSharpeRatio:
 
 class TestWinRate:
     @pytest.mark.unit
-    def test_all_wins(self) -> None:
-        from finboard_shared.identifiers import ClientOrderId
-        from finboard_shared.models import Fill
-        from finboard_shared.types import Side
-
-        fills = [
-            Fill(
-                fill_id="1",
-                client_order_id=ClientOrderId("a"),
-                symbol=None,  # type: ignore[arg-type]
-                side=Side.BUY,
-                quantity=Decimal("100"),
-                price=Decimal("4.00"),
-            ),
-            Fill(
-                fill_id="2",
-                client_order_id=ClientOrderId("b"),
-                symbol=None,  # type: ignore[arg-type]
-                side=Side.SELL,
-                quantity=Decimal("100"),
-                price=Decimal("5.00"),
-            ),
-        ]
-        assert win_rate(fills) == pytest.approx(1.0)
-
-    @pytest.mark.unit
-    def test_all_losses(self) -> None:
-        from finboard_shared.identifiers import ClientOrderId
-        from finboard_shared.models import Fill
-        from finboard_shared.types import Side
-
-        fills = [
-            Fill(
-                fill_id="1",
-                client_order_id=ClientOrderId("a"),
-                symbol=None,  # type: ignore[arg-type]
-                side=Side.BUY,
-                quantity=Decimal("100"),
-                price=Decimal("5.00"),
-            ),
-            Fill(
-                fill_id="2",
-                client_order_id=ClientOrderId("b"),
-                symbol=None,  # type: ignore[arg-type]
-                side=Side.SELL,
-                quantity=Decimal("100"),
-                price=Decimal("4.00"),
-            ),
-        ]
-        assert win_rate(fills) == pytest.approx(0.0)
+    @pytest.mark.parametrize(("exit_price", "expected"), [("6", 1.0), ("4", 0.0)])
+    def test_closed_trade(self, exit_price: str, expected: float) -> None:
+        fills = [_fill("A", Side.BUY, 100, "5"), _fill("A", Side.SELL, 100, exit_price)]
+        assert win_rate(fills) == expected
 
     @pytest.mark.unit
     def test_no_sells(self) -> None:
-        from finboard_shared.identifiers import ClientOrderId
-        from finboard_shared.models import Fill
-        from finboard_shared.types import Side
+        assert win_rate([_fill("A", Side.BUY, 100, "5")]) is None
 
+    @pytest.mark.unit
+    def test_interleaved_symbols_and_unmatched_sell(self) -> None:
         fills = [
-            Fill(
-                fill_id="1",
-                client_order_id=ClientOrderId("a"),
-                symbol=None,  # type: ignore[arg-type]
-                side=Side.BUY,
-                quantity=Decimal("100"),
-                price=Decimal("4.00"),
-            ),
+            _fill("A", Side.BUY, 100, "10"),
+            _fill("B", Side.BUY, 100, "20"),
+            _fill("B", Side.SELL, 150, "19"),
+            _fill("A", Side.SELL, 100, "9"),
         ]
-        assert win_rate(fills) == 0.0
+        stats = realized_win_rate(fills)
+        assert stats.rate == 0
+        assert stats.realized_pairs == 2
+        assert win_rate([fills[0], fills[2]]) is None
+        assert win_rate([]) is None
+
+    @pytest.mark.unit
+    def test_split_fills_and_proportional_fees(self) -> None:
+        fills = [
+            _fill("A", Side.BUY, 300, "10", commission="6"),
+            _fill("A", Side.BUY, 100, "9"),
+            # 每股毛利 0.05,扣两端佣金 0.02 + 0.02 和税 0.01 后持平。
+            _fill("A", Side.SELL, 100, "10.05", commission="2", tax="1"),
+            # 先平掉第一批剩余 200 股,净盈利。第二批的 50 股也盈利。
+            _fill("A", Side.SELL, 250, "10.06", commission="5", tax="2.5"),
+            _fill("A", Side.SELL, 50, "9.01", tax="1"),
+        ]
+        stats = realized_win_rate(fills)
+        assert stats.realized_pairs == 4
+        assert stats.profitable_pairs == 2
+        assert stats.rate == 0.5
+        assert win_rate(fills[:3]) == 0
+
+
+def _fill(
+    symbol: str, side: Side, quantity: int, price: str, commission: str = "0", tax: str = "0"
+) -> Fill:
+    return Fill(
+        fill_id=symbol,
+        client_order_id=ClientOrderId(symbol),
+        symbol=Symbol(code=symbol, market=Market.A_SHARE),
+        side=side,
+        quantity=Decimal(quantity),
+        price=Decimal(price),
+        commission=Decimal(commission),
+        tax=Decimal(tax),
+    )
 
 
 class TestBuyAndHold:

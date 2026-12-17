@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
+from finboard_app.research_diagnostics import run_choices
 from finboard_app.research_operation import (
     ResearchOperationContext,
     ResearchOperationError,
@@ -198,9 +199,17 @@ async def list_runs(
     statuses: list[str] | None = None,
     strategy_kind: str | None = None,
     limit: int = 50,
+    compact: bool = False,
 ) -> ToolEnvelope:
     async def _do() -> list[dict[str, Any]]:
         async with app.session_maker() as session:
+            if compact:
+                if not 1 <= limit <= 500:
+                    raise McpToolError("invalid_argument", "compact limit 1-500")
+                choices = await run_choices(
+                    session, statuses=statuses or None, strategy_kind=strategy_kind, limit=limit
+                )
+                return cast(list[dict[str, Any]], to_jsonable(choices))
             repo = ResearchRunRepository(session)
             rows = await repo.list_recent(
                 statuses=tuple(statuses) if statuses else None,
@@ -216,6 +225,7 @@ async def list_runs(
             "statuses": statuses,
             "strategy_kind": strategy_kind,
             "limit": limit,
+            "compact": compact,
         },
         handler=_do,
     )
@@ -521,12 +531,13 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="finboard_run_list",
-        description="列出 ResearchRun(可选按状态/策略类型过滤,默认最近 50 条)。",
+        description="列出 ResearchRun(按状态/策略类型过滤,默认最近 50 条)。compact=true 仅查选择器字段,含版本、资金,不加载完整结果。",
     )
     async def _list(
         statuses: list[str] | None = None,
         strategy_kind: str | None = None,
         limit: int = 50,
+        compact: bool = False,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await list_runs(
@@ -534,6 +545,7 @@ def register(mcp: MCPServer) -> None:
             statuses=statuses,
             strategy_kind=strategy_kind,
             limit=limit,
+            compact=compact,
         )
 
     @mcp.tool(

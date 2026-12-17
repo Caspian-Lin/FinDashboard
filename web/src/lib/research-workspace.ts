@@ -346,6 +346,47 @@ export interface DecisionItem {
   trace_id?: string;
   item?: Record<string, unknown>;
 }
+export const STAGES: Record<string, string> = {
+  universe: "候选纳入与排除",
+  features: "因子与特征值",
+  signals: "分数与规则命中",
+  targets_before_constraints: "约束前目标",
+  constraints: "组合与标的约束",
+  targets_after_constraints: "约束后目标",
+  risk_exits: "风险规则触发",
+  targets_after_risk: "风险退出后目标",
+  rebalance_plan: "离散调仓计划",
+  orders: "研究订单与拒单",
+  fills: "实际研究成交",
+  ledger: "成交后持仓",
+};
+export interface RunDay {
+  trade_date: string | null;
+  ledger_available: boolean | null;
+  ledger: {
+    equity: string | null;
+    cash: string | null;
+    corporate_action_receivable: string | null;
+    corporate_action_events: unknown[];
+  } | null;
+  decision: {
+    decision_id: string;
+    business_date: string;
+    decision_at: string | null;
+  } | null;
+  on_decision_date: boolean;
+  previous_date: string | null;
+  next_date: string | null;
+  stage: string;
+  stage_recorded: boolean;
+  projection: {
+    items: DecisionItem[];
+    total: number;
+    offset: number;
+    limit: number;
+    next_offset: number | null;
+  } | null;
+}
 export interface ActivateInput {
   goal: Goal;
   conclusion?: string;
@@ -494,9 +535,13 @@ export const workspaceApi = {
     fetchJSON<Explanation>(
       `/research/explanation?${new URLSearchParams(runId ? { run_id: runId } : { strategy_id: strategyId ?? "", version: String(version) })}`,
     ),
-  decisions: (id: string, params: Record<string, string> = {}) =>
+  day: (id: string, params: Record<string, string>, signal?: AbortSignal) =>
+    fetchJSON<RunDay>(
+      `/research/diagnostics/${encodeURIComponent(id)}/day?${new URLSearchParams(params)}`, { signal },
+    ),
+  decisions: (id: string, params: Record<string, string> = {}, signal?: AbortSignal) =>
     fetchJSON<Page<DecisionItem>>(
-      `/research/explanation/${encodeURIComponent(id)}/decisions?${new URLSearchParams(params)}`,
+      `/research/explanation/${encodeURIComponent(id)}/decisions?${new URLSearchParams(params)}`, { signal },
     ),
 };
 

@@ -8,12 +8,13 @@ from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 from pydantic import WithJsonSchema
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_app.research_explanation import _FIELDS, _KEYS, _key_case, explain
+from finboard_app.research_explanation import _FIELDS, _KEYS, explain
 from finboard_backtest.metrics import (
     annualized_return,
     max_drawdown,
@@ -46,6 +47,39 @@ async def bounded_read(session: AsyncSession):  # type: ignore[no-untyped-def]
     async with asyncio.timeout(150):
         await session.execute(text("SET LOCAL statement_timeout = '120s'"))
         yield
+
+
+async def run_choices(
+    session: AsyncSession,
+    *,
+    statuses: list[str] | None,
+    strategy_kind: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """供运行列表与选择器使用。仅在 SQL 读取版本和资金,不加载整批结果曲线。"""
+    if not 1 <= limit <= 500:
+        raise ValueError("invalid_run_choice_limit")
+    statement = text("""
+        WITH recent AS MATERIALIZED (
+            SELECT id,run_id,strategy_id,strategy_kind,status,requested_by,created_at,
+                   started_at,completed_at,left(error_summary,300) AS error_summary,manifest
+            FROM research_runs
+            WHERE (CAST(:statuses AS text[]) IS NULL OR status=ANY(CAST(:statuses AS text[])))
+              AND (CAST(:kind AS text) IS NULL OR strategy_kind=:kind)
+            ORDER BY created_at DESC,id DESC LIMIT :limit
+        )
+        SELECT run_id,strategy_id,strategy_kind,status,requested_by,created_at,
+               started_at,completed_at,error_summary,m.initial_capital,
+               CASE WHEN COALESCE(m.strategy_version,m.strategy_spec_version) ~ '^[0-9]{1,9}$'
+                    THEN COALESCE(m.strategy_version,m.strategy_spec_version)::int END AS strategy_version
+        FROM recent LEFT JOIN LATERAL json_to_record(recent.manifest)
+            AS m(strategy_version text,strategy_spec_version text,initial_capital text) ON true
+        ORDER BY created_at DESC,id DESC
+    """)
+    args = {"statuses": statuses, "kind": strategy_kind, "limit": limit}
+    async with bounded_read(session):
+        rows = (await session.execute(statement, args)).mappings().all()
+    return [dict(row) for row in rows]
 
 
 async def frozen_input(session: AsyncSession, run_id: str) -> dict[str, Any]:
@@ -447,45 +481,63 @@ async def decision_projection(
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
-    chosen = fields if fields is not None else _FIELDS
+    chosen = list(dict.fromkeys(fields)) if fields is not None else _FIELDS
     if stage not in _KEYS or not chosen or set(chosen) - set(_FIELDS):
         raise ValueError("invalid_projection: unknown stage/field")
     if not 1 <= limit <= 200 or not 0 <= offset <= 100000 or (symbol and len(symbol) > 32):
         raise ValueError("invalid_projection_bounds")
     pairs = ", ".join(f"'{key}',e.value->'{key}'" for key in chosen)
-    base = f"""
-      SELECT a.decision_id,a.stage,a.sequence,a.trace_id,a.checksum,e.ordinality,
-      jsonb_strip_nulls(jsonb_build_object({pairs})) AS item
-      FROM research_run_artifacts a CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(a.payload::jsonb->({_key_case}))='array'
-        THEN a.payload::jsonb->({_key_case}) ELSE '[]'::jsonb END) WITH ORDINALITY e(value,ordinality)
-      WHERE a.run_id=:run_id AND a.stage=:stage
-        AND (CAST(:decision_id AS text) IS NULL OR a.decision_id=:decision_id)
-        AND (CAST(:symbol AS text) IS NULL OR e.value->>'symbol'=:symbol)
-    """
+    # 单期计数与取页共用一次 JSON 展开。跨期时不物化整段历史。
+    # 先取页再转 jsonb 和投影字段,避免在万行特征截面重复转换整份工件。
+    materialize = "MATERIALIZED" if decision_id else "NOT MATERIALIZED"
+    statement = text(f"""
+        WITH matches AS {materialize} (
+            SELECT a.decision_id,a.stage,a.sequence,a.trace_id,a.checksum,e.ordinality,e.value
+            FROM research_run_artifacts a CROSS JOIN LATERAL json_array_elements(
+                CASE WHEN json_typeof(a.payload->CAST(:key AS text))='array'
+                THEN a.payload->CAST(:key AS text) ELSE '[]'::json END
+            ) WITH ORDINALITY e(value,ordinality)
+            WHERE a.run_id=:run_id AND a.stage=:stage
+                AND (CAST(:decision_id AS text) IS NULL OR a.decision_id=:decision_id)
+                AND (CAST(:symbol AS text) IS NULL OR e.value->>'symbol'=:symbol)
+        ), raw_page AS MATERIALIZED (
+            SELECT decision_id,stage,sequence,trace_id,checksum,ordinality,value::jsonb AS value
+            FROM matches ORDER BY sequence,ordinality LIMIT :limit OFFSET :offset
+        ), page AS MATERIALIZED (
+            SELECT decision_id,stage,sequence,trace_id,checksum,ordinality,
+                   jsonb_strip_nulls(jsonb_build_object({pairs})) AS item
+            FROM raw_page e
+        ), size AS (
+            SELECT COALESCE(sum(octet_length(item::text)),0) AS bytes FROM page
+        )
+        SELECT (SELECT count(*) FROM matches) AS total, size.bytes,
+            CASE WHEN size.bytes <= :max_bytes THEN
+                COALESCE((SELECT jsonb_agg(p ORDER BY p.sequence,p.ordinality) FROM page p),'[]'::jsonb)
+            END AS items
+        FROM research_runs CROSS JOIN size WHERE run_id=:run_id
+    """)
     args = {
         "run_id": run_id,
         "stage": stage,
+        "key": _KEYS[stage],
+        "max_bytes": MAX_BYTES,
         "decision_id": decision_id,
         "symbol": symbol,
         "limit": limit,
         "offset": offset,
     }
     async with bounded_read(session):
-        await frozen_input(session, run_id)
-        total = await session.scalar(text(f"SELECT count(*) FROM ({base}) t"), args)
-        page = f"{base} ORDER BY a.sequence,e.ordinality LIMIT :limit OFFSET :offset"
-        size = await session.scalar(
-            text(f"SELECT COALESCE(sum(octet_length(item::text)),0) FROM ({page}) t"), args
-        )
-        if size > MAX_BYTES:
+        row = (await session.execute(statement, args)).mappings().one_or_none()
+        if row is None:
+            raise LookupError("research_run_not_found")
+        total = row["total"]
+        if row["bytes"] > MAX_BYTES:
             raise ValueError("payload_too_large: projection > 256KiB; reduce fields/limit")
-        rows = (await session.execute(text(page), args)).mappings().all()
     return {
         "schema_version": "projection_v1",
         "run_id": run_id,
         "stage": stage,
-        "items": [dict(r) for r in rows],
+        "items": row["items"],
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -568,4 +620,107 @@ async def daily_ledger(
         "limit": limit,
         "offset": offset,
         "next_offset": offset + limit if offset + limit < row["total"] else None,
+    }
+
+
+# 决策各阶段共享 business_date/decision_at。每期优先解读轻量成交或订单工件,
+# 日期缺失才回退 universe。避免扫描全期截面或把整份 manifest 搬回应用。
+_DAY_INDEX = text("""
+    WITH anchors AS MATERIALIZED (
+        SELECT decision_id,
+            COALESCE(min(id) FILTER (WHERE stage='fills'),min(id) FILTER (WHERE stage='orders')) AS execution_id,
+            min(id) FILTER (WHERE stage='universe') AS universe_id
+        FROM research_run_artifacts
+        WHERE run_id=:run_id AND decision_id IS NOT NULL AND stage IN ('fills','orders','universe')
+        GROUP BY decision_id
+    ), calendar AS MATERIALIZED (
+        SELECT anchors.decision_id, COALESCE(d.business_date, u.business_date) AS business_date,
+            CASE WHEN d.business_date IS NULL THEN u.decision_at ELSE d.decision_at END AS decision_at
+        FROM anchors
+        LEFT JOIN research_run_artifacts a ON a.id=anchors.execution_id
+        LEFT JOIN LATERAL json_to_record(a.payload) AS d(business_date text,decision_at text) ON true
+        LEFT JOIN research_run_artifacts b ON d.business_date IS NULL AND b.id=anchors.universe_id
+        LEFT JOIN LATERAL json_to_record(b.payload) AS u(business_date text,decision_at text) ON true
+        WHERE COALESCE(d.business_date,u.business_date) IS NOT NULL
+    ), observed AS (
+        SELECT COALESCE(CAST(:trade_date AS text), max(business_date)) AS day FROM calendar
+    )
+    SELECT observed.day, chosen.*,
+        (SELECT max(business_date) FROM calendar WHERE business_date < chosen.business_date) AS previous_date,
+        (SELECT min(business_date) FROM calendar WHERE business_date > observed.day) AS next_date,
+        EXISTS (
+            SELECT 1 FROM research_run_artifacts
+            WHERE run_id=:run_id AND decision_id=chosen.decision_id AND stage=:stage
+                AND json_typeof(payload->CAST(:key AS text))='array'
+        ) AS recorded
+    FROM observed JOIN research_runs r ON r.run_id=:run_id
+    LEFT JOIN LATERAL (
+        SELECT * FROM calendar WHERE business_date <= observed.day
+        ORDER BY business_date DESC, decision_id DESC LIMIT 1
+    ) chosen ON true
+""")
+
+
+async def run_day(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    trade_date: str | None = None,
+    stage: str = "orders",
+    symbol: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """按观察日对照当日账本与最近决策的整期归档,不把后续成交回填为当日成交。"""
+    if stage not in _KEYS or (symbol is not None and not 1 <= len(symbol) <= 32):
+        raise ValueError("invalid_day_filter")
+    if not 1 <= limit <= 100 or not 0 <= offset <= 100000:
+        raise ValueError("invalid_day_bounds")
+    args = {
+        "run_id": run_id,
+        "trade_date": date.fromisoformat(trade_date).isoformat() if trade_date is not None else None,
+        "stage": stage,
+        "key": _KEYS[stage],
+    }
+    async with bounded_read(session):
+        index = (await session.execute(_DAY_INDEX, args)).mappings().one_or_none()
+        if index is None:
+            raise LookupError("research_run_not_found")
+    day = index["day"]
+    ledger = (
+        await daily_ledger(session, run_id=run_id, start=day, end=day, limit=1)
+        if day else None
+    )
+    decision = None
+    projection = None
+    if index["decision_id"]:
+        decision = {key: index[key] for key in ("decision_id", "business_date", "decision_at")}
+        if index["recorded"]:
+            projection = await decision_projection(
+                session, run_id=run_id, decision_id=index["decision_id"], stage=stage,
+                symbol=symbol, limit=limit, offset=offset,
+            )
+    query = {"run": run_id, "tab": "report", "stage": stage}
+    if day:
+        query["date"] = day
+    if symbol:
+        query["symbol"] = symbol
+    if offset:
+        query["offset"] = str(offset)
+    return {
+        "schema_version": "run_day_v1",
+        "run_id": run_id,
+        "trade_date": day,
+        "ledger_available": ledger["ledger_available"] if ledger else None,
+        "ledger": ledger["items"][0] if ledger and ledger["items"] else None,
+        "result_checksum": ledger["result_checksum"] if ledger else None,
+        "decision": decision,
+        "on_decision_date": bool(day and day == index["business_date"]),
+        "previous_date": index["previous_date"],
+        "next_date": index["next_date"],
+        "stage": stage,
+        "stage_recorded": index["recorded"],
+        "projection": projection,
+        "link": "/research/runs?" + urlencode(query),
+        "notice": "账本仅含观察日。阶段行归属最近一次决策,可含后续执行,实际成交看 filled_at。缺记录不能推断未成交。",
     }

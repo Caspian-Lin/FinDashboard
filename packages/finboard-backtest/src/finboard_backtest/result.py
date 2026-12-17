@@ -34,7 +34,7 @@ class BacktestResult:
     sharpe_rf0: float = 0.0
     risk_free_annual: float = DEFAULT_RISK_FREE_ANNUAL
     max_drawdown: float = 0.0
-    win_rate: float = 0.0
+    win_rate: float | None = None
     trade_count: int = 0
     turnover: float = 0.0
     commission_paid: Decimal = Decimal("0")
@@ -69,9 +69,17 @@ class BacktestResult:
     # job 级分段耗时(issue #285):total_elapsed_seconds / data_load_elapsed_seconds
     # / parquet_reads;纯可观测性,不参与任何 checksum。
     timing: dict[str, object] | None = None
+    win_rate_version: str | None = None
+    profitable_pairs: int | None = None
+    realized_pairs: int | None = None
 
     def summary(self) -> str:
         """生成文本绩效摘要。"""
+        rate = "—" if self.win_rate is None else f"{self.win_rate:.2%}"
+        if self.win_rate_version and self.realized_pairs == 0:
+            rate += " (暂无已平仓配对)"
+        elif self.win_rate_version:
+            rate += f" (扣费后 {self.profitable_pairs}/{self.realized_pairs} 配对)"
         lines = [
             "=== 回测报告 ===",
             f"区间:       {self.start_date} ~ {self.end_date}",
@@ -84,7 +92,7 @@ class BacktestResult:
             f"日频 rf/252,ddof=0)",
             f"夏普(rf=0): {self.sharpe_rf0:.2f} (与研究报告 sharpe_ratio 同口径)",
             f"最大回撤:   {self.max_drawdown:.2%}",
-            f"胜率:       {self.win_rate:.2%}",
+            f"胜率:       {rate}",
             f"交易次数:   {self.trade_count}",
             f"换手率:     {self.turnover:.2f}",
             "",
