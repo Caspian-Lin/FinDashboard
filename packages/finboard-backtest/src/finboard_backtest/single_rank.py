@@ -8,9 +8,15 @@ from urllib.parse import urlencode
 
 import numpy as np
 
-from .single_market import BARS, Market, Vector
+from .opportunity_data import Vector
+from .single_market import BARS, Market
 
 LABELS = {
+    "roe": ("单季净资产回报", "Quarterly ROE"),
+    "growth": ("收入同比", "Revenue growth"),
+    "profit_growth": ("利润同比", "Earnings growth"),
+    "cash_ratio": ("每股经营现金流与盈利之比", "Cash earnings coverage"),
+    "solvency": ("低负债", "Low leverage"),
     "value": ("低市盈率", "Low P/E"),
     "book": ("低市净率", "Low P/B"),
     "quality": ("盈利能力代理", "P/B divided by P/E"),
@@ -186,6 +192,42 @@ ROUND3 = (
 RULES = (*ROUND1, *ROUND2, *ROUND3)
 
 
+FINANCIAL_RULES = (
+    Rule(
+        "E1",
+        "新披露双增长",
+        "Announced growth",
+        {"growth": 20, "profit_growth": 20, "roe": 20, "value": 20, "quiet": 20},
+        10,
+        5,
+    ),
+    Rule(
+        "E2",
+        "低债与盈利兑现",
+        "Earnings backed by cash",
+        {"solvency": 20, "cash_ratio": 20, "roe": 25, "defense": 20, "value": 15},
+        20,
+        5,
+    ),
+    Rule(
+        "E3",
+        "盈利质量与大盘股息",
+        "Quality large dividends",
+        {"roe": 20, "large": 30, "yield": 25, "defense": 15, "value": 10},
+        20,
+        5,
+    ),
+    Rule(
+        "E4",
+        "财报改善与市场宽度",
+        "Breadth with earnings growth",
+        {"growth": 15, "profit_growth": 15, "roe": 15, "small": 25, "quiet": 15, "defense": 15},
+        10,
+        5,
+    ),
+)
+
+
 def percentile(values: Vector) -> Vector:
     """Midranks share points. A singleton and an all-tied field are neutral."""
     n = len(values)
@@ -219,7 +261,7 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         & (pe <= 40)
         & (pb > 0)
         & (pb <= 5)
-        & (turn >= (0.0002 if rule in ROUND3 else 0.002))
+        & (turn >= (0.0002 if rule in ROUND3 or rule in FINANCIAL_RULES else 0.002))
         & (turn <= 0.10)
     )
     cheap = (risk <= 0.025) & (pe <= 25)
@@ -238,6 +280,43 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         if base.sum() < 100 or (base & (ret <= -0.05)).sum() < 0.15 * base.sum():
             return np.empty(0, dtype=int)
         pick = (ret <= -0.05) & (row["recovery"] >= 0.35)
+    elif rule in FINANCIAL_RULES:
+        if base.sum() < 100:
+            return np.empty(0, dtype=int)
+        if key == "E1":
+            pick = (
+                (row["age"] < 10)
+                & (row["growth"] > 0.10)
+                & (row["profit_growth"] > 0.20)
+                & (row["roe"] > 0.02)
+            )
+        elif key == "E2":
+            pick = (
+                (row["cash_ratio"] >= 1)
+                & (row["solvency"] >= -0.5)
+                & (row["roe"] > 0.02)
+                & (risk < 0.025)
+            )
+        elif key == "E3":
+            pick = (
+                (row["cap"] >= 50e9)
+                & (row["yield_ttm"] >= 0.025)
+                & (row["roe"] > 0.02)
+                & (row["profit_growth"] >= 0)
+                & (risk <= 0.025)
+            )
+        else:
+            if (base & (row["ret20"] > 0)).sum() < 0.55 * base.sum():
+                return np.empty(0, dtype=int)
+            pick = (
+                (row["growth"] > 0.05)
+                & (row["profit_growth"] > 0.1)
+                & (row["roe"] > 0.02)
+                & (turn <= 0.02)
+                & (risk <= 0.025)
+            )
+        if (base & pick).sum() < 5:
+            return np.empty(0, dtype=int)
     elif rule in ROUND3:
         # Large issuers turn over a smaller fraction of outstanding shares.
         cap = row["cap"]
@@ -313,6 +392,8 @@ def choose(
             "intraday": -row["day_move"],
             "deep": -row["ret20"],
         }
+    if rule in FINANCIAL_RULES:
+        fields.update({k: row[k] for k in rule.weights if k not in fields})
     for k in rule.weights:
         idx = idx[np.isfinite(fields[k][idx])]
     if not len(idx):

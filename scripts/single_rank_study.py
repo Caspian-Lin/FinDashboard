@@ -201,8 +201,8 @@ def evidence(m: Market, prior: Row) -> Row:
         "historical_passed": not gaps,
         "quality": "warnings",
         "stocks": len(m.codes),
-        "policy": f"{r.name}。每日收盘筛选,按当日候选内百分位加权。持仓期间不另选,买不到不递补。收盘确认或到期后次日开盘尝试退出。",
-        "policy_en": f"{r.en}. Percentile scores within the pool at the close. No replacement or overlapping positions. Attempt to exit at the next open after confirmation or expiry.",
+        "policy": f"{r.name}。基础池至少 100 只且近 20 日上涨的占一半以上。股息率至少 2%、20 日波动低于 3% 的候选不少于 20 只。收盘排名选第一。次日开盘试算,跳空超过 3% 不买,买不到不递补。收盘确认或到期后下一开盘尝试退出。",
+        "policy_en": f"{r.en}. At least 100 eligible stocks, half up over 20 days. At least 20 with dividend yield ≥2% and 20-day volatility below 3%. Take the top score only. Skip opening gaps above 3% in either direction. Exit at the next open after confirmation or expiry.",
     }
 
 
@@ -212,11 +212,44 @@ def save(path: Path, report: Row) -> None:
         file.write(raw + "\n")
 
 
+def financial(m: Market, root: Path) -> Row:
+    from finboard_backtest.single_financial import FINANCIAL_ID, FINANCIAL_SHA, with_financials
+    from finboard_backtest.single_rank import FINANCIAL_RULES
+
+    augmented = with_financials(m, root)
+    results = []
+    for rule in FINANCIAL_RULES:
+        window = (DEV[0], VALID[1])
+        ledger, stats = evaluate_pair(augmented, rule, window)
+        _, code = evaluate_pair(augmented, rule, window, baseline=True)
+        results.append(
+            {"rule": asdict(rule), "account": stats, "baseline": code, "paired": matched(ledger)}
+        )
+        print(
+            rule.key,
+            stats["closed"],
+            stats["win_rate"],
+            stats["total_return"],
+            stats["stress_return"],
+            stats["max_drawdown"],
+            code["total_return"],
+            flush=True,
+        )
+    return {
+        "version": "announced_financials_v1",
+        "verified": False,
+        "anchors": {**ANCHORS, FINANCIAL_ID: FINANCIAL_SHA},
+        "results": results,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--root", type=Path, default=Path("data_releases"))
-    parser.add_argument("--selection", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--selection", type=Path)
+    mode.add_argument("--financial", action="store_true")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -226,6 +259,9 @@ def main() -> None:
         locked(prior)
     end = TEST[1] if prior else VALID[1]
     market = load_market(args.root, date.fromisoformat(end))
+    if args.financial:
+        save(args.output, financial(market, args.root))
+        return
     result = evidence(market, prior) if prior else compare(market)
     save(args.output, result)
 

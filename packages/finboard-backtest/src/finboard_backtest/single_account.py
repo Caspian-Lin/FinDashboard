@@ -8,7 +8,8 @@ from typing import Any
 
 import numpy as np
 
-from .single_market import Market, Vector
+from .opportunity_data import Vector
+from .single_market import Market
 from .single_rank import Rule, choose
 
 INITIAL = 5000.0
@@ -102,6 +103,7 @@ class Ledger:
             entry=price,
             qty=s.qty,
             target=target_price(price, self.rule.target),
+            initial_target=target_price(price, self.rule.target),
             fees=charge,
             invested=s.basis,
         )
@@ -128,9 +130,11 @@ class Ledger:
                 if listed >= len(m.days):
                     self.issues.append(f"missing_or_pending_listing:{m.codes[j]}:{m.days[i]}")
             s.row["distributions"].append({"day": str(m.days[i]), "cash": cash, "shares": shares})
-            s.row["target"] = (
-                math.ceil((s.row["target"] * s.qty - cash) * 100 / (s.qty + shares) - 1e-8) / 100
-            )
+            if not s.due:
+                s.row["target"] = (
+                    math.ceil((s.row["target"] * s.qty - cash) * 100 / (s.qty + shares) - 1e-8)
+                    / 100
+                )
         elif changed or (a and a.record < 0):
             self.issues.append(f"unexplained_action:{m.codes[j]}:{m.days[i]}")
         s.qty += s.pending_shares.pop(i, 0)
@@ -188,6 +192,7 @@ class Ledger:
             "entry": None,
             "qty": 0,
             "target": None,
+            "initial_target": None,
             "confirmed": None,
             "exit_day": None,
             "exit_price": None,
