@@ -111,6 +111,7 @@ from finboard_mcp.tools import (
 from finboard_mcp.tools.audit import register as register_audit_tools
 from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
 from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
+from finboard_mcp.tools.opportunities import register as register_opportunity_tools
 from finboard_mcp.tools.symbol import register as register_symbol_tools
 from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
 from finboard_mcp.tools.workspace import register as register_workspace_tools
@@ -314,6 +315,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   {requested, matched, missing} 成员核对(#238,免拉全量 detail)。
   dataset_release_diff(#252):两份发布标的集 diff,计数精确 + 差集具名清单
   (有界预览),发布后自检并集一致性(如 financial_indicators vs bars 主发布)。
+- 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。
+  study 查看指定股票阻塞原因与逐笔价格,scan 只筛当前页,按 next_offset 保持日期、releases 和参数。
+  只适用主板回撤规则 C。跟踪原日命中保持原 study 中 as_of、releases 和方案,加入 follow_until 再核对 receipt 和 follow。
+  直接回复摘要或提供 link,预算不入链接。注明数据日期、可执行限制和 verified=false,禁止把历史盈利率说成上涨概率。
 - 查股与复盘(#642,研究只读):finboard_symbol_review 可先传 q 搜名称/代码,再传
   symbol 查日线、成交量、MACD 与独立估值财报观察。按运行复盘同时传 run 和 date,
   只读原冻结发布和该决策时点可见行。finboard_dataset_sample 按 release 查真实样例
@@ -670,6 +675,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 - 普通投资者建题在外部助手进行。调用 finboard_topic_interview_preview,根据已有回答只追问 next_question。
   用 finboard_topic_interview_save(mode="draft") 保存增量。带 topic_id 预览续接,回显问题、判断口径、风险和假设。
   用户确认后带最新 preview_checksum 与 expected_revision 保存 mode="confirm",仅建题。简明回答并给 links。
+  可先填 target_pct,按 next_question 确认达标口径,不要替用户猜 success。
   不传原对话、账户或凭据。访谈来源只证目标,不能充当复核文档。详见 Skill references/interview.md。
 - finboard_topic_read/write 管理版本化目标与追加式轮次,写入不运行回测。工作摘要/agent解释不是正式结论;docs/research经PR维护,文档冲突时以文档为准。
 - 生命周期(#514):draft --activate(需goal)--> active;active --pause--> paused --resume--> active;
@@ -731,6 +737,7 @@ def build_mcp_server(*, version: str = "") -> MCPServer:
     register_research_code_run_tools(mcp)
     register_jobs_tools(mcp)
     register_validation_experiment_tools(mcp)
+    register_opportunity_tools(mcp)
     register_watchlist_tools(mcp)
     return mcp
 

@@ -116,6 +116,7 @@ def register(mcp: MCPServer) -> None:
             "signal=trend|value|quality|combined|pullback。pullback 是主板五日跌幅至少 8% 加 PE/PB、换手、低波动筛选。"
             "horizon_sessions 整数 1-250。success=net_gain|touch|close_above|close_confirmed|exit_net_gain,"
             "除固定持有到期 net_gain 外均填 target_pct 百分数 (0,100]。"
+            "可先给出目标涨幅,由 next_question 追问达标口径。"
             "opportunity_fit=check_evidence 仅提示可核对机会证据,其他问题不能套用。"
             "check=close|intraday|weekly,loss_limit_pct 百分数 (0,100) 或 observe 暂不设线。"
             "min_success_pct 可选期望达标比例 (0,100],budget_cny 可选整数元。不要传对话、账户或凭据。"

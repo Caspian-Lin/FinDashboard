@@ -174,9 +174,9 @@ function ReleaseOverview({ detail }: { detail: DatasetReleaseDetail }) {
         </div>
         <div>
           <p className="font-medium text-muted-foreground">{tl({ zh: "质量", en: "Quality" })}</p>
-          <p className="mt-0.5">
+          <div className="mt-0.5">
             <StatusBadge status={detail.quality_status} />
-          </p>
+          </div>
         </div>
         <div>
           <p className="font-medium text-muted-foreground">{tl({ zh: "标的数", en: "Symbols" })}</p>

@@ -1,0 +1,788 @@
+{
+  "policy": "main_pullback_v1",
+  "anchors": {
+    "desktop-full-bars-none-20150105-20261127-v11": "d05231837e8c673f0a09eaaeba3cd3c97dfbf1371fd7db27f1170bfafe478490",
+    "desktop-full-daily-metrics-20150105-20261127-v4": "429c2e98e6cca91774560118b00283892b3c16fb446ee5b5c66b560df9678c92",
+    "desktop-full-equity-execution-daily-20150105-20261127-v13": "e5fc6b5b241c2fe80df8d5972e3a3538ef736f44694641a2e4f2154950bc8dc3"
+  },
+  "stocks": 3406,
+  "cost": {
+    "commission": 0.0003,
+    "minimum": 5,
+    "sell_tax": 0.001,
+    "slippage_bps": 10
+  },
+  "ranges": {
+    "development": [
+      "2016-01-01",
+      "2020-12-31"
+    ],
+    "validation": [
+      "2021-01-01",
+      "2023-12-29"
+    ]
+  },
+  "quality": [
+    "warnings",
+    "warnings",
+    "warnings"
+  ],
+  "development": {
+    "A": {
+      "total": 46950,
+      "paths": 42776,
+      "closed": 42557,
+      "states": {
+        "budget_short": 15,
+        "closed": 42557,
+        "entry_gap": 2254,
+        "entry_unavailable": 51,
+        "exit_unavailable": 219,
+        "incomplete_path": 1759,
+        "no_entry": 95
+      },
+      "touch_rate": 0.46998316813166263,
+      "close_rate": 0.36873480456330654,
+      "up_rate": 0.5014260332896951,
+      "win_rate": 0.5153323777521912,
+      "mean_net": -7.620257199628049e-05,
+      "mean_hold": 0.0005469044769847772,
+      "p05": -0.11219179290535404,
+      "mean_loss": -0.05464670931625462,
+      "wins": 21931,
+      "dates": 1124,
+      "win_ci": [
+        0.4635653903541281,
+        0.5700027312111193
+      ],
+      "stress_closed": 42551,
+      "stress_net": -0.005389437637267827,
+      "by_year": {
+        "2016": {
+          "total": 4760,
+          "paths": 4114,
+          "closed": 4093,
+          "states": {
+            "closed": 4093,
+            "entry_gap": 398,
+            "entry_unavailable": 10,
+            "exit_unavailable": 21,
+            "incomplete_path": 230,
+            "no_entry": 8
+          },
+          "touch_rate": 0.4829849295089937,
+          "close_rate": 0.3889158969372873,
+          "up_rate": 0.5721925133689839,
+          "win_rate": 0.5756169069142438,
+          "mean_net": 0.007999214096712745,
+          "mean_hold": 0.008199896155119787,
+          "p05": -0.09390454790515214,
+          "mean_loss": -0.04589765192829136
+        },
+        "2017": {
+          "total": 5716,
+          "paths": 5380,
+          "closed": 5359,
+          "states": {
+            "closed": 5359,
+            "entry_gap": 55,
+            "entry_unavailable": 5,
+            "exit_unavailable": 21,
+            "incomplete_path": 262,
+            "no_entry": 14
+          },
+          "touch_rate": 0.40315985130111526,
+          "close_rate": 0.3026022304832714,
+          "up_rate": 0.504460966542751,
+          "win_rate": 0.49300242582571374,
+          "mean_net": -0.0014392528721944634,
+          "mean_hold": -0.0007893791124699303,
+          "p05": -0.09349232581738508,
+          "mean_loss": -0.04583464186752686
+        },
+        "2018": {
+          "total": 14012,
+          "paths": 12866,
+          "closed": 12803,
+          "states": {
+            "budget_short": 6,
+            "closed": 12803,
+            "entry_gap": 529,
+            "entry_unavailable": 28,
+            "exit_unavailable": 63,
+            "incomplete_path": 558,
+            "no_entry": 25
+          },
+          "touch_rate": 0.4318358464169128,
+          "close_rate": 0.32247784859319134,
+          "up_rate": 0.4560080833203793,
+          "win_rate": 0.4620792001874561,
+          "mean_net": -0.009774238151342486,
+          "mean_hold": -0.011674602298169363,
+          "p05": -0.1283458796339271,
+          "mean_loss": -0.05990427872362945
+        },
+        "2019": {
+          "total": 11359,
+          "paths": 10625,
+          "closed": 10562,
+          "states": {
+            "budget_short": 3,
+            "closed": 10562,
+            "entry_gap": 264,
+            "entry_unavailable": 6,
+            "exit_unavailable": 63,
+            "incomplete_path": 435,
+            "no_entry": 26
+          },
+          "touch_rate": 0.4944941176470588,
+          "close_rate": 0.3946352941176471,
+          "up_rate": 0.5264,
+          "win_rate": 0.5481916303730354,
+          "mean_net": 0.0035470779450212783,
+          "mean_hold": 0.006641150792832451,
+          "p05": -0.1130281246137234,
+          "mean_loss": -0.055432497200138764
+        },
+        "2020": {
+          "total": 11103,
+          "paths": 9791,
+          "closed": 9740,
+          "states": {
+            "budget_short": 6,
+            "closed": 9740,
+            "entry_gap": 1008,
+            "entry_unavailable": 2,
+            "exit_unavailable": 51,
+            "incomplete_path": 274,
+            "no_entry": 22
+          },
+          "touch_rate": 0.5247676437544684,
+          "close_rate": 0.4292717802063119,
+          "up_rate": 0.5026044326422224,
+          "win_rate": 0.536652977412731,
+          "mean_net": 0.006099030162640889,
+          "mean_hold": 0.007522466127046024,
+          "p05": -0.10685857349569211,
+          "mean_loss": -0.054465198048937964
+        }
+      },
+      "paired": 42557,
+      "control_win": 0.5071016067609998,
+      "control_net": -0.0011178682052581605,
+      "lift": 0.00823077099119142,
+      "lift_ci": [
+        -0.006110183133981712,
+        0.022416503955392915
+      ],
+      "net_lift": 0.0010416656332618798
+    },
+    "B": {
+      "total": 16790,
+      "paths": 15546,
+      "closed": 15463,
+      "states": {
+        "budget_short": 4,
+        "closed": 15463,
+        "entry_gap": 541,
+        "entry_unavailable": 15,
+        "exit_unavailable": 83,
+        "incomplete_path": 661,
+        "no_entry": 23
+      },
+      "touch_rate": 0.39701530940434837,
+      "close_rate": 0.30650971310948155,
+      "up_rate": 0.5071401003473562,
+      "win_rate": 0.4960874345211149,
+      "mean_net": -0.0016720075528369597,
+      "mean_hold": -0.00013165858680476477,
+      "p05": -0.09959144487609053,
+      "mean_loss": -0.04733284911329734,
+      "wins": 7671,
+      "dates": 914,
+      "win_ci": [
+        0.43654823266265214,
+        0.5607305996187629
+      ],
+      "stress_closed": 15460,
+      "stress_net": -0.0069348964313491225,
+      "by_year": {
+        "2016": {
+          "total": 1123,
+          "paths": 1039,
+          "closed": 1031,
+          "states": {
+            "closed": 1031,
+            "entry_gap": 7,
+            "entry_unavailable": 1,
+            "exit_unavailable": 8,
+            "incomplete_path": 75,
+            "no_entry": 1
+          },
+          "touch_rate": 0.3387872954764196,
+          "close_rate": 0.2666025024061598,
+          "up_rate": 0.5553416746871992,
+          "win_rate": 0.521823472356935,
+          "mean_net": 0.0029486231084180697,
+          "mean_hold": 0.0020995039618717645,
+          "p05": -0.07320126145983352,
+          "mean_loss": -0.034485296683695314
+        },
+        "2017": {
+          "total": 2069,
+          "paths": 1963,
+          "closed": 1957,
+          "states": {
+            "closed": 1957,
+            "entry_gap": 11,
+            "entry_unavailable": 1,
+            "exit_unavailable": 6,
+            "incomplete_path": 90,
+            "no_entry": 4
+          },
+          "touch_rate": 0.3744268976057056,
+          "close_rate": 0.28782475802343355,
+          "up_rate": 0.5226693835965359,
+          "win_rate": 0.5068983137455289,
+          "mean_net": 0.0020262390994174777,
+          "mean_hold": 0.00343536644284139,
+          "p05": -0.07837503909737183,
+          "mean_loss": -0.0389983270783907
+        },
+        "2018": {
+          "total": 5452,
+          "paths": 5096,
+          "closed": 5061,
+          "states": {
+            "budget_short": 2,
+            "closed": 5061,
+            "entry_gap": 104,
+            "entry_unavailable": 12,
+            "exit_unavailable": 35,
+            "incomplete_path": 232,
+            "no_entry": 6
+          },
+          "touch_rate": 0.3532182103610675,
+          "close_rate": 0.25117739403453687,
+          "up_rate": 0.43936420722135006,
+          "win_rate": 0.4307449120727129,
+          "mean_net": -0.012808522594168007,
+          "mean_hold": -0.014976843550264305,
+          "p05": -0.12103574992090738,
+          "mean_loss": -0.053547063861201304
+        },
+        "2019": {
+          "total": 4693,
+          "paths": 4446,
+          "closed": 4428,
+          "states": {
+            "budget_short": 1,
+            "closed": 4428,
+            "entry_gap": 49,
+            "exit_unavailable": 18,
+            "incomplete_path": 186,
+            "no_entry": 11
+          },
+          "touch_rate": 0.4538911381016644,
+          "close_rate": 0.3661718398560504,
+          "up_rate": 0.5771479982006298,
+          "win_rate": 0.5702348690153568,
+          "mean_net": 0.0069552444110965285,
+          "mean_hold": 0.01265001542652759,
+          "p05": -0.08942858718882842,
+          "mean_loss": -0.04553776574965616
+        },
+        "2020": {
+          "total": 3453,
+          "paths": 3002,
+          "closed": 2986,
+          "states": {
+            "budget_short": 1,
+            "closed": 2986,
+            "entry_gap": 370,
+            "entry_unavailable": 1,
+            "exit_unavailable": 16,
+            "incomplete_path": 78,
+            "no_entry": 1
+          },
+          "touch_rate": 0.422051965356429,
+          "close_rate": 0.338107928047968,
+          "up_rate": 0.491672218520986,
+          "win_rate": 0.48091091761553917,
+          "mean_net": 0.00039064884959541513,
+          "mean_hold": 0.002967213482294376,
+          "p05": -0.09388677183941727,
+          "mean_loss": -0.04726158979960479
+        }
+      },
+      "paired": 15463,
+      "control_win": 0.5102977762568207,
+      "control_net": -0.0007346016168075302,
+      "lift": -0.01421034173570583,
+      "lift_ci": [
+        -0.028147758674674,
+        -0.0015579693506563646
+      ],
+      "net_lift": -0.0009374059360294295
+    },
+    "C": {
+      "total": 5865,
+      "paths": 5388,
+      "closed": 5362,
+      "states": {
+        "budget_short": 1,
+        "closed": 5362,
+        "entry_gap": 243,
+        "entry_unavailable": 9,
+        "exit_unavailable": 26,
+        "incomplete_path": 213,
+        "no_entry": 11
+      },
+      "touch_rate": 0.4335560504825538,
+      "close_rate": 0.32962138084632514,
+      "up_rate": 0.5341499628804751,
+      "win_rate": 0.5268556508765386,
+      "mean_net": 0.0013385255091231606,
+      "mean_hold": 0.0031669877468016258,
+      "p05": -0.09666698273145408,
+      "mean_loss": -0.04760526680233994,
+      "wins": 2825,
+      "dates": 561,
+      "win_ci": [
+        0.44967499967489516,
+        0.6141155714815688
+      ],
+      "stress_closed": 5361,
+      "stress_net": -0.003936638206414328,
+      "by_year": {
+        "2016": {
+          "total": 279,
+          "paths": 257,
+          "closed": 256,
+          "states": {
+            "closed": 256,
+            "entry_gap": 7,
+            "exit_unavailable": 1,
+            "incomplete_path": 13,
+            "no_entry": 2
+          },
+          "touch_rate": 0.36964980544747084,
+          "close_rate": 0.2723735408560311,
+          "up_rate": 0.3852140077821012,
+          "win_rate": 0.390625,
+          "mean_net": -0.006579641229249256,
+          "mean_hold": -0.01574377860767461,
+          "p05": -0.09107031180737915,
+          "mean_loss": -0.03709167298754817
+        },
+        "2017": {
+          "total": 585,
+          "paths": 547,
+          "closed": 546,
+          "states": {
+            "closed": 546,
+            "entry_gap": 7,
+            "entry_unavailable": 1,
+            "exit_unavailable": 1,
+            "incomplete_path": 30
+          },
+          "touch_rate": 0.40950639853747717,
+          "close_rate": 0.29981718464351004,
+          "up_rate": 0.5338208409506399,
+          "win_rate": 0.5183150183150184,
+          "mean_net": 3.324194915910265e-05,
+          "mean_hold": 0.0011574443037045015,
+          "p05": -0.09131740023265125,
+          "mean_loss": -0.04604753762887218
+        },
+        "2018": {
+          "total": 2377,
+          "paths": 2191,
+          "closed": 2170,
+          "states": {
+            "budget_short": 1,
+            "closed": 2170,
+            "entry_gap": 62,
+            "entry_unavailable": 7,
+            "exit_unavailable": 21,
+            "incomplete_path": 110,
+            "no_entry": 6
+          },
+          "touch_rate": 0.3824737562756732,
+          "close_rate": 0.27110908261068006,
+          "up_rate": 0.4837973528069375,
+          "win_rate": 0.4783410138248848,
+          "mean_net": -0.007166180971768824,
+          "mean_hold": -0.008356211334435235,
+          "p05": -0.11327559488913405,
+          "mean_loss": -0.05148573399326341
+        },
+        "2019": {
+          "total": 1542,
+          "paths": 1465,
+          "closed": 1463,
+          "states": {
+            "closed": 1463,
+            "entry_gap": 24,
+            "exit_unavailable": 2,
+            "incomplete_path": 50,
+            "no_entry": 3
+          },
+          "touch_rate": 0.4955631399317406,
+          "close_rate": 0.39522184300341295,
+          "up_rate": 0.6279863481228669,
+          "win_rate": 0.6179084073820916,
+          "mean_net": 0.011522217523705367,
+          "mean_hold": 0.020290419378250282,
+          "p05": -0.08618542201042118,
+          "mean_loss": -0.04637609163867922
+        },
+        "2020": {
+          "total": 1082,
+          "paths": 928,
+          "closed": 927,
+          "states": {
+            "closed": 927,
+            "entry_gap": 143,
+            "entry_unavailable": 1,
+            "exit_unavailable": 1,
+            "incomplete_path": 10
+          },
+          "touch_rate": 0.48814655172413796,
+          "close_rate": 0.39762931034482757,
+          "up_rate": 0.5463362068965517,
+          "win_rate": 0.5393743257820928,
+          "mean_net": 0.008130550487511027,
+          "mean_hold": 0.009523113352143106,
+          "p05": -0.08572773880379533,
+          "mean_loss": -0.04372756999693127
+        }
+      },
+      "paired": 5362,
+      "control_win": 0.5343528794640651,
+      "control_net": 0.002235455351854778,
+      "lift": -0.007497228587526478,
+      "lift_ci": [
+        -0.02767902859570135,
+        0.013891560868457702
+      ],
+      "net_lift": -0.0008969298427316175
+    }
+  },
+  "validation": {
+    "A": {
+      "total": 35968,
+      "paths": 34011,
+      "closed": 33874,
+      "states": {
+        "budget_short": 22,
+        "closed": 33874,
+        "entry_gap": 793,
+        "entry_unavailable": 5,
+        "exit_unavailable": 137,
+        "incomplete_path": 1048,
+        "no_entry": 89
+      },
+      "touch_rate": 0.48425509394019584,
+      "close_rate": 0.3782893769662756,
+      "up_rate": 0.5031607421128459,
+      "win_rate": 0.5198677451732893,
+      "mean_net": 0.0011287144609323306,
+      "mean_hold": 0.0036224325155443486,
+      "p05": -0.11829586059997216,
+      "mean_loss": -0.05769309749091336,
+      "wins": 17610,
+      "dates": 714,
+      "win_ci": [
+        0.479351204093434,
+        0.5639457826922649
+      ],
+      "stress_closed": 33865,
+      "stress_net": -0.004242284947240824,
+      "by_year": {
+        "2021": {
+          "total": 12713,
+          "paths": 12041,
+          "closed": 11994,
+          "states": {
+            "budget_short": 7,
+            "closed": 11994,
+            "entry_gap": 266,
+            "entry_unavailable": 4,
+            "exit_unavailable": 47,
+            "incomplete_path": 366,
+            "no_entry": 29
+          },
+          "touch_rate": 0.5139938543310356,
+          "close_rate": 0.4071920936799269,
+          "up_rate": 0.5345071007391413,
+          "win_rate": 0.5486076371519093,
+          "mean_net": 0.007257669523000069,
+          "mean_hold": 0.011391394060440927,
+          "p05": -0.10943176238182135,
+          "mean_loss": -0.05424943923388369
+        },
+        "2022": {
+          "total": 14886,
+          "paths": 14120,
+          "closed": 14067,
+          "states": {
+            "budget_short": 12,
+            "closed": 14067,
+            "entry_gap": 338,
+            "entry_unavailable": 1,
+            "exit_unavailable": 53,
+            "incomplete_path": 381,
+            "no_entry": 34
+          },
+          "touch_rate": 0.4871813031161473,
+          "close_rate": 0.3821529745042493,
+          "up_rate": 0.4791784702549575,
+          "win_rate": 0.5041586692258477,
+          "mean_net": -0.0043464768836632365,
+          "mean_hold": -0.002156816990147791,
+          "p05": -0.1341973389849775,
+          "mean_loss": -0.06690223414776876
+        },
+        "2023": {
+          "total": 8369,
+          "paths": 7850,
+          "closed": 7813,
+          "states": {
+            "budget_short": 3,
+            "closed": 7813,
+            "entry_gap": 189,
+            "exit_unavailable": 37,
+            "incomplete_path": 301,
+            "no_entry": 26
+          },
+          "touch_rate": 0.43337579617834393,
+          "close_rate": 0.3270063694267516,
+          "up_rate": 0.49821656050955415,
+          "win_rate": 0.504031741968514,
+          "mean_net": 0.0015778159110776495,
+          "mean_hold": 0.0021013494523268645,
+          "p05": -0.09338782842061462,
+          "mean_loss": -0.0459279975223952
+        }
+      },
+      "paired": 33874,
+      "control_win": 0.5226642900550547,
+      "control_net": 0.0010480844397591177,
+      "lift": -0.0027965448817653523,
+      "lift_ci": [
+        -0.020171470153256564,
+        0.013566963936418012
+      ],
+      "net_lift": 8.063002117321263e-05
+    },
+    "B": {
+      "total": 14705,
+      "paths": 14072,
+      "closed": 14018,
+      "states": {
+        "budget_short": 7,
+        "closed": 14018,
+        "entry_gap": 169,
+        "entry_unavailable": 1,
+        "exit_unavailable": 54,
+        "incomplete_path": 422,
+        "no_entry": 34
+      },
+      "touch_rate": 0.4270892552586697,
+      "close_rate": 0.3319357589539511,
+      "up_rate": 0.5233797612279705,
+      "win_rate": 0.5186902553859324,
+      "mean_net": 0.0023662957373134026,
+      "mean_hold": 0.0037050774860497462,
+      "p05": -0.09642212391245633,
+      "mean_loss": -0.04733163704978688,
+      "wins": 7271,
+      "dates": 666,
+      "win_ci": [
+        0.4672611993944334,
+        0.5696708579544747
+      ],
+      "stress_closed": 14013,
+      "stress_net": -0.0029849227896360693,
+      "by_year": {
+        "2021": {
+          "total": 4599,
+          "paths": 4396,
+          "closed": 4381,
+          "states": {
+            "budget_short": 4,
+            "closed": 4381,
+            "entry_gap": 43,
+            "entry_unavailable": 1,
+            "exit_unavailable": 15,
+            "incomplete_path": 144,
+            "no_entry": 11
+          },
+          "touch_rate": 0.4565514103730664,
+          "close_rate": 0.3619199272065514,
+          "up_rate": 0.5746132848043676,
+          "win_rate": 0.5564939511527048,
+          "mean_net": 0.010396866974683176,
+          "mean_hold": 0.013998977842546105,
+          "p05": -0.08039874965123595,
+          "mean_loss": -0.03945719293983099
+        },
+        "2022": {
+          "total": 5798,
+          "paths": 5630,
+          "closed": 5613,
+          "states": {
+            "budget_short": 2,
+            "closed": 5613,
+            "entry_gap": 40,
+            "exit_unavailable": 17,
+            "incomplete_path": 115,
+            "no_entry": 11
+          },
+          "touch_rate": 0.42042628774422736,
+          "close_rate": 0.3280639431616341,
+          "up_rate": 0.48756660746003555,
+          "win_rate": 0.49545697487974344,
+          "mean_net": -0.0037980237014326504,
+          "mean_hold": -0.003509632836534426,
+          "p05": -0.11413115040729586,
+          "mean_loss": -0.05686705741837106
+        },
+        "2023": {
+          "total": 4308,
+          "paths": 4046,
+          "closed": 4024,
+          "states": {
+            "budget_short": 1,
+            "closed": 4024,
+            "entry_gap": 86,
+            "exit_unavailable": 22,
+            "incomplete_path": 163,
+            "no_entry": 12
+          },
+          "touch_rate": 0.40434997528423133,
+          "close_rate": 0.3047454275827978,
+          "up_rate": 0.5175481957488878,
+          "win_rate": 0.5099403578528827,
+          "mean_net": 0.002221761050127672,
+          "mean_hold": 0.0025615863277133667,
+          "p05": -0.08450168365514008,
+          "mean_loss": -0.04139641109735984
+        }
+      },
+      "paired": 14018,
+      "control_win": 0.5247343603732632,
+      "control_net": 0.001726933648927871,
+      "lift": -0.006044104987330733,
+      "lift_ci": [
+        -0.02294095392770614,
+        0.009713779442006869
+      ],
+      "net_lift": 0.0006393620883855321
+    },
+    "C": {
+      "total": 4884,
+      "paths": 4679,
+      "closed": 4666,
+      "states": {
+        "budget_short": 2,
+        "closed": 4666,
+        "entry_gap": 93,
+        "exit_unavailable": 13,
+        "incomplete_path": 103,
+        "no_entry": 7
+      },
+      "touch_rate": 0.48514639880316307,
+      "close_rate": 0.3838427014319299,
+      "up_rate": 0.5721307971788844,
+      "win_rate": 0.5561508786969567,
+      "mean_net": 0.006970711003941283,
+      "mean_hold": 0.010861664663715893,
+      "p05": -0.09836204504269419,
+      "mean_loss": -0.04931129597729528,
+      "wins": 2595,
+      "dates": 486,
+      "win_ci": [
+        0.48624607427836913,
+        0.6294554575150468
+      ],
+      "stress_closed": 4663,
+      "stress_net": 0.0015553789795889528,
+      "by_year": {
+        "2021": {
+          "total": 1480,
+          "paths": 1427,
+          "closed": 1425,
+          "states": {
+            "budget_short": 2,
+            "closed": 1425,
+            "entry_gap": 13,
+            "exit_unavailable": 2,
+            "incomplete_path": 35,
+            "no_entry": 3
+          },
+          "touch_rate": 0.5388927820602663,
+          "close_rate": 0.43728100911002105,
+          "up_rate": 0.6489138051857043,
+          "win_rate": 0.6252631578947369,
+          "mean_net": 0.01941941141563853,
+          "mean_hold": 0.0259219597787783,
+          "p05": -0.07375080898348349,
+          "mean_loss": -0.03904170693977559
+        },
+        "2022": {
+          "total": 2315,
+          "paths": 2250,
+          "closed": 2244,
+          "states": {
+            "closed": 2244,
+            "entry_gap": 36,
+            "exit_unavailable": 6,
+            "incomplete_path": 27,
+            "no_entry": 2
+          },
+          "touch_rate": 0.4711111111111111,
+          "close_rate": 0.36977777777777776,
+          "up_rate": 0.5391111111111111,
+          "win_rate": 0.5320855614973262,
+          "mean_net": 0.0005492578642334608,
+          "mean_hold": 0.0034152180150268203,
+          "p05": -0.11488692862220204,
+          "mean_loss": -0.05802998481216161
+        },
+        "2023": {
+          "total": 1089,
+          "paths": 1002,
+          "closed": 997,
+          "states": {
+            "closed": 997,
+            "entry_gap": 44,
+            "exit_unavailable": 5,
+            "incomplete_path": 41,
+            "no_entry": 2
+          },
+          "touch_rate": 0.44011976047904194,
+          "close_rate": 0.3393213572854291,
+          "up_rate": 0.5369261477045908,
+          "win_rate": 0.5115346038114343,
+          "mean_net": 0.003631034733967133,
+          "mean_hold": 0.006096274233118446,
+          "p05": -0.08915405632925616,
+          "mean_loss": -0.0417740008426461
+        }
+      },
+      "paired": 4666,
+      "control_win": 0.5656691679737821,
+      "control_net": 0.0067941274087267136,
+      "lift": -0.009518289276825367,
+      "lift_ci": [
+        -0.03912375902445684,
+        0.01912736865767737
+      ],
+      "net_lift": 0.00017658359521456968
+    }
+  },
+  "selected": "C",
+  "validation_passed": true
+}

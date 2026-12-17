@@ -15,6 +15,18 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 当前注册工具见 `TOOL_SCOPES`)。所有工具遵守权限边界:研究写操作由持有
 对应作用域的客户端自主执行,不触及实盘 broker / 账户 / 订单 / 持仓 / Kill Switch。
 
+## 手动做多观察与复核 (#641)
+
+仅检查主板回撤规则 C。访谈的趋势、质量、任意组合、其他市场或不支持的参数不得用此规则代验。先说明适用范围。持有到期看 hold_win_rate，按止盈尝试退出看 history.win_rate，观察期相对参考入场的最大不利波动看 worst_excursion 及有效路径数 adverse_paths。other_days 是同股票其他合格日期的独立非重叠对照，不能混作同日全市场对照。
+
+`finboard_opportunities` 要求 `research.read`。只读。用户在外部 Harness 里问“会不会涨、多少天、何处止盈”时，先澄清市场、预算、观察期、能否次日开盘参与和是否只看收盘。默认值只用于示范。无需用户理解研究任务或下载原始数据。按下面的顺序回复。
+
+1. 空参取 `mode=evidence`。先报股数、数据日期、单笔预算、`audit.one_at_a_time` 笔数和平均净收益，再报 `audit.date_weighted` 与 `holdout[selected]` 逐笔结果和同日对照。区分到期收盘上涨、盘中触价、收盘确认和扣费盈利。研究样本与本地行情来源分开。即使 `threshold_passed=true`，也只代表逐事件标准。当前 `verified=false`，不可发布高胜率提示或声称个股上涨概率。禁止使用晚于决策的新闻补充当时理由。
+2. 用 `{"mode":"study","symbols":["000001.SZ"],"budget":5000,"sessions":10,"target":5}` 观察指定股票。仅沪深主板，1–20 个精确代码。预算为 1–500000 整元，sessions 可取 5、10、20，target 为 1–30 的整数百分点。可传 `as_of` 交易日与 `releases` 数组，顺序为未复权日线（含 000300.SH）、daily_metrics、equity_execution_daily。省略时采用已登记的最新匹配 Tushare 发布及共同截止日，无法对齐就停。核对 `start/as_of/age_days/quality/missing`，说明阻塞原因与不足一手。未到次日开盘不能声称成交。自定义参数不得沿用固定报告的胜率。
+3. 想看市场范围时改用 `mode=scan`，不传股票。按代码顺序每页最多 80 只，`next_offset` 非空时只查了一部分。续页原样携带返回的 `releases/as_of` 和相同预算、期限、目标，用返回的 `next_offset` 作为 `offset`。遇到忙稍后继续。汇总已查/总数、缺失和命中，不按未来结果排序。命中者转 study 取逐笔证据。
+4. 复核时使用此前 study 的原日期、三份 ID、股票和方案，再加 `follow_until="latest"` 或明确的后续交易日。可加独立的 `follow_releases` 三元组。读取 `rows[].follow` 和 `follow_checksums`。历史输入改变会报 `opportunity_history_drift`，不得改用新历史倒推原结论。没有新交易日或退出样本未满期要明确说明。对照原 `receipt`，不一致则不合并统计。它是重算摘要，不是时间戳或正式样本外验证。
+5. 在聊天直接呈现结果或按已知本机 Web 地址拼接返回的 `link`，`rows[].link` 到标的页。分享链接不含预算，重开默认 5,000 元。需要留档的课题按下方 `finboard_topic_write` 追加 evidence 轮次，在决策当时记录 policy、as_of、receipt、已确认的试验参数和精确的三个 dataset 引用，后续结果另追加。勿在摘要中记录私人资产、账户、原始访谈或凭据。不自动建仓、下单、晋级、启动任务或通知。
+
 ## 身份与作用域(#517,先读)
 
 调用身份由服务端 Bearer 凭据解析(HTTP 按客户端签发、可吊销;旧共享 token 处于
@@ -2056,7 +2068,7 @@ def decide(ctx):
 
 ## 投资者访谈（#640）
 
-在外部助手中逐问。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
+在外部助手中逐问。只说“涨 5%”时先传 `target_pct=5`，暂不填 `success`，按下一问确认达标口径。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
 
 ### finboard_topic_interview_preview
 

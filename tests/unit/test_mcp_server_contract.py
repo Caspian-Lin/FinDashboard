@@ -84,6 +84,7 @@ _EXPECTED_TOOLS = {
     "finboard_data_quality_check",
     "finboard_tushare_quota",
     "finboard_tushare_probe",
+    "finboard_opportunities",
     # #509 全局数据目录工具(5 只读;不触发 sync/publish)
     "finboard_data_catalog_list",
     "finboard_data_catalog_get",
@@ -391,6 +392,18 @@ class TestCallToolContract:
             assert denied.structured_content is not None
             assert denied.structured_content["status"] == "denied"
             assert denied.structured_content["error"]["kind"] == "permission_denied"
+
+    async def test_opportunity_evidence_is_available_read_only(self) -> None:
+        from finboard_mcp.scopes import set_default_identity
+
+        async with Client(build_mcp_server()) as client:
+            set_default_identity(_READONLY_IDENTITY)
+            result = await client.call_tool("finboard_opportunities", {})
+        content = result.structured_content
+        assert content is not None
+        assert content["status"] == "ok"
+        assert not content["data"]["verified"]
+        assert content["data"]["holdout"]["C"]["wins"] == 2563
 
     async def test_run_list_returns_envelope(self) -> None:
         mcp = build_mcp_server()

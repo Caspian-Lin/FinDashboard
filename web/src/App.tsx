@@ -14,6 +14,7 @@ const DataBase = React.lazy(() => import("@/pages/data/DataBase"));
 
 /* Research domain (lazy) */
 const ResearchTools = React.lazy(() => import("@/pages/research/ResearchTools"));
+const Opportunities = React.lazy(() => import("@/pages/research/Opportunities"));
 const ResearchHome = React.lazy(() => import("@/pages/research/ResearchHome"));
 const SymbolReview = React.lazy(() => import("@/pages/research/SymbolReview"));
 const FactorLab = React.lazy(() => import("@/pages/research/FactorLab"));
@@ -67,6 +68,7 @@ export default function App() {
             <Route path="/research/symbol" element={<SymbolReview />} />
             <Route path="/research/strategy-explanation" element={<StrategyExplanationPage />} />
             <Route path="/research/tools" element={<ResearchTools />} />
+            <Route path="/research/opportunities" element={<Opportunities />} />
             <Route path="/research/factors" element={<FactorLab />} />
             <Route path="/research/strategy" element={<StrategyStudio />} />
             <Route path="/research/experiments" element={<Experiments />} />

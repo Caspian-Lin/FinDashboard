@@ -1,0 +1,79 @@
+"""Controlled, read-only access to opportunity studies."""
+
+from typing import Any
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.context import Context
+
+from finboard_app.opportunity_study import OpportunityRequest, opportunities
+from finboard_mcp.context import McpAppContext, app_context
+from finboard_mcp.envelope import ToolEnvelope
+from finboard_mcp.execution import McpToolError, run_tool
+from finboard_mcp.tools.workspace import sanitize
+
+
+async def call(app: McpAppContext, args: dict[str, Any]) -> ToolEnvelope:
+    clean = sanitize(args)
+
+    async def perform() -> dict[str, Any]:
+        async with app.session_maker() as session:
+            try:
+                return await opportunities(session, OpportunityRequest.model_validate(clean))
+            except ValueError as exc:
+                code = str(exc)
+                raise McpToolError(
+                    "invalid_argument",
+                    code if code.startswith("opportunity_") else "opportunity_invalid_request",
+                ) from exc
+            except LookupError as exc:
+                raise McpToolError("not_found", "opportunity_release_missing") from exc
+            except RuntimeError as exc:
+                if str(exc) != "opportunity_busy":
+                    raise
+                raise McpToolError("conflict", "opportunity_busy") from exc
+
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.opportunities",
+        # The common sensitive flag only truncates. Never pass the budget or watchlist.
+        arguments={
+            k: clean.get(k)
+            for k in ("mode", "as_of", "sessions", "target", "offset", "follow_until")
+        },
+        handler=perform,
+    )
+
+
+def register(mcp: MCPServer) -> None:
+    @mcp.tool(
+        name="finboard_opportunities",
+        description="手动做多研究。evidence 查看固定历史与小资金复核,study 传入 1-20 个沪深主板代码,scan 按代码每页筛 80 只。翻页携带原 releases、as_of、参数和 next_offset。未验证,不推断未来概率,不代客下单。",
+    )
+    async def review(
+        mode: str = "evidence",
+        symbols: list[str] | None = None,
+        as_of: str | None = None,
+        releases: list[str] | None = None,
+        follow_until: str | None = None,
+        follow_releases: list[str] | None = None,
+        budget: int = 5000,
+        sessions: int = 10,
+        target: int = 5,
+        offset: int = 0,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(
+            app_context(ctx),
+            {
+                "mode": mode,
+                "symbols": symbols or [],
+                "as_of": as_of,
+                "releases": releases,
+                "follow_until": follow_until,
+                "follow_releases": follow_releases,
+                "budget": budget,
+                "sessions": sessions,
+                "target": target,
+                "offset": offset,
+            },
+        )

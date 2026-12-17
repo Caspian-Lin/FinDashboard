@@ -49,6 +49,7 @@ from finboard_api.routes import (
     strategy_specs_router,
     watchlist_router,
 )
+from finboard_api.routes.opportunities import router as opportunity_router
 from finboard_api.routes.research_audit import enforce_research_audit_read
 from finboard_api.routes.research_audit import router as research_audit_router
 from finboard_api.routes.research_diagnostics import router as research_diagnostics_router
@@ -209,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(enforce_research_audit_read)
     app.include_router(research_audit_router)
     app.include_router(explanation_router)
+    app.include_router(opportunity_router)
     app.include_router(research_diagnostics_router)
     app.include_router(research_memories_router)
     app.include_router(research_runs_router)

@@ -3,6 +3,10 @@
 本文件记录 `finboard-mcp` 包的 MCP 工具分阶段扩展计划。每个阶段对应一个 issue,
 按研究流程顺序(数据 → 因子 → 策略 → 回测 → 模拟 → portfolio)推进。
 
+## 手动做多观察 (#641)
+
+`finboard_opportunities` 通过 `research.read` 提供固定历史报告、主板按股复盘、分页扫描与后续行情复核。外部 Harness 可直接解释或返回深链。观察结果不进入交易内核或正式验证。见[试验与边界](../../docs/research/rounds/2026-12-17-opportunities/report.md)。
+
 ## 外部助手访谈建题（#640）
 
 `finboard_topic_interview_preview` 用已有答案逐问，`finboard_topic_interview_save` 保存草稿、

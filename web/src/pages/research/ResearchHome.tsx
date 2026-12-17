@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, CandlestickChart, Database, ListTodo, Wrench } from "lucide-react";
+import { ArrowRight, CandlestickChart, Target, Database, ListTodo, Wrench } from "lucide-react";
 import TopicOverview from "@/components/research/TopicOverview";
 import { Button } from "@/components/ui/button";
 import { PageContainer } from "@/components/ui/page-container";
@@ -13,6 +13,7 @@ import { timeAgo } from "@/lib/utils";
 
 const shortcuts = [
   { to: "/research/symbol", label: { zh: "查股与复盘", en: "Symbol review" }, icon: CandlestickChart },
+  { to: "/research/opportunities", label: { zh: "选股与止盈复盘", en: "Stock & exit review" }, icon: Target },
   { to: "/data", label: { zh: "数据基座", en: "Data Base" }, icon: Database },
   { to: "/jobs", label: { zh: "任务与审计", en: "Tasks & audit" }, icon: ListTodo },
   { to: "/research/tools", label: { zh: "高级工具", en: "Advanced tools" }, icon: Wrench },
