@@ -243,6 +243,12 @@ def scores(columns: dict[str, Vector], rule: Rule) -> Vector:
     return np.column_stack([percentile(columns[k]) * w for k, w in rule.weights.items()])
 
 
+def rank_order(points: Vector, codes: Vector) -> Vector:
+    """The weighted midranks share denominator 2 * (n - 1). Compare integer sums."""
+    units = np.rint(points * (2 * max(len(points) - 1, 1))).astype(np.int64)
+    return np.lexsort((codes, -units.sum(axis=1)))
+
+
 def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -> Vector:
     c = row["close"]
     pe = row["pe"]
@@ -400,8 +406,11 @@ def choose(
         return None
     parts = scores({k: fields[k][idx] for k in rule.weights}, rule)
     totals = parts.sum(axis=1)
-    # Codes were sorted before alignment. Only exact score ties use this order.
-    order = np.arange(len(idx)) if baseline else np.argsort(-totals, kind="stable")
+    order = (
+        np.arange(len(idx))
+        if baseline
+        else rank_order(parts, np.array([m.codes[sid] for sid in idx]))
+    )
     top = []
     for j in order[:3]:
         sid = int(idx[j])
