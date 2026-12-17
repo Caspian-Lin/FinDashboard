@@ -435,6 +435,16 @@ class TestCallToolContract:
             assert expanded["budget"] == 50_000
             assert expanded["large_orders"]["counts"]["eligible"] > 0
             assert report["large_order_source_50000"]["lookback"] == 10
+            selective = await client.call_tool(
+                "finboard_opportunity_single", {"study": "selective", "offset": 20, "limit": 1}
+            )
+            assert selective.structured_content is not None
+            low = selective.structured_content["data"]
+            assert low["budget"] == 50_000
+            assert low["verified"] is False
+            assert low["next_offset"] == 21
+            assert low["records"][0]["id"] == "B1"
+            assert low["records"][0]["recent"]["net_20"] == 0
             bad = await client.call_tool("finboard_opportunity_single", {"limit": 11})
             assert bad.structured_content is not None
             assert bad.structured_content["error"]["kind"] == "invalid_argument"

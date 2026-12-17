@@ -29,6 +29,8 @@ LABELS = {
     "book": ("低市净率", "Low P/B"),
     "quality": ("盈利能力代理", "P/B divided by P/E"),
     "defense": ("低波动", "Low volatility"),
+    "risk": ("高波动", "High volatility"),
+    "day_gain": ("当日涨幅", "Daily gain"),
     "quiet": ("低换手", "Low turnover"),
     "small": ("较小市值", "Smaller cap"),
     "large": ("较大市值", "Larger cap"),

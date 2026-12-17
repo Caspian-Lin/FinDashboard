@@ -161,11 +161,39 @@ def _large_move_page(offset: int, limit: int) -> Row:
     }
 
 
+def _selective_page(offset: int, limit: int) -> Row:
+    """Read the pinned low-frequency accounts. No market access or replay on this path."""
+    raw = Path(__file__).with_name("selective_evidence.json").read_text(encoding="utf-8")
+    if hashlib.sha256(raw.encode()).hexdigest() != (
+        "773936b4328e06dfc23c9685f70b3fd213940228e72a5e4815f13b928fbce9d7"
+    ):
+        raise ValueError("opportunity_selective_checksum")
+    data: Row = json.loads(raw)
+    records = data.pop("records")
+    stop = offset + limit
+    return {
+        **data,
+        "records": records[offset:stop],
+        "total": len(records),
+        "next_offset": stop if stop < len(records) else None,
+        "link": "https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-selective/report.md",
+        "limitations": [
+            "exploratory_used_history", "small_sample", "multiple_comparisons",
+            "overlapping_pairs_not_independent", "historical_flow_vintage_unknown",
+            "fixed_fee_assumptions", "fixed_industries_2019q4", "no_verified_signal",
+        ],
+    }
+
+
 def single_page(
     day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original"
 ) -> Row:
     if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
         raise ValueError("opportunity_single_page")
+    if study == "selective":
+        if day is not None:
+            raise ValueError("opportunity_selective_frozen")
+        return _selective_page(offset, limit)
     if study == "large_move":
         if day is not None:
             raise ValueError("opportunity_large_move_frozen")

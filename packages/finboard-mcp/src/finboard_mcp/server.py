@@ -328,6 +328,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   两档 S/T/V 的 large_orders 是前 10 日大单与特大单买卖额过滤,对照同档 capped。资金历史修订状态未知。
   estimates 是当时已成熟路径的条件均值,不是个股预测。科创板和创业板须另外有权限。
   量价和单笔规模不揭示资金身份。watch 只是假设空仓的冻结观察,无已验证买点。
+  低频研究用 study=selective,按 next_offset 续页,不传 day。5 万元一次一只,先比 B 和 A,再看探索组。
+  以 account.completed 为分母区分盈利和净赚至少 20%,列出回撤、年化和夏普。无成交不能报胜率。
+  B1 另列 subset_diagnostic.decisions。必须同时交代 recent、double_cost 和高点后未恢复天数。
+  多轮使用同一历史,重叠的 overlap 不能当独立交易,小样本比例不能用作未来概率或买入提示。
   本机 D 重排用 finboard_opportunity_carry_scan。每页 80 只,续页传 as_of、4 个 releases 和 next_offset 对应的 offset。
   仅在收齐且末页 ranking.complete 时读 top。ranking.reference 仅示意次日平开。核对日期、检查摘要和已扫数量。假设空仓,没有未来胜率。
 - 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。
