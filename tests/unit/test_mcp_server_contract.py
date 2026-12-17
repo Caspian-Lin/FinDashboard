@@ -89,6 +89,9 @@ _EXPECTED_TOOLS = {
     "finboard_data_coverage_get",
     "finboard_dataset_release_instruments",
     "finboard_dataset_release_references",
+    # #642 冻结样例与标的复盘
+    "finboard_dataset_sample",
+    "finboard_symbol_review",
     # #510 统一数据范围预览(1 只读;提交仍走 finboard_run_queue)
     "finboard_data_scope_preview",
     # #511 补数请求工具(2 只读 + 2 写;预检/提交/查询/取消)
@@ -257,6 +260,8 @@ class TestToolExposure:
         """
         names = await _tool_names()
         assert set(TOOL_SCOPES) == names
+        assert TOOL_SCOPES["finboard_dataset_sample"] == {"research.read"}
+        assert TOOL_SCOPES["finboard_symbol_review"] == {"research.read"}
         for tool_name, scopes in TOOL_SCOPES.items():
             assert scopes, f"{tool_name} 没有声明作用域"
             assert scopes <= VALID_SCOPES, f"{tool_name} 含未知作用域 {scopes - VALID_SCOPES}"

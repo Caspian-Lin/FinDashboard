@@ -431,6 +431,23 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 
 带决策日历的内置信号策略可设置 `fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1"`，按成交日期、市场和标的类型选择税率。固定 `sell_tax_rate` 走独立对照。版本、规则及校验和可从预检的 `manifest.fee_config`、运行详情的 `fee_policy` 和区间报告读回。
 
+## 查股、标的复盘与冻结样例（#642，research.read）
+
+### finboard_symbol_review
+
+先用 `q="平安银行"` 或代码片段查找最多 12 个候选。存在同名或代码歧义时应展示市场和完整代码供用户选择。
+再用 `symbol="000001.SZ"` 查询。可传 `date="YYYY-MM-DD"`、日线 `release` 和 `limit`（1–250，默认 20）。
+返回日线、量、MACD、估值、股本、市值、最多四期已披露财报、发布来源、`warnings` 和 `url`。
+按运行复盘须同时传 `run="RR-…"` 与决策 `date`。使用服务返回的 `as_of`，不可用当日收盘或更新发布补空。
+MACD 和财报是独立辅助观察。解释策略实际依据须回查运行决策证据。查看后续走势须明确分开，移除 `run` 后单独查原日线发布。
+
+### finboard_dataset_sample
+
+给定 `release` 及可选完整 `symbol`、含时区的 `as_of`、`limit`（1–10，默认 3），
+返回字段名、释义、实际类型、单位、可见行数、真实样例及 `url`。无发布时先用目录核对字段，不能编造样例。
+检查决策样例须复用原查询返回的 `as_of`。采集时间只用于追溯来源，不能充当可见时间。
+对用户可直接简述截止时点、来源、复权、缺失和关键字段，或在当前研究 Web 地址后拼接返回的相对链接。
+
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 
 全局数据目录查询,复用 `finboard_backtest.data_catalog.DataCatalogService`
@@ -456,7 +473,7 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 ### finboard_data_catalog_get
 查询单个数据集的目录详情(按 dataset key,无分页)。
 - 参数:`dataset: str`
-- 返回:`entry` + `fields` / `unit_notes` / `pit_rule` / `calendar_market` /
+- 返回:`entry` + `fields` / `field_labels`（中文释义）/ `unit_notes` / `pit_rule` / `calendar_market` /
   `adjustment` / `publishable` + 最近 `releases` / `batches` / `failures`
 - 未知 dataset → `invalid_argument`
 

@@ -112,6 +112,7 @@ from finboard_mcp.tools.audit import register as register_audit_tools
 from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
 from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
 from finboard_mcp.tools.opportunities import register as register_opportunity_tools
+from finboard_mcp.tools.symbol import register as register_symbol_tools
 from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
 from finboard_mcp.tools.workspace import register as register_workspace_tools
 
@@ -313,9 +314,14 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   study 查看指定股票阻塞原因与逐笔价格,scan 只筛当前页,按 next_offset 保持日期、releases 和参数。
   只适用主板回撤规则 C。跟踪原日命中保持原 study 中 as_of、releases 和方案,加入 follow_until 再核对 receipt 和 follow。
   直接回复摘要或提供 link,预算不入链接。注明数据日期、可执行限制和 verified=false,禁止把历史盈利率说成上涨概率。
-- 全局数据目录(5,✅ #509,只读):finboard_data_catalog_list(数据集列表,
+- 查股与复盘(#642,研究只读):finboard_symbol_review 可先传 q 搜名称/代码,再传
+  symbol 查日线、成交量、MACD 与独立估值财报观察。按运行复盘同时传 run 和 date,
+  只读原冻结发布和该决策时点可见行。finboard_dataset_sample 按 release 查真实样例
+  及字段类型/单位。可直接展示摘要或将结果 url 接到当前 Web 地址供用户查看。
+  缺数须披露,辅助观察不能称为策略实际使用的输入或投资建议。
+- 全局数据目录(✅ #509,只读):finboard_data_catalog_list(数据集列表,
   可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
-  fields/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
+  fields/field_labels/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
   failures)、finboard_data_coverage_get(覆盖报告:denominator/覆盖统计/
   symbols_with_gaps + 有界 missing_preview)、
   finboard_dataset_release_instruments(发布逐标的覆盖分页)、
@@ -704,6 +710,7 @@ def build_mcp_server(*, version: str = "") -> MCPServer:
     register_memory_tools(mcp)
     register_data_tools(mcp)
     register_data_catalog_tools(mcp)
+    register_symbol_tools(mcp)
     register_data_scope_tools(mcp)
     register_data_backfill_tools(mcp)
     register_data_bundle_tools(mcp)

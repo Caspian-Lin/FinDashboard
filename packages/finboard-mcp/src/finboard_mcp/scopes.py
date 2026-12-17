@@ -94,6 +94,8 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     "finboard_opportunities": _READ,
     "finboard_data_catalog_list": _READ,
     "finboard_data_catalog_get": _READ,
+    "finboard_dataset_sample": _READ,
+    "finboard_symbol_review": _READ,
     "finboard_data_coverage_get": _READ,
     "finboard_dataset_release_instruments": _READ,
     "finboard_dataset_release_references": _READ,

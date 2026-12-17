@@ -13,6 +13,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { CoverageBar } from "@/components/data/CoverageBar";
+import { DatasetSample } from "@/components/data/DatasetSample";
 import { StatusPill } from "@/components/data/StatusPill";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
@@ -87,6 +88,14 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
               )}
             </section>
 
+            {entry.release ? (
+              <DatasetSample key={entry.release.release_id} release={entry.release.release_id} onOpenRelease={onOpenRelease} />
+            ) : (
+              <p className="rounded-md border p-3 text-sm text-muted-foreground">
+                {tl({ zh: "暂无冻结发布可供抽样，可在下方核对字段和单位。", en: "No frozen sample available. See fields and units below." })}
+              </p>
+            )}
+
             <section className="space-y-2" aria-label={tl({ zh: "覆盖", en: "Coverage" })}>
               <h3 className="text-sm font-semibold">{tl({ zh: "覆盖与缺口", en: "Coverage & gaps" })}</h3>
               {coverage.isLoading ? (
@@ -128,7 +137,7 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
             </section>
 
             <section className="space-y-2" aria-label={tl({ zh: "口径", en: "Semantics" })}>
-              <h3 className="text-sm font-semibold">{tl({ zh: "单位 / 复权 / PIT / 日历", en: "Units / adjustment / PIT / calendar" })}</h3>
+              <h3 className="text-sm font-semibold">{tl({ zh: "单位、复权与可见时间", en: "Units, adjustment and visibility" })}</h3>
               <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-xs text-muted-foreground">{tl({ zh: "复权口径", en: "Adjustment" })}</dt>
@@ -139,7 +148,7 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
                   <dd className="font-mono text-xs">{detail.data.calendar_market}</dd>
                 </div>
                 <div className="sm:col-span-2">
-                  <dt className="text-xs text-muted-foreground">PIT</dt>
+                  <dt className="text-xs text-muted-foreground">{tl({ zh: "何时可用（PIT）", en: "Point-in-time availability" })}</dt>
                   <dd className="text-xs">{detail.data.pit_rule}</dd>
                 </div>
                 <div className="sm:col-span-2">
@@ -155,18 +164,19 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
               </dl>
             </section>
 
-            <section className="space-y-2" aria-label={tl({ zh: "字段", en: "Fields" })}>
-              <h3 className="text-sm font-semibold">
-                {tl({ zh: `字段 (${detail.data.fields.length})`, en: `Fields (${detail.data.fields.length})` })}
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
+            <details className="space-y-2" open={!entry.release}>
+              <summary className="cursor-pointer text-sm font-semibold">
+                {tl({ zh: `目录定义的全部字段 (${detail.data.fields.length})`, en: `All catalog fields (${detail.data.fields.length})` })}
+              </summary>
+              <dl className="grid gap-3 sm:grid-cols-2">
                 {detail.data.fields.map((field) => (
-                  <Badge key={field} variant="outline" className="font-mono text-[11px]">
-                    {field}
-                  </Badge>
+                  <div key={field} className="min-w-0">
+                    <dt className="text-sm">{lang === "zh" ? detail.data?.field_labels?.[field] ?? field : field.replaceAll("_", " ")}</dt>
+                    <dd className="break-all font-mono text-xs text-muted-foreground">{field}</dd>
+                  </div>
                 ))}
-              </div>
-            </section>
+              </dl>
+            </details>
 
             <section className="space-y-2" aria-label={tl({ zh: "发布", en: "Releases" })}>
               <div className="flex items-center justify-between gap-2">
