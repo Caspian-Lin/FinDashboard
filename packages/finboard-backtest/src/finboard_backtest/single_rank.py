@@ -279,10 +279,10 @@ def rank_signals(
     return [
         {
             "symbol": signals[j].symbol,
-            "score": round(float(totals[j]), 6),
-            "parts": np.round(points[j], 6).tolist(),
             "close": signals[j].price,
             "link": signals[j].link,
+            "score": round(float(totals[j]), 6),
+            "parts": np.round(points[j], 6).tolist(),
         }
         for j in order[:3]
     ]

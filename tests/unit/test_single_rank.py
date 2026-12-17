@@ -436,6 +436,8 @@ def test_local_dividend_ranking_requires_five_matches_across_whole_pool() -> Non
     assert not first["complete"]
     last = cache.record("all", offset=80, total=81, size=80, scanned=1, hits=cols[4:])
     assert last["complete"]
+    # Reproducing the archive must also preserve JSON field order.
+    assert list(last["top"][0]) == list(single_report("carry")["watch"]["top"][0])
     assert last["top"][0]["symbol"] == "4"
     assert last["top"][0]["score"] == 100
 
