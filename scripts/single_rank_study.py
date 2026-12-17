@@ -257,6 +257,7 @@ def main() -> None:
     mode.add_argument("--selection", type=Path)
     mode.add_argument("--financial", action="store_true")
     mode.add_argument("--learning", action="store_true")
+    mode.add_argument("--durability", action="store_true")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -266,6 +267,11 @@ def main() -> None:
         locked(prior)
     end = TEST[1] if prior else VALID[1]
     market = load_market(args.root, date.fromisoformat(end))
+    if args.durability:
+        from finboard_backtest.single_durability import durability
+
+        save(args.output, durability(market))
+        return
     if args.learning:
         from finboard_backtest.single_learning import learning
 

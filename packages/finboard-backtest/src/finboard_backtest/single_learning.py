@@ -189,7 +189,7 @@ def learning(m: Market) -> Row:
         raise ValueError("single_learning_window_locked")
     results = []
     for horizon, target in ((5, 3), (20, 5)):
-        rule = Rule(f"ridge_{horizon}", "滚动学习", "Rolling", {"value": 100}, horizon, target)
+        rule = Rule(f"ridge_{horizon}", "滚动学习", "Rolling", {"learned": 100}, horizon, target)
         weights: dict[int, Vector] = {}
         fits = []
         for year in range(2018, 2024):

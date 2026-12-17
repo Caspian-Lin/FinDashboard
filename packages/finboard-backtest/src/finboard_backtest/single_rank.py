@@ -12,6 +12,10 @@ from .opportunity_data import Vector
 from .single_market import BARS, Market
 
 LABELS = {
+    "floor": ("过去三年末最低股息率", "Lowest yield across three year-ends"),
+    "drawdown": ("半年回撤较低", "Lower six-month drawdown"),
+    "downside": ("下行风险较低", "Lower downside deviation"),
+    "learned": ("历史盈利与收益分", "Fitted win and return scores"),
     "roe": ("单季净资产回报", "Quarterly ROE"),
     "growth": ("收入同比", "Revenue growth"),
     "profit_growth": ("利润同比", "Earnings growth"),
