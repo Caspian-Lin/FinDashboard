@@ -1,0 +1,104 @@
+import { expect, test, type Page } from "@playwright/test";
+import { scanBatch, singleFixture } from "../src/test/single-report";
+import { mockApi, preferences } from "./fixtures";
+
+const endpoint = "/api/research/opportunities/single";
+
+function symbolPage(url: URL) {
+  const source = { release_id: "sample", symbol: "600010.SH", name: "样例", market: "a_share",
+    instrument_type: "stock", source: "tushare", kind: "bars", adjustment: "none", listing_board: "sse_main" };
+  return { json: {
+    symbol: source.symbol, as_of: "2024-01-02T17:00:00+08:00", url: "/research/symbol?" + url.searchParams,
+    bars: [{ date: "2024-01-02", open: 10, high: 11, low: 9, close: 9.95, volume: 100, amount: 1000 }],
+    visible_rows: 1, releases: [source], sources: { bars: source }, warnings: [], daily_metrics: [], financial_indicators: [],
+  } };
+}
+
+async function checkWidth(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+}
+
+test("单只复盘从资金曲线定位持仓、比较评分并返回原日，不启动交易或扫描", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === endpoint) return { json: singleFixture };
+    if (url.pathname === "/api/data/catalog/symbol") return symbolPage(url);
+  });
+  await page.goto("/research/opportunities");
+  await expect(page.getByRole("tab", { name: "单只滚动回测" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText(/一次只持有一只/)).toBeVisible();
+  await expect(page.getByText(/缺少全新样本外检验/)).toBeVisible();
+  await expect(page.getByText(/领先第二名 4.50 分/)).toBeVisible();
+  await page.getByRole("button", { name: /查看首选 600010/ }).click();
+  await expect(page.getByRole("region", { name: "逐日复盘" })).toBeFocused();
+  await checkWidth(page);
+  const slider = page.getByRole("slider", { name: "在资金曲线上选日期" });
+  await slider.focus();
+  await slider.press("ArrowRight");
+  await expect(page).toHaveURL(/mode=single&date=2024-01-03/);
+  await expect(page.getByText(/资金已占用/)).toBeVisible();
+  await slider.press("End");
+  await expect(page.getByText(/当日空仓/)).toBeVisible();
+  await page.getByRole("button", { name: "上一次选股" }).click();
+  await expect(page.getByText(/不改买第二名/)).toBeVisible();
+  await page.getByText(/全部选股记录/).click();
+  await page.getByRole("button", { name: "2024-01-02", exact: true }).click();
+  await expect(page.getByText("+210.00 元")).toBeVisible();
+  await checkWidth(page);
+  const symbol = page.getByRole("link", { name: /第 1 名 600010/ });
+  await expect(symbol).toHaveAttribute("href", singleFixture.trades[0].top[0].link);
+  await symbol.click();
+  await page.getByRole("link", { name: "返回原止盈复盘" }).click();
+  await expect(page).toHaveURL(/mode=single&date=2024-01-02/);
+  await expect(page.getByText(/估值拉开了最大差距/)).toBeVisible();
+  await page.getByRole("tab", { name: "自选与扫描" }).click();
+  await expect(page.getByRole("button", { name: "复盘这些股票" })).toBeVisible();
+  await page.getByRole("tab", { name: "单只滚动回测" }).click();
+  await expect(page.getByText(/一次只持有一只/)).toBeVisible();
+  expect(wire.requests.filter(r => r.url.pathname === endpoint)).toHaveLength(1);
+  expect(wire.writes()).toEqual([]);
+});
+
+test("完整扫描后才揭示综合首位和试算目标，复盘锁定筛选日及三份发布", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "light" : "dark");
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname === "/api/data/catalog/symbol") return symbolPage(url);
+    if (url.pathname !== "/api/research/opportunities") return;
+    if (body.mode === "scan") return { json: scanBatch(Number(body.offset)) };
+    return { json: { ...scanBatch(1), ranking: undefined } };
+  });
+  await page.goto("/research/opportunities?mode=scan");
+  const first = page.getByRole("heading", { name: /本次扫描首位/ });
+  await expect(page.getByText(/全部批次核对完成后/)).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await page.getByRole("button", { name: "继续扫描余下股票" }).click();
+  await expect(first).toHaveText(/600010.SH/);
+  await expect(page.getByText(/不能套用单只回测方案 O/)).toBeVisible();
+  await expect(page.getByText(/若下一开盘价等于收盘价/)).toHaveText(/10.45/);
+  await expect(page.getByRole("link", { name: /第 1 名/ })).toHaveAttribute("href", scanBatch(1).rows[0].link);
+  await expect(page.getByRole("article").first()).toContainText("000011.SZ");
+  await checkWidth(page);
+  await page.getByRole("link", { name: /第 1 名/ }).click();
+  await page.getByRole("link", { name: "返回原止盈复盘" }).click();
+  await expect(first).toHaveText(/600010.SH/);
+  await page.getByRole("button", { name: "复盘首位股票" }).click();
+  await expect(page.getByRole("button", { name: "用后续行情复核命中记录" })).toBeVisible();
+  expect(wire.writes().map(r => r.body.mode)).toEqual(["scan", "scan", "study"]);
+  expect(wire.writes()[2].body).toMatchObject({ symbols: ["600010.SH"], as_of: "2024-01-02",
+    releases: ["sample", "ratios", "limits"], budget: 5000, target: 5, sessions: 10 });
+});
+
+test("English single-stock date links retain the selected ranking on narrow screens", async ({ page }, info) => {
+  await preferences(page, "en", info.project.name === "research" ? "light" : "dark");
+  const wire = await mockApi(page, ({ url }) => url.pathname === endpoint ? { json: singleFixture } : undefined);
+  await page.goto("/research/opportunities?mode=single&date=2024-01-08");
+  await expect(page.getByText("Opening gap")).toBeVisible();
+  await expect(page.getByText(/was the only candidate/)).toBeVisible();
+  await page.getByRole("button", { name: /Largest pool/ }).click();
+  await expect(page.getByText(/Largest edge from Value/)).toBeVisible();
+  await page.getByText(/Scoring, costs and earlier variants/).click();
+  await expect(page.getByText("Fixture only")).toBeVisible();
+  await expect(page.getByText("Value", { exact: false }).last()).toBeVisible();
+  await checkWidth(page);
+  expect(wire.writes()).toEqual([]);
+});

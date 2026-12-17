@@ -1,14 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
-import { parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
+import { completedRanking, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
+import { SingleOpportunity } from "./SingleOpportunity";
+import { RankingTable } from "./SingleDecision";
 import { useStateLabel, useText } from "./opportunity-labels";
 
 function StockRow({ item, plan, drill }: { item: Observation; plan: Observations; drill?: () => void }) {
@@ -65,7 +68,34 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
   </article>;
 }
 
+function RankedScreen({ page, ranked, drill }: {
+  page: Observations;
+  ranked: NonNullable<Observations["ranking"]>;
+  drill: (code: string, data: Observations) => void;
+}) {
+  const t = useText();
+  const first = ranked.top[0];
+  return <section className="grid gap-4 border-y py-4 tabular-nums lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+    <div className="space-y-3 lg:order-2">
+      <h3 className="text-base font-semibold">{t("本次扫描首位", "Top of this scan")} · {first.symbol}</h3>
+      <p className="leading-6">{t(
+        "规则 C 筛选，按 F 的多因子权重排名。个股走势未经验证，不能套用单只回测方案 O 的业绩。",
+        "Rule C filters the universe, then F weights rank the matches. No verified forecast. Results from account study O do not apply.",
+      )}</p>
+      <p className="leading-6">{t("若下一开盘价等于收盘价", "If next open equals the close")} ¥{price(first.close)}{t("，", ", ")}
+        {t("试算目标价", "hypothetical target")} <strong>¥{price(targetPrice(first.close, page.plan.target))}</strong>
+        {" · "}{t("按实际参考开盘价重算", "Recalculate at the next open")}</p>
+      <Button className="min-h-11 sm:min-h-9" variant="outline" onClick={() => drill(first.symbol, page)}>
+        {t("复盘首位股票", "Study the top stock")}
+      </Button>
+    </div>
+    <RankingTable ranking={{ day: page.as_of, pool: ranked.matched, top: ranked.top }} factors={ranked.factors}
+      origin={{ opportunity: page.link, budget: page.plan.budget }} />
+  </section>;
+}
+
 function StudyResults({ query, drill }: { query: Study; drill: (code: string, data: Observations) => void }) {
+  const client = useQueryClient();
   const t = useText();
   const [auto, setAuto] = useState(false);
   const [, navigate] = useSearchParams();
@@ -88,6 +118,15 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
   const items = pages.flatMap(p => p.rows);
   const scanned = pages.reduce((n, p) => n + p.scanned, 0);
   const missing = pages.flatMap(p => p.missing);
+  const ranked = !isFetching && !isError && !hasNextPage ? completedRanking(query, pages) : undefined;
+  // A chart links back to the pinned release URL. Reuse all batches instead of scanning again.
+  useEffect(() => {
+    if (!ranked || !data.data || (query.as_of && query.releases)) return;
+    const pinned = { ...query, as_of: first.as_of, releases: first.releases };
+    client.setQueryData(["opportunity-study", pinned],
+      { ...data.data, pageParams: [pinned, ...data.data.pageParams.slice(1)] },
+      { updatedAt: data.dataUpdatedAt });
+  }, [client, data.data, data.dataUpdatedAt, first, query, ranked]);
   const error = data.error instanceof ApiError ? data.error : null;
   const errorText = error?.detail === "opportunity_history_drift" ? t("新数据中的历史记录有变化。已停止复核，请返回原结果核对。", "History changed. Return to the original results.")
     : error?.detail === "opportunity_no_new_sessions" ? t("没有更新的交易日，请待下一次数据发布后复核。", "No newer sessions. Check after the next release.")
@@ -120,23 +159,26 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
       </div>}
       {missing.length > 0 && <details><summary className="cursor-pointer py-2">{t("不在主板或缺少发布记录", "Unavailable or outside universe")} ({missing.length})</summary><p className="break-words">{missing.join(" / ")}</p></details>}
       {!items.length && <p>{hasNextPage || query.offset > 0 ? t("已查范围内没有匹配，尚未覆盖全市场。", "No matches in this subset.") : t("本次未找到符合条件的股票。", "No matches in this request.")}</p>}
+      {query.mode === "scan" && items.length > 0 && <>
+        {ranked ? <RankedScreen page={first} ranked={ranked} drill={drill} />
+          : <p className="text-muted-foreground">{hasNextPage
+            ? t("扫描仍在进行，全部批次核对完成后显示综合排名。", "Complete all batches to see the full ranking.")
+            : t("无法核对完整排名。请从第一批开始扫描，核对全部结果。", "Full ranking unavailable. Start at the first batch to verify all matches.")}</p>}
+        <h3 className="font-medium">{t("全部匹配 · 按代码浏览", "Matches in code order")}</h3>
+      </>}
       {items.slice(0, limit).map(item => <StockRow item={item} key={item.symbol} plan={first} drill={query.mode === "scan" ? () => drill(item.symbol, first) : undefined} />)}
       {items.length > limit && <Button variant="outline" onClick={() => setLimit(limit + 20)}>{t("显示更多匹配", "More matches")}</Button>}
     </>}
   </section>;
 }
 
-export default function Opportunities() {
+function StockLookup() {
   const t = useText();
   const [params, navigate] = useSearchParams();
   const location = useLocation();
   const request = requestFrom(params, location.state?.budget ?? 5000);
   const [invalid, setInvalid] = useState(false);
-  const evidence = useQuery({
-    queryKey: ["opportunities", "evidence"],
-    queryFn: () => review<Evidence>({ mode: "evidence" }),
-    staleTime: Infinity, retry: false, enabled: !request,
-  });
+  // Individual screens keep their own parameters and do not change the fixed account study.
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -155,10 +197,9 @@ export default function Opportunities() {
     navigate({ mode: "study", symbols: code, date: page.as_of, releases: page.releases.join(","),
       sessions: String(page.plan.sessions), target: String(page.plan.target) }, { state: { budget: page.plan.budget } });
   };
-  return <PageContainer>
-    <PageHeader title={t("选股与止盈复盘", "Stock & exit review")}
-      description={t("沪深主板 · 手动做多 · 暂无通过独立验证的买入提示。", "Shanghai and Shenzhen main boards · Long only · No independently verified buy signals.")} />
-    <form key={location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit}>
+  return <div className="space-y-4">
+    <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与方案 O 的单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from account study O.")}</p>
+    <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit}>
       <div className="grid min-w-0 grid-cols-3 gap-2 text-xs sm:gap-3 sm:text-sm md:grid-cols-6 xl:grid-cols-[2fr_1.2fr_1fr_1fr_1fr] [&_label]:min-w-0 [&_label]:space-y-1.5">
         <label className="col-span-3 xl:col-span-1"><span>{t("股票代码，最多 20 只", "Stock codes, up to 20")}</span>
           <Input name="symbols" autoComplete="off" maxLength={260} defaultValue={request?.symbols.join(", ")} placeholder="000001, 600000" /></label>
@@ -177,22 +218,56 @@ export default function Opportunities() {
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" value="study" className="min-h-11 sm:min-h-9"><Search className="mr-2 size-4" aria-hidden />{t("复盘这些股票", "Review stocks")}</Button>
         <Button type="submit" value="scan" variant="outline" className="min-h-11 sm:min-h-9">{t("分批扫描主板", "Screen main boards")}</Button>
-        {request && <Button variant="ghost" type="button" onClick={() => { setInvalid(false); navigate({}); }}>{t("返回研究结果", "Back to study")}</Button>}
+        {request && <Button variant="ghost" type="button" onClick={() => { setInvalid(false); navigate({ mode: "explore" }); }}>{t("清除试算", "Clear results")}</Button>}
         <span className="text-xs text-muted-foreground">{t("分享链接不含预算，打开后默认 5,000 元。", "Shared links omit budget and open at ¥5,000.")}</span>
       </div>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="cursor-pointer py-1 text-foreground">{t("什么条件会入选？如何计算目标价？", "How are stocks and targets selected?")}</summary>
         <p className="mt-2">{t("规则 C 要求非 ST、近 21 日交易连续、收盘至少 3 元且买得起一手。五日跌幅至少 8%，20 日波动率不高于 2.5%，市盈率 TTM 在 0 到 25 倍、市净率在 0 到 5 倍之间（不含 0），换手率 0.2% 至 10%。同一股票在观察期及退出日内不重复提示。", "Rule C requires non-ST status, 21 continuous sessions, close ≥ ¥3, affordable lot, five-day drop ≥ 8%, 20-day volatility ≤ 2.5%, positive PE TTM ≤ 25 and PB ≤ 5, turnover 0.2–10%. No overlapping signals.")}</p>
         <p className="mt-2">{t("按下一开盘价试算，跳空超过 3% 或触板不入场。参考价乘以 1 加目标涨幅后向上取整到分。买入日算第 1 天，从第 2 天看收盘达标，到期或首次确认后的下一开盘尝试退出。触价不等于成交。", "Reference the next open. Skip gaps over 3% or limit opens. Round the target up to cents. From session 2, check closes and exit at the next open after confirmation or expiry. A touch does not guarantee a fill.")}</p>
-        <p className="mt-2">{t("佣金双边万三，每边最低 5 元，滑点各千一，卖税按千一压力假设。不含排队、冲击或全部杂费。自定义参数的复盘不能沿用下方固定样本的结果。", "0.03% commission (¥5 minimum each side), 0.1% slippage each side, assumed 0.1% sell tax. No queue, impact or other fees. Fixed evidence does not apply to custom parameters.")}</p>
+        <p className="mt-2">{t("佣金双边万三，每边最低 5 元，滑点各千一，卖税按千一压力假设。不含排队、冲击或全部杂费。自定义参数的复盘不能沿用历史信号统计的结果。", "0.03% commission (¥5 minimum each side), 0.1% slippage each side, assumed 0.1% sell tax. No queue, impact or other fees. Fixed evidence does not apply to custom parameters.")}</p>
       </details>
     </form>
     {request && <StudyResults key={location.key} query={request} drill={drill} />}
-    {!request && evidence.isPending && <p role="status">{t("正在读取复核结果…", "Reading results…")}</p>}
-    {!request && evidence.isError && <div role="alert">{t("历史报告暂时不可用。", "Report unavailable.")} <Button variant="outline" onClick={() => void evidence.refetch()}>{t("重试", "Retry")}</Button></div>}
-    {!request && evidence.data && <>
-      <p className="text-sm">{t("研究样本截至", "Study through")} {evidence.data.ranges.holdout[1]} · {t("当日符合条件", "Matching stocks")} {evidence.data.latest.length} · {t("如需更新，请用上方的本机数据扫描。", "Use the local scan for newer data.")}</p>
+  </div>;
+}
+
+function HistoricalEvents() {
+  const t = useText();
+  const evidence = useQuery({
+    queryKey: ["opportunities", "evidence"],
+    queryFn: () => review<Evidence>({ mode: "evidence" }),
+    staleTime: Infinity, retry: false,
+  });
+  return <div className="space-y-4">
+    <p className="text-sm">{t("早期规则 C 的事件统计。按代码只取一只用于检查持仓限制的影响，每次试算重新使用固定预算。", "Earlier rule C event study. Picking one code tested capacity, resetting the budget for each case.")}</p>
+    {evidence.isPending && <p role="status">{t("正在读取复核结果…", "Reading results…")}</p>}
+    {evidence.isError && <div role="alert">{t("历史报告暂时不可用。", "Report unavailable.")} <Button variant="outline" onClick={() => void evidence.refetch()}>{t("重试", "Retry")}</Button></div>}
+    {evidence.data && <>
+      <p className="text-sm">{t("研究样本截至", "Study through")} {evidence.data.ranges.holdout[1]} · {t("当日符合条件", "Matching stocks")} {evidence.data.latest.length} · {t("如需查看本机新数据，请切换至「自选与扫描」。", "Use Watchlist & scan for newer local data.")}</p>
       <EvidenceView data={evidence.data} />
     </>}
+  </div>;
+}
+
+export default function Opportunities() {
+  const t = useText();
+  const [params, navigate] = useSearchParams();
+  const mode = params.get("mode");
+  const tab = mode === "evidence" ? mode : mode === "explore" || mode === "scan" || mode === "study" ? "explore" : "single";
+  return <PageContainer className="min-w-0 space-y-4">
+    <PageHeader title={t("选股与止盈复盘", "Stock & exit review")} className="mb-0"
+      description={t("沪深主板 · 手动做多 · 暂无通过独立验证的买入提示。", "Shanghai and Shenzhen main boards · Long only · No independently verified buy signals.")} />
+    <Tabs value={tab} onValueChange={value => navigate({ mode: value })} activationMode="manual">
+      <TabsList className="grid h-auto grid-cols-3 sm:inline-flex [&_button]:min-h-11 [&_button]:whitespace-normal [&_button]:px-1 [&_button]:text-xs sm:[&_button]:min-h-8 sm:[&_button]:px-4 sm:[&_button]:text-sm"
+        aria-label={t("选择复盘方式", "Review type")}>
+        <TabsTrigger value="single">{t("单只滚动回测", "One at a time")}</TabsTrigger>
+        <TabsTrigger value="explore">{t("自选与扫描", "Watchlist & scan")}</TabsTrigger>
+        <TabsTrigger value="evidence">{t("历史信号统计", "Signal history")}</TabsTrigger>
+      </TabsList>
+      <TabsContent className="mt-4" value="single"><SingleOpportunity /></TabsContent>
+      <TabsContent className="mt-4" value="explore"><StockLookup /></TabsContent>
+      <TabsContent className="mt-4" value="evidence"><HistoricalEvents /></TabsContent>
+    </Tabs>
   </PageContainer>;
 }

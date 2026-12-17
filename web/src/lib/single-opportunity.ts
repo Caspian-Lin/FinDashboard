@@ -1,0 +1,84 @@
+import { fetchJSON } from "@/lib/api";
+import type { RankedPool, Rate } from "@/lib/opportunities";
+
+export interface SingleStats {
+  name: string; en: string; id: string;
+  start: string; end: string;
+  signals: number; closed: number; wins: number; skipped: number;
+  win_rate: Rate; mean_net: Rate; win_ci: number[] | null;
+  total_return: number; max_drawdown: number; ending_equity: number;
+  stress_return: number; open: boolean;
+  exposure_days?: number; empty_days?: number; fees?: number;
+  sessions?: number; target_pct?: number;
+  by_year?: Record<string, { wins: number; closed: number; return: number }>;
+}
+
+export interface Ranking {
+  day: string;
+  pool: number;
+  top: RankedPool["top"];
+}
+
+export interface SingleTrade extends Ranking {
+  status: string;
+  entry_day: string | null; entry: Rate; qty: number;
+  attempt_day?: string | null; initial_target?: Rate;
+  target: Rate; confirmed: string | null;
+  exit_day: string | null; exit_price: Rate; delay: number;
+  fees: Rate; profit: Rate; cash_before: number; cash_after: Rate;
+  invested?: Rate; net?: Rate;
+  distributions?: { day: string; cash: number; shares: number }[];
+  sales?: { day: string; shares: number; price: number; charge: number }[];
+}
+
+export interface SingleReport {
+  version: string;
+  verified: boolean;
+  historical_passed?: boolean;
+  quality?: string;
+  paired?: { paired: number; excluded: number; rank_wins: number; code_wins: number; mean_profit_delta: Rate };
+  budget: number;
+  sessions: number;
+  target_pct: number;
+  factors: RankedPool["factors"];
+  selected: SingleStats;
+  baseline: SingleStats;
+  validation: SingleStats[];
+  trades: SingleTrade[];
+  equity: { day: string; value: number }[];
+  gaps: string[];
+  policy: string;
+  policy_en: string;
+  latest: Ranking & { holding: string | null };
+}
+
+export async function singleReport() {
+  const data = await fetchJSON<SingleReport>("/research/opportunities/single");
+  if (!data?.selected || !data.baseline || !data.latest ||
+      ![data.trades, data.equity, data.factors, data.validation, data.gaps].every(Array.isArray)) {
+    throw new Error("missing_single_report");
+  }
+  return data;
+}
+
+/** Preserve the server's order. Rounded display scores may tie. */
+export function largestLead([first, second]: Ranking["top"]) {
+  if (!first || !second || first.parts.length !== second.parts.length) return;
+  const differences = first.parts.map((value, i) => value - second.parts[i]);
+  const points = Math.max(...differences);
+  if (points > 0) return { index: differences.indexOf(points), points };
+}
+
+export function decisionAt(report: SingleReport, day: string) {
+  const { trades, latest } = report;
+  const trade = trades.find(row => row.day === day);
+  const previous = trades.filter(row => row.day < day).at(-1);
+  const next = trades.find(row => row.day > day);
+  // A sale may free funds for a new decision at that day's close.
+  const inPosition = previous?.entry_day && previous.entry_day <= day && previous.qty > 0
+    && (previous.exit_day ? day < previous.exit_day : previous.status === "open");
+  const equity = report.equity.find(point => point.day === day);
+  const holding = latest.day === day ? latest.holding : inPosition && equity ? previous.top[0]?.symbol : null;
+  const ranking = trade ?? (latest.day === day && latest.top.length > 0 ? latest : null);
+  return { ranking, trade, previous, next, equity, holding };
+}

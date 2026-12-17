@@ -70,7 +70,12 @@ export interface Study extends Plan {
   follow_until: string | null;
   follow_releases: string[] | null;
 }
+export interface RankedPool {
+  factors: { name: string; en: string; weight: number }[];
+  top: { symbol: string; score: number; parts: number[]; close: number; link: string }[];
+}
 export interface Observations {
+  ranking?: RankedPool & { complete: boolean; policy: string; matched: number };
   receipt: string;
   link: string;
   follow_until: string | null;
@@ -85,6 +90,31 @@ export interface Observations {
   releases: string[];
   quality: string[];
   plan: Plan;
+}
+
+/** The last response scores all matches. Never rank a page or an unverified subset. */
+export function completedRanking(query: Study, pages: Observations[]) {
+  const first = pages[0];
+  const last = pages.at(-1);
+  const ranked = last?.ranking;
+  if (query.mode !== "scan" || query.offset !== 0 || !first || last?.next_offset !== null ||
+      !ranked?.complete || !ranked.matched || !ranked.top.length || !ranked.factors.length) return;
+  let scanned = 0;
+  const matched = new Set<string>();
+  for (const page of pages) {
+    scanned += page.scanned;
+    if (page.total !== first.total || page.as_of !== first.as_of ||
+        page.releases.join(",") !== first.releases.join(",") ||
+        page.plan.sessions !== query.sessions || page.plan.target !== query.target || page.plan.budget !== query.budget ||
+        (page !== last && page.next_offset !== scanned)) return;
+    for (const row of page.rows) {
+      if (!row.matched || matched.has(row.symbol)) return;
+      matched.add(row.symbol);
+    }
+  }
+  if (scanned !== first.total || ranked.matched !== matched.size ||
+      ranked.top.some(c => !matched.has(c.symbol) || c.parts.length !== ranked.factors.length)) return;
+  return ranked;
 }
 
 export const review = <T,>(body: Study | { mode: "evidence" }, signal?: AbortSignal) =>
