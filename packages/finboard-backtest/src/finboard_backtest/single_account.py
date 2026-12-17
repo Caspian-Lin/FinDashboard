@@ -210,6 +210,9 @@ class Ledger:
         self.slot = Slot(sid, i, row)
         self.trades.append(row)
 
+    def _expired(self, i: int, s: Slot) -> bool:
+        return i - s.entered + 1 >= self.rule.sessions
+
     def step(self, i: int) -> None:
         m = self.market
         s = self.slot
@@ -236,7 +239,7 @@ class Ledger:
                 ):
                     s.row["confirmed"] = str(m.days[i])
                     s.due = True
-            if i - s.entered + 1 >= self.rule.sessions:
+            if not s.due and self._expired(i, s):
                 s.due = True
             value += s.last * (s.qty + sum(s.pending_shares.values()))
         else:

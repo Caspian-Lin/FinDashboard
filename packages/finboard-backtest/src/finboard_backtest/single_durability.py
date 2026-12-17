@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import pairwise
+from urllib.parse import urlencode
 
 import numpy as np
 
 from .opportunity_data import Vector
-from .single_account import Ledger, Row
-from .single_market import ANCHORS, Market
+from .single_account import Ledger, Row, Slot
+from .single_market import ANCHORS, BARS, Market
 from .single_rank import Rule, basic_pool, rank_order, scores
 
 
@@ -40,7 +41,29 @@ def minimum_yield(m: Market, year: int) -> Vector:
 class Durable(Ledger):
     floors: dict[int, Vector] = field(default_factory=dict)
 
+    extend: bool = False
+
+    def _expired(self, i: int, s: Slot) -> bool:
+        if not self.extend:
+            return super()._expired(i, s)
+        extensions = s.row.get("extensions", [])
+        if i - s.entered + 1 < self.rule.sessions * (len(extensions) + 1):
+            return False
+        if len(extensions) >= 2 or s.pending_shares or not self.market["tradable"][i, s.sid]:
+            return True
+        budget = round(self.cash + s.qty * s.last, 2)
+        found = self._rank(i, budget)
+        if found is None or found[0] != s.sid:
+            return True
+        s.row.setdefault("extensions", []).append(
+            {"day": str(self.market.days[i]), "pool": found[1], "budget": budget, **found[2][0]}
+        )
+        return False
+
     def _pick(self, i: int) -> tuple[int, int, list[Row]] | None:
+        return self._rank(i, self.cash)
+
+    def _rank(self, i: int, budget: float) -> tuple[int, int, list[Row]] | None:
         if i < 120:
             return None
         m = self.market
@@ -52,7 +75,7 @@ class Durable(Ledger):
         div = row["yield_ttm"]
         cap = row["cap"]
         idx = np.flatnonzero(
-            basic_pool(row, self.cash, self.pressure, min_turnover=0.0002)
+            basic_pool(row, budget, self.pressure, min_turnover=0.0002)
             & (floor >= 0.02)
             & (div >= 0.03)
             & (cap >= 20e9)
@@ -79,37 +102,44 @@ class Durable(Ledger):
         }
         points = scores(values, self.rule)
         codes = np.array([m.codes[j] for j in idx])
-        best = 0 if self.baseline else int(rank_order(points, codes)[0])
-        return (
-            int(idx[best]),
-            len(idx),
-            [
+        order = np.arange(len(idx)) if self.baseline else rank_order(points, codes)
+        top = []
+        for j in order[:3]:
+            symbol = str(codes[j])
+            top.append(
                 {
-                    "symbol": str(codes[best]),
-                    "score": round(float(points[best].sum()), 6),
-                    "parts": np.round(points[best], 6).tolist(),
+                    "symbol": symbol,
+                    "close": float(row["close"][idx[j]]),
+                    "link": "/research/symbol?"
+                    + urlencode({"symbol": symbol, "date": str(m.days[i]), "release": BARS}),
+                    "score": round(float(points[j].sum()), 6),
+                    "parts": np.round(points[j], 6).tolist(),
                 }
-            ],
-        )
+            )
+        return int(idx[order[0]]), len(idx), top
 
 
-def durability(m: Market) -> Row:
+def income_rule(horizon: int = 20, target: int = 5) -> Rule:
+    return Rule(
+        f"durable_{horizon}",
+        "连续现金分红",
+        "Dividend continuity",
+        {"floor": 25, "yield": 20, "drawdown": 20, "downside": 20, "large": 15},
+        horizon,
+        target,
+    )
+
+
+def durability(m: Market, *, extend: bool = False) -> Row:
     if str(m.days[-1]) != "2023-12-29":
         raise ValueError("single_duration_locked")
     rows = []
     for horizon, target in ((20, 5), (60, 8)):
-        rule = Rule(
-            f"durable_{horizon}",
-            "连续现金分红",
-            "Dividend continuity",
-            {"floor": 25, "yield": 20, "drawdown": 20, "downside": 20, "large": 15},
-            horizon,
-            target,
-        )
-        led = Durable(m, rule)
+        rule = income_rule(horizon, target)
+        led = Durable(m, rule, extend=extend)
         led.run("2018-01-01", "2023-12-29")
-        stress = Durable(m, rule, pressure=2).run("2018-01-01", "2023-12-29")
-        code = Durable(m, rule, baseline=True).run("2018-01-01", "2023-12-29")
+        stress = Durable(m, rule, pressure=2, extend=extend).run("2018-01-01", "2023-12-29")
+        code = Durable(m, rule, baseline=True, extend=extend).run("2018-01-01", "2023-12-29")
         rows.append(
             {
                 "account": led.stats(),
@@ -119,4 +149,5 @@ def durability(m: Market) -> Row:
                 "factors": rule.factors(),
             }
         )
-    return {"version": "durability_647_v1", "anchors": ANCHORS, "verified": False, "results": rows}
+    version = "carry_647_v1" if extend else "durability_647_v1"
+    return {"version": version, "anchors": ANCHORS, "verified": False, "results": rows}

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from finboard_backtest.single_account import INITIAL, Ledger, Row
+from finboard_backtest.single_durability import Durable, income_rule
 from finboard_backtest.single_market import ANCHORS, Market, load_market
 from finboard_backtest.single_rank import RULES, Rule
 
@@ -132,7 +133,13 @@ def matched(ledger: Ledger) -> Row:
     gaps = 0
     for trade in ledger.trades:
         day = int(m.days.searchsorted(np.datetime64(trade["day"])))
-        shadow = Ledger(m, ledger.rule, baseline=True, cash=trade["cash_before"])
+        shadow: Ledger
+        if isinstance(ledger, Durable):
+            shadow = Durable(
+                m, ledger.rule, baseline=True, cash=trade["cash_before"], extend=ledger.extend
+            )
+        else:
+            shadow = Ledger(m, ledger.rule, baseline=True, cash=trade["cash_before"])
         shadow.step(day)
         other = shadow.trades[0]
         if trade["pool"] != other["pool"]:
@@ -166,9 +173,14 @@ def evidence(m: Market, prior: Row) -> Row:
     r = locked(prior)
     picked, s = evaluate_pair(m, r, TEST)
     _, b = evaluate_pair(m, r, TEST, baseline=True)
+    return summarize(picked, s, b, prior["validation_passed"], prior["validation"])
+
+
+def summarize(picked: Ledger, s: Row, b: Row, passed: bool, validation: list[Row]) -> Row:
+    r, m = picked.rule, picked.market
     pairs = matched(picked)
     failed = {
-        "unstable": not prior["validation_passed"],
+        "unstable": not passed,
         "small_sample": s["closed"] < 200,
         "win_rate": (s["win_rate"] or 0) < 0.55,
         "negative_return": s["total_return"] <= 0,
@@ -199,7 +211,7 @@ def evidence(m: Market, prior: Row) -> Row:
         "selected": s,
         "baseline": {**b, "name": "同规则按代码首只", "en": "First code in same screen"},
         "paired": pairs,
-        "validation": prior["validation"],
+        "validation": validation,
         "trades": picked.trades,
         "equity": picked.equity,
         "latest": picked.last(),
@@ -210,6 +222,50 @@ def evidence(m: Market, prior: Row) -> Row:
         "policy": f"{r.name}。基础池至少 100 只且近 20 日上涨的占一半以上。股息率至少 2%、20 日波动低于 3% 的候选不少于 20 只。收盘排名选第一。次日开盘试算,跳空超过 3% 不买,买不到不递补。收盘确认或到期后下一开盘尝试退出。",
         "policy_en": f"{r.en}. At least 100 eligible stocks, half up over 20 days. At least 20 with dividend yield ≥2% and 20-day volatility below 3%. Take the top score only. Skip opening gaps above 3% in either direction. Exit at the next open after confirmation or expiry.",
     }
+
+
+def carry_report(m: Market) -> Row:
+    """Replay the fixed early sample only. Never follow an open position past its end."""
+    if str(m.days[-1]) != VALID[1]:
+        raise ValueError("single_duration_locked")
+    rule = income_rule()
+
+    def replay(*, baseline: bool = False) -> tuple[Durable, Row]:
+        primary = Durable(m, rule, baseline=baseline, extend=True)
+        primary.run("2018-01-01", VALID[1])
+        stress = (
+            Durable(m, rule, baseline=baseline, pressure=2, extend=True)
+            .run("2018-01-01", VALID[1])
+            .stats()
+        )
+        return primary, {
+            **primary.stats(),
+            "id": "D",
+            "stress_return": stress["total_return"],
+            "stress_win_rate": stress["win_rate"],
+            "stress_issues": stress["issues"],
+            "stress_closed": stress["closed"],
+        }
+
+    led, s = replay()
+    _, b = replay(baseline=True)
+    report = summarize(led, s, b, False, [])
+    spec = {"rule": asdict(rule), "max_extensions": 2, "protocol": "duration_647_carry"}
+    report.update(
+        version="single_carry_647_v1",
+        rules=hashlib.sha256(json.dumps(spec, ensure_ascii=False).encode()).hexdigest(),
+        policy="过去三年均有现金分红且每年末股息率至少 2%，当前至少 3%，市值至少 200 亿元，股息率乘市盈率不超过 80%。至少 5 只可比。空仓选第一名，次日开盘跳空超过 3% 放弃，不递补。满 20 日未达标且仍排第一可延长 20 日，最多两次。目标收盘确认或不再延长后下一开盘尝试卖出。",
+        policy_en="Cash dividends in each of three prior years with year-end yields ≥2%, yield now ≥3%, cap ≥¥20bn and yield × P/E ≤80%. At least five candidates. Top rank only, skip opening gaps over 3%. If still first at expiry and target unconfirmed, extend up to twice by 20 sessions. Attempt to exit at the next open after confirmation or final expiry.",
+    )
+    return report
+
+
+def watch(m: Market) -> Row:
+    if str(m.days[-1]) != TEST[1]:
+        raise ValueError("single_snapshot_day")
+    ledger = Durable(m, income_rule(), extend=True)
+    ledger.step(len(m.days) - 1)
+    return {**ledger.last(), "budget": INITIAL, "verified": False, "empty_start": True}
 
 
 def save(path: Path, report: Row) -> None:
@@ -258,6 +314,8 @@ def main() -> None:
     mode.add_argument("--financial", action="store_true")
     mode.add_argument("--learning", action="store_true")
     mode.add_argument("--durability", action="store_true")
+    mode.add_argument("--extend", action="store_true")
+    mode.add_argument("--carry-report", action="store_true")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -267,10 +325,17 @@ def main() -> None:
         locked(prior)
     end = TEST[1] if prior else VALID[1]
     market = load_market(args.root, date.fromisoformat(end))
-    if args.durability:
+    if args.carry_report:
+        report = carry_report(market)
+        del market
+        snapshot = load_market(args.root, date.fromisoformat(TEST[1]))
+        report["watch"] = watch(snapshot)
+        save(args.output, report)
+        return
+    if args.durability or args.extend:
         from finboard_backtest.single_durability import durability
 
-        save(args.output, durability(market))
+        save(args.output, durability(market, extend=args.extend))
         return
     if args.learning:
         from finboard_backtest.single_learning import learning
