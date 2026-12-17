@@ -190,6 +190,7 @@ docs/demo/                GitHub Pages Demo、媒体与录制规划
 - [开发指南](./docs/dev-guide.md)
 - [研究数据运维](./docs/research/data-ops.md) —— 共享数据基座 Web 入口为 `/data`(概览 / 数据集 / 同步与发布 / 技术详情)
 - [研究路线图与结论](./docs/research/)
+- [选股与止盈复盘](./docs/research/rounds/2026-12-17-opportunities/report.md) — 总览进入 `/research/opportunities` 或在外部助手调用 `finboard_opportunities`，核对历史命中、费用与一次只持一只的差异。
 - [Demo 方案与核验](./docs/demo/README.md)
 - [生产级系统计划](./phase1_doc.md)
 

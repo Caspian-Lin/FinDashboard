@@ -32,6 +32,7 @@ from finboard_api.routes import (
     strategy_specs_router,
     watchlist_router,
 )
+from finboard_api.routes.opportunities import router as opportunity_router
 from finboard_api.routes.research_audit import router as research_audit_router
 from finboard_api.routes.research_diagnostics import router as research_diagnostics_router
 from finboard_api.routes.research_topic_actions import topic_actions_router
@@ -125,7 +126,7 @@ def create_app(*, runtime_identity: dict[str, str] | None = None) -> FastAPI:
         research_docs_router, research_memories_router, research_router, research_runs_router,
         strategy_presets_router, strategy_specs_router, watchlist_router, research_audit_router,
         research_diagnostics_router, topic_actions_router, run_links_router, topic_runs_router,
-        explanation_router, research_topics_router,
+        explanation_router, research_topics_router, opportunity_router,
     ):
         app.include_router(router)
 

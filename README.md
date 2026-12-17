@@ -198,6 +198,7 @@ The current phase prioritizes research data releases, factor experiments, Resear
 - [Research data operations](./docs/research/data-ops.md) — the shared data base Web entry point is `/data` (overview / datasets / sync & publish / tech detail).
 - [Research workbench paths and performance checks](./docs/research/web-workbench-verification.md)
 - [Research roadmap and findings](./docs/research/)
+- [Stock screening and exit review](./docs/research/rounds/2026-12-17-opportunities/report.md) — open `/research/opportunities` or call `finboard_opportunities` to compare historical signals, trading costs and single-position results.
 - [Demo plan and verification](./docs/demo/README.md)
 - [Production-grade system plan](./phase1_doc.md)
 

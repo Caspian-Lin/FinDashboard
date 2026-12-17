@@ -12,6 +12,7 @@ import { datasetApi, researchRunApi } from "@/lib/research";
 import { timeAgo } from "@/lib/utils";
 
 const shortcuts = [
+  { to: "/research/opportunities", label: { zh: "选股与止盈复盘", en: "Stock & exit review" }, icon: ArrowRight },
   { to: "/data", label: { zh: "数据基座", en: "Data Base" }, icon: Database },
   { to: "/jobs", label: { zh: "任务与审计", en: "Tasks & audit" }, icon: ListTodo },
   { to: "/research/tools", label: { zh: "高级工具", en: "Advanced tools" }, icon: Wrench },

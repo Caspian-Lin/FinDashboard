@@ -111,6 +111,7 @@ from finboard_mcp.tools import (
 from finboard_mcp.tools.audit import register as register_audit_tools
 from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
 from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
+from finboard_mcp.tools.opportunities import register as register_opportunity_tools
 from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
 from finboard_mcp.tools.workspace import register as register_workspace_tools
 
@@ -308,6 +309,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   {requested, matched, missing} 成员核对(#238,免拉全量 detail)。
   dataset_release_diff(#252):两份发布标的集 diff,计数精确 + 差集具名清单
   (有界预览),发布后自检并集一致性(如 financial_indicators vs bars 主发布)。
+- 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。
+  study 查看指定股票阻塞原因与逐笔价格,scan 只筛当前页,按 next_offset 保持日期、releases 和参数。
+  只适用主板回撤规则 C。跟踪原日命中保持原 study 中 as_of、releases 和方案,加入 follow_until 再核对 receipt 和 follow。
+  直接回复摘要或提供 link,预算不入链接。注明数据日期、可执行限制和 verified=false,禁止把历史盈利率说成上涨概率。
 - 全局数据目录(5,✅ #509,只读):finboard_data_catalog_list(数据集列表,
   可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
   fields/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
@@ -715,6 +720,7 @@ def build_mcp_server(*, version: str = "") -> MCPServer:
     register_research_code_run_tools(mcp)
     register_jobs_tools(mcp)
     register_validation_experiment_tools(mcp)
+    register_opportunity_tools(mcp)
     register_watchlist_tools(mcp)
     return mcp
 
