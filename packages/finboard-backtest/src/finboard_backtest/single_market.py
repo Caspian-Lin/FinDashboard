@@ -126,7 +126,14 @@ def load_market(root: Path, end: date, workers: int = 4) -> Market:
         raise ValueError("single_unexpected_release")
     sample = Sample.prepare(root, releases[:3], end)
     codes = sorted(s.code for s in sample.bars.instruments if eligible_stock(s))
-    covered = {s.code for s in releases[3].instruments if s.ready}
+    return assemble_market(sample, releases[3], codes, workers)
+
+
+def assemble_market(
+    sample: Sample, corporate: ResearchDatasetRelease, codes: list[str], workers: int = 3
+) -> Market:
+    """Load a bounded page with the same pricing and eligibility as the frozen ledger."""
+    covered = {s.code for s in corporate.instruments if s.ready}
     shape = (len(sample.days), len(codes))
     data = {
         k: np.empty(shape, dtype=bool if k in _BOOL else float)
@@ -141,7 +148,7 @@ def load_market(root: Path, end: date, workers: int = 4) -> Market:
         for k in (*_PRICE, *_BOOL):
             data[k][:, j] = getattr(tape, k)
         table = _table(
-            root / sample.metrics.release_id,
+            sample.root / sample.metrics.release_id,
             _instrument(sample.metrics, code),
             ["trade_date", "available_at", "total_market_cap", "dividend_yield_ttm"],
         )
@@ -166,7 +173,7 @@ def load_market(root: Path, end: date, workers: int = 4) -> Market:
             )
             prev = np.lib.stride_tricks.sliding_window_view(tape.turnover, 5).mean(1)
             data["turn_ratio"][:, j] = np.r_[np.full(5, np.nan), tape.turnover[5:] / prev[:-1]]
-        return _actions(sample, releases[3], code) if code in covered else {}
+        return _actions(sample, corporate, code) if code in covered else {}
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for j, events in enumerate(pool.map(ingest, range(len(codes)))):

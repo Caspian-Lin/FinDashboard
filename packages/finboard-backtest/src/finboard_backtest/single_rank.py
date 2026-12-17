@@ -253,6 +253,41 @@ def rank_order(points: Vector, codes: Vector) -> Vector:
     return np.lexsort((codes, -units.sum(axis=1)))
 
 
+@dataclass(frozen=True, slots=True)
+class RankSignal:
+    symbol: str
+    link: str
+    price: float
+    fields: dict[str, float]
+
+
+def rank_signals(
+    signals: list[RankSignal], rule: Rule, *, baseline: bool = False
+) -> list[dict[str, Any]]:
+    if not signals:
+        return []
+    values = {k: np.array([s.fields[k] for s in signals]) for k in rule.weights}
+    if not all(np.isfinite(v).all() for v in values.values()):
+        raise ValueError("opportunity_invalid_rank_input")
+    points = scores(values, rule)
+    totals = points.sum(axis=1)
+    order = (
+        np.arange(len(signals))
+        if baseline
+        else rank_order(points, np.array([s.symbol for s in signals]))
+    )
+    return [
+        {
+            "symbol": signals[j].symbol,
+            "score": round(float(totals[j]), 6),
+            "parts": np.round(points[j], 6).tolist(),
+            "close": signals[j].price,
+            "link": signals[j].link,
+        }
+        for j in order[:3]
+    ]
+
+
 def basic_pool(
     row: dict[str, Vector], cash: float, pressure: int, *, min_turnover: float = 0.002
 ) -> Vector:

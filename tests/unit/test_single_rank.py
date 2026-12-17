@@ -222,13 +222,14 @@ def test_published_ranking_read_model_and_independent_cash_arithmetic() -> None:
 
 
 def test_scan_requires_complete_matching_pages_and_orders_by_score() -> None:
-    from finboard_app.opportunity_ranking import RankingCache, Signal
+    from finboard_app.opportunity_ranking import RankingCache
+    from finboard_backtest.single_rank import RankSignal
 
     cache = RankingCache()
-    first = Signal("000001.SZ", "/a", 8, 20, 1, 0.024, 0.02, 0.1)
-    later = Signal("600001.SH", "/b", 9, 10, 2, 0.01, 0.01, 0.9)
+    first = RankSignal("000001.SZ", "/a", 8, dict.fromkeys(RULES[0].weights, 0.1))
+    later = RankSignal("600001.SH", "/b", 9, dict.fromkeys(RULES[0].weights, 0.9))
 
-    def page(key: str, i: int, signals: list[Signal], *, bad: bool = False):
+    def page(key: str, i: int, signals: list[RankSignal], *, bad: bool = False):
         return cache.record(key, offset=i, total=3, size=1, scanned=1, hits=signals, incomplete=bad)
 
     assert not page("anchor", 2, [later])["complete"]
@@ -417,3 +418,42 @@ def test_carry_web_report_keeps_early_balance_and_unclosed_position() -> None:
     }
     with pytest.raises(ValueError, match="invalid_study"):
         single_page(study="../original")
+
+
+def test_local_dividend_ranking_requires_five_matches_across_whole_pool() -> None:
+    from finboard_app.opportunity_ranking import RankingCache
+    from finboard_backtest.single_durability import income_rule
+    from finboard_backtest.single_rank import RankSignal
+
+    rule = income_rule()
+    cache = RankingCache(rule, policy="D", minimum=5)
+    cols = [RankSignal(str(j), "/", 2.0, dict.fromkeys(rule.weights, float(j))) for j in range(5)]
+    small = cache.record("few", offset=0, total=4, size=80, scanned=4, hits=cols[:4])
+    assert small["complete"]
+    assert small["matched"] == 4
+    assert small["top"] == []
+    first = cache.record("all", offset=0, total=81, size=80, scanned=80, hits=cols[:4])
+    assert not first["complete"]
+    last = cache.record("all", offset=80, total=81, size=80, scanned=1, hits=cols[4:])
+    assert last["complete"]
+    assert last["top"][0]["symbol"] == "4"
+    assert last["top"][0]["score"] == 100
+
+
+def test_carry_route_rejects_unanchored_continuations_and_custom_parameters() -> None:
+    from finboard_api.deps import get_db_session
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db_session] = object
+    with TestClient(app) as client:
+        for req in [
+            {"offset": 80},
+            {"offset": 1, "as_of": "2026-11-27", "releases": ["A", "B", "C", "D"]},
+            {"budget": 6000},
+            {"symbols": ["000001.SZ"]},
+            {"releases": ["A", "B", "C", "C"]},
+        ]:
+            assert (
+                client.post("/api/research/opportunities/carry-scan", json=req).status_code == 422
+            )

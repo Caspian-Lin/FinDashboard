@@ -86,6 +86,7 @@ _EXPECTED_TOOLS = {
     "finboard_tushare_probe",
     "finboard_opportunities",
     "finboard_opportunity_single",
+    "finboard_opportunity_carry_scan",
     # #509 全局数据目录工具(5 只读;不触发 sync/publish)
     "finboard_data_catalog_list",
     "finboard_data_catalog_get",
@@ -413,6 +414,9 @@ class TestCallToolContract:
             )
             assert original.structured_content is not None
             assert original.structured_content["data"]["trades"][0]["pool"] == 838
+            unanchored = await client.call_tool("finboard_opportunity_carry_scan", {"offset":80})
+            assert unanchored.structured_content is not None
+            assert unanchored.structured_content["error"]["kind"] == "invalid_argument"
             bad = await client.call_tool("finboard_opportunity_single", {"limit": 11})
             assert bad.structured_content is not None
             assert bad.structured_content["error"]["kind"] == "invalid_argument"

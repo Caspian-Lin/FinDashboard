@@ -5,6 +5,8 @@
 
 ## 多因子单持仓复核 (#647)
 
+`finboard_opportunity_carry_scan` 在本机最新共同交易日或指定日期，分页复排主板 D 方案。保持四份发布身份，完整扫描后返回空仓假设排名。
+
 `finboard_opportunity_single` 默认展示连续分红 D 的滚动账本，原留段 O 用 `study=original`。末日空仓假设与连续账户分列。`finboard_opportunities` 的 scan 在同一服务进程收齐各页后返回 C 筛选的 F 多因子前三名与评分拆分。仅用于历史解释。
 
 `finboard_opportunity_single` 通过 `research.read` 分页读取冻结的排名理由和 5000 元账户明细，见[核算报告](../../docs/research/rounds/2026-12-17-single-rank/report.md)。研究观察不进入正式组合、模拟或实盘。

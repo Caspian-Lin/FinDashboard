@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_app.opportunity_ranking import SCAN_RANKS, Signal
+from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_backtest.opportunities import (
     COST,
     POLICY,
@@ -33,6 +33,7 @@ from finboard_backtest.opportunities import (
     summary,
 )
 from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, eligible_stock
+from finboard_backtest.single_rank import RankSignal
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import (
     RELEASE_MANIFEST_FILENAME,
@@ -219,7 +220,7 @@ async def resolve(session: AsyncSession, q: OpportunityRequest) -> Anchors:
     return result
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _load(directory: Path, digest: str, stamp: int, size: int) -> ResearchDatasetRelease:
     # Recompute the manifest digest, then compare to the immutable DB record.
     if not 0 < size <= 64_000_000:
@@ -373,7 +374,7 @@ def inspect_sample(
         else list(q.symbols)
     )
     stocks = universe[q.offset : q.offset + PAGE]
-    hits: list[Signal] = []
+    hits: list[RankSignal] = []
     invalid_rank = False
     rows: list[Row] = []
     missing: list[str] = []
@@ -411,15 +412,17 @@ def inspect_sample(
                     invalid_rank = True
                 else:
                     hits.append(
-                        Signal(
+                        RankSignal(
                             code,
                             row["link"],
                             row["price"],
-                            row["pe"],
-                            row["pb"],
-                            row["risk"],
-                            row["turnover"],
-                            (row["price"] - lo) / (hi - lo) if hi > lo else 0.5,
+                            {
+                                "value": -row["pe"],
+                                "quality": row["pb"] / row["pe"],
+                                "defense": -row["risk"],
+                                "quiet": -row["turnover"],
+                                "recover": (row["price"] - lo) / (hi - lo) if hi > lo else 0.5,
+                            },
                         )
                     )
             if future is not None and row["matched"]:

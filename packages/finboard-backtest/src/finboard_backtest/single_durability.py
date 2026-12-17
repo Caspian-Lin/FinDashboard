@@ -11,7 +11,7 @@ import numpy as np
 from .opportunity_data import Vector
 from .single_account import Ledger, Row, Slot
 from .single_market import ANCHORS, BARS, Market
-from .single_rank import Rule, basic_pool, rank_order, scores
+from .single_rank import RankSignal, Rule, basic_pool, rank_signals
 
 
 def minimum_yield(m: Market, year: int) -> Vector:
@@ -67,56 +67,62 @@ class Durable(Ledger):
         if i < 120:
             return None
         m = self.market
-        row = {k: v[i] for k, v in m.data.items()}
         year = int(str(m.days[i])[:4])
         if year not in self.floors:
             self.floors[year] = minimum_yield(m, year)
         floor = self.floors[year]
-        div = row["yield_ttm"]
-        cap = row["cap"]
-        idx = np.flatnonzero(
-            basic_pool(row, budget, self.pressure, min_turnover=0.0002)
-            & (floor >= 0.02)
-            & (div >= 0.03)
-            & (cap >= 20e9)
-            & np.isfinite(cap)
-            & np.isfinite(floor)
-            & (div * row["pe"] <= 0.80)
-        )
-        sl = slice(i - 120, i + 1)
-        prices = m["close"][sl, idx] * m["factor"][sl, idx]
-        complete = (np.isfinite(prices) & (prices > 0) & m["tradable"][sl, idx]).all(axis=0)
-        idx = idx[complete]
-        if len(idx) < 5:
+        signals = income_signals(m, i, floor, budget, self.pressure, BARS)
+        if len(signals) < 5:
             return None
-        prices = prices[:, complete]
-        drawdown = (prices / np.maximum.accumulate(prices, axis=0) - 1).min(axis=0)
-        negative = np.minimum(0, prices[1:] / prices[:-1] - 1)
-        downside = np.sqrt(np.mean(negative**2, axis=0))
-        values = {
-            "floor": floor[idx],
-            "yield": div[idx],
-            "drawdown": drawdown,
-            "downside": -downside,
-            "large": cap[idx],
-        }
-        points = scores(values, self.rule)
-        codes = np.array([m.codes[j] for j in idx])
-        order = np.arange(len(idx)) if self.baseline else rank_order(points, codes)
-        top = []
-        for j in order[:3]:
-            symbol = str(codes[j])
-            top.append(
-                {
-                    "symbol": symbol,
-                    "close": float(row["close"][idx[j]]),
-                    "link": "/research/symbol?"
-                    + urlencode({"symbol": symbol, "date": str(m.days[i]), "release": BARS}),
-                    "score": round(float(points[j].sum()), 6),
-                    "parts": np.round(points[j], 6).tolist(),
-                }
-            )
-        return int(idx[order[0]]), len(idx), top
+        top = rank_signals(signals, self.rule, baseline=self.baseline)
+        return m.codes.index(top[0]["symbol"]), len(signals), top
+
+
+def income_signals(
+    m: Market, i: int, floor: Vector, budget: float, pressure: int, release: str
+) -> list[RankSignal]:
+    """Calculate absolute inputs per instrument, with no percentile or page-local gate."""
+    if i < 120:
+        return []
+    row = {k: v[i] for k, v in m.data.items()}
+    div = row["yield_ttm"]
+    cap = row["cap"]
+    idx = np.flatnonzero(
+        basic_pool(row, budget, pressure, min_turnover=0.0002)
+        & (floor >= 0.02)
+        & (div >= 0.03)
+        & (cap >= 20e9)
+        & np.isfinite(cap)
+        & np.isfinite(floor)
+        & (div * row["pe"] <= 0.80)
+    )
+    sl = slice(i - 120, i + 1)
+    prices = m["close"][sl, idx] * m["factor"][sl, idx]
+    complete = (np.isfinite(prices) & (prices > 0) & m["tradable"][sl, idx]).all(axis=0)
+    idx = idx[complete]
+    if not len(idx):
+        return []
+    prices = prices[:, complete]
+    drawdown = (prices / np.maximum.accumulate(prices, axis=0) - 1).min(axis=0)
+    negative = np.minimum(0, prices[1:] / prices[:-1] - 1)
+    downside = np.sqrt(np.mean(negative**2, axis=0))
+    values = {
+        "floor": floor[idx],
+        "yield": div[idx],
+        "drawdown": drawdown,
+        "downside": -downside,
+        "large": cap[idx],
+    }
+    return [
+        RankSignal(
+            symbol=m.codes[j],
+            price=float(row["close"][j]),
+            link="/research/symbol?"
+            + urlencode({"symbol": m.codes[j], "date": str(m.days[i]), "release": release}),
+            fields={key: float(v[pos]) for key, v in values.items()},
+        )
+        for pos, j in enumerate(idx)
+    ]
 
 
 def income_rule(horizon: int = 20, target: int = 5) -> Rule:

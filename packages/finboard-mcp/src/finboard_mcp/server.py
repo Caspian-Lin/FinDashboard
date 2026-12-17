@@ -320,6 +320,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   两个研究均未独立验证,注明期限、历史集中度和末日,持有中不能添加新仓。
   day 指决定日,offset 和 limit 按日期倒序分页。收盘分数不是未来概率,报告基准、扣费回报、回撤与 gaps。
   根据返回 link 回到单持仓复盘,或按 top 内 link 回到当日查股。无决定不等于空仓。
+  本机 D 重排用 finboard_opportunity_carry_scan。每页 80 只,续页传 as_of、4 个 releases 和 next_offset 对应的 offset。
+  仅在收齐且末页 ranking.complete 时读 top。核对日期、检查摘要和已扫数量。假设空仓,没有未来胜率。
 - 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。
   study 查看指定股票阻塞原因与逐笔价格,scan 从头按 next_offset 保持日期、releases 和参数。
   末页 ranking.complete 且命中数相符时才引用 ranking.top。C 筛选与 F 排序独立于单持仓 D/O 复核,分数不表示胜率。

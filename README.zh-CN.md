@@ -190,7 +190,7 @@ docs/demo/                GitHub Pages Demo、媒体与录制规划
 - [开发指南](./docs/dev-guide.md)
 - [研究数据运维](./docs/research/data-ops.md) —— 共享数据基座 Web 入口为 `/data`(概览 / 数据集 / 同步与发布 / 技术详情)
 - [研究路线图与结论](./docs/research/)
-- [5,000 元一次一只](./docs/research/rounds/2026-12-17-single-rank/report.md) — 进入 `/research/opportunities?mode=single` 或在外部助手调用 `finboard_opportunity_single`。可从账户曲线查到当天的候选、打分、退出与费用。本次历史复核未过关。
+- [5,000 元一次一只](./docs/research/rounds/2026-12-17-single-rank/report.md) — 进入 `/research/opportunities?mode=single` 或在外部助手调用 `finboard_opportunity_single`。可从账户曲线查到当天的候选、打分、退出与费用。用 `finboard_opportunity_carry_scan` 按本地发布重排连续分红候选。仍缺独立前向验证。
 - [选股与止盈复盘](./docs/research/rounds/2026-12-17-opportunities/report.md) — 用 `finboard_opportunities` 核对独立的逐次信号结果，也可完整扫描主板回撤候选，查看五因子排序。分数只表示相对排名。
 - [Demo 方案与核验](./docs/demo/README.md)
 - [生产级系统计划](./phase1_doc.md)

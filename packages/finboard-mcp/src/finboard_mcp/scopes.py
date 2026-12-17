@@ -93,6 +93,7 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     # ---- 全局数据目录(#509) ----
     "finboard_opportunities": _READ,
     "finboard_opportunity_single": _READ,
+    "finboard_opportunity_carry_scan": _READ,
     "finboard_data_catalog_list": _READ,
     "finboard_data_catalog_get": _READ,
     "finboard_dataset_sample": _READ,

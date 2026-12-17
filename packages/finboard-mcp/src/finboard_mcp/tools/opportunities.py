@@ -5,6 +5,7 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
+from finboard_app.opportunity_carry import CarryScan, scan_carry
 from finboard_app.opportunity_study import OpportunityRequest, opportunities, single_page
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
@@ -12,12 +13,14 @@ from finboard_mcp.execution import McpToolError, run_tool
 from finboard_mcp.tools.workspace import sanitize
 
 
-async def call(app: McpAppContext, args: dict[str, Any]) -> ToolEnvelope:
+async def call(app: McpAppContext, args: dict[str, Any], *, carry: bool = False) -> ToolEnvelope:
     clean = sanitize(args)
 
     async def perform() -> dict[str, Any]:
         async with app.session_maker() as session:
             try:
+                if carry:
+                    return await scan_carry(session, CarryScan.model_validate(clean))
                 return await opportunities(session, OpportunityRequest.model_validate(clean))
             except ValueError as exc:
                 code = str(exc)
@@ -34,7 +37,7 @@ async def call(app: McpAppContext, args: dict[str, Any]) -> ToolEnvelope:
 
     return await run_tool(
         audit=app.audit,
-        tool_name="finboard.opportunities",
+        tool_name="finboard.opportunity.carry.scan" if carry else "finboard.opportunities",
         # The common sensitive flag only truncates. Never pass the budget or watchlist.
         arguments={
             k: clean.get(k)
@@ -45,6 +48,24 @@ async def call(app: McpAppContext, args: dict[str, Any]) -> ToolEnvelope:
 
 
 def register(mcp: MCPServer) -> None:
+    @mcp.tool(
+        name="finboard_opportunity_carry_scan",
+        description=(
+            "D 连续分红。用本机已登记数据按空仓 5000 元复排,每页 80 只。"
+            "续页原样传 as_of、4 个 releases,offset 取 next_offset。只在末页 ranking.complete 时展示前三。"
+            "仅研究,无独立验证,没有下单能力。"
+        ),
+    )
+    async def carry_scan(
+        as_of: str | None = None,
+        releases: list[str] | None = None,
+        offset: int = 0,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await call(
+            app_context(ctx), {"as_of": as_of, "releases": releases, "offset": offset}, carry=True
+        )
+
     @mcp.tool(
         name="finboard_opportunity_single",
         description=(

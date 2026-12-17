@@ -57,6 +57,12 @@ D 前两行重叠。[早期账本](carry-early.json)已冻结后，连续账本�
 
 ## 使用与复算
 
+在 D 的冻结日排名中选“用本地最新数据复排”，或在外部助手调用 `finboard_opportunity_carry_scan`。这会用本机已登记的三份行情、指标和交易状态数据加一份公司行动发布，按最近共同交易日和空仓 5,000 元复排，固定使用同一套 D 面板评分规则。不会把新排名写入旧报告。请先检查数据截止日期、覆盖名册、质量提示、是否已经持有股票。标的不具备完整的三年分红条件时不会入围。
+
+程序入口 `POST /api/research/opportunities/carry-scan` 接收空对象或指定 `as_of`。用首批返回的四个 `releases`、`as_of` 和 `next_offset` 作为下一批的四个发布、日期及 `offset`。核对各批 `receipt`、校验和与名册大小一致。累计 `scanned` 到 `total`，最后一批没有下一页且 `ranking.complete=true` 后读取 `ranking.top`，不足五只没有首选。默认单进程下每批最多 80 只，最多同时两个请求，每请求最多三条读线程。进程切换、过期或中途缺页时重新从头开始。2026-11-27 本机 43 批结果与冻结日核对，候选数及前三名含各项得分一致。
+
+### 查看冻结记录
+
 Web 进入 `/research/opportunities?mode=single&study=carry`，O 用 `study=original`。只读接口 `GET /api/research/opportunities/single?study=carry`，省略 study 取 O。外部助手用 `finboard_opportunity_single`，默认 D，可传 study、day 与分页参数。末日账户 `latest`、另起空仓观察 `watch`、部分区间 `early` 各自独立。固定报告只读文件，不在查看时重跑。
 
 本地扫描为另一项研究。C 按个股冷却筛选，F 对筛出者以低市盈率、盈利代理、低波动、低换手与收盘位置打分，权重 25、20、25、15、15。按 80 只一页依次读同一批发布、日期和方案。服务进程最多保留四组轻量中间结果，闲置 15 分钟失效。只有完整扫描无缺失且计数一致才展示前三名。2024-02-05 的 43 页共 27 只入围，前三同分。不能套用 D 或 O 的胜率。

@@ -7,9 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
-
-from finboard_backtest.single_rank import ROUND1, rank_order, scores
+from finboard_backtest.single_rank import ROUND1, RankSignal, Rule, rank_signals
 
 type Row = dict[str, Any]
 RULE = ROUND1[0]
@@ -17,56 +15,21 @@ MAX_POOLS = 4
 TTL = 900.0
 
 
-@dataclass(frozen=True, slots=True)
-class Signal:
-    symbol: str
-    link: str
-    price: float
-    pe: float
-    pb: float
-    risk: float
-    turnover: float
-    recovery: float
-
-
 @dataclass
 class Pages:
     touched: float
-    pages: dict[int, tuple[Signal, ...]] = field(default_factory=dict)
-
-
-def rank(signals: list[Signal]) -> list[Row]:
-    if not signals:
-        return []
-    pe = np.array([s.pe for s in signals])
-    values = {
-        "value": -pe,
-        "quality": np.array([s.pb for s in signals]) / pe,
-        "defense": -np.array([s.risk for s in signals]),
-        "quiet": -np.array([s.turnover for s in signals]),
-        "recover": np.array([s.recovery for s in signals]),
-    }
-    if not all(np.isfinite(v).all() for v in values.values()):
-        raise ValueError("opportunity_invalid_rank_input")
-    points = scores(values, RULE)
-    totals = points.sum(axis=1)
-    order = rank_order(points, np.array([s.symbol for s in signals]))
-    return [
-        {
-            "symbol": signals[i].symbol,
-            "close": signals[i].price,
-            "link": signals[i].link,
-            "score": round(float(totals[i]), 6),
-            "parts": [round(float(x), 6) for x in points[i]],
-        }
-        for i in order[:3]
-    ]
+    pages: dict[int, tuple[RankSignal, ...]] = field(default_factory=dict)
 
 
 class RankingCache:
     """Only release-derived data. No user holdings, account IDs or supplied scores."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self, rule: Rule = RULE, *, policy: str = "C_screen_F_rank_v1", minimum: int = 1
+    ) -> None:
+        self._rule = rule
+        self._policy = policy
+        self._minimum = minimum
         self._lock = threading.Lock()
         self._pools: dict[str, Pages] = {}
 
@@ -78,13 +41,13 @@ class RankingCache:
         total: int,
         size: int,
         scanned: int,
-        hits: list[Signal],
+        hits: list[RankSignal],
         incomplete: bool = False,
     ) -> Row:
         out: Row = {
             "complete": False,
-            "policy": "C_screen_F_rank_v1",
-            "factors": RULE.factors(),
+            "policy": self._policy,
+            "factors": self._rule.factors(),
             "matched": 0,
             "top": [],
             "verified": False,
@@ -117,7 +80,11 @@ class RankingCache:
             signals = [s for pos in range(0, total, size) for s in pool.pages[pos]]
         if len({s.symbol for s in signals}) != len(signals):
             return out
-        out.update(complete=True, matched=len(signals), top=rank(signals))
+        out.update(
+            complete=True,
+            matched=len(signals),
+            top=rank_signals(signals, self._rule) if len(signals) >= self._minimum else [],
+        )
         return out
 
 
