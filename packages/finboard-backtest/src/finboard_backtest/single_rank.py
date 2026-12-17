@@ -249,15 +249,16 @@ def rank_order(points: Vector, codes: Vector) -> Vector:
     return np.lexsort((codes, -units.sum(axis=1)))
 
 
-def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -> Vector:
+def basic_pool(
+    row: dict[str, Vector], cash: float, pressure: int, *, min_turnover: float = 0.002
+) -> Vector:
     c = row["close"]
     pe = row["pe"]
     pb = row["pb"]
     risk = row["risk"]
-    ret = row["ret5"]
     turn = row["turnover"]
     gross = c * 100
-    base = (
+    return (
         row["eligible"]
         & row["tradable"]
         & np.isfinite(risk)
@@ -267,8 +268,22 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         & (pe <= 40)
         & (pb > 0)
         & (pb <= 5)
-        & (turn >= (0.0002 if rule in ROUND3 or rule in FINANCIAL_RULES else 0.002))
+        & (turn >= min_turnover)
         & (turn <= 0.10)
+    )
+
+
+def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -> Vector:
+    pe = row["pe"]
+    pb = row["pb"]
+    risk = row["risk"]
+    ret = row["ret5"]
+    turn = row["turnover"]
+    base = basic_pool(
+        row,
+        cash,
+        pressure,
+        min_turnover=0.0002 if rule in ROUND3 or rule in FINANCIAL_RULES else 0.002,
     )
     cheap = (risk <= 0.025) & (pe <= 25)
     key = rule.key

@@ -103,6 +103,12 @@ def compare(m: Market) -> Row:
 
 
 def locked(prior: Row) -> Rule:
+    # Only the original pre-reveal choice can address the inspected window.
+    encoded = json.dumps(prior, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+    if hashlib.sha256(encoded.encode()).hexdigest() != (
+        "7cd4a55cabcb390c202409ac208a00cf75900d19c49229602a0aa24b68559070"
+    ):
+        raise ValueError("single_rank_invalid_selection")
     rows = prior["validation"]
     selected = max(rows, key=priority)
     if (
@@ -250,6 +256,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--selection", type=Path)
     mode.add_argument("--financial", action="store_true")
+    mode.add_argument("--learning", action="store_true")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -259,6 +266,11 @@ def main() -> None:
         locked(prior)
     end = TEST[1] if prior else VALID[1]
     market = load_market(args.root, date.fromisoformat(end))
+    if args.learning:
+        from finboard_backtest.single_learning import learning
+
+        save(args.output, learning(market))
+        return
     if args.financial:
         save(args.output, financial(market, args.root))
         return

@@ -177,8 +177,11 @@ class Ledger:
         )
         self.slot = None
 
+    def _pick(self, i: int) -> tuple[int, int, list[Row]] | None:
+        return choose(self.market, i, self.cash, self.rule, self.pressure, baseline=self.baseline)
+
     def _observe(self, i: int) -> None:
-        found = choose(self.market, i, self.cash, self.rule, self.pressure, baseline=self.baseline)
+        found = self._pick(i)
         if not found:
             self.empty_days += 1
             return
