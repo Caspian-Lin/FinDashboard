@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { carryFixture, scanBatch, singleFixture } from "../src/test/single-report";
+import { carryBatch, carryFixture, scanBatch, singleFixture } from "../src/test/single-report";
 import { mockApi, preferences } from "./fixtures";
 
 const endpoint = "/api/research/opportunities/single";
@@ -46,6 +46,36 @@ test("探索账户默认打开，续持、冻结日空仓榜和留段复核保�
   await expect(page.getByText(/尚未正式验证/)).toBeVisible();
   expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["?study=carry", ""]);
   expect(wire.writes()).toEqual([]);
+});
+
+test("本地 D 复排仅由用户启动，锁定四份发布并从日线返回原结果", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "light" : "dark");
+  const path = "/api/research/opportunities/carry-scan";
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname === endpoint) return { json: carryFixture };
+    if (url.pathname === path) return { json: carryBatch(Number(body.offset ?? 0)) };
+    if (url.pathname === "/api/data/catalog/symbol") return symbolPage(url);
+  });
+  await page.goto("/research/opportunities?mode=single&study=carry&date=2024-01-05");
+  await page.getByText(/冻结日空仓排名/).click();
+  const panel = page.getByRole("region", { name: "D 本地复排" });
+  const run = panel.getByRole("button", { name: "用本地最新数据复排" });
+  await expect(run).toBeVisible();
+  expect(wire.writes()).toEqual([]);
+  await run.click();
+  await expect(panel.getByText(/2025-04-16 · 假设空仓/)).toBeVisible();
+  await expect(panel.getByText(/核对 81 只/)).toBeVisible();
+  await expect(panel.getByText(/7 只候选，展示前 3 名/)).toBeVisible();
+  await checkWidth(page);
+  await panel.getByRole("link", { name: /第 1 名/ }).click();
+  await expect(page).toHaveURL(/date=2025-04-16/);
+  await page.getByRole("link", { name: "返回原止盈复盘" }).click();
+  await expect(panel.getByText(/核对 81 只/)).toBeVisible();
+  await expect(page.getByText(/冻结日空仓排名 · 2024-01-10/)).toBeVisible();
+  expect(wire.writes().map(r => r.url.pathname)).toEqual([path, path]);
+  expect(wire.writes().map(r => r.body)).toEqual([{}, {
+    as_of: "2025-04-16", offset: 80, releases: carryBatch(0).releases,
+  }]);
 });
 
 test("单只复盘从资金曲线定位持仓、比较评分并返回原日，不启动交易或扫描", async ({ page }, info) => {

@@ -1,3 +1,4 @@
+import type { CarryPage } from "@/lib/carry-scan";
 import type { Observations } from "@/lib/opportunities";
 import type { SingleReport, SingleStats, SingleTrade } from "@/lib/single-opportunity";
 
@@ -62,6 +63,17 @@ export const carryFixture: SingleReport = {
   latest: { ...singleFixture.latest, holding: "600010.SH" },
   watch: { day: "2024-01-10", pool: 102, budget: 5000, top: frozen },
 };
+
+export function carryBatch(offset: number): CarryPage {
+  const day = "2025-04-16";
+  const complete = offset === 80;
+  return {
+    releases: ["sample", "metrics", "limits", "dividends"], checksums: ["bars1", "metrics1", "limits1", "actions1"],
+    as_of: day, age_days: 8, verified: false, quality: ["warnings"],
+    scanned: complete ? 1 : 80, total: 81, next_offset: complete ? null : 80,
+    ranking: { complete, matched: complete ? 7 : 0, top: complete ? picks(day) : [], factors: singleFixture.factors },
+  };
+}
 
 export function scanBatch(offset: number): Observations {
   const complete = offset === 1;

@@ -10,6 +10,7 @@ import { pct, price } from "@/lib/opportunities";
 import { decisionAt, singleReport, studyFrom, studyLink, type SingleReport, type SingleStats, type SingleStudy, type SingleTrade } from "@/lib/single-opportunity";
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
 import { useGapLabels, useText, useTradeStatus } from "./opportunity-labels";
+import { CarryScan } from "./CarryScan";
 import { SingleEquityChart } from "./SingleEquityChart";
 import { RankingTable, SingleDecision } from "./SingleDecision";
 
@@ -172,6 +173,7 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
       {watch.top.length > 0 ? <RankingTable ranking={watch} factors={data.factors}
         origin={{ opportunity: studyLink("carry", day, true) }} /> : <p>{t("当日没有符合条件的股票。", "No matches that day.")}</p>}
     </div>}
+    {open && <CarryScan returnDay={day} />}
   </details>;
 }
 
