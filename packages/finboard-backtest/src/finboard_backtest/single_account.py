@@ -48,6 +48,8 @@ class Slot:
     factor: float = 0
     basis: float = 0
     dividend: float = 0
+    proceeds: float = 0
+    sold: int = 0
     pending_shares: dict[int, int] = field(default_factory=dict)
 
 
@@ -72,14 +74,12 @@ class Ledger:
         r = s.row
         price = float(m["opening"][i, j])
         status = ""
-        if not m["tradable"][i, j] or not m["eligible"][i, j]:
+        if not m["auction"][i, j] or not m["eligible"][i, j]:
             status = "unavailable"
         elif price >= m["up"][i, j] or price <= m["down"][i, j]:
             status = "limit"
         elif abs(price / m["close"][s.signal, j] - 1) > 0.03 + 1e-12:
             status = "gap"
-        elif not math.isclose(m["factor"][i, j], m["factor"][s.signal, j], rel_tol=1e-4):
-            status = "unavailable"
         else:
             s.qty = lots(self.cash, price, self.pressure)
             if not s.qty:
@@ -112,7 +112,7 @@ class Ledger:
         a = m.actions.get((i, j))
         f = float(m["factor"][i, j])
         changed = math.isfinite(f) and not math.isclose(f, s.factor, rel_tol=1e-4)
-        if a and s.entered <= a.record and a.record >= 0:
+        if a and s.entered <= a.record and a.record >= 0 and s.qty:
             # Use only verified terms. Haircut is a modelling assumption.
             cash = round(s.qty * a.cash * 0.8, 2)
             shares = math.floor(s.qty * a.shares + 1e-8)
@@ -137,29 +137,36 @@ class Ledger:
         if math.isfinite(f):
             s.factor = f
 
-    def _exit(self, i: int, s: Slot) -> None:
+    def _carry(self, i: int, s: Slot) -> None:
         m = self.market
         j = s.sid
         price = float(m["opening"][i, j])
-        # Stay invested when the opening auction or rights are unresolved.
-        if (
-            not m["tradable"][i, j]
-            or price <= m["down"][i, j]
-            or s.pending_shares
-            or (i, j) in m.actions
-        ):
+        # Only previously known shares are available at the open. Rights are
+        # reconciled after the sale decision, on the record-date quantity.
+        sold = s.qty if s.due and m["auction"][i, j] and price > m["down"][i, j] else 0
+        self._rights(i, s)
+        if not s.due:
+            return
+        if sold:
+            gross = round(price * sold, 2)
+            charge = fees(gross, sell=True, pressure=self.pressure)
+            s.proceeds = round(s.proceeds + gross - charge, 2)
+            s.sold += sold
+            s.qty -= sold
+            self.cash = round(self.cash + gross - charge, 2)
+            s.row["fees"] = round(s.row["fees"] + charge, 2)
+            s.row["sales"].append(
+                {"day": str(m.days[i]), "shares": sold, "price": price, "charge": charge}
+            )
+        if s.qty or s.pending_shares:
             s.row["delay"] += 1
             return
-        gross = round(price * s.qty, 2)
-        charge = fees(gross, sell=True, pressure=self.pressure)
-        self.cash = round(self.cash + gross - charge, 2)
-        pnl = round(gross - charge + s.dividend - s.basis, 2)
+        pnl = round(s.proceeds + s.dividend - s.basis, 2)
         s.row.update(
             status="closed",
             exit_day=str(m.days[i]),
             exit_price=price,
-            sold=s.qty,
-            fees=round(s.row["fees"] + charge, 2),
+            sold=s.sold,
             profit=pnl,
             net=pnl / s.basis,
             cash_after=self.cash,
@@ -190,6 +197,7 @@ class Ledger:
             "cash_after": None,
             "delay": 0,
             "distributions": [],
+            "sales": [],
         }
         self.slot = Slot(sid, i, row)
         self.trades.append(row)
@@ -201,10 +209,10 @@ class Ledger:
             if s.entered == -1:
                 self._enter(i, s)
             else:
-                self._rights(i, s)
-                if s.due:
-                    self._exit(i, s)
+                self._carry(i, s)
         self.cash = round(self.cash + self.payouts.pop(i, 0), 2)
+        if s and self.slot is None:
+            s.row["cash_after"] = self.cash
         value = self.cash + sum(self.payouts.values())
         s = self.slot
         if s:

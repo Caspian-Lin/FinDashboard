@@ -75,6 +75,10 @@ def _actions(sample: Sample, release: ResearchDatasetRelease, code: str) -> dict
     )
     result: dict[int, Distribution] = {}
     days = sample.days
+
+    def index(value: date | None) -> int:
+        return int(days.searchsorted(np.datetime64(value))) if value is not None else -1
+
     for row in table.to_pylist():
         ex = row["ex_date"]
         if not ex or not row["record_date"] or row["action_type"] != "cash_or_stock_distribution":
@@ -90,15 +94,24 @@ def _actions(sample: Sample, release: ResearchDatasetRelease, code: str) -> dict
         ):
             continue
 
-        def index(key: str) -> int:
-            return int(days.searchsorted(np.datetime64(row[key]))) if row[key] else len(days)
-
         cash = float(row["cash_per_share_pre_tax"] or 0)
         shares = float(row["bonus_per_share"] or 0) + float(row["capitalization_per_share"] or 0)
-        if (shares > 0 or cash > 0) and index("record_date") < d:
+        if (shares > 0 or cash > 0) and index(row["record_date"]) < d:
             event = Distribution(
-                index("record_date"), index("pay_date"), index("listing_date"), cash, shares
+                index(row["record_date"]),
+                index(row["pay_date"]),
+                index(row["listing_date"]),
+                cash,
+                shares,
             )
+            if (
+                not np.isfinite(cash + shares)
+                or shares < 0
+                or cash < 0
+                or (cash and event.pay < d)
+                or (shares and event.listed < d)
+            ):
+                event = Distribution(-1, -1, -1, 0, 0)
             # Identical rights with a nullable zero are duplicated in this release.
             # Keep conflicts explicitly unresolved; do not cherry-pick a positive amount.
             if d in result and event != result[d]:
@@ -119,11 +132,12 @@ def load_market(root: Path, end: date, workers: int = 4) -> Market:
         k: np.empty(shape, dtype=bool if k in _BOOL else float)
         for k in (*_PRICE, *_DERIVED, *_BOOL)
     }
+    data["auction"] = np.empty(shape, dtype=bool)
     actions: dict[tuple[int, int], Distribution] = {}
 
     def ingest(j: int) -> dict[int, Distribution]:
         code = codes[j]
-        tape = sample.read(code, check_open=True)
+        tape = sample.read(code, auction=data["auction"][:, j])
         for k in (*_PRICE, *_BOOL):
             data[k][:, j] = getattr(tape, k)
         table = _table(

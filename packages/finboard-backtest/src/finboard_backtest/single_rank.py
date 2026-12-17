@@ -89,6 +89,49 @@ ROUND1 = (
 )
 
 
+ROUND2 = (
+    Rule("L", "深跌有足够可比股", "Crowded deep pullback", ROUND1[0].weights),
+    Rule(
+        "M",
+        "普跌后回暖",
+        "Recovery after a selloff",
+        {"quality": 20, "defense": 25, "small": 20, "quiet": 20, "book": 15},
+    ),
+    Rule(
+        "N",
+        "宽度过滤的低关注股",
+        "Quiet stocks with market breadth",
+        {"small": 40, "quiet": 30, "quality": 10, "defense": 10, "value": 10},
+        20,
+        5,
+    ),
+    Rule(
+        "O",
+        "市场转强与股息",
+        "Market breadth and dividends",
+        {"yield": 25, "quality": 25, "defense": 20, "small": 15, "quiet": 15},
+        20,
+        5,
+    ),
+    Rule(
+        "P",
+        "短期日内超跌",
+        "Intraday pressure",
+        {"intraday": 30, "quiet": 25, "quality": 20, "small": 15, "defense": 10},
+        2,
+        3,
+    ),
+    Rule(
+        "Q",
+        "换手收缩与市场宽度",
+        "Breadth and turnover contraction",
+        {"quiet": 25, "dry": 15, "small": 30, "quality": 15, "deep": 15},
+        5,
+        3,
+    ),
+)
+
+
 def percentile(values: Vector) -> Vector:
     """Midranks share points. A singleton and an all-tied field are neutral."""
     n = len(values)
@@ -141,8 +184,29 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
         if base.sum() < 100 or (base & (ret <= -0.05)).sum() < 0.15 * base.sum():
             return np.empty(0, dtype=int)
         pick = (ret <= -0.05) & (row["recovery"] >= 0.35)
+    elif key == "L":
+        pick = (ret <= -0.08 + 1e-12) & cheap
+        if (base & pick).sum() < 15:
+            return np.empty(0, dtype=int)
     else:
-        raise ValueError("single_unknown_rule")
+        if base.sum() < 100:
+            return np.empty(0, dtype=int)
+        broad = (base & (row["ret20"] > 0)).sum() / base.sum()
+        rise = (base & (row["day_move"] > 0)).sum() / base.sum()
+        if key == "M":
+            pick = (ret <= -0.04) & (rise >= 0.55) & (broad <= 0.35)
+        elif key == "N":
+            pick = (turn < 0.02) & (risk < 0.03) & (broad > 0.55) & (ret < 0.03)
+        elif key == "O":
+            pick = (row["yield_ttm"] >= 0.02) & (broad >= 0.5) & (risk < 0.03)
+        elif key == "P":
+            pick = (row["day_move"] < -0.01) & (broad >= 0.5) & (ret > -0.08)
+        elif key == "Q":
+            pick = (row["turn_ratio"] < 0.85) & (risk < 0.03) & (broad >= 0.6)
+        else:
+            raise ValueError("single_unknown_rule")
+        if (base & pick).sum() < 20:
+            return np.empty(0, dtype=int)
     return np.flatnonzero(base & pick)
 
 
