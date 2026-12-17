@@ -15,6 +15,22 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 当前注册工具见 `TOOL_SCOPES`)。所有工具遵守权限边界:研究写操作由持有
 对应作用域的客户端自主执行,不触及实盘 broker / 账户 / 订单 / 持仓 / Kill Switch。
 
+## 五千元单持仓排序 (#647)
+
+### finboard_opportunity_single
+
+只读 `research.read`。固定历史研究，默认取最近 3 个决定日，按倒序 `offset`、`limit=1..10` 分页。`study="carry"`（默认）看 D 连续现金分红与下行风险，`study="original"` 看 O 留段复核。传 `{"study":"original","day":"2024-09-24"}` 可查看从 838 只票中排序的实例，不与非零 offset 混用。无决定的交易日可查当日收盘权益，不得据此推断空仓。该报告已包含后续结果，不可当作当时预测输入。
+
+D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`extensions` 计在同一笔交易内。先看 `latest` 的实际账本末日状态，`watch` 另以 5,000 元空仓假设排名，只反映冻结日期，不能作为当日正在持仓账户的加仓提示。说明 `early` 与完整历年账本的重叠、银行股集中风险和已见窗口。禁止把历史样本胜率或止盈确认率说成未来概率。
+
+先说明 `verified=false`、历史区间和 `gaps`，给出 `selected` 的闭合笔数、胜负、期末权益、最大回撤、双倍成本与 `baseline` 对照。`paired` 是同一决定日及现金的对照，其结果不能拼接成账户曲线。`trades[].top` 的各项 `parts` 按 `factors` 顺序，候选内排序分数没有概率含义。原始目标 `initial_target` 与当时有效目标 `target` 可能因分红送转不同。跳空或受限不换股。用 link 跳单持仓复盘，top 内 link 跳查股。不要将 #641 的个股筛查、其他预算或其他规则套用本报告。
+
+用 `outcomes` 区分全账本平仓数、目标价收盘确认、首个周期确认和净收益达到名义目标。分页和单日查询不会缩小这些指标的分母。若问具体股票，主动注明观察日和该股数据，未成交时不能拿收盘价当实际入场。
+
+### finboard_opportunity_carry_scan
+
+只读 `research.read`。本机按 D 的固定 5,000 元空仓假设复排。空参取已登记的未复权日线、指标、执行证据与公司行动的最近共同交易日，也可传 `as_of`。从零开始，按返回的 `next_offset` 续传 `offset`，保持 `as_of`、四个 `releases` 及其顺序不变。每批核对 `receipt`、`checksums` 和 `total`。累计 `scanned` 等于 `total`，末页没有后续且 `ranking.complete=true` 才可引用 `ranking.top`。少于五只可比时没有首选，数据缺失或进程切换时不可沿用局部结果。只指本次主发布覆盖的沪深主板名册。说明 `quality`、日期、`age_days` 与未验证状态。不要把这次观察混作固定报告成交，持有中不追加仓位。每只的 `link` 可跳查股。若要做前向观察，按课题流程追加精确数据引用、日期、方法、结果摘要与凭据摘要；不记录账户和对话正文。
+
 ## 手动做多观察与复核 (#641)
 
 仅检查主板回撤规则 C。访谈的趋势、质量、任意组合、其他市场或不支持的参数不得用此规则代验。先说明适用范围。持有到期看 hold_win_rate，按止盈尝试退出看 history.win_rate，观察期相对参考入场的最大不利波动看 worst_excursion 及有效路径数 adverse_paths。other_days 是同股票其他合格日期的独立非重叠对照，不能混作同日全市场对照。
@@ -23,7 +39,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 
 1. 空参取 `mode=evidence`。先报股数、数据日期、单笔预算、`audit.one_at_a_time` 笔数和平均净收益，再报 `audit.date_weighted` 与 `holdout[selected]` 逐笔结果和同日对照。区分到期收盘上涨、盘中触价、收盘确认和扣费盈利。研究样本与本地行情来源分开。即使 `threshold_passed=true`，也只代表逐事件标准。当前 `verified=false`，不可发布高胜率提示或声称个股上涨概率。禁止使用晚于决策的新闻补充当时理由。
 2. 用 `{"mode":"study","symbols":["000001.SZ"],"budget":5000,"sessions":10,"target":5}` 观察指定股票。仅沪深主板，1–20 个精确代码。预算为 1–500000 整元，sessions 可取 5、10、20，target 为 1–30 的整数百分点。可传 `as_of` 交易日与 `releases` 数组，顺序为未复权日线（含 000300.SH）、daily_metrics、equity_execution_daily。省略时采用已登记的最新匹配 Tushare 发布及共同截止日，无法对齐就停。核对 `start/as_of/age_days/quality/missing`，说明阻塞原因与不足一手。未到次日开盘不能声称成交。自定义参数不得沿用固定报告的胜率。
-3. 想看市场范围时改用 `mode=scan`，不传股票。按代码顺序每页最多 80 只，`next_offset` 非空时只查了一部分。续页原样携带返回的 `releases/as_of` 和相同预算、期限、目标，用返回的 `next_offset` 作为 `offset`。遇到忙稍后继续。汇总已查/总数、缺失和命中，不按未来结果排序。命中者转 study 取逐笔证据。
+3. 想看市场范围时改用 `mode=scan`，不传股票。从第 0 条开始，每页最多 80 只。续页原样携带返回的 `releases/as_of` 和相同预算、期限、目标，用返回的 `next_offset` 作为 `offset`。遇到忙稍后继续。汇总已查/总数、缺失和命中。只有末页 `ranking.complete=true`、命中总数与 `ranking.matched` 相符时才能引用 `ranking.top`，说明并列、因子贡献及 `verified=false`，再按需转 study 取逐笔证据。代码是分页顺序和同分决胜项。完整扫描用 C 筛选与 F 排序，不能援引 O 的单持仓表现。换进程、超过 15 分钟未续页或数据不全可能无法排名，不能从局部自行推断全市场首选。
 4. 复核时使用此前 study 的原日期、三份 ID、股票和方案，再加 `follow_until="latest"` 或明确的后续交易日。可加独立的 `follow_releases` 三元组。读取 `rows[].follow` 和 `follow_checksums`。历史输入改变会报 `opportunity_history_drift`，不得改用新历史倒推原结论。没有新交易日或退出样本未满期要明确说明。对照原 `receipt`，不一致则不合并统计。它是重算摘要，不是时间戳或正式样本外验证。
 5. 在聊天直接呈现结果或按已知本机 Web 地址拼接返回的 `link`，`rows[].link` 到标的页。分享链接不含预算，重开默认 5,000 元。需要留档的课题按下方 `finboard_topic_write` 追加 evidence 轮次，在决策当时记录 policy、as_of、receipt、已确认的试验参数和精确的三个 dataset 引用，后续结果另追加。勿在摘要中记录私人资产、账户、原始访谈或凭据。不自动建仓、下单、晋级、启动任务或通知。
 

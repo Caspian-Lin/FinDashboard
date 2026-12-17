@@ -198,7 +198,8 @@ The current phase prioritizes research data releases, factor experiments, Resear
 - [Research data operations](./docs/research/data-ops.md) — the shared data base Web entry point is `/data` (overview / datasets / sync & publish / tech detail).
 - [Research workbench paths and performance checks](./docs/research/web-workbench-verification.md)
 - [Research roadmap and findings](./docs/research/)
-- [Stock screening and exit review](./docs/research/rounds/2026-12-17-opportunities/report.md) — open `/research/opportunities` or call `finboard_opportunities` to compare historical signals, trading costs and single-position results.
+- [One stock at a time](./docs/research/rounds/2026-12-17-single-rank/report.md) — open `/research/opportunities?mode=single` or call `finboard_opportunity_single` to review a rolling CNY 5,000 account, same-day ranks, fees and drawdown. Use `finboard_opportunity_carry_scan` for local dividend rankings. Independent forward validation is still missing.
+- [Stock screening and exit review](./docs/research/rounds/2026-12-17-opportunities/report.md) — use `finboard_opportunities` for the separate event study. A complete market scan ranks eligible pullbacks by five factors. Scores do not predict the probability of profit.
 - [Demo plan and verification](./docs/demo/README.md)
 - [Production-grade system plan](./phase1_doc.md)
 

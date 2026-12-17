@@ -116,6 +116,16 @@ def _visible(table: pa.Table, *, string: bool, date_key: str = "trade_date") -> 
     return np.asarray(available <= cutoff)
 
 
+def _halt_at_open(event: str) -> bool:
+    if event.startswith("R:"):
+        return False
+    if event.startswith("S:") and len(event) >= 8:
+        start = event[2:7]
+        if start[:2].isdigit() and start[2] == ":" and start[3:].isdigit():
+            return start <= "09:30"
+    return True
+
+
 def eligible_stock(item: ReleasedInstrument) -> bool:
     return (
         not is_benchmark_only_instrument(item)
@@ -168,7 +178,7 @@ class Sample:
             raise ValueError("opportunity_session_unavailable")
         return cls(root, bars, metrics, execution, days)
 
-    def read(self, code: str) -> Tape:
+    def read(self, code: str, *, auction: Vector | None = None) -> Tape:
         item = _instrument(self.bars, code)
         if not eligible_stock(item):
             raise ValueError("opportunity_main_board_only")
@@ -192,6 +202,7 @@ class Sample:
                 "up_limit",
                 "down_limit",
                 "suspension_events",
+                *(["limit_status"] if auction is not None else []),
             ],
         )
         days = self.days
@@ -228,6 +239,41 @@ class Sample:
             & (factor > 0)
             & ~np.isin(days, suspended)
         )
+        if auction is not None:
+            # The single-position study distinguishes a resumption from a suspension.
+            rows = execution["suspension_events"].to_pylist()
+            blocked = np.array(
+                [any(not str(e).startswith("R:") for e in (row or ())) for row in rows]
+            )
+            reported = _column(execution, "limit_status") == "reported"
+            dates = _dates(execution, "trade_date")
+            bad = dates[blocked | ~reported]
+            halted = np.array([any(_halt_at_open(str(e)) for e in (row or ())) for row in rows])
+            # Post-check an opening print without using the day's close, high, low or volume.
+            auction[:] = (
+                (up > down)
+                & (down > 0)
+                & (op >= down)
+                & (op <= up)
+                & ~np.isin(days, dates[halted | ~reported])
+            )
+            trade = (
+                (volume > 0)
+                & (op > 0)
+                & (close > 0)
+                & (high >= close)
+                & (high >= op)
+                & (low > 0)
+                & (low <= op)
+                & (low <= close)
+                & (up > down)
+                & (down > 0)
+                & (op >= down)
+                & (op <= up)
+                & np.isfinite(factor)
+                & (factor > 0)
+                & ~np.isin(days, bad)
+            )
         valid = np.zeros(len(days), dtype=bool)
         for name, start, stop in item.name_history:
             if name and not is_st_name(name) and "退" not in name:

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from datetime import UTC, date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_backtest.opportunities import (
     COST,
     POLICY,
@@ -31,6 +33,7 @@ from finboard_backtest.opportunities import (
     summary,
 )
 from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, eligible_stock
+from finboard_backtest.single_rank import RankSignal
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import (
     RELEASE_MANIFEST_FILENAME,
@@ -90,6 +93,60 @@ class OpportunityRequest(BaseModel):
         if self.offset and (self.mode != "scan" or not self.as_of or not self.releases):
             raise ValueError("opportunity_page_scope")
         return self
+
+
+def single_report(study: str = "original") -> Row:
+    """Frozen read model. No mutable cache or work dispatched by a page view."""
+    if study == "carry":
+        filename, version = "single_carry_evidence.json", "single_carry_647_v1"
+    elif study == "original":
+        filename, version = "single_rank_evidence.json", "single_rank_647_v1"
+    else:
+        raise ValueError("opportunity_invalid_study")
+    report: Row = json.loads(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
+    if report["version"] != version or report["verified"] is not False:
+        raise ValueError("opportunity_unexpected_single_report")
+    return report
+
+
+def single_page(
+    day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original"
+) -> Row:
+    if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
+        raise ValueError("opportunity_single_page")
+    data = single_report(study)
+    rows = data.pop("trades")
+    curve = data.pop("equity")
+    data.pop("validation")
+    closed = [r for r in rows if r["status"] == "closed"]
+    # Keep whole-account denominators even when the response shows one decision.
+    data["outcomes"] = {
+        "closed": len(closed),
+        "symbols": len({t["top"][0]["symbol"] for t in closed}),
+        "confirmed": sum(bool(t["confirmed"]) for t in closed),
+        "confirmed_in_first_period": sum(
+            bool(t["confirmed"]) and not t.get("extensions") for t in closed
+        ),
+        "net_at_least_target": sum(t["net"] >= data["target_pct"] / 100 for t in closed),
+        "extended": sum(bool(t.get("extensions")) for t in closed),
+    }
+    params = {"mode": "single", "study": study}
+    if day is not None:
+        value = next((q["value"] for q in curve if q["day"] == day), None)
+        if value is None:
+            raise ValueError("opportunity_single_day")
+        params["date"] = day
+        rows = [r for r in rows if r["day"] == day]
+        data["closing_equity"] = value
+    rows.reverse()
+    stop = offset + limit
+    return {
+        **data,
+        "trades": rows[offset:stop],
+        "total": len(rows),
+        "next_offset": stop if stop < len(rows) else None,
+        "link": ROUTE + "?" + urlencode(params),
+    }
 
 
 def evidence() -> Row:
@@ -163,7 +220,7 @@ async def resolve(session: AsyncSession, q: OpportunityRequest) -> Anchors:
     return result
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _load(directory: Path, digest: str, stamp: int, size: int) -> ResearchDatasetRelease:
     # Recompute the manifest digest, then compare to the immutable DB record.
     if not 0 < size <= 64_000_000:
@@ -317,24 +374,57 @@ def inspect_sample(
         else list(q.symbols)
     )
     stocks = universe[q.offset : q.offset + PAGE]
+    hits: list[RankSignal] = []
+    invalid_rank = False
     rows: list[Row] = []
     missing: list[str] = []
     rid = sample.bars.release_id
-    for code in stocks:
+
+    def review(code: str) -> tuple[Tape | None, Row | None]:
         try:
             tape = sample.read(code)
         except (DatasetReleaseError, ValueError) as exc:
             if str(exc) == "opportunity_main_board_only" or isinstance(exc, ReleaseCapabilityError):
-                missing.append(code)
-                continue
+                return None, None
             raise
         row = _review(tape, plan, rule, scan=scan)
+        return tape, row
+
+    # Map preserves page order. Thread count and input batch are both capped.
+    if scan and len(stocks) > 1:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            reviews = list(pool.map(review, stocks))
+    else:
+        reviews = [review(code) for code in stocks]
+    for code, (tape, row) in zip(stocks, reviews, strict=True):
+        if tape is None:
+            missing.append(code)
+            continue
         if row:
             name, exact = name_at_decision(sample.bars.instrument(code), date.fromisoformat(end))
             row["name"] = name if exact else None
             row["link"] = "/research/symbol?" + urlencode(
                 {"symbol": code, "date": end, "release": rid}
             )
+            if scan:
+                hi, lo = float(tape.high[-1]), float(tape.low[-1])
+                if not 0 < lo <= row["price"] <= hi or not math.isfinite(hi):
+                    invalid_rank = True
+                else:
+                    hits.append(
+                        RankSignal(
+                            code,
+                            row["link"],
+                            row["price"],
+                            {
+                                "value": -row["pe"],
+                                "quality": row["pb"] / row["pe"],
+                                "defense": -row["risk"],
+                                "quiet": -row["turnover"],
+                                "recover": (row["price"] - lo) / (hi - lo) if hi > lo else 0.5,
+                            },
+                        )
+                    )
             if future is not None and row["matched"]:
                 row["follow"] = _follow(tape, future.read(code), plan)
             rows.append(row)
@@ -368,7 +458,24 @@ def inspect_sample(
     if future:
         params["through"] = str(future.days[-1])
         params["follow"] = ",".join(r.release_id for r in follow_refs)
+    extra: Row = {}
+    if scan and rule == "C":
+        key = hashlib.sha256(
+            json.dumps(
+                [POLICY, rule, end, signature["anchors"], signature["plan"], universe]
+            ).encode()
+        ).hexdigest()
+        extra["ranking"] = SCAN_RANKS.record(
+            key,
+            offset=q.offset,
+            total=len(universe),
+            size=PAGE,
+            scanned=len(stocks),
+            hits=hits,
+            incomplete=bool(missing) or invalid_rank,
+        )
     return {
+        **extra,
         "receipt": receipt,
         "follow_until": str(future.days[-1]) if future else None,
         "follow_releases": [r.release_id for r in follow_refs],
