@@ -178,10 +178,14 @@ class Sample:
             raise ValueError("opportunity_session_unavailable")
         return cls(root, bars, metrics, execution, days)
 
-    def read(self, code: str, *, auction: Vector | None = None) -> Tape:
-        item = _instrument(self.bars, code)
+    @staticmethod
+    def _check_stock(item: ReleasedInstrument) -> None:
         if not eligible_stock(item):
             raise ValueError("opportunity_main_board_only")
+
+    def read(self, code: str, *, auction: Vector | None = None) -> Tape:
+        item = _instrument(self.bars, code)
+        self._check_stock(item)
         bars = _table(
             self.root / self.bars.release_id,
             item,

@@ -19,6 +19,14 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 
 ### finboard_opportunity_single
 
+**20% 高涨幅观察** 用 `{"study":"large_move","limit":7}`，按 `records` 中的方案分页，不能传 day。详见[冻结研究](https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-large-move/report.md)。先说区间和 `verified=false`，60 日、+20% 目标、−8% 收盘保护、下一可卖开盘试算。首选分数没有概率含义。主板、创业板、科创板按权限分组，科创板至少 200 股，其他两板按 100 股整手。历史行业名单固定于 2019 年末。量价代理没有机构身份信息。
+
+- `account` 为初始 5,000 元的单持仓滚动账户。`profitable`、`touched`、`confirmed`、`net_20` 都以 `completed` 平仓笔数为分母。务必同时标明年化、夏普、回撤和 `issues`。阈值不等于预期涨幅。
+- `capital_50000` 为 50,000 元起步重新筛选和执行。先读 `capped`，单次最多用 50,000 元。同层 `rolling` 可把全部利润用于下一笔，`control`、`double_cost`、`recent` 都保留上限。用 `access` 比对预算变化造成的入围与首选变化。资金覆盖见 `large_order_source_50000`。
+- `capped` 单次最多投入 5,000 元，`control` 去掉量价确认，`double_cost` 双倍成本。`early` 和 `recent` 重新起算，不能当作连续账户相加。`overlapping_pairs` 只对照同一天空仓试算，窗口重叠。`path_without_exits` 是忽略提前退出的复权价格观察。
+- S、T、V 另有 `large_orders`。其 `account` 使用 Tushare 前 10 日大单与特大单买卖金额，和上层 `capped` 同样设单笔上限。看 `counts` 和 `large_order_source.coverage` 核验范围。此数据缺历史可见时间与修订记录。单笔规模无法识别机构。两侧的 `estimates` 与 `base_estimates` 是当时可见的同类信号 60 日历史均值，先看样本是否足够，不能解读成个股预期回报。
+- `last` 是连续账户状态，`watch` 是冻结日空仓首选，`flat_open_only` 仅假设次日平开。存在候选仍须保留未验证结论，不得推断今日买点。其余 D、O 研究按下述口径读取。
+
 同时报告 `selected` 和 `baseline` 的扣费年化 `annualized_return`（252 日）、日历年化 `annualized_return_calendar`、夏普 `sharpe_rf0_ddof1`（无风险利率 0，日净收益样本标准差，包含空仓和浮盈亏）。双倍成本见各自 `stress_metrics`。用 `fee_model` 说明 100 股整手和固定试算费用，卖出印花税全期按 0.10%，未按历史费表或个人券商逐笔还原。交易量随滚动余额改变。
 
 末日有仓先报 `latest.position` 的试算买入价、数量及有效收盘确认价。另列空仓 `watch.reference`，仅当次日能按当日收盘价买入时该示例才成立。首选若不能成交，放弃该次。新目标按次日试算买价上浮目标比例并向上取整到分，最早自买入后下一交易日收盘确认，再下一可卖开盘尝试退出。收益会受跳空和费用影响。
