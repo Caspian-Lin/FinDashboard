@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_app.opportunity_ranking import SCAN_RANKS
+from finboard_app.single_account_metrics import enrich_single
 from finboard_backtest.opportunities import (
     COST,
     POLICY,
@@ -103,9 +104,11 @@ def single_report(study: str = "original") -> Row:
         filename, version = "single_rank_evidence.json", "single_rank_647_v1"
     else:
         raise ValueError("opportunity_invalid_study")
-    report: Row = json.loads(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
+    raw = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+    report: Row = json.loads(raw)
     if report["version"] != version or report["verified"] is not False:
         raise ValueError("opportunity_unexpected_single_report")
+    enrich_single(report, raw, study)
     return report
 
 

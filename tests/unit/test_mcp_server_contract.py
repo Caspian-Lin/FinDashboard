@@ -409,6 +409,11 @@ class TestCallToolContract:
             assert "equity" not in content["data"]
             assert content["data"]["selected"]["id"] == "D"
             assert content["data"]["watch"]["verified"] is False
+            assert content["data"]["watch"]["reference"]["target"] == 42.28
+            assert content["data"]["latest"]["position"]["target"] == 42.69
+            assert content["data"]["selected"]["sharpe_rf0_ddof1"] > 0
+            assert content["data"]["baseline"]["annualized_return"] < 0
+            assert content["data"]["fee_model"]["buy_lot"] == 100
             original = await client.call_tool(
                 "finboard_opportunity_single", {"study": "original", "day": "2024-09-24"}
             )

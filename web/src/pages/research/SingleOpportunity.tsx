@@ -11,8 +11,13 @@ import { decisionAt, singleReport, studyFrom, studyLink, type SingleReport, type
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
 import { useGapLabels, useText, useTradeStatus } from "./opportunity-labels";
 import { CarryScan } from "./CarryScan";
+import { FlatOpenExample } from "./FlatOpenExample";
 import { SingleEquityChart } from "./SingleEquityChart";
 import { RankingTable, SingleDecision } from "./SingleDecision";
+
+function sharpe(value?: number | null) {
+  return value == null ? "—" : value.toFixed(3);
+}
 
 function Comparison({ selected, baseline }: Pick<SingleReport, "selected" | "baseline">) {
   const t = useText();
@@ -21,10 +26,19 @@ function Comparison({ selected, baseline }: Pick<SingleReport, "selected" | "bas
     [t("盈利 / 平仓", "Wins / closed"), r => r.wins + " / " + r.closed],
     [t("期末总资产", "Final equity"), r => "¥" + formatCurrency(r.ending_equity)],
     [t("累计净收益", "Total net return"), r => formatPercent(r.total_return)],
+    [t("年化净收益（252 日）", "Annualized net (252d)"), r => formatPercent(r.annualized_return)],
+    [t("日历年化", "Calendar CAGR"), r => formatPercent(r.annualized_return_calendar)],
+    [t("夏普比率", "Sharpe ratio"), r => sharpe(r.sharpe_rf0_ddof1)],
     [t("最大回撤", "Max drawdown"), r => pct(r.max_drawdown)],
     [t("双倍成本累计收益", "Double-cost return"), r => formatPercent(r.stress_return)],
   ];
-  return <section className="min-w-0">
+  if (selected.stress_metrics && baseline.stress_metrics) {
+    rows.push(
+      [t("双倍成本年化（252 日）", "Double-cost annualized (252d)"), r => formatPercent(r.stress_metrics?.annualized_return)],
+      [t("双倍成本夏普", "Double-cost Sharpe"), r => sharpe(r.stress_metrics?.sharpe_rf0_ddof1)],
+    );
+  }
+  return <section className="min-w-0 tabular-nums">
     <Table aria-label={t("综合分与代码顺序对照", "Ranking vs. code order")}
       className="text-right text-xs sm:text-sm [&_td]:px-1 [&_td]:py-1.5 [&_th]:px-1 [&_th]:py-1.5 [&_th]:font-medium [&_tr]:border-b">
       <thead><tr><th scope="col" className="text-left">{t("同条件对照", "Control")}</th>
@@ -38,6 +52,10 @@ function Comparison({ selected, baseline }: Pick<SingleReport, "selected" | "bas
     <p className="mt-2 text-xs leading-5 text-muted-foreground">{t(
       "按代码取第一只仅作对照，两组资金分别滚动。胜率只计已平仓交易，期末资产包含未平仓市值。",
       "Code order is a control only. Cash rolls separately for each account. Win rates use closed trades. Equity includes open holdings.",
+    )}</p>
+    <p className="text-xs leading-5 text-muted-foreground">{t(
+      "日历年化按实际天数折算。夏普用扣费后每日收益（含空仓日）计算，按 252 日年化，无风险利率为 0，采用样本标准差。",
+      "Calendar CAGR uses elapsed days. Sharpe uses daily net returns including cash days, sample deviation, a zero risk-free rate and 252 trading days.",
     )}</p>
   </section>;
 }
@@ -71,11 +89,16 @@ function YearBreakdown({ selected, baseline }: Pick<SingleReport, "selected" | "
 
 function Method({ data }: { data: SingleReport }) {
   const t = useText();
+  const fee = data.fee_model;
   return <details className="border-t">
     <summary className="cursor-pointer py-3 font-medium">{data.validation.length
       ? t("评分规则、成本与早期方案", "Scoring, costs and earlier variants")
       : t("评分规则、续持与成本", "Scoring, extensions and costs")}</summary>
     <p className="mb-3 text-sm leading-6">{t(data.policy, data.policy_en)}</p>
+    {fee && <p className="mb-3 text-sm leading-6">{t(
+      `按可用现金买入 ${fee.buy_lot} 股的整数倍，含费用。买卖各计佣金 ${pct(fee.commission_rate)}（最低 ${fee.minimum_commission} 元）、过户费 ${(fee.transfer_rate * 100).toFixed(3)}% 和滑点 ${pct(fee.slippage_rate)}，卖出再计印花税 ${pct(fee.sell_stamp_rate)}。全期用固定假设，未按历史税率和个人券商费率逐笔还原。`,
+      `Buy multiples of ${fee.buy_lot} shares within available cash including costs. Each side pays ${pct(fee.commission_rate)} commission (minimum ¥${fee.minimum_commission}), ${(fee.transfer_rate * 100).toFixed(3)}% transfer fee and ${pct(fee.slippage_rate)} slippage. Sales add ${pct(fee.sell_stamp_rate)} stamp duty. These are fixed assumptions. Actual historical taxes and broker charges may differ.`,
+    )}</p>}
     {data.selected.exposure_days != null && data.selected.empty_days != null && data.selected.fees != null &&
       <p className="mb-3 text-sm">{t(
         `综合分账户持仓 ${data.selected.exposure_days} 天，空仓 ${data.selected.empty_days} 天，累计交易成本 ${formatCurrency(data.selected.fees)} 元。`,
@@ -87,11 +110,13 @@ function Method({ data }: { data: SingleReport }) {
     )}</p>}
     {data.validation.length > 0 && <>
       <h3 className="mb-1 font-medium">{t("早期方案比较", "Earlier comparisons")} · {data.validation[0].start} – {data.validation[0].end}</h3>
-      <Table className="min-w-[39rem] whitespace-nowrap text-right text-xs [&_td]:p-2 [&_th]:p-2 [&_th]:font-medium [&_tr]:border-b">
+      <Table className="min-w-[51rem] whitespace-nowrap text-right text-xs [&_td]:p-2 [&_th]:p-2 [&_th]:font-medium [&_tr]:border-b">
         <thead className="bg-muted"><tr>
           <th scope="col" className="text-left">{t("方案", "Variant")}</th>
           <th scope="col">{t("交易日 / 目标", "Sessions / target")}</th>
           <th scope="col">{t("盈利 / 平仓", "Wins / closed")}</th><th scope="col">{t("扣费胜率", "Win rate")}</th>
+          <th scope="col">{t("年化净收益（252 日）", "Annualized net (252d)")}</th>
+          <th scope="col">{t("夏普", "Sharpe")}</th>
           <th scope="col">{t("累计净收益", "Net return")}</th><th scope="col">{t("最大回撤", "Max drawdown")}</th>
           <th scope="col">{t("双倍成本累计收益", "Double-cost return")}</th>
         </tr></thead>
@@ -100,13 +125,14 @@ function Method({ data }: { data: SingleReport }) {
             {row.id === data.selected.id && t("（本次复核）", " (under review)")}</th>
           <td>{row.sessions && row.target_pct != null ? row.sessions + " / +" + row.target_pct + "%" : "—"}</td>
           <td>{row.wins} / {row.closed}</td><td>{pct(row.win_rate)}</td>
+          <td>{formatPercent(row.annualized_return)}</td><td>{sharpe(row.sharpe_rf0_ddof1)}</td>
           <td>{formatPercent(row.total_return)}</td><td>{pct(row.max_drawdown)}</td><td>{formatPercent(row.stress_return)}</td>
         </tr>)}</tbody>
       </Table>
     </>}
     <p className="py-2 text-xs leading-5 text-muted-foreground">{t(
-      "历史区间已被研究使用，无法代替独立的前向检验。双倍成本按佣金、最低收费、卖出税与滑点翻倍重新试算。",
-      "These historical periods have been seen. Independent forward testing is still needed. The stress run doubles commissions, minimum fees, sell tax and slippage.",
+      "历史区间已被研究使用，无法代替独立的前向检验。双倍成本将佣金、最低收费、过户费、卖出税与滑点翻倍，重新计算手数和余额。",
+      "These historical periods have been seen. Independent forward testing is still needed. The stress run doubles commissions, minimum fees, transfer fees, sell tax and slippage, then recalculates lots and cash.",
     )} · {data.version}</p>
   </details>;
 }
@@ -152,10 +178,16 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
   const t = useText();
   const [open, setOpen] = useState(restored);
   const { watch } = data;
+  const position = data.latest.position;
   if (!watch) return null;
+  const first = watch.top[0];
+  const label = watch.reference?.symbol === first?.symbol ? watch.reference?.name : undefined;
   return <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="border-b pb-2">
     <summary className="cursor-pointer py-2 font-medium">
       {t("冻结日空仓排名", "Frozen ranking assuming cash only")} · {watch.day}
+      {first && <span className="ml-2 inline-block text-sm text-primary">
+        {t("第一名", "Top")} {label && t(label + " ", "")}{first.symbol} · {first.score.toFixed(2)} {t("分", "pts")}
+      </span>}
     </summary>
     {open && <div className="grid gap-4 py-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="space-y-2 leading-6 lg:order-2">
@@ -164,6 +196,11 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
           `数据截至 ${watch.day}，假设当天空仓并有 ¥${formatCurrency(watch.budget)} 可用。仅按方案 D 的规则排序，未使用后续行情，也不计入回测或胜率。`,
           `Data through ${watch.day}. This assumes ¥${formatCurrency(watch.budget)} cash and no position. D ranks stocks without future quotes. The snapshot is excluded from the backtest and win rate.`,
         )}</p>
+        <FlatOpenExample example={watch.reference} first={watch.top[0]?.symbol} />
+        {data.latest.day === watch.day && position && position.symbol === data.latest.holding && <p className="font-medium tabular-nums">{t(
+          `持仓账本 · ${position.entry_day} 按 ¥${price(position.entry)} 买入 ${position.symbol} 共 ${position.qty} 股，收盘确认价 ¥${price(position.target)}。`,
+          `Ledger · ${position.qty} shares of ${position.symbol} at ¥${price(position.entry)} on ${position.entry_day}. Closing target ¥${price(position.target)}.`,
+        )}</p>}
         {data.latest.day === watch.day && data.latest.holding && <p>{t(
           `当日回测账户已持有 ${data.latest.holding}，不能另开仓。即使代码相同，不同预算下的评分也可能不同。`,
           `The account already held ${data.latest.holding}. No new position was allowed. A different budget can change a stock’s score.`,
@@ -214,6 +251,9 @@ function CarrySummary({ data }: { data: SingleReport }) {
     {early && <p>{t(
       `探索期截至 ${early.end}，${early.closed} 笔平仓中 ${early.wins} 笔盈利，累计净收益 ${formatPercent(early.total_return)}。之后在已看过的历史中延续原账户，资金与持仓均未重置。`,
       `Exploration through ${early.end} had ${early.wins} wins in ${early.closed} closed trades, returning ${formatPercent(early.total_return)} net. Cash and positions carried forward into previously seen history.`,
+    )}{early.annualized_return != null && t(
+      `探索期年化净收益（252 日）${formatPercent(early.annualized_return)}，夏普 ${sharpe(early.sharpe_rf0_ddof1)}。`,
+      ` Annualized net (252d) ${formatPercent(early.annualized_return)}, Sharpe ${sharpe(early.sharpe_rf0_ddof1)}.`,
     )}</p>}
   </div>;
 }

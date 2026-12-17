@@ -51,7 +51,15 @@ export const singleFixture: SingleReport = {
 const frozen = picks("2024-01-10");
 export const carryFixture: SingleReport = {
   ...singleFixture, version: "carry-test-only", historical_passed: false,
-  selected: { ...selected, id: "D", start: "2023-12-29", skipped: 0, open: true, sessions: 20 },
+  selected: {
+    ...selected, id: "D", start: "2023-12-29", skipped: 0, open: true, sessions: 20,
+    annualized_return: 0.1234, annualized_return_calendar: 0.11, sharpe_rf0_ddof1: 0.567,
+    stress_metrics: { annualized_return: 0.08, sharpe_rf0_ddof1: 0.322 },
+  },
+  baseline: {
+    ...singleFixture.baseline, annualized_return: -0.02, sharpe_rf0_ddof1: -0.051,
+    stress_metrics: { annualized_return: -0.04, sharpe_rf0_ddof1: -0.102 },
+  },
   early: { ...selected, id: "D", start: "2023-12-29", end: "2023-12-29", closed: 0, wins: 0, total_return: 0 },
   sessions: 20, gaps: ["unstable", "small_sample", "fresh_oos"], validation: [],
   trades: [
@@ -60,8 +68,17 @@ export const carryFixture: SingleReport = {
     }] },
     { ...skipped, status: "open", entry: 10, entry_day: "2024-01-09", qty: 500, target: 10.5, cash_after: null },
   ],
-  latest: { ...singleFixture.latest, holding: "600010.SH" },
-  watch: { day: "2024-01-10", pool: 102, budget: 5000, top: frozen },
+  latest: {
+    ...singleFixture.latest, holding: "600010.SH",
+    position: { symbol: "600010.SH", entry_day: "2024-01-09", entry: 10, qty: 500, target: 10.5 },
+  },
+  watch: {
+    day: "2024-01-10", pool: 102, budget: 5000, top: frozen,
+    reference: {
+      basis: "if_next_open_equals_close", filled: false, symbol: "600010.SH", entry: 9.95,
+      qty: 500, fees: 10.02, target: 10.45,
+    },
+  },
 };
 
 export function carryBatch(offset: number): CarryPage {
@@ -71,7 +88,10 @@ export function carryBatch(offset: number): CarryPage {
     releases: ["sample", "metrics", "limits", "dividends"], checksums: ["bars1", "metrics1", "limits1", "actions1"],
     as_of: day, age_days: 8, verified: false, quality: ["warnings"],
     scanned: complete ? 1 : 80, total: 81, next_offset: complete ? null : 80,
-    ranking: { complete, matched: complete ? 7 : 0, top: complete ? picks(day) : [], factors: singleFixture.factors },
+    ranking: {
+      complete, matched: complete ? 7 : 0, top: complete ? picks(day) : [], factors: singleFixture.factors,
+      reference: complete ? carryFixture.watch?.reference : undefined,
+    },
   };
 }
 

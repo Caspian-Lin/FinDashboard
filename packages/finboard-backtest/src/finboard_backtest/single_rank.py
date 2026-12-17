@@ -429,9 +429,13 @@ def candidates(row: dict[str, Vector], cash: float, rule: Rule, pressure: int) -
     return np.flatnonzero(base & pick)
 
 
-def choose(
-    m: Market, i: int, cash: float, rule: Rule, pressure: int, *, baseline: bool = False
-) -> tuple[int, int, list[dict[str, Any]]] | None:
+def candidate_scores(
+    m: Market,
+    i: int,
+    cash: float,
+    rule: Rule,
+    pressure: int,
+) -> tuple[Vector, Vector] | None:
     row = {k: v[i] for k, v in m.data.items()}
     idx = candidates(row, cash, rule, pressure)
     if not len(idx):
@@ -458,7 +462,16 @@ def choose(
         idx = idx[np.isfinite(fields[k][idx])]
     if not len(idx):
         return None
-    parts = scores({k: fields[k][idx] for k in rule.weights}, rule)
+    return idx, scores({k: fields[k][idx] for k in rule.weights}, rule)
+
+
+def choose(
+    m: Market, i: int, cash: float, rule: Rule, pressure: int, *, baseline: bool = False
+) -> tuple[int, int, list[dict[str, Any]]] | None:
+    candidates_and_scores = candidate_scores(m, i, cash, rule, pressure)
+    if candidates_and_scores is None:
+        return None
+    idx, parts = candidates_and_scores
     totals = parts.sum(axis=1)
     order = (
         np.arange(len(idx))
@@ -474,7 +487,7 @@ def choose(
                 "symbol": symbol,
                 "score": round(float(totals[j]), 6),
                 "parts": [round(float(x), 6) for x in parts[j]],
-                "close": float(row["close"][sid]),
+                "close": float(m.data["close"][i, sid]),
                 "link": "/research/symbol?"
                 + urlencode({"symbol": symbol, "date": str(m.days[i]), "release": BARS}),
             }

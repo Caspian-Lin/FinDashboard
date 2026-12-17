@@ -53,7 +53,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "D 连续分红。用本机已登记数据按空仓 5000 元复排,每页 80 只。"
             "续页原样传 as_of、4 个 releases,offset 取 next_offset。只在末页 ranking.complete 时展示前三。"
-            "仅研究,无独立验证,没有下单能力。"
+            "ranking.reference 按次日平开假设试算首选股数和目标。仅研究,无独立验证,没有下单能力。"
         ),
     )
     async def carry_scan(
@@ -71,6 +71,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "固定 5000 元滚动单持仓历史复核。按多因子排名首选,附对照、限制和前 3 名贡献。"
             "study=carry 查看连续分红的历史探索、到期续持与冻结日空仓排名,original 查看原留段。"
+            "含扣费年化、夏普、费用假设与双倍成本。区分持仓目标和假设次日平开的参考价。"
             "按决定日倒序,limit 1-10,day 可选 YYYY-MM-DD。只读,未独立验证,不预测未来。"
         ),
     )

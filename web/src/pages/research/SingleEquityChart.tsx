@@ -43,7 +43,7 @@ export function SingleEquityChart({ points, budget, day, choose }: {
       <h3 className="font-semibold">{t("收盘总资产", "Closing equity")}</h3>
       <span className="text-sm">{readout}</span>
     </figcaption>
-    <div className="relative ml-14 mr-1 h-36 sm:h-44">
+    <div className="relative ml-14 mr-1 h-36 sm:h-44 lg:h-72 xl:h-80">
       {ticks.map(value => <span key={value} style={{ top: y(value) + "%" }}
         className="absolute right-full mr-2 -translate-y-1/2 text-xs text-muted-foreground">{formatCurrency(value, 0)}</span>)}
       <div role="slider" tabIndex={0} aria-label={t("在资金曲线上选日期", "Select date on equity curve")}

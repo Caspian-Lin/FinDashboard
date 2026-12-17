@@ -15,7 +15,20 @@ export function studyLink(study: SingleStudy, date: string, watch = false) {
   return "/research/opportunities?" + params;
 }
 
-export interface SingleStats {
+interface Performance {
+  annualized_return?: Rate;
+  annualized_return_calendar?: Rate;
+  sharpe_rf0_ddof1?: Rate;
+}
+
+export interface EntryReference {
+  basis: "if_next_open_equals_close";
+  filled: false;
+  symbol: string; name?: string; entry: number; qty: number; fees: Rate; target: Rate;
+}
+
+export interface SingleStats extends Performance {
+  stress_metrics?: Performance;
   name: string; en: string; id: string;
   start: string; end: string;
   signals: number; closed: number; wins: number; skipped: number;
@@ -68,8 +81,15 @@ export interface SingleReport {
   gaps: string[];
   policy: string;
   policy_en: string;
-  latest: Ranking & { holding: string | null };
-  watch?: Ranking & { budget: number };
+  fee_model?: {
+    basis: "fixed_research"; buy_lot: number; commission_rate: number; minimum_commission: number;
+    transfer_rate: number; slippage_rate: number; sell_stamp_rate: number; stress_multiplier: number;
+  };
+  latest: Ranking & {
+    holding: string | null;
+    position?: { symbol: string; entry_day: string; qty: number; entry: number; target: number };
+  };
+  watch?: Ranking & { budget: number; reference?: EntryReference };
 }
 
 export async function singleReport(study: SingleStudy) {
