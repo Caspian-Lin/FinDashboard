@@ -111,6 +111,7 @@ from finboard_mcp.tools import (
 from finboard_mcp.tools.audit import register as register_audit_tools
 from finboard_mcp.tools.data_bundles import register as register_data_bundle_tools
 from finboard_mcp.tools.diagnostics import register as register_diagnostics_tools
+from finboard_mcp.tools.symbol import register as register_symbol_tools
 from finboard_mcp.tools.topic_actions import register as register_topic_action_tools
 from finboard_mcp.tools.workspace import register as register_workspace_tools
 
@@ -313,9 +314,14 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   {requested, matched, missing} 成员核对(#238,免拉全量 detail)。
   dataset_release_diff(#252):两份发布标的集 diff,计数精确 + 差集具名清单
   (有界预览),发布后自检并集一致性(如 financial_indicators vs bars 主发布)。
-- 全局数据目录(5,✅ #509,只读):finboard_data_catalog_list(数据集列表,
+- 查股与复盘(#642,研究只读):finboard_symbol_review 可先传 q 搜名称/代码,再传
+  symbol 查日线、成交量、MACD 与独立估值财报观察。按运行复盘同时传 run 和 date,
+  只读原冻结发布和该决策时点可见行。finboard_dataset_sample 按 release 查真实样例
+  及字段类型/单位。可直接展示摘要或将结果 url 接到当前 Web 地址供用户查看。
+  缺数须披露,辅助观察不能称为策略实际使用的输入或投资建议。
+- 全局数据目录(✅ #509,只读):finboard_data_catalog_list(数据集列表,
   可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
-  fields/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
+  fields/field_labels/unit_notes/pit_rule/calendar_market + 最近 releases/batches/
   failures)、finboard_data_coverage_get(覆盖报告:denominator/覆盖统计/
   symbols_with_gaps + 有界 missing_preview)、
   finboard_dataset_release_instruments(发布逐标的覆盖分页)、
@@ -661,6 +667,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   研究→回测→OOS→模拟→影子→小资金完整晋级链。
 
 == 研究课题与冻结解释 (#499/#500/#514) ==
+- 普通投资者建题在外部助手进行。调用 finboard_topic_interview_preview,根据已有回答只追问 next_question。
+  用 finboard_topic_interview_save(mode="draft") 保存增量。带 topic_id 预览续接,回显问题、判断口径、风险和假设。
+  用户确认后带最新 preview_checksum 与 expected_revision 保存 mode="confirm",仅建题。简明回答并给 links。
+  不传原对话、账户或凭据。访谈来源只证目标,不能充当复核文档。详见 Skill references/interview.md。
 - finboard_topic_read/write 管理版本化目标与追加式轮次,写入不运行回测。工作摘要/agent解释不是正式结论;docs/research经PR维护,文档冲突时以文档为准。
 - 生命周期(#514):draft --activate(需goal)--> active;active --pause--> paused --resume--> active;
   active|paused --close(reason)--> closed --reopen(reason)--> active;draft --discard(reason)--> closed。
@@ -704,6 +714,7 @@ def build_mcp_server(*, version: str = "") -> MCPServer:
     register_memory_tools(mcp)
     register_data_tools(mcp)
     register_data_catalog_tools(mcp)
+    register_symbol_tools(mcp)
     register_data_scope_tools(mcp)
     register_data_backfill_tools(mcp)
     register_data_bundle_tools(mcp)

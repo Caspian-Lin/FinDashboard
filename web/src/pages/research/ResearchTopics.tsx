@@ -32,6 +32,7 @@ import {
   type TopicDraftInput,
   type TopicDraftUpdate,
   type TopicInput,
+  type TopicInterview,
   type TopicRunLink,
   type RoundInput,
   type MemoryDetail,
@@ -51,6 +52,7 @@ const STATES: Record<string, LocalizedText> = {
   experiment: { zh: "验证实验", en: "Validation experiment" },
   memory: { zh: "研究记忆", en: "Research memory" },
   document: { zh: "正式文档", en: "Canonical document" },
+  interview: { zh: "访谈目标", en: "Interview goal" },
   factor_series: { zh: "因子序列", en: "Factor series" },
   simulation: { zh: "模拟盘", en: "Simulation" },
   backtest: { zh: "探索回测", en: "Exploratory backtest" },
@@ -207,6 +209,91 @@ function activationFrom(topic: Topic): ActivateInput {
     open_questions: topic.open_questions,
     next_step: topic.next_step,
   };
+}
+
+function InterviewSummary({ interview }: { interview: TopicInterview }) {
+  const { tl } = useT();
+  return (
+    <div className="min-w-0 space-y-3 text-sm">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-y border-border py-3 xl:grid-cols-3">
+        {Object.entries(interview.review).map(([label, value]) => (
+          <div key={label} className={value.length > 36 ? "col-span-full min-w-0" : "min-w-0"}>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="break-words font-medium tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <details>
+        <summary className="cursor-pointer font-medium">
+          {tl({ zh: "检验假设与限制", en: "Assumptions and limitations" })}
+        </summary>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
+          {interview.assumptions.map((note) => <li key={note}>{note}</li>)}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+function InterviewHandoff({ topic, interview }: { topic: Topic; interview: TopicInterview }) {
+  const { tl } = useT();
+  const canEdit = topic.status === "active" || topic.status === "draft";
+  const resume = `finboard_topic_interview_preview(topic_id=${JSON.stringify(topic.topic_id)})`;
+  return (
+    <section className="min-w-0 space-y-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">
+          {topic.goal
+            ? tl({ zh: "已归档的访谈目标", en: "Archived interview goal" })
+            : topic.status === "closed"
+              ? tl({ zh: "已放弃的访谈草稿", en: "Discarded interview draft" })
+              : tl({ zh: "访谈草稿", en: "Interview draft" })}
+        </h3>
+        {canEdit && (
+          <CopyButton
+            className="text-primary"
+            text={tl({
+              zh: `请用 ${resume} 继续核对这项研究，保留已有回答。请先给我看预览，不启动运行。`,
+              en: `Resume my interview with ${resume}. Keep existing answers and show a preview before saving. Do not start a run.`,
+            })}
+            labels={{ copy: tl({ zh: "复制续谈指令", en: "Copy interview handoff" }) }}
+          />
+        )}
+      </div>
+      {topic.status === "draft" && (
+        <p className="border-l-2 border-primary pl-3 font-medium">
+          {topic.next_step}
+        </p>
+      )}
+      {canEdit && (
+        <p className="text-muted-foreground">
+          {tl({
+            zh: "将续谈指令粘贴到已连接的助手中。指令只包含课题编号，不带访谈答案。",
+            en: "Paste this into a connected assistant such as Codex. The handoff includes the topic ID and no answers.",
+          })}
+        </p>
+      )}
+      <InterviewSummary interview={interview} />
+      {topic.goal && (
+        <p className="text-muted-foreground">
+          {tl({
+            zh: "外部助手已记录目标。核验只检查归档内容，研究结果需另行查看。",
+            en: "Verification checks the goal archived by the assistant. Review research results separately.",
+          })}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        {interview.answers.symbols?.map((symbol) => (
+          <Link key={symbol} className="text-primary underline" to={`/research/symbol?symbol=${encodeURIComponent(symbol)}`}>
+            {tl({ zh: `查看 ${symbol} 走势`, en: `Review ${symbol}` })}
+          </Link>
+        ))}
+        <Link className="text-primary underline" to="/research/opportunities">
+          {tl({ zh: "浏览机会与历史检验", en: "Browse opportunities and historical tests" })}
+        </Link>
+      </div>
+    </section>
+  );
 }
 
 export function EvidenceLinks({ refs }: { refs: EvidenceRef[] }) {
@@ -1110,6 +1197,7 @@ export default function ResearchTopics() {
     queryFn: () => workspaceApi.topic(topicId!),
     enabled: !!topicId,
   });
+  const pendingInterview = !!topic.data?.interview && !topic.data.goal;
   const entries = useQuery({
     queryKey: ["topic-entries", topicId, entryOffset],
     queryFn: () => workspaceApi.entries(topicId!, entryOffset),
@@ -1256,10 +1344,22 @@ export default function ResearchTopics() {
   const heading = {
     title: tl({ zh: "研究课题", en: "Research topics" }),
     description: tl({
-      zh: "先保存问题，再补齐目标与来源后激活；围绕问题组织每轮尝试、证据和下一步，随时暂停与续接。",
-      en: "Save the question first, then add a goal and source to activate the topic. Use it to track attempts, evidence, and next steps across sessions.",
+      zh: "想从一个投资想法开始？复制访谈指令到已连接的 Codex 等助手，按提示建题。也可以手动新建课题。",
+      en: "Copy the interview prompt into a connected assistant such as Codex to explore an idea, or create a topic manually.",
     }),
-    actions: <Button onClick={openDraftForm}>{tl({ zh: "新建课题", en: "New topic" })}</Button>,
+    actions: (
+      <div className="flex flex-wrap items-center gap-2">
+        <CopyButton
+          className="text-primary"
+          text={tl({
+            zh: "请用 finboard_topic_interview_preview 采访我，把我的投资想法整理成可检验的问题。一次问一个问题，先给我看目标和假设，确认后再归档，不启动运行。",
+            en: "Use finboard_topic_interview_preview to turn my investment idea into a testable question. Ask one question at a time. Show the goal and assumptions for confirmation before archiving. Do not start a run.",
+          })}
+          labels={{ copy: tl({ zh: "复制访谈指令", en: "Copy interview prompt" }) }}
+        />
+        <Button onClick={openDraftForm}>{tl({ zh: "新建课题", en: "New topic" })}</Button>
+      </div>
+    ),
   };
   const hasPanels = tab === "topics" && !form && !draftForm;
   const navigation = (
@@ -1279,7 +1379,7 @@ export default function ResearchTopics() {
       <Button variant="outline" asChild>
         <Link to="/research/tools">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</Link>
       </Button>
-      {topic.data && (
+      {topic.data && !pendingInterview && (
         <CopyButton
           text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
           labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
@@ -1584,15 +1684,20 @@ export default function ResearchTopics() {
                   <h2 className="text-xl font-semibold">{topic.data.title}</h2>
                   <p className="max-w-prose text-sm">{topic.data.question}</p>
                   <p className="text-sm text-muted-foreground">
-                    {STATES[topic.data.status]?.[lang] ?? topic.data.status} ·{" "}
-                    {STATES[topic.data.conclusion]?.[lang] ?? topic.data.conclusion} · revision{" "}
-                    {topic.data.revision}
+                    {STATES[topic.data.status]?.[lang] ?? topic.data.status}
+                    {!pendingInterview && topic.data.conclusion && (
+                      <> · {STATES[topic.data.conclusion]?.[lang] ?? topic.data.conclusion}</>
+                    )}
+                    {" · "}{tl({ zh: "版本 ", en: "Revision " })}{topic.data.revision}
                     {topic.data.updated_at ? (
                       <>
                         {" · "}{tl({ zh: "最近更新 ", en: "Recently updated " })}<ResearchTimestamp value={topic.data.updated_at} />
                       </>
                     ) : null}
                   </p>
+                  {topic.data.interview && (
+                    <InterviewHandoff topic={topic.data} interview={topic.data.interview} />
+                  )}
                   {topic.data.goal ? (
                     <>
                       <p className="text-sm">
@@ -1603,7 +1708,7 @@ export default function ResearchTopics() {
                       </p>
                       <EvidenceLinks refs={[topic.data.goal.source]} />
                     </>
-                  ) : (
+                  ) : pendingInterview ? null : (
                     <p className="text-sm text-warning">
                       {tl({
                         zh: "尚未补齐目标版本与验收门槛；补齐并激活前不能发起研究。",
@@ -1611,18 +1716,24 @@ export default function ResearchTopics() {
                       })}
                     </p>
                   )}
-                  <p className="max-w-prose whitespace-pre-wrap text-sm">
-                    {topic.data.summary || tl({ zh: "尚无工作摘要", en: "No working summary yet" })}
-                  </p>
-                  <h3 className="font-medium">{tl({ zh: "证据缺口", en: "Evidence gaps" })}</h3>
-                  <ul className="list-disc space-y-1 pl-5 text-sm">
-                    {topic.data.open_questions.map((x) => (
-                      <li key={x}>{x}</li>
-                    ))}
-                  </ul>
-                  <p className="text-sm">{tl({ zh: "下一步：", en: "Next step: " })}{topic.data.next_step || tl({ zh: "尚未记录", en: "Not recorded" })}</p>
+                  {!pendingInterview && (
+                    <>
+                      <p className="max-w-prose whitespace-pre-wrap text-sm">
+                        {topic.data.summary || tl({ zh: "尚无工作摘要", en: "No working summary yet" })}
+                      </p>
+                      {topic.data.open_questions.length > 0 && (
+                        <>
+                          <h3 className="font-medium">{tl({ zh: "证据缺口", en: "Evidence gaps" })}</h3>
+                          <ul className="list-disc space-y-1 pl-5 text-sm">
+                            {topic.data.open_questions.map((x) => <li key={x}>{x}</li>)}
+                          </ul>
+                        </>
+                      )}
+                      <p className="text-sm">{tl({ zh: "下一步：", en: "Next step: " })}{topic.data.next_step || tl({ zh: "尚未记录", en: "Not recorded" })}</p>
+                    </>
+                  )}
                   <div className="flex flex-wrap gap-2">
-                    {topic.data.status !== "draft" && (
+                    {topic.data.status !== "draft" && !pendingInterview && (
                       <>
                         <Button onClick={() => startRound()}>{tl({ zh: "记录新轮次（执行后）", en: "Record a completed round" })}</Button>
                         <Button variant="outline" onClick={() => startRound("", "plan")}>
@@ -1633,7 +1744,7 @@ export default function ResearchTopics() {
                         </Button>
                       </>
                     )}
-                    {topic.data.status === "draft" ? (
+                    {topic.data.interview ? null : topic.data.status === "draft" ? (
                       <>
                         <Button
                           variant="outline"
@@ -1686,7 +1797,7 @@ export default function ResearchTopics() {
                         {tl({ zh: "更新记录", en: "Update record" })}
                       </Button>
                     )}
-                    {lifecycleActions(topic.data.status).map((action) => (
+                    {lifecycleActions(topic.data.status).filter((action) => !pendingInterview || action !== "reopen").map((action) => (
                       <Button
                         key={action}
                         variant="outline"
@@ -1700,7 +1811,7 @@ export default function ResearchTopics() {
                       </Button>
                     ))}
                   </div>
-                  <div className="flex flex-wrap gap-3 text-sm">
+                  {!pendingInterview && <div className="flex flex-wrap gap-3 text-sm">
                     <Link className="text-primary underline" to="/research/strategy">
                       {tl({ zh: "策略", en: "Strategies" })}
                     </Link>
@@ -1719,9 +1830,9 @@ export default function ResearchTopics() {
                     <Link className="text-primary underline" to="/research/factors">
                       {tl({ zh: "因子工具", en: "Factor tools" })}
                     </Link>
-                  </div>
+                  </div>}
                   {/* 课题数据视图(#512):只读消费 /api/data/catalog/topics/{id}/coverage */}
-                  <TopicDataCard topicId={topic.data.topic_id} bare />
+                  {!pendingInterview && <TopicDataCard topicId={topic.data.topic_id} bare />}
                 </section>
                 {draftEdit && topic.data.status === "draft" && (
                   <form
@@ -1917,9 +2028,13 @@ export default function ResearchTopics() {
                     </div>
                   </form>
                 )}
-                <ContextCard topicId={topic.data.topic_id} />
-                <TopicRunsCard topic={topic.data} />
-                <TopicArtifactsCard topic={topic.data} />
+                {!pendingInterview && (
+                  <>
+                    <ContextCard topicId={topic.data.topic_id} />
+                    <TopicRunsCard topic={topic.data} />
+                    <TopicArtifactsCard topic={topic.data} />
+                  </>
+                )}
                 {round && (
                   <form
                     className="space-y-4 rounded-lg border border-border p-4"
@@ -2176,12 +2291,20 @@ export default function ResearchTopics() {
                               ? `${tl({ zh: "目标记录 r", en: "Goal record r" })}${e.topic_revision} · ${e.topic.goal.version}`
                               : `${tl({ zh: "草稿记录 r", en: "Draft record r" })}${e.topic_revision}`}
                           </h4>
+                          {e.topic.interview && (
+                            <details>
+                              <summary className="cursor-pointer text-sm">
+                                {tl({ zh: "查看本版访谈", en: "View interview at this revision" })}
+                              </summary>
+                              <InterviewSummary interview={e.topic.interview} />
+                            </details>
+                          )}
                           {e.topic.goal ? (
                             <>
                               <p className="text-sm">{e.topic.goal.criteria}</p>
                               <EvidenceLinks refs={[e.topic.goal.source]} />
                             </>
-                          ) : (
+                          ) : e.topic.interview ? null : (
                             <p className="text-sm text-muted-foreground">
                               {tl({
                                 zh: "草稿只保存问题，目标版本与来源在激活时补齐。",

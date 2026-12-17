@@ -93,6 +93,8 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     # ---- 全局数据目录(#509) ----
     "finboard_data_catalog_list": _READ,
     "finboard_data_catalog_get": _READ,
+    "finboard_dataset_sample": _READ,
+    "finboard_symbol_review": _READ,
     "finboard_data_coverage_get": _READ,
     "finboard_dataset_release_instruments": _READ,
     "finboard_dataset_release_references": _READ,
@@ -252,6 +254,8 @@ TOOL_SCOPES: dict[str, frozenset[Scope]] = {
     # ---- 研究读侧 / 课题归档(#498-#500) ----
     "finboard_source_check": _READ,
     "finboard_topic_read": _READ,
+    "finboard_topic_interview_preview": _READ,
+    "finboard_topic_interview_save": _WRITE,
     "finboard_topic_write": _WRITE,
     "finboard_memory_page": _READ,
     "finboard_strategy_explain": _READ,
@@ -272,6 +276,8 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
     "finboard.diagnostics.day": "finboard_run_day",
     "finboard.workspace.source": "finboard_source_check",
     "finboard.workspace.read": "finboard_topic_read",
+    "finboard.workspace.interview_preview": "finboard_topic_interview_preview",
+    "finboard.workspace.interview_save": "finboard_topic_interview_save",
     "finboard.workspace.write": "finboard_topic_write",
     "finboard.workspace.memories": "finboard_memory_page",
     "finboard.workspace.explain": "finboard_strategy_explain",

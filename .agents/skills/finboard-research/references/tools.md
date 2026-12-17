@@ -429,6 +429,23 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 
 带决策日历的内置信号策略可设置 `fee_config.stamp_duty_schedule="cn_stock_stamp_duty_v1"`，按成交日期、市场和标的类型选择税率。固定 `sell_tax_rate` 走独立对照。版本、规则及校验和可从预检的 `manifest.fee_config`、运行详情的 `fee_policy` 和区间报告读回。
 
+## 查股、标的复盘与冻结样例（#642，research.read）
+
+### finboard_symbol_review
+
+先用 `q="平安银行"` 或代码片段查找最多 12 个候选。存在同名或代码歧义时应展示市场和完整代码供用户选择。
+再用 `symbol="000001.SZ"` 查询。可传 `date="YYYY-MM-DD"`、日线 `release` 和 `limit`（1–250，默认 20）。
+返回日线、量、MACD、估值、股本、市值、最多四期已披露财报、发布来源、`warnings` 和 `url`。
+按运行复盘须同时传 `run="RR-…"` 与决策 `date`。使用服务返回的 `as_of`，不可用当日收盘或更新发布补空。
+MACD 和财报是独立辅助观察。解释策略实际依据须回查运行决策证据。查看后续走势须明确分开，移除 `run` 后单独查原日线发布。
+
+### finboard_dataset_sample
+
+给定 `release` 及可选完整 `symbol`、含时区的 `as_of`、`limit`（1–10，默认 3），
+返回字段名、释义、实际类型、单位、可见行数、真实样例及 `url`。无发布时先用目录核对字段，不能编造样例。
+检查决策样例须复用原查询返回的 `as_of`。采集时间只用于追溯来源，不能充当可见时间。
+对用户可直接简述截止时点、来源、复权、缺失和关键字段，或在当前研究 Web 地址后拼接返回的相对链接。
+
 ## finboard_data_catalog_* / finboard_dataset_release_*(✅ #509 只读)
 
 全局数据目录查询,复用 `finboard_backtest.data_catalog.DataCatalogService`
@@ -454,7 +471,7 @@ A 股多期规格可声明 `parameters.execution_price_mode="verified_raw"`，�
 ### finboard_data_catalog_get
 查询单个数据集的目录详情(按 dataset key,无分页)。
 - 参数:`dataset: str`
-- 返回:`entry` + `fields` / `unit_notes` / `pit_rule` / `calendar_market` /
+- 返回:`entry` + `fields` / `field_labels`（中文释义）/ `unit_notes` / `pit_rule` / `calendar_market` /
   `adjustment` / `publishable` + 最近 `releases` / `batches` / `failures`
 - 未知 dataset → `invalid_argument`
 
@@ -2035,6 +2052,25 @@ def decide(ctx):
 - v1 边界:逐日决策函数(decide),**不做**事件驱动 on_bar(日内止损 /
   执行形态研究如需,另行开 issue);纯离线研究域,不连 broker 不下单。
 
+
+## 投资者访谈（#640）
+
+在外部助手中逐问。字段范围、完整示例、重试和链接规则见 [interview.md](interview.md)。
+
+### finboard_topic_interview_preview
+
+`research.read`。可选 `topic_id`、`answers`。无参数返回首问。带 ID 时，按已存答案合并增量，
+`null` 清除字段。返回 `ready`、`missing`、`next_question`、`review`、`question`、`criteria`、
+`assumptions`、`preview_checksum`、`links` 和当前版本。没有任何写入。
+`signal=pullback` 明确指向主板回撤筛选。`opportunity_fit` 只指示能否继续核对该口径的证据，不能据此声称通过验证。
+
+### finboard_topic_interview_save
+
+`research.write`。`mode="draft"` 首次给非空 `answers` 与 `idempotency_key`。
+续填草稿和 `mode="confirm"` 均传 `topic_id` 与 `expected_revision`。确认须给同一预览的
+`answers` 增量与 `preview_checksum`。返回最新预览、`result` 与 `goal`。已确认目标修订生成新版本。
+用 `finboard_source_check` 验证 `goal.source` 的 `kind="interview"`、`ref_id`、`version`、`checksum`。
+它仅验证外部助手归档的目标。正式复核仍须已核验的文档。旧课题继续用原有工具。
 
 ## 研究课题与冻结解释（#499/#500）
 

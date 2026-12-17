@@ -9,7 +9,8 @@
 | `/` | 工作总览 | 研究总览 | 可从总览继续最近的课题或打开证据 |
 | `/research` | 研究总览 | 研究总览 | 保留旧入口 |
 | `/research/topics` | 课题与研究记忆 | 课题与研究记忆 | 保留 `topic`、`memory`、`source_kind`、`source_id` |
-| `/data` | 数据基座 | 数据基座 | 保留 `tab`、`dataset`、`release`、`topic` 和补数回执 `backfill` |
+| `/data` | 数据基座 | 数据基座 | 保留 `tab`、`dataset`、`release`、`topic` 和补数回执 `backfill`。发布抽屉用 `symbol` 和带时区的 `as_of` 定位样例 |
+| `/research/symbol` | 查股与复盘 | 查股与复盘 | 支持 `symbol`、`date`、日线 `release` 和 `run`。指定运行须同时指定决策日，详见[标的复盘](../docs/research/symbol-review.md) |
 | `/research/tools` | 高级工具 | 高级工具 | 仅展示当前部署支持的工具 |
 | `/research/factors` | 因子实验室 | 因子实验室 | 保留项目范围、已冻结因子和相关结果链接 |
 | `/research/strategy` | 策略 Studio | 策略 Studio | 保留精确策略版本与 diff 入口 |

@@ -36,7 +36,16 @@ export interface TopicInput {
   open_questions: string[];
   next_step: string;
 }
+export interface TopicInterview {
+  schema_version: string;
+  answers: { symbols?: string[] } & Record<string, unknown>;
+  review: Record<string, string>;
+  assumptions: string[];
+  ready: boolean;
+  next_question: { key: string; prompt: string } | null;
+}
 export interface Topic extends Omit<TopicInput, "goal"> {
+  interview?: TopicInterview;
   topic_id: string;
   revision: number;
   created_by: string;
@@ -64,6 +73,7 @@ export interface RoundInput {
   document_ref?: EvidenceRef | null;
 }
 export interface EntryTopic extends Omit<TopicInput, "goal"> {
+  interview?: TopicInterview;
   goal: Goal | null;
 }
 export interface Entry extends Omit<Partial<RoundInput>, "entry_type"> {
@@ -656,6 +666,7 @@ export function evidenceUrl(ref: EvidenceRef): string | null {
         dataset: `/data?release=${id}`,
         experiment: `/research/experiments?experiment=${id}`,
         document: `/research/docs?doc=${id}`,
+        interview: `/research/topics?topic=${id}`,
         memory: `/research/topics?memory=${id}`,
         factor_series: `/research/topics?source_kind=factor_series&source_id=${id}`,
         simulation: `/research/topics?source_kind=simulation&source_id=${id}`,

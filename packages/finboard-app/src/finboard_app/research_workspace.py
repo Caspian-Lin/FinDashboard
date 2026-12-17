@@ -47,6 +47,7 @@ class EvidenceRef(WorkspaceInput):
         "code_run",
         "validation_experiment",
         "factor_snapshot",
+        "interview",
     ]
     ref_id: str = Field(min_length=1, max_length=256)
     version: str | None = Field(default=None, max_length=64)
@@ -64,6 +65,13 @@ class Goal(WorkspaceInput):
     version: str = Field(min_length=1, max_length=64)
     criteria: str = Field(min_length=1, max_length=2000)
     source: EvidenceRef
+
+    @field_validator("source")
+    @classmethod
+    def reject_forged_interview(cls, source: EvidenceRef) -> EvidenceRef:
+        if source.kind == "interview":
+            raise ValueError("访谈来源由 finboard_topic_interview_save 归档时生成")
+        return source
 
 
 class TopicInput(WorkspaceInput):
@@ -519,6 +527,13 @@ async def topic_context(
         },
     }
 
+    if payload.get("interview"):
+        context["interview"] = payload["interview"]
+        if topic.status == "draft":
+            context["next_actions"] = [
+                {"action": "finboard_topic_interview_preview", "why": "在外部助手继续核对访谈答案"}
+            ]
+
     truncated_sections: list[str] = []
     if _context_size(context) > CONTEXT_MAX_BYTES:
         for item in recent_rounds:
@@ -618,7 +633,7 @@ async def workspace_read(
         for item in items:
             # List mode is an excerpt view, but the flag must mean "something was
             # actually shortened", not "this endpoint always shortens".
-            truncated = False
+            truncated = item.pop("interview", None) is not None
             for field in ("question", "summary", "next_step"):
                 value = item.get(field) or ""
                 if len(value) > 1200:
@@ -640,6 +655,7 @@ async def workspace_read(
 
 
 _TOPIC_AUDIT_OPERATIONS: dict[str, str] = {
+    "interview_save": "topic.interview.save",
     "create": "topic.create",
     "draft_create": "topic.create",
     "update": "topic.update",
@@ -658,6 +674,10 @@ def _topic_audit_params(
     """课题写操作的审计参数摘要(只放定位字段,不放正文)。"""
 
     summary: dict[str, Any] = {"operation": operation}
+    if operation == "interview_save":
+        if payload.get("mode") in ("draft", "confirm"):
+            summary["mode"] = payload["mode"]
+        return {**summary, "expected_revision": expected_revision}
     if expected_revision is not None:
         summary["expected_revision"] = expected_revision
     if idempotency_key is not None:
@@ -709,7 +729,29 @@ async def workspace_write(
     resolved_entry_id: str | None = None
     result_code: str | None = None
     try:
-        if operation in {"create", "draft_create"}:
+        if operation == "interview_save":
+            from finboard_app.research_interview import save_interview
+            from finboard_app.research_operation import OperationSource
+
+            if ctx.source != OperationSource.MCP or actor != "agent:mcp":
+                raise TopicInvalidInputError("访谈仅通过外部助手的 MCP 工具保存")
+            if set(payload) - {"mode", "answers", "preview_checksum"} or not isinstance(
+                payload.get("answers", {}), dict
+            ):
+                raise TopicInvalidInputError("访谈只接收 mode、answers 与 preview_checksum")
+            record = await save_interview(
+                session,
+                actor=actor,
+                topic_id=topic_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                mode=payload.get("mode"),
+                answers=payload.get("answers"),
+                preview_checksum=payload.get("preview_checksum"),
+            )
+            result_code = record["result"]
+            resolved_entry_id = record.get("entry_id")
+        elif operation in {"create", "draft_create"}:
             created_record, created = await create_topic(
                 session,
                 actor=actor,
@@ -822,8 +864,8 @@ async def workspace_write(
                 ),
                 result_code=code,
                 params_summary=audit_params,
-                error_summary=str(exc),
-                idempotency_key=idempotency_key,
+                error_summary=code if operation == "interview_save" else str(exc),
+                idempotency_key=None if operation == "interview_save" else idempotency_key,
             ),
         )
         raise
@@ -945,6 +987,10 @@ async def source_fact(
 ) -> dict[str, Any]:
     """Explicit provenance probe, bounded columns; status is never an opinion."""
     ref = EvidenceRef.model_validate(reference)
+    if ref.kind == "interview":
+        from finboard_app.research_interview import interview_fact
+
+        return await interview_fact(session, ref.ref_id, ref.version, ref.checksum)
     if ref.kind == "document":
 
         def document_fact() -> dict[str, Any]:

@@ -2,6 +2,30 @@
 
 2026-10-03，#498–#500。只操作研究元数据与读侧，保存、发布或更新课题都不会启动运行，不改既有 manifest/checksum、撮合、风控或晋级规则。
 
+## 外部助手访谈建题（#640）
+
+对话在 Codex 等外部助手完成。服务只校验有限的结构化答案，按缺失项确定下一问。
+Web 显示课题、来源、假设、交接提示与结果链接。旧题保留手工创建与原有引用方式。
+字段表及示例见 [访谈操作说明](../../.agents/skills/finboard-research/references/interview.md)。
+
+| 操作 | 契约 |
+| --- | --- |
+| `finboard_topic_interview_preview` | `research.read`。不带 ID 时无需查询，带 ID 时仅读取一行。按 `answers` 增量生成 `investor_interview_v1` 预览，不写库。`ready` 只表示访谈信息齐全 |
+| `finboard_topic_interview_save` | `research.write`。首次只建草稿，幂等键绑定初始答案。重试返回最新状态。续填或修订时行锁重读 `expected_revision`。只有草稿可用 `mode=draft` |
+| `mode=confirm` | 用同一答案重算 `preview_checksum`，绑定课题 ID、状态、版本与完整预览。答案缺失或无摘要拒绝，漂移返回 `conflict`。确认是外部助手的声明，服务无法判定用户是否亲自确认 |
+| `finboard_source_check` | `kind=interview`、`ref_id=RT-…`、`version=interview-rN` 和 `checksum` 精确引用该次确认。检查目标快照和条目两级摘要。来源为 `client_declared`，不能作为 `review.document_ref` |
+| `finboard_topic_read` | 详情及 `view=context` 带 `interview`。列表省略快照并标记 `excerpted`。核验回执里的 `entry_id` 可定位历史原文 |
+
+沿用 `research_topics` 与 `research_topic_entries`，不更改旧目标、发布或运行。
+草稿激活会同时追加生命周期与首个可供轮次引用的目标快照。
+修订目标产生新版本，当前结论重新置为未知。访谈课题禁用普通全量更新和手工激活，
+仍沿用原有暂停、恢复、收束、追加与纠正流程。访谈不验证标的是否实际存在或可交易，
+研究前仍须单独冻结数据与策略并通过原有校验。详见 [写审计](audit-operations.md)。
+
+`opportunity_fit` 随访谈快照归档。`incomplete` 表示信息不足，`check_evidence` 仅提示可核对主板回撤口径，
+`separate_test` 表示需另行检验。当前机会检验只对照 `signal=pullback`，不会把综合趋势、估值与盈利质量的
+`combined` 或单独的 `quality` 当成同一假设。通用访谈允许更广的股票池、期限、预算与指标，范围不匹配时保留原值。
+
 ## 页面与状态
 
 首页先展示近期课题的问题、工作结论、证据缺口和下一步；课题入口 `/research/topics` 支持建立问题、更新目标版本、暂停、收束与追加轮次。导航分为课题、策略、研究回测、OOS、模拟与研究资料；数据、因子、组合、报告、工作台和快速回测保留在高级研究工具。原深链仍可访问。研究可分支、反复、跨会话续接，页面所在位置不是完成证据。

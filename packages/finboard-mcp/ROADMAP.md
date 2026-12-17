@@ -3,6 +3,12 @@
 本文件记录 `finboard-mcp` 包的 MCP 工具分阶段扩展计划。每个阶段对应一个 issue,
 按研究流程顺序(数据 → 因子 → 策略 → 回测 → 模拟 → portfolio)推进。
 
+## 外部助手访谈建题（#640）
+
+`finboard_topic_interview_preview` 用已有答案逐问，`finboard_topic_interview_save` 保存草稿、
+激活或修订。`finboard_source_check` 检查归档目标版本，`finboard_topic_read` 供跨会话交接。
+不接入模型或启动任务。详见 [课题契约](../../docs/research/workspace-contract.md)。
+
 ## 历史阶段索引(2026-08;当前能力见末尾新增阶段及注册schema)
 
 **该阶段已实现以下工具族(当前数量以实际注册schema为准)**(issue #108 / #110 / #124 / #125 / #126 / #127 / #128 / #136 / #137 / #138 / #139 / #140 / #141;#170 / #171 / #172 / #173 / #174 / #175 / #183 / #184 / #186 / #189 / #190 / #203 / #214 / #215 / #216 / #217 / #218 / #219 / #221 为既有工具的执行语义与契约增强 / 新增网格工具):
@@ -715,6 +721,12 @@ agent,补上「数据在哪、覆盖如何、谁在引用」的入口:
 缓存扫描,不加载发布 manifest)。**只读**:不触发 dataset_sync、不发布数据集、
 不改任何表;`release_not_found` → `not_found`,其余 `CatalogError` → `conflict`。
 回滚:移除 `register_data_catalog_tools(mcp)` 调用 + `data_catalog.py` 即可。
+
+### #642 查股与冻结样例
+
+`finboard_symbol_review` 查找标的或在指定决策时点核对行情与可见指标。
+`finboard_dataset_sample` 只读单标的真实样例及字段字典。两者均需 `research.read`，
+返回可跳转的 Web 相对链接，详见[标的复盘](../../docs/research/symbol-review.md)。
 
 `_INSTRUCTIONS` / Skill `SKILL.md` + `tools.md` 已同步(工具总数 138 → 143)。
 

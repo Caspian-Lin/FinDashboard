@@ -61,6 +61,7 @@
 | `job.cancel` | REST `POST /api/jobs/{id}/cancel`、MCP `finboard_job_cancel`（研究域 kind） | web / mcp | 真正发出取消 → `succeeded` + `cancel_requested`；终态/排队 no-op → `rejected` + `not_running`（HTTP/MCP 仍返回当前状态，协作式取消语义） |
 | `topic.create` | `workspace_write`（`create` / `draft_create`） | web / mcp | 成功与课题行同事务；`created|draft_created|idempotent_hit` |
 | `topic.update` | `workspace_write(update)` | web / mcp | 版本冲突 → `rejected` + `topic_revision_conflict` |
+| `topic.interview.save` | `workspace_write(interview_save)` | mcp | 建草稿、续填、核对后激活或修订均同事务。保存前版本冲突、预览漂移与无效答案独立补记。两个审计通道都省略访谈答案，来源为外部助手声明 |
 | `topic.activate` | `workspace_write(activate)` | web / mcp | 同上 |
 | `topic.transition` | `workspace_write(transition)` | web / mcp | `result_code=<action>`；非法转移 → `illegal_transition` |
 | `topic.append` | `workspace_write(append)` | web / mcp | `correlation.entry_id` |

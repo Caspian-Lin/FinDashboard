@@ -1,6 +1,8 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { DatasetSample } from "@/components/data/DatasetSample";
+import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import {
@@ -20,6 +22,7 @@ import { Pager } from "@/components/data/Pager";
 import { ReleaseReferencesPanel } from "@/components/data/ReleaseReferences";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
+import { symbolUrl } from "@/lib/symbol-review";
 import { RELEASE_KIND_DATASET, dataHref } from "@/lib/data-links";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 
@@ -34,12 +37,21 @@ interface ReleaseDetailSheetProps {
 export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetProps) {
   const { tl, lang } = useT();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [filter, setFilter] = React.useState("");
+  const sample = React.useRef<HTMLDivElement>(null);
+  const symbol = params.get("symbol") || undefined;
+  const asOf = params.get("as_of") || undefined;
+  const reviewUrl = symbol && params.has("review_date")
+    ? symbolUrl(symbol, { run: params.get("review_run"), date: params.get("review_date"), release: params.get("review_release") })
+    : undefined;
   const [missingOnly, setMissingOnly] = React.useState(false);
   const [offset, setOffset] = React.useState(0);
 
   React.useEffect(() => {
     setOffset(0);
     setMissingOnly(false);
+    setFilter("");
   }, [releaseId]);
 
   const release = useQuery({
@@ -54,10 +66,11 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
     enabled: Boolean(datasetKey && releaseId),
   });
   const instruments = useQuery({
-    queryKey: ["data-catalog", "instruments", releaseId, missingOnly, offset],
+    queryKey: ["data-catalog", "instruments", releaseId, missingOnly, offset, filter],
     queryFn: () =>
       catalogApi.releaseInstruments(releaseId as string, {
         missing_only: missingOnly || undefined,
+        q: filter || undefined,
         limit: INSTRUMENT_PAGE,
         offset,
       }),
@@ -73,8 +86,8 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
           </SheetTitle>
           <SheetDescription>
             {tl({
-              zh: "冻结发布不可变;覆盖与缺口口径来自目录服务(#509)。",
-              en: "Frozen releases are immutable; coverage and gaps come from the catalog service (#509).",
+              zh: "样例来自这份冻结发布。可切换标的核对字段、数据和可见时间。",
+              en: "Examples come from this frozen release. Switch symbols to inspect fields, values and visibility times.",
             })}
           </SheetDescription>
         </SheetHeader>
@@ -89,6 +102,16 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
           />
         ) : release.data ? (
           <div className="mt-6 space-y-6">
+            <div ref={sample} tabIndex={-1}>
+              <DatasetSample key={release.data.release_id} release={release.data.release_id} symbol={symbol} asOf={asOf} reviewUrl={reviewUrl} />
+              <a className="mt-2 inline-block text-sm text-primary hover:underline" href="#release-instruments"
+                onClick={(event) => {
+                  event.preventDefault();
+                  document.getElementById("release-instruments")?.focus();
+                }}>
+                {tl({ zh: "查找其他标的样例", en: "Find another symbol" })}
+              </a>
+            </div>
             <section className="space-y-3" aria-label={tl({ zh: "发布头", en: "Release header" })}>
               <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                 <Field label={tl({ zh: "数据集", en: "Dataset" })} value={release.data.dataset_name} />
@@ -205,6 +228,16 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                   </Label>
                 </div>
               </div>
+              <form className="flex gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                setFilter(String(new FormData(event.currentTarget).get("q") ?? "").trim());
+                setOffset(0);
+              }}>
+                <Input id="release-instruments" name="q" type="search" maxLength={64}
+                  placeholder={tl({ zh: "代码或名称", en: "Code or name" })}
+                  aria-label={tl({ zh: "搜索发布标的", en: "Search release symbols" })} />
+                <Button type="submit" variant="secondary">{tl({ zh: "查找", en: "Find" })}</Button>
+              </form>
               {instruments.isLoading ? (
                 <LoadingState rows={3} />
               ) : instruments.isError ? (
@@ -236,8 +269,18 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                         {instruments.data?.items.map((item) => (
                           <TableRow key={item.code}>
                             <TableCell className="font-mono text-xs">
-                              {item.code}
-                              <span className="ml-2 text-muted-foreground">{item.name}</span>
+                              <button type="button"
+                                className="min-h-9 text-left text-primary hover:underline disabled:text-muted-foreground"
+                                disabled={!item.ready || !item.row_count}
+                                onClick={() => {
+                                  const next = new URLSearchParams(params);
+                                  next.set("symbol", item.code);
+                                  setParams(next, { replace: true });
+                                  sample.current?.focus();
+                                  sample.current?.scrollIntoView?.({ block: "start" });
+                                }}>
+                                {item.code} {item.name} · {tl({ zh: "看样例", en: "Sample" })}
+                              </button>
                             </TableCell>
                             <TableCell>
                               <CoverageBar coveragePct={item.coverage_pct} denominator={coverage.data?.denominator ?? ""} />
