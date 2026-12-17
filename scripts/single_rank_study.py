@@ -224,18 +224,19 @@ def summarize(picked: Ledger, s: Row, b: Row, passed: bool, validation: list[Row
     }
 
 
-def carry_report(m: Market) -> Row:
-    """Replay the fixed early sample only. Never follow an open position past its end."""
-    if str(m.days[-1]) != VALID[1]:
+def carry_report(m: Market, *, continuous: bool = False) -> Row:
+    """Use the same fixed rule and preserve the early account across calendar years."""
+    end = TEST[1] if continuous else VALID[1]
+    if str(m.days[-1]) != end:
         raise ValueError("single_duration_locked")
     rule = income_rule()
 
     def replay(*, baseline: bool = False) -> tuple[Durable, Row]:
         primary = Durable(m, rule, baseline=baseline, extend=True)
-        primary.run("2018-01-01", VALID[1])
+        primary.run("2018-01-01", end)
         stress = (
             Durable(m, rule, baseline=baseline, pressure=2, extend=True)
-            .run("2018-01-01", VALID[1])
+            .run("2018-01-01", end)
             .stats()
         )
         return primary, {
@@ -254,10 +255,23 @@ def carry_report(m: Market) -> Row:
     report.update(
         version="single_carry_647_v1",
         rules=hashlib.sha256(json.dumps(spec, ensure_ascii=False).encode()).hexdigest(),
-        policy="过去三年均有现金分红且每年末股息率至少 2%，当前至少 3%，市值至少 200 亿元，股息率乘市盈率不超过 80%。至少 5 只可比。空仓选第一名，次日开盘跳空超过 3% 放弃，不递补。满 20 日未达标且仍排第一可延长 20 日，最多两次。目标收盘确认或不再延长后下一开盘尝试卖出。",
-        policy_en="Cash dividends in each of three prior years with year-end yields ≥2%, yield now ≥3%, cap ≥¥20bn and yield × P/E ≤80%. At least five candidates. Top rank only, skip opening gaps over 3%. If still first at expiry and target unconfirmed, extend up to twice by 20 sessions. Attempt to exit at the next open after confirmation or final expiry.",
+        policy="过去三年均有现金分红且每年末股息率至少 2%，当前至少 3%，市值至少 200 亿元，股息率乘市盈率不超过 80%。至少 5 只可比。空仓选第一名，次日开盘跳空超过 3% 放弃，不递补。满 20 日未达标且仍排第一可延长 20 日，最多两次。目标收盘确认或不再延长后下一开盘尝试卖出。",  # noqa: RUF001 - localized report copy
+        policy_en="Cash dividends in each of three prior years with year-end yields ≥2%, yield now ≥3%, cap ≥¥20bn and yield × P/E ≤80%. At least five candidates. Top rank only, skip opening gaps over 3%. If still first at expiry and target unconfirmed, extend up to twice by 20 sessions. Attempt to exit at the next open after confirmation or final expiry.",  # noqa: RUF001 - localized report copy
     )
     return report
+
+
+def continuous_report(m: Market, early: Row) -> Row:
+    result = carry_report(m, continuous=True)
+    if result["equity"][: len(early["equity"])] != early["equity"] or any(
+        result["trades"][i] != row
+        for i, row in enumerate(early["trades"])
+        if row["status"] == "closed"
+    ):
+        raise ValueError("single_history_drift")
+    result["early"] = early["selected"]
+    result["watch"] = watch(m)
+    return result
 
 
 def watch(m: Market) -> Row:
@@ -316,6 +330,7 @@ def main() -> None:
     mode.add_argument("--durability", action="store_true")
     mode.add_argument("--extend", action="store_true")
     mode.add_argument("--carry-report", action="store_true")
+    mode.add_argument("--continuous", action="store_true")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -325,11 +340,14 @@ def main() -> None:
         locked(prior)
     end = TEST[1] if prior else VALID[1]
     market = load_market(args.root, date.fromisoformat(end))
-    if args.carry_report:
+    if args.carry_report or args.continuous:
         report = carry_report(market)
         del market
         snapshot = load_market(args.root, date.fromisoformat(TEST[1]))
-        report["watch"] = watch(snapshot)
+        if args.continuous:
+            report = continuous_report(snapshot, report)
+        else:
+            report["watch"] = watch(snapshot)
         save(args.output, report)
         return
     if args.durability or args.extend:

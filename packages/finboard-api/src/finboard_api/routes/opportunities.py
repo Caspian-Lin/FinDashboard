@@ -1,14 +1,20 @@
 """Read-only manual investor event studies."""
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.deps import get_db_session
-from finboard_app.opportunity_study import OpportunityRequest, opportunities
+from finboard_app.opportunity_study import OpportunityRequest, opportunities, single_report
 
 router = APIRouter(prefix="/api/research/opportunities", tags=["research-opportunities"])
+
+
+@router.get("/single")
+def single(study: Literal["carry", "original"] = "original") -> dict[str, Any]:
+    """One precomputed history, no all-market scan on the request path."""
+    return single_report(study)
 
 
 @router.post("")

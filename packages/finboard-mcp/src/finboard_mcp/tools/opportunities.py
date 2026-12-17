@@ -5,7 +5,7 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
-from finboard_app.opportunity_study import OpportunityRequest, opportunities
+from finboard_app.opportunity_study import OpportunityRequest, opportunities, single_page
 from finboard_mcp.context import McpAppContext, app_context
 from finboard_mcp.envelope import ToolEnvelope
 from finboard_mcp.execution import McpToolError, run_tool
@@ -46,8 +46,49 @@ async def call(app: McpAppContext, args: dict[str, Any]) -> ToolEnvelope:
 
 def register(mcp: MCPServer) -> None:
     @mcp.tool(
+        name="finboard_opportunity_single",
+        description=(
+            "固定 5000 元滚动单持仓历史复核。按多因子排名首选,附对照、限制和前 3 名贡献。"
+            "study=carry 查看连续分红的历史探索、到期续持与冻结日空仓排名,original 查看原留段。"
+            "按决定日倒序,limit 1-10,day 可选 YYYY-MM-DD。只读,未独立验证,不预测未来。"
+        ),
+    )
+    async def single(
+        study: str = "carry",
+        day: str | None = None,
+        offset: int = 0,
+        limit: int = 3,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        app = app_context(ctx)
+
+        async def perform() -> dict[str, Any]:
+            try:
+                return single_page(
+                    day=sanitize(day), offset=offset, limit=limit, study=sanitize(study) or ""
+                )
+            except ValueError as exc:
+                raise McpToolError("invalid_argument", "opportunity_single_invalid_query") from exc
+
+        return await run_tool(
+            audit=app.audit,
+            tool_name="finboard.opportunity.single",
+            arguments={
+                "study": sanitize(study),
+                "day": sanitize(day),
+                "offset": offset,
+                "limit": limit,
+            },
+            handler=perform,
+        )
+
+    @mcp.tool(
         name="finboard_opportunities",
-        description="手动做多研究。evidence 查看固定历史与小资金复核,study 传入 1-20 个沪深主板代码,scan 按代码每页筛 80 只。翻页携带原 releases、as_of、参数和 next_offset。未验证,不推断未来概率,不代客下单。",
+        description=(
+            "手动做多研究。evidence 看历史,study 传 1-20 个沪深主板代码,scan 每页 80 只。"
+            "保持 releases、as_of、参数和 next_offset。只在末页 ranking.complete 时引用 C 筛选 F 排名。"
+            "未验证,不推断未来概率,不代客下单。"
+        ),
     )
     async def review(
         mode: str = "evidence",

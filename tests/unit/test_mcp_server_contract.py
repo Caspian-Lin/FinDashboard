@@ -85,6 +85,7 @@ _EXPECTED_TOOLS = {
     "finboard_tushare_quota",
     "finboard_tushare_probe",
     "finboard_opportunities",
+    "finboard_opportunity_single",
     # #509 全局数据目录工具(5 只读;不触发 sync/publish)
     "finboard_data_catalog_list",
     "finboard_data_catalog_get",
@@ -392,6 +393,29 @@ class TestCallToolContract:
             assert denied.structured_content is not None
             assert denied.structured_content["status"] == "denied"
             assert denied.structured_content["error"]["kind"] == "permission_denied"
+
+    async def test_single_position_report_is_read_only_and_bounded(self) -> None:
+        from finboard_mcp.scopes import set_default_identity
+
+        async with Client(build_mcp_server()) as client:
+            set_default_identity(_READONLY_IDENTITY)
+            result = await client.call_tool("finboard_opportunity_single", {"limit": 1})
+            content = result.structured_content
+            assert content is not None
+            assert content["status"] == "ok"
+            assert content["data"]["verified"] is False
+            assert len(content["data"]["trades"]) == 1
+            assert "equity" not in content["data"]
+            assert content["data"]["selected"]["id"] == "D"
+            assert content["data"]["watch"]["verified"] is False
+            original = await client.call_tool(
+                "finboard_opportunity_single", {"study": "original", "day": "2024-09-24"}
+            )
+            assert original.structured_content is not None
+            assert original.structured_content["data"]["trades"][0]["pool"] == 838
+            bad = await client.call_tool("finboard_opportunity_single", {"limit": 11})
+            assert bad.structured_content is not None
+            assert bad.structured_content["error"]["kind"] == "invalid_argument"
 
     async def test_opportunity_evidence_is_available_read_only(self) -> None:
         from finboard_mcp.scopes import set_default_identity
