@@ -45,10 +45,10 @@ describe("工作台导航与部署能力 (#521)", () => {
 
   it("完整与研究版各有明确的一级入口", () => {
     expect(primaryNavigation(false).map((item) => item.to)).toEqual([
-      "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/live", "/settings",
+      "/", "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/live", "/settings",
     ]);
     expect(primaryNavigation(true).map((item) => item.to)).toEqual([
-      "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/settings",
+      "/", "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/settings",
     ]);
     expect(availableResearchTools(false).some((tool) => tool.to === "/research/simulation")).toBe(true);
     expect(availableResearchTools(true).some((tool) => tool.to === "/research/simulation")).toBe(false);

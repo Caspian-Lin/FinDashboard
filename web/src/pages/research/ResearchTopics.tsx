@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/ui/page-header";
@@ -1240,8 +1240,10 @@ export default function ResearchTopics() {
     else next.delete("memory");
     setParams(next);
   }
-  const [draftForm, setDraftForm] = useState<TopicDraftInput | null>(null);
-  const [draftKey, setDraftKey] = useState("");
+  const activateTrigger = useRef<HTMLButtonElement>(null);
+  const newQuestion = !topicId && tab === "topics" && params.get("new") === "1";
+  const [draftForm, setDraftForm] = useState<TopicDraftInput | null>(() => newQuestion ? { ...EMPTY_DRAFT } : null);
+  const [draftKey, setDraftKey] = useState(() => newQuestion ? crypto.randomUUID() : "");
   const [draftEdit, setDraftEdit] = useState<TopicDraftUpdate | null>(null);
   const [activation, setActivation] = useState<ActivateInput | null>(null);
   const [lifecycle, setLifecycle] = useState<{ action: string; reason: string } | null>(null);
@@ -1537,7 +1539,7 @@ export default function ResearchTopics() {
         </>
       )}
       {draftForm && (
-        <form
+        <form ref={focusEditor} tabIndex={-1}
           className="space-y-4 rounded-lg border border-border p-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -1573,7 +1575,7 @@ export default function ResearchTopics() {
             <Button type="submit" disabled={saveDraft.isPending}>
               {tl({ zh: "保存草稿", en: "Save draft" })}
             </Button>
-            <Button type="button" variant="outline" onClick={() => setDraftForm(null)}>
+            <Button type="button" variant="outline" onClick={() => { setDraftForm(null); if (newQuestion) setParams({}, { replace: true }); }}>
               {tl({ zh: "取消", en: "Cancel" })}
             </Button>
           </div>
@@ -1875,6 +1877,7 @@ export default function ResearchTopics() {
                           {tl({ zh: "编辑草稿", en: "Edit draft" })}
                         </Button>
                         <Button
+                          ref={activateTrigger}
                           variant="outline"
                           onClick={() => {
                             setPinnedRevision(topic.data!.revision);
@@ -2091,7 +2094,11 @@ export default function ResearchTopics() {
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => setActivation(null)}
+                        onClick={() => {
+                          setActivation(null);
+                          setPinnedRevision(null);
+                          activateTrigger.current?.focus();
+                        }}
                       >
                         {tl({ zh: "稍后再说", en: "Later" })}
                       </Button>

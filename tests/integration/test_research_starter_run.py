@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,8 +14,12 @@ from scripts.build_research_starter import build
 from sqlalchemy import func, select
 
 from finboard_api.routes.data_bundles import router as bundles
+from finboard_api.routes.data_catalog import router as catalog
 from finboard_api.routes.data_scopes import router as scopes
+from finboard_api.routes.research_docs import router as docs
 from finboard_api.routes.research_runs import router as runs
+from finboard_api.routes.research_topic_runs import topic_runs_router
+from finboard_api.routes.research_topics import router as topics
 from finboard_api.routes.strategy_specs import router as strategies
 from finboard_app.release_bundle_jobs import BUNDLE_JOB_KIND, ReleaseBundleExecutor
 from finboard_app.starter_data import STARTER_BENCHMARK, STARTER_ID, STARTER_SYMBOLS
@@ -26,8 +33,6 @@ from finboard_persistence.models import AuditLogModel, FillModel, OrderModel, Po
 from tests.integration.test_research_run_signal_engine_worker import _build_worker, _drain_worker
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from sqlalchemy.ext.asyncio import AsyncEngine
 
 
@@ -35,7 +40,7 @@ def _client(engine: AsyncEngine, archive: Path) -> AsyncClient:
     app = FastAPI()
     app.state.session_maker = session_factory(engine)
     app.state.research_starter_bundle = archive
-    for router in (bundles, scopes, runs, strategies):
+    for router in (bundles, catalog, scopes, runs, strategies, docs, topics, topic_runs_router):
         app.include_router(router)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost")
 
@@ -62,7 +67,7 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
     monkeypatch.setenv("FINBOARD_DATA_BUNDLE_ROOT", str(tmp_path / "bundles"))
     sessions = session_factory(_engine)
     trading_counts = await _trading_counts(_engine)
-    strategy_id = "test-starter-momentum"
+    strategy_id = "synthetic-starter-momentum"
     spec_url = "/api/research/strategy-specs"
     runs_url = "/api/research/runs"
 
@@ -84,12 +89,37 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
         ))
         await _drain_worker(worker)
 
+        release = await client.get(f"/api/data/catalog/releases/{STARTER_ID}")
+        assert release.status_code == 200, release.text
+        assert release.json()["release_checksum"] == release_checksum
+        source = "starter-exercise.md"
+        document = await client.get(f"/api/research/docs/{source}")
+        assert document.status_code == 200, document.text
+        question = {
+            "title": "Synthetic weekly exercise", "question": "Did the strategy beat its benchmark?",
+            "idempotency_key": "starter-exercise-v1-en",
+        }
+        saved = await client.post("/api/research/topics", json=question)
+        assert saved.status_code == 201, saved.text
+        topic_id = saved.json()["topic_id"]
+        topic_url = f"/api/research/topics/{topic_id}"
+        activated = await client.post(f"{topic_url}/activate", json={
+            "expected_revision": saved.json()["revision"],
+            "goal": {
+                "version": "v1", "criteria": "Positive excess return and report maximum drawdown.",
+                "source": {"kind": "document", "ref_id": source},
+            },
+        })
+        assert activated.status_code == 200, activated.text
+        assert activated.json()["status"] == "active"
+
         template = await client.get(
             f"{spec_url}/templates/multi_factor",
             params={"strategy_id": strategy_id, "dataset_release_ids": STARTER_ID},
         )
         assert template.status_code == 200, template.text
         spec = template.json()
+        spec.update(name="Synthetic starter momentum", description="Synthetic starter data only")
         spec["universe"]["exclude_st"] = False  # 合成标的没有真实风险警示。
         spec["validation_plan"]["benchmark_symbol"] = STARTER_BENCHMARK
         graph = spec["feature_graph"]
@@ -119,14 +149,24 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
         })
         assert resolved.status_code == 200, resolved.text
         assert not resolved.json()["blockers"]
-        queued = await client.post(runs_url, json={
+        payload = {
             "strategy_id": strategy_id, "strategy_version": 1,
             "dataset_release_ids": [STARTER_ID], "idempotency_key": "test-starter-run",
             "code_version": STARTER_ID, "initial_capital": "200000", "requested_by": "test-starter",
             "data_scope": scope, "data_scope_resolution_id": resolved.json()["resolution_id"],
             "parameters": {"decision_schedule": {"kind": "weekly"}},
-        })
+        }
+        preflight = await client.post(f"{runs_url}/preflight", json=payload)
+        assert preflight.status_code == 200, preflight.text
+        submission = {
+            **payload, "expected_manifest_checksum": preflight.json()["manifest_checksum"],
+            "goal_version": "v1", "operation_id": f"OP-starter-{topic_id}",
+        }
+        queued = await client.post(f"{topic_url}/runs", json=submission)
         assert queued.status_code == 201, queued.text
+        duplicate = await client.post(f"{topic_url}/runs", json=submission)
+        assert duplicate.status_code == 200, duplicate.text
+        assert duplicate.json()["run_id"] == queued.json()["run_id"]
         run_url = f"{runs_url}/{queued.json()['run_id']}"
         await _drain_worker(worker)
         reply = await client.get(run_url)
@@ -134,6 +174,31 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
         assert reply.json()["status"] == "completed", reply.text
         result_checksum = reply.json()["result_checksum"]
         assert result_checksum
+        manifest = reply.json()["manifest"]
+        result = reply.json()["result"]
+        reference = {
+            "release": details["releases"][0], "strategy": published.json()["spec"],
+            "scope": manifest["data_scope"]["scope"],
+            "schedule": manifest["parameters"]["decision_schedule"],
+            "capital": int(manifest["initial_capital"]),
+            "fee_policy_version": manifest["parameters"]["fee_policy_version"],
+            "result": {key: result[key] for key in (
+                "strategy_return", "benchmark_return", "excess_return", "max_drawdown", "final_equity",
+                "commission_paid", "tax_paid", "slippage_paid", "decision_count", "fill_count", "equity_curve",
+            )},
+        }
+        await asyncio.to_thread(
+            (tmp_path / "starter-reference.json").write_text,
+            json.dumps(reference, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
+        included = json.loads(await asyncio.to_thread(
+            Path("web/src/lib/starter-reference.json").read_text, encoding="utf-8",
+        ))
+        for field in ("strategy_return", "benchmark_return", "excess_return", "max_drawdown"):
+            assert reference["result"].pop(field) == pytest.approx(
+                included["result"].pop(field), abs=1e-12, rel=0,
+            )
+        assert reference == included
 
     restarted = create_async_engine(_engine.url.render_as_string(hide_password=False))
     try:
@@ -141,6 +206,11 @@ async def test_starter_bundle_runs_no_code_and_survives_reconnect(
             registered = await ResearchDatasetReleaseRepository(session).require_usable(STARTER_ID)
             assert registered.release_checksum == release_checksum
         async with _client(restarted, archive) as client:
+            linked = await client.get(f"{topic_url}/runs")
+            assert linked.status_code == 200, linked.text
+            assert len(linked.json()["items"]) == 1
+            assert linked.json()["items"][0]["run_id"] == queued.json()["run_id"]
+            assert linked.json()["items"][0]["run_status"] == "completed"
             recovered = await client.get(run_url)
             assert recovered.status_code == 200, recovered.text
             assert recovered.json()["result_checksum"] == result_checksum

@@ -10,28 +10,7 @@ import { api, ApiError, fetchJSON, isJobRecovering, isJobRunning, type JobOut } 
 import { catalogApi, type CatalogEntry, type CatalogRelease } from "@/lib/data-catalog";
 import { useT } from "@/i18n";
 
-interface BundleRelease {
-  release_id: string;
-  release_checksum: string;
-  dataset_name: string;
-  version: string;
-  source: string;
-  adjustment: string;
-  start_date: string;
-  end_date: string;
-  symbol_count: number;
-}
-
-interface BundlePreview {
-  format: string;
-  bundle_id: string;
-  checksum: string;
-  archive_bytes: number;
-  unpacked_bytes: number;
-  releases: BundleRelease[];
-  release_conflicts: string[];
-  calendar_conflict: boolean;
-}
+import { blockedPreview, getStarter, previewStarterBundle, STARTER_ID, submitBundle, type BundlePreview } from "@/lib/release-bundle";
 
 interface ImportDraft {
   key: number;
@@ -129,17 +108,6 @@ function readImportJobs(): SubmittedImport[] {
     // A damaged browser record must not hide the legacy job or block uploads.
   }
   return previous ? [{ jobId: previous }] : [];
-}
-
-function submitBundle(preview: BundlePreview) {
-  return fetchJSON<JobOut>("/data/bundles/imports", {
-    method: "POST",
-    body: JSON.stringify({ bundle_id: preview.bundle_id, checksum: preview.checksum }),
-  });
-}
-
-function blockedPreview(preview: BundlePreview) {
-  return preview.calendar_conflict || preview.release_conflicts.length > 0;
 }
 
 function conflictingSelections(rows: ImportDraft[]) {
@@ -254,6 +222,11 @@ function ImportActivity({ item, onImported, onRetry }: {
     <li className="space-y-2 rounded-md border p-3">
       {item.name && <p className="break-all text-sm font-medium">{item.name}</p>}
       <BundleActivity job={job.data} jobId={item.jobId} error={job.error} />
+      {status === "succeeded" && preview?.releases.some((r) => r.release_id === STARTER_ID) && (
+        <Link to="/research/starter?practice=1" className="inline-flex min-h-11 items-center text-sm text-primary underline">
+          {tl({ zh: "核对样例并继续练习", en: "Verify sample and continue exercise" })}
+        </Link>
+      )}
       {preview && (
         <details className="space-y-2">
           <summary className="cursor-pointer text-sm">{tl({ zh: "发布与校验和", en: "Releases and checksums" })}</summary>
@@ -289,7 +262,7 @@ function BundleImports({ onImported }: { onImported: () => void }) {
 
   const starter = useQuery({
     queryKey: ["data-bundles", "starter"],
-    queryFn: () => fetchJSON<{ available: boolean }>("/data/bundles/starter"),
+    queryFn: getStarter,
     retry: false,
   });
   const inspect = useMutation({
@@ -303,7 +276,7 @@ function BundleImports({ onImported }: { onImported: () => void }) {
         try {
           // The server serializes previews through a shared staging budget.
           const preview = row.source === "starter"
-            ? await fetchJSON<BundlePreview>("/data/bundles/starter/preview", { method: "POST" })
+            ? await previewStarterBundle()
             : await uploadForPreview(row.source, (percent) => updateDraft(row.key, { percent }));
           const duplicateOf = seen.get(preview.checksum);
           if (!duplicateOf) seen.set(preview.checksum, row.name);

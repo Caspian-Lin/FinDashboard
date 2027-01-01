@@ -85,6 +85,7 @@ export const researchTools: ResearchTool[] = [
   },
 ];
 
+const homeNav: NavItem = { to: "/", label: { zh: "首页", en: "Home" }, icon: LayoutDashboard };
 const topicNav: NavItem = { to: "/research/topics", label: { zh: "课题", en: "Topics" }, icon: BookOpen };
 const opportunityNav: NavItem = { to: "/research/opportunities", label: { zh: "选股与目标价", en: "Stocks & targets" }, icon: Target };
 const backtestNav: NavItem = { to: "/backtest", label: { zh: "探索回测", en: "Exploratory backtest" }, icon: TrendingUp };
@@ -107,7 +108,7 @@ export const livePages: NavItem[] = [
 ];
 
 export function primaryNavigation(researchEdition: boolean): NavItem[] {
-  const research = [topicNav, opportunityNav, backtestNav, dataNav, jobsNav];
+  const research = [homeNav, topicNav, opportunityNav, backtestNav, dataNav, jobsNav];
   return researchEdition ? [...research, settingsNav] : [...research, liveNav, settingsNav];
 }
 
@@ -121,7 +122,9 @@ export function isCurrentPath(pathname: string, to: string): boolean {
 
 export function navigationContext(pathname: string, researchEdition: boolean): NavItem | undefined {
   const pages = [
-    ...primaryNavigation(researchEdition),
+    { to: "/research", label: { zh: "研究总览", en: "Research overview" }, icon: LayoutDashboard },
+    { to: "/research/starter", label: { zh: "入门练习", en: "Getting started" }, icon: BookOpen },
+    ...primaryNavigation(researchEdition).filter((item) => item.to !== "/"),
     toolsNav,
     ...availableResearchTools(researchEdition),
     ...(researchEdition ? [] : livePages),

@@ -3,6 +3,13 @@
 Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`，需要写课题或启动研究时明确选择
 `topic-writer`。`synthetic-starter-v1` 是离线合成行情发布，引用其运行结果时须标注合成来源。
 
+桌面和 Web 的 `/research/starter` 展示只读参考报告。阅读不产生 RT、BJ 或 RR，
+也不触发导入。复现流程见 `docs/research/starter-exercise.md`。接手之前先用
+`finboard_topic_run_list` 和 `finboard_topic_run_get` 回读原课题的运行，等待原任务，
+不要因连接中断重启研究。仅在明确准备新研究时按下文执行 `finboard_data_scope_preview`
+和原有预检，再经 `finboard_topic_run_start` 显式提交。个人研究不沿用练习的目标、
+基准、数据或策略。页面组合现有能力，没有新增执行工具或放宽授权。
+
 本文件列出研究 Agent(外部 Harness)可用的全部 MCP 工具,**工具名一律写真实
 注册名 `finboard_<family>_<operation>`**;家族标题里的 `finboard_<family>_*`
 只是分组。审计文档里的 `finboard.research.*` 是审计事件名,与工具名不是一回事,

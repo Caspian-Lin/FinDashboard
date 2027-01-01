@@ -148,7 +148,7 @@ export function workflowNextForPath(pathname: string): WorkflowNextStep | undefi
 
 /** 顶栏 workflow help 可见性:研究分组页面 + 数据基座 + 回测页。 */
 function isResearchHome(pathname: string): boolean {
-  return pathname === "/" && RESEARCH_EDITION;
+  return pathname === "/research" || (pathname === "/" && RESEARCH_EDITION);
 }
 
 export function isResearchWorkflowPath(pathname: string): boolean {
@@ -192,9 +192,12 @@ export function WorkflowHelpPopover({ next }: { next?: WorkflowNextStep }) {
           {tl({ zh: "研究入口", en: "Research tools" })}
         </p>
         <p className="mt-2 text-xs text-muted-foreground">{tl({
-          zh: "研究可暂停、分支与反复验证。",
-          en: "Pause, branch, and validate research as needed.",
+          zh: "第一次使用？先看样例，再用相同设置练习。",
+          en: "New here? Read the sample report and try it yourself.",
         })}</p>
+        <Link to="/research/starter" className="mt-2 flex min-h-11 items-center text-sm text-primary underline">
+          {tl({ zh: "看懂第一份研究报告", en: "Read your first research report" })}
+        </Link>
         <Link to="/research/topics" className="mt-2 block text-sm text-primary underline">{tl({ zh: "研究课题与证据时间线", en: "Research topics and evidence" })}</Link>
         <div className="mt-2 space-y-0.5">
           {steps.map((step) => {

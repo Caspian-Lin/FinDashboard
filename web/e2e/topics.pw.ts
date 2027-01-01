@@ -34,6 +34,14 @@ test("create and activate a manual topic without starting work", async ({ page }
   await expect(page).toHaveURL(`/research/topics?topic=${manualId}`);
   await expect(page.getByRole("heading", { name: "空库首个研究问题", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "补齐目标并激活", exact: true }).click();
+  const editor = page.locator("form").filter({ has: page.getByRole("button", { name: "激活课题", exact: true }) });
+  await expect(editor).toBeFocused();
+  await expect(editor).toBeInViewport();
+  await page.getByRole("button", { name: "稍后再说", exact: true }).click();
+  const activate = page.getByRole("button", { name: "补齐目标并激活", exact: true });
+  await expect(activate).toBeFocused();
+  await activate.press("Enter");
+  await expect(editor).toBeFocused();
   await page.getByLabel("目标版本", { exact: true }).fill("v1");
   const source = page.getByRole("combobox", { name: /目标来源/ });
   await expect(source).toBeVisible();

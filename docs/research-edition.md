@@ -32,6 +32,8 @@ docker compose -f docker/research/compose.yaml up -d --wait
 
 ## 首次使用 Web
 
+从首页点击「先看样例报告」即可离线阅读合成结果。无需安装助手、配置行情源或运行任务。要实际练习，请点「在本机复现」，逐步核对数据和目标、保存并发布无代码策略、预检输入、确认运行。重开后从「继续入门练习」或原课题进入本人报告。数据变化时先重新预览。另建课题请选「研究自己的问题」。[样例依据与重建方法](research/starter-exercise.md)
+
 在「设置」中调整浏览器语言和主题，通过「系统诊断」核对研究 REST、数据库和沙箱，通过「数据同步」核对数据源。服务恢复后点击「刷新诊断」。
 
 空实例可导入合成入门包，或在「数据基座」选择数据源、标的和研究窗口。提交数据任务后可打开原回执，检查质量、失败续补和新冻结发布。已有可用发布时，可以直接打开策略 Studio 或研究课题。
@@ -40,7 +42,7 @@ docker compose -f docker/research/compose.yaml up -d --wait
 
 ### 离线入门包
 
-Windows MSI 自带 `synthetic-starter-v1`，从工作台的「数据基座 → 同步与发布 → 冻结发布包」预览并导入。独立 Docker 服务可使用发布候选提供的样例 ZIP，或在按开发指南安装源码依赖后运行 `uv run python scripts/build_research_starter.py .tmp/synthetic-starter-v1.zip` 生成，再从已运行的服务导入。
+Windows MSIX 自带 `synthetic-starter-v1`，从工作台的「数据基座 → 同步与发布 → 冻结发布包」预览并导入。独立 Docker 服务可使用发布候选提供的样例 ZIP，或在按开发指南安装源码依赖后运行 `uv run python scripts/build_research_starter.py .tmp/synthetic-starter-v1.zip` 生成，再从已运行的服务导入。
 
 ```bash
 docker compose -f docker/research/compose.yaml exec -T gateway python /opt/finboard/entrypoint.py operator import \
@@ -49,7 +51,7 @@ docker compose -f docker/research/compose.yaml exec -T gateway python /opt/finbo
 
 导入会验证发布清单、逐文件校验和和交易日轴，再原子登记发布、标的与日历。终端显示发布版本、来源、日期和校验和。重复导入复用原发布。入门包仅含合成行情，包含 8 只样例标的、1 个仅作基准的指数和预热历史。
 
-让 Agent 用 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，锁定 `synthetic-starter-v1` 发布。在策略 Studio 保存并发布使用 `momentum` 与 `volatility_20d` 的无代码规格。样例标的是合成股票，样例规格设 `universe.exclude_st=false`。在课题下预览 2024-01-02 至 2024-02-23、每周调仓、有至少一个尾部交易日的数据范围。将预览返回的 `resolution_id` 与 scope 一起提交 `finboard_topic_run_start`，沿用原 `BJ-` 等待，再读取原 `RR-` 的摘要和冻结依据。固定复测规格见 `scripts/smoke_research_distribution.py`。
+也可以经已授权的外部助手手工执行。使用 `FBDEMO01.SH` 至 `FBDEMO08.SH` 和基准 `FBDEMOIDX.SH`，锁定 `synthetic-starter-v1` 发布。在策略 Studio 保存并发布使用 `momentum` 与 `volatility_20d` 的无代码规格。样例标的是合成股票，样例规格设 `universe.exclude_st=false`。在课题下预览 2024-01-02 至 2024-02-23、每周调仓、有至少一个尾部交易日的数据范围。将预览返回的 `resolution_id` 与 scope 一起提交 `finboard_topic_run_start`，沿用原 `BJ-` 等待，再读取原 `RR-` 的摘要和冻结依据。固定复测规格见 `scripts/smoke_research_distribution.py`。
 
 ### 自备数据源
 
