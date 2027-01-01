@@ -8,8 +8,10 @@ import json
 import math
 from dataclasses import asdict
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
+import numpy as np
 from scripts.opportunity_comparisons import (
     Marks,
     Prices,
@@ -30,6 +32,19 @@ from finboard_app.opportunity_comparison import (
 from finboard_backtest.single_account import Row
 from finboard_backtest.single_durability import Durable, income_rule
 from finboard_backtest.single_market import ANCHORS, Market, load_market
+
+
+def market_through(m: Market, end: str) -> Market:
+    """Keep signal history but remove later sessions and ex-dates before each replay."""
+    stop = int(m.days.searchsorted(np.datetime64(end), side="right"))
+    if stop == 0 or str(m.days[stop - 1]) != end:
+        raise ValueError("start_missing_close")
+    return Market(
+        m.days[:stop],
+        m.codes,
+        {name: values[:stop] for name, values in m.data.items()},
+        {k: event for k, event in m.actions.items() if k[0] < stop},
+    )
 
 
 def reconcile_start(
@@ -84,6 +99,17 @@ def reconcile_start(
     costs = minimum_charges(ledger.trades)
     if len(held) > 1 or len(entered) != summary["closed"] + int(stats["open"]):
         raise ValueError("start_holding_mismatch")
+    for trade in entered:
+        if trade["status"] != "closed":
+            continue
+        proceeds = sum(
+            Decimal(str(sale["price"])) * sale["shares"] - Decimal(str(sale["charge"]))
+            for sale in trade["sales"]
+        )
+        dividends = sum(Decimal(str(d["cash"])) for d in trade["distributions"])
+        profit = proceeds + dividends - Decimal(str(trade["invested"]))
+        if round(profit, 2) != Decimal(str(trade["profit"])):
+            raise ValueError("start_profit_mismatch")
     return {
         **{
             k: summary[k]
@@ -166,14 +192,15 @@ def build(m: Market, market: Prices, marks: Marks) -> Row:
         for name, window in data["windows"][key].items():
             period = window["anchor"], window["end"]
             if period not in summaries:
-                ledger = Durable(m, income_rule(), cash=float(cash), extend=True)
+                history = market_through(m, period[1])
+                ledger = Durable(history, income_rule(), cash=float(cash), extend=True)
                 ledger.run(*period)
                 fresh = reconcile_start(ledger, continuous, window, cash, market, marks)
                 amount = fresh["continuous_opening"]
                 if amount == cash:
                     matched = fresh
                 else:
-                    equal = Durable(m, income_rule(), cash=amount, extend=True)
+                    equal = Durable(history, income_rule(), cash=amount, extend=True)
                     equal.run(*period)
                     matched = reconcile_start(equal, continuous, window, amount, market, marks)
                 summaries[period] = {

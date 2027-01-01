@@ -6,15 +6,36 @@ from copy import deepcopy
 from datetime import date
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from scripts.opportunity_comparisons import INDICES, compare
+from scripts.replay_opportunity_starts import market_through
 
 from finboard_api.routes.opportunities import router
 from finboard_app import opportunity_comparison as comparison
 from finboard_app.opportunity_comparison import CAPITALS, flat_period
 from finboard_app.opportunity_study import single_page, single_report
+from finboard_backtest.single_market import Distribution, Market
+
+
+def test_window_market_truncates_prices_and_ex_dates_but_keeps_the_signal_history() -> None:
+    days = np.array(["2025-01-02", "2025-01-03", "2025-01-06"], dtype="datetime64[D]")
+    action = Distribution(0, 1, 1, 0.2, 0)
+    market = Market(
+        days,
+        ["600010.SH"],
+        {"close": np.array([[10.0], [9.8], [11.0]])},
+        {(1, 0): action, (2, 0): action},
+    )
+    subset = market_through(market, "2025-01-03")
+    assert len(subset.days) == 2
+    assert subset["close"].tolist() == [[10.0], [9.8]]
+    assert subset.actions == {(1, 0): action}
+    assert len(market.days) == 3
+    with pytest.raises(ValueError, match="start_missing_close"):
+        market_through(market, "2025-01-04")
 
 
 @pytest.mark.parametrize("budget", CAPITALS)
