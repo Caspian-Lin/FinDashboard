@@ -177,6 +177,14 @@ p { color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
 .service-board .workbench { border-inline-start: 1px solid hsl(var(--border)); }
 .panel { display: grid; align-content: start; gap: .5rem; min-width: 0; padding: 1.15rem 1.25rem; }
 .panel .actions { margin-block-start: .45rem; }
+#port-settings { flex-basis: 100%; align-items: end; gap: .65rem; }
+#port-settings:not([hidden]) { display: flex; }
+#startup-feedback[data-error="true"] { color: hsl(var(--destructive)); }
+.optional-settings > summary { padding-block: .65rem; font-size: 1rem; }
+.optional-settings[open] > summary { margin-block-end: .5rem; }
+.backup-guide { display: grid; gap: .35rem; max-width: 75ch; margin-block: 1rem; }
+.backup-guide h3:not(:first-child) { margin-block-start: .6rem; }
+#instance-directory { user-select: text; overflow-wrap: anywhere; font-family: "Cascadia Mono", Consolas, monospace; }
 
 .state {
   display: inline-flex;
@@ -328,7 +336,9 @@ body.workbench-unavailable { display: flex; flex-direction: column; }
   .service-board { grid-template-columns: 1fr; }
   .service-board .workbench { border-inline-start: 0; border-block-start: 1px solid hsl(var(--border)); }
   .panel, .setting-row, .diagnostics, .maintenance { padding: .85rem; }
-  input, button, select, textarea, .workbench-options summary { min-height: 44px; }
+  input, button, select, textarea, summary, .workbench-options summary { min-height: 44px; }
+  #port-settings:not([hidden]) { align-items: start; flex-direction: column; }
+  .harness-panel { overflow-x: auto; }
   .icon-button { width: 44px; }
   .command { grid-template-columns: minmax(0, 1fr); }
 }

@@ -42,7 +42,7 @@ $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
-$startNames = @('Install and start', 'Start service', '安装并启动', '启动服务')
+$startNames = @('Set up and open workspace', '初始化并打开工作台', 'Install and start', 'Start service', '安装并启动', '启动服务', 'Restore and start service', '恢复并启动服务')
 $inAppNames = @('Open in app', '在应用内打开')
 $browserNames = @('Open in browser', '在浏览器中打开')
 $serviceFailureMessages = @('The operation did not finish. Review Diagnostics and try again.',
@@ -595,7 +595,7 @@ try {
     $action = 'open the maintenance section'
     if (!(Find-Control 'show-purge' @('Remove everything…', '彻底卸载…') -Button)) {
         $maintenance = Wait-Uia 'the maintenance disclosure control' {
-            Find-Control '' @('Installation and removal', '安装维护与卸载') -Patterns @($expandPattern, $invokePattern)
+            Find-Control '' @('Backup, recovery and removal', '备份、恢复与卸载', 'Installation and removal', '安装维护与卸载') -Patterns @($expandPattern, $invokePattern)
         }
         Expand-Control $maintenance
     }

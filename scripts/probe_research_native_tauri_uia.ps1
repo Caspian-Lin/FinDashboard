@@ -82,6 +82,10 @@ try {
 }
 [void](Wait-Probe 'restored theme label' { (Get-Theme).Current.Name -ceq $themeName })
 
+$options = Get-Control 'startup-options' @('Startup options', '启动选项')
+if ($options -and !(Get-Control 'port' @('Local port', '本机端口'))) {
+    $options.GetCurrentPattern($invoke).Invoke()
+}
 $field = Wait-Probe 'editable port' { Get-PortField }
 $original = [int]$field.pattern.Current.Value
 $candidate = if ($original -lt 65535) { $original + 1 } else { $original - 1 }

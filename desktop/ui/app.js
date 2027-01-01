@@ -41,8 +41,8 @@ const done = {
 };
 const phaseHints = {
   retained: copy('启动后可继续使用保留的研究数据。', 'Start the service to resume with your saved research data.'),
-  preserving: copy('可在「安装维护与卸载」继续保留数据卸载。', 'Resume the uninstall under Maintenance to keep your research data.'),
-  purging: copy('可在「安装维护与卸载」继续彻底卸载。', 'Resume removing the instance under Maintenance.'),
+  preserving: copy('可在「备份、恢复与卸载」继续保留数据卸载。', 'Resume the uninstall under Backup, recovery and removal to keep your research data.'),
+  purging: copy('可在「备份、恢复与卸载」继续彻底卸载。', 'Resume removing the instance under Backup, recovery and removal.'),
 };
 const repairHints = new Map([
   ['Check the local generic MCP client setup before changing its credentials.',
@@ -509,7 +509,9 @@ function reconcile() {
   ui.port.disabled = busy || !available || cleaning;
   ui.start.disabled = busy || !available || cleaning || (running && !changedPort);
   showCopy(ui.start, running && changedPort ? copy('应用端口', 'Apply port')
-    : installed ? copy('启动服务', 'Start service') : copy('安装并启动', 'Install and start'));
+    : status?.phase === 'absent' ? copy('初始化并打开工作台', 'Set up and open workspace')
+    : status?.phase === 'retained' ? copy('恢复并启动服务', 'Restore and start service')
+    : copy('启动服务', 'Start service'));
   ui.stop.disabled = busy || !available || !installed || cleaning;
   ui['source-token'].disabled = busy || !running;
   ui['source-save'].disabled = busy || !running || !ui['source-token'].value;
@@ -581,7 +583,7 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
     purging: copy('等待继续清理', 'Removal paused'),
   };
   showCopy(badge, next.running ? copy('服务就绪', 'Service ready')
-    : phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待安装', 'Not installed')));
+    : phaseLabels[next.phase] ?? (next.installed ? copy('已停止', 'Stopped') : copy('待初始化', 'Setup needed')));
   badge.dataset.tone = next.running ? 'good' : 'neutral';
   showCopy(ui['preserve-hint'],
     copy('停止当前实例并解除客户端接入，保留研究数据和设置。', 'Stop this instance and disconnect its clients. Keep research data and settings.'));
@@ -590,7 +592,7 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
   const address = `127.0.0.1:${next.port}`;
   const localHint = next.running ? copy(`Windows 原生服务 · ${address}`, `Native Windows service · ${address}`)
     : next.installed ? workbenchStopped
-      : copy('首次启动会校验本机组件并创建专用数据库。', 'The first start verifies the local runtime and creates the private database.');
+      : copy('首次启动会检查本机组件并准备研究数据库。就绪后会按你的偏好打开工作台。', 'First start checks local components and prepares your research database, then opens the workspace using your preferred method.');
   const repairHint = next.repair
     ? repairHints.get(next.repair) ?? copy('本机配置需要检查。请打开运行诊断查看详情。', 'Local setup needs attention. Open Diagnostics for details.')
     : localHint;
@@ -600,6 +602,7 @@ function renderStatus(next, { keepPortDraft = false } = {}) {
   renderHarnessTable();
   renderHarnessDialog();
   ui['purge-scope'].textContent = [next.project, ...(next.volumes ?? [])].filter(Boolean).join(' · ');
+  ui['instance-directory'].textContent = next.project ?? '—';
   reconcile();
 }
 
@@ -720,6 +723,7 @@ async function perform(operation) {
       setResult(message, true);
       notify?.(message, true);
     }
+    return result;
   } catch (error) {
     if (operation.kind === 'status') setStatusUnknown();
     const message = reportHostError(error);
@@ -739,6 +743,7 @@ async function perform(operation) {
 
 function setStatusUnknown() {
   status = undefined;
+  ui['instance-directory'].textContent = '—';
   ui['default-workspace'].value = '';
   ui['workbench-address'].hidden = true;
   setWorkbenchStatus(copy('请刷新本机状态，确认服务就绪。', 'Refresh local status to check that the service is ready.'));
@@ -756,7 +761,17 @@ function closePurge() {
   reconcile();
 }
 
-ui.refresh.addEventListener('click', () => perform({ kind: 'status' }));
+function setPortOptions(open) {
+  ui['port-settings'].hidden = !open;
+  ui['startup-options'].setAttribute('aria-expanded', String(open));
+}
+
+ui['startup-options'].addEventListener('click', () => setPortOptions(ui['port-settings'].hidden));
+ui.port.addEventListener('invalid', () => setPortOptions(true));
+ui.refresh.addEventListener('click', () => {
+  ui['startup-feedback'].hidden = true;
+  return perform({ kind: 'status' });
+});
 ui.port.addEventListener('input', reconcile);
 ui['harness-refresh'].addEventListener('click', () => perform({ kind: 'status' }));
 ui['harness-profile'].addEventListener('change', () => {
@@ -764,9 +779,30 @@ ui['harness-profile'].addEventListener('change', () => {
   reconcile();
 });
 ui['harness-installation'].addEventListener('change', reconcile);
-ui['service-form'].addEventListener('submit', (event) => {
+ui['service-form'].addEventListener('submit', async (event) => {
   event.preventDefault();
-  perform({ kind: 'install', port: Number(ui.port.value) });
+  if (busy || ui.start.disabled) return;
+  const firstStart = status?.phase === 'absent' && !status.installed && !status.running;
+  const port = Number(ui.port.value);
+  const feedback = ui['startup-feedback'];
+  feedback.hidden = false;
+  feedback.dataset.error = 'false';
+  showCopy(feedback, firstStart
+    ? copy('正在准备本地工作台，请保持管理台开启。', 'Preparing your local workspace. Keep this manager open.')
+    : labels.install);
+  const result = await perform({ kind: 'install', port });
+  // A refresh may have observed an older service. Only trust this start's own receipt.
+  const started = result?.status;
+  if (result?.exit_code !== 0 || !started?.running || started.runtime !== 'windows-native'
+      || !started.installed || started.port !== port || started.phase !== 'ready') {
+    feedback.dataset.error = 'true';
+    showCopy(feedback, copy('启动未确认。请刷新状态或查看运行诊断。若端口被占用，请更换端口后重试。',
+      'Start not confirmed. Refresh the status or check Diagnostics. If the port is in use, choose another and try again.'));
+    setPortOptions(true);
+    return;
+  }
+  feedback.hidden = true;
+  if (firstStart) await performWorkbench(workbenchTarget());
 });
 ui.stop.addEventListener('click', () => perform({ kind: 'stop' }));
 ui['source-token'].addEventListener('input', reconcile);

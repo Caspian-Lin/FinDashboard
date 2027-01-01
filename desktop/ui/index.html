@@ -45,15 +45,20 @@
         </div>
         <p id="service-detail" data-l10n="checkDetail">正在检查研究服务。</p>
         <form id="service-form" class="actions">
-          <label class="field"><span data-l10n="port">本机端口</span><input id="port" type="number" min="1024" max="65535" step="1" value="8276" required></label>
-          <button id="start" class="requires-attention" type="submit" data-l10n="install">安装并启动</button>
+          <button id="start" class="requires-attention" type="submit" data-l10n="install" disabled>初始化并打开工作台</button>
           <button id="stop" type="button" data-l10n="stop">停止</button>
+          <button id="startup-options" type="button" class="quiet" data-l10n="startupOptions" aria-controls="port-settings" aria-expanded="false">启动选项</button>
+          <div id="port-settings" hidden>
+            <label class="field"><span data-l10n="port">本机端口</span><input id="port" type="number" min="1024" max="65535" step="1" value="8276" required></label>
+            <p data-l10n="portHint">默认端口被占用时，可在此选择其他本机端口。</p>
+          </div>
         </form>
+        <p id="startup-feedback" role="status" hidden></p>
       </section>
 
       <section class="panel workbench" aria-labelledby="workbench-title">
         <h2 id="workbench-title" data-l10n="workbench">研究工作台</h2>
-        <p data-l10n="workbenchDetail">查看课题、策略与冻结运行。</p>
+        <p data-l10n="workbenchDetail">先用离线样例了解研究结果，或继续上次的课题。练习无需行情密钥或外部助手。</p>
         <div class="actions">
           <button id="open-workbench" class="ready-action" type="button" data-l10n="openInApp">在应用内打开</button>
           <details class="workbench-options">
@@ -76,8 +81,8 @@
       </section>
     </div>
 
-    <section class="section" id="data" aria-labelledby="data-title">
-      <h2 id="data-title" data-l10n="dataTitle">数据源</h2>
+    <details class="section optional-settings" id="data">
+      <summary id="data-title" data-l10n="dataTitle">可选 · 接入真实行情数据源</summary>
       <div class="section-body">
         <section class="setting-row wrap-row" aria-labelledby="source-title">
           <div><h3 id="source-title" data-l10n="source">Tushare 数据源</h3><p id="source-state" role="status" data-l10n="sourceWaiting">服务就绪后可检查权限。</p></div>
@@ -92,10 +97,10 @@
           </details>
         </section>
       </div>
-    </section>
+    </details>
 
-    <section class="section" id="agents" aria-labelledby="agents-title">
-      <h2 id="agents-title" data-l10n="agents">Agent 接入</h2>
+    <details class="section optional-settings" id="agents">
+      <summary id="agents-title" data-l10n="agents">可选 · 外部助手（Agent 接入）</summary>
       <div class="section-body">
         <div class="setting-row">
           <div class="workspace-setting">
@@ -156,7 +161,7 @@
           <button id="generic-copy" type="button" data-l10n="genericCopy">复制配置</button>
         </div>
       </dialog>
-    </section>
+    </details>
 
     <section class="section" id="diagnostics" aria-labelledby="diagnostic-title">
       <div class="section-heading"><h2 id="diagnostic-title" data-l10n="diagnostics">运行诊断</h2><span id="result-meta" class="scope"></span></div>
@@ -181,13 +186,21 @@
           <option value="tray" data-l10n="closeToTray">收进系统托盘</option>
           <option value="quit" data-l10n="closeAndQuit">退出并停止研究服务</option>
         </select></label>
-        <p class="hint" data-l10n="closeBehaviorHint">收进托盘时研究服务继续运行。右键托盘图标可彻底退出当前实例。</p>
+        <p class="hint" data-l10n="closeBehaviorHint">关闭工作台不停止服务。管理台收进托盘后，后台任务仍可继续。彻底退出会停止服务，如有任务或无法确认队列状态，将请求确认。重开后请到任务中心核对进度。</p>
         <p id="close-behavior-state" role="status" hidden></p>
       </div>
     </section>
 
     <details class="maintenance section-body" id="maintenance">
-      <summary data-l10n="maintenanceTitle">安装维护与卸载</summary>
+      <summary data-l10n="maintenanceTitle">备份、恢复与卸载</summary>
+      <div class="backup-guide">
+        <h3 data-l10n="instanceLocation">当前实例目录</h3>
+        <p id="instance-directory" dir="auto"></p>
+        <h3 data-l10n="beforeBackup">备份前</h3>
+        <p data-l10n="backupGuide">先核对任务，记下目录并彻底退出管理台。确认服务停止后，安全保存整个实例目录的副本。仅导出行情包无法恢复课题和报告。</p>
+        <h3 data-l10n="afterRestore">重装或恢复后</h3>
+        <p data-l10n="restoreGuide">使用原 Windows 用户安装同一渠道的版本。保留数据重装后可直接启动。若要从备份还原，请先停止服务并保留当前目录的副本。启动后核对原课题、运行报告及数据版本。换机或更换用户后需重新接入外部助手。</p>
+      </div>
       <p id="preserve-hint" data-l10n="preserveHint">保留数据模式会移除本实例服务和客户端接入，保存数据库、研究文件及恢复配置。</p>
       <div class="actions">
         <button id="preserve" type="button" data-l10n="preserve">卸载并保留研究数据</button>

@@ -33,7 +33,7 @@ function element(id) {
 }
 
 async function loadWorkbench({
-  storage = new Map(), running = true, clipboardDenied = false, sourceDiagnostic, connection,
+  storage = new Map(), running = true, installed = true, installReply, clipboardDenied = false, sourceDiagnostic, connection,
   profiles = [], clients = [], installations = [], repair, runtime = 'windows-native', includeStopStatus = true,
   manual = {}, generic = [], defaultWorkspace = 'C:/Users/Test/Documents/FinDashboard Research',
 } = {}) {
@@ -48,7 +48,8 @@ async function loadWorkbench({
   let onLanguageChange;
   let statusGate;
   const snapshot = () => ({
-    running, installed: true, repair, runtime, port, dsh_profiles: profiles, clients,
+    running, installed, phase: installed ? 'ready' : 'absent', has_instance: installed,
+    project: 'C:/test/research', repair, runtime, port, dsh_profiles: profiles, clients,
     installed_harnesses: installations, manual_configured: manual, generic_clients: generic,
     workspace_default: defaultWorkspace, workspace_root: workspace,
   });
@@ -95,6 +96,8 @@ async function loadWorkbench({
             if (!includeStopStatus) return { exit_code: 0, elapsed_seconds: 0, command: 'stop' };
           }
           if (args.operation.kind === 'install') {
+            if (installReply) return installReply;
+            installed = true;
             running = true;
             port = args.operation.port;
           }
@@ -141,6 +144,74 @@ async function loadWorkbench({
     },
   };
 }
+
+test('first launch waits for its receipt, respects preferences and never opens twice', async () => {
+  const session = await loadWorkbench({ installed: false, running: false });
+  const node = id => session.nodes.get(id);
+  assert.equal(node('start').textContent, '初始化并打开工作台');
+  session.setLanguage('en');
+  assert.equal(node('start').textContent, 'Set up and open workspace');
+  node('workbench-target').value = 'browser';
+  node('workbench-target').handlers.change();
+  const release = session.pauseStatus();
+  const submit = () => node('service-form').handlers.submit({ preventDefault() {} });
+  const first = submit();
+  await submit();
+  assert.equal(node('start').disabled, true);
+  assert.equal(session.calls.filter(([, args]) => args.operation?.kind === 'install').length, 1);
+  assert.equal(session.calls.filter(([kind]) => kind === 'desktop_open_workbench').length, 0);
+  release();
+  await first;
+  assert.deepEqual(session.calls.filter(([kind]) => kind === 'desktop_open_workbench')
+    .map(([, args]) => args.action), ['browser']);
+  assert.equal(node('startup-feedback').hidden, true);
+  assert.equal(node('instance-directory').textContent, 'C:/test/research');
+  assert.equal(node('start').disabled, true);
+});
+
+test('a failed, missing or stale start receipt never launches an unconfirmed workspace', async () => {
+  const status = { installed: true, running: true, phase: 'ready', port: 8376, runtime: 'windows-native' };
+  for (const installReply of [
+    { exit_code: 1, status }, { exit_code: 0 }, { exit_code: 0, status: { ...status, port: 9345 } },
+    { exit_code: 0, status: { ...status, running: false } },
+  ]) {
+    const session = await loadWorkbench({
+      running: false, installed: false, installReply: { elapsed_seconds: 0, ...installReply },
+    });
+    await session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+    assert.equal(session.calls.filter(([kind]) => kind === 'desktop_open_workbench').length, 0);
+    assert.equal(session.nodes.get('port-settings').hidden, false);
+    assert.equal(session.nodes.get('startup-feedback').dataset.error, 'true');
+    assert.match(session.nodes.get('startup-feedback').textContent, /端口/);
+  }
+});
+
+test('setup failure to open leaves the confirmed service available and exposes recovery', async () => {
+  const session = await loadWorkbench({ running: false, installed: false });
+  session.rejectLaunch('无法打开研究工作台，请检查 WebView2。');
+  await session.nodes.get('service-form').handlers.submit({ preventDefault() {} });
+  assert.equal(session.nodes.get('open-workbench-alternate').disabled, false);
+  assert.match(session.nodes.get('workbench-status').textContent, /WebView2/);
+  assert.equal(session.nodes.get('service-state').textContent, '服务就绪');
+});
+
+test('maintenance keeps a separate confirmation and documents the local recovery scope', async () => {
+  const session = await loadWorkbench();
+  const node = id => session.nodes.get(id);
+  await session.click('show-purge');
+  assert.equal(node('purge').disabled, true);
+  node('confirmation').value = 'DELETE-THIS-INSTANCE';
+  node('confirmation').handlers.input();
+  assert.equal(node('purge').disabled, false);
+  await session.click('cancel-purge');
+  assert.equal(node('purge').disabled, true);
+  assert.equal(session.calls.some(([, args]) => args.operation?.kind.startsWith('uninstall')), false);
+  assert.match(page, /同一渠道/);
+  assert.match(page, /关闭工作台不停止服务/);
+  session.setLanguage('en');
+  assert.match(node('preserve-hint').textContent, /Keep research data/);
+  assert.match(node('purge-hint').textContent, /Delete this instance/);
+});
 
 test('defaults to in-app opening and keeps the saved browser preference on reload', async () => {
   const storage = new Map();
