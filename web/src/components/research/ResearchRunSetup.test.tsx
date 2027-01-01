@@ -72,6 +72,7 @@ describe("研究运行配置及预检", () => {
       strategy_id: "published_fixture",
       strategy_version: 3,
       dataset_release_ids: ["DR-bars"],
+      fee_config: {}, portfolio_config: {},
     }), expect.anything());
     expect(start).not.toHaveBeenCalled();
     await user.click(submit);
@@ -83,6 +84,36 @@ describe("研究运行配置及预检", () => {
     await user.type(screen.getByLabelText("初始资金（元）"), "200000");
     expect(submit).toBeDisabled();
     expect(screen.queryByText("预检通过")).not.toBeInTheDocument();
+  });
+
+  it("预览和启动都提交扁平分区，显式零值与未填写分开，佣金仅换算一次", async () => {
+    const user = userEvent.setup();
+    vi.mocked(strategySpecApi.list).mockResolvedValue([strategy]);
+    const overrides = { commission_rate: 0.00025, slippage_bps: 0 };
+    const limits = { max_risk_contribution: 0.35 };
+    vi.mocked(researchRunApi.preview).mockResolvedValue({
+      ...receipt,
+      manifest: { ...receipt.manifest, portfolio_config: { overrides: limits },
+        fee_config: { commission_rate: 0.0003, slippage_bps: 5, overrides } },
+    });
+    const start = renderForm();
+    await screen.findByRole("option", { name: "季度组合 · v3" });
+    await user.selectOptions(screen.getByLabelText("已发布策略版本"), "published_fixture@3");
+    await user.click(screen.getByText("组合约束和费用覆盖"));
+    await user.type(screen.getByLabelText("风险贡献上限（比例）"), "0.35");
+    await user.type(screen.getByLabelText("佣金（基点）"), "2.5");
+    await user.type(screen.getByLabelText("滑点（基点）"), "0");
+    await user.click(screen.getByRole("button", { name: "预览生效输入" }));
+    await screen.findByText("预检通过");
+    const body = vi.mocked(researchRunApi.preview).mock.calls[0][0];
+    expect(body.fee_config).toEqual(overrides);
+    expect(body.portfolio_config).toEqual(limits);
+    expect(screen.getByText("风险贡献上限 35%")).toBeInTheDocument();
+    expect(screen.getByText(/佣金 2\.5 基点/)).toHaveTextContent("滑点 0 基点");
+    expect(screen.getByText(/commission_rate 0\.00025/)).toHaveTextContent("slippage_bps 0");
+    expect(start).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "启动研究运行" }));
+    expect(start).toHaveBeenCalledWith({ ...body, expected_manifest_checksum: receipt.manifest_checksum });
   });
 
   it("旧链接版本失效时允许手动选定发布版本，不自动替换", async () => {

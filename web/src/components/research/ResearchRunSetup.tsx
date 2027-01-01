@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { strategyStudioUrl, isPracticeStrategy } from "@/lib/study-links";
+import { feeAssumptions, portfolioAssumptions } from "@/lib/study-assumptions";
 import { dataHref } from "@/lib/data-links";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -58,7 +59,7 @@ interface ResearchRunSetupProps {
 }
 
 export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pending, error, initialVersion, topicId, goalVersion, independent }: ResearchRunSetupProps) {
-  const { tl } = useT();
+  const { tl, lang } = useT();
   const fields = useId();
   const [strategyKey, setStrategyKey] = useState(initialVersion ? `${initialVersion.strategyId}@${initialVersion.version}` : "");
   const [snapshotIds, setSnapshotIds] = useState<string[]>([]);
@@ -129,13 +130,14 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
       ...(schedule ? { decision_schedule: { kind: schedule } } : {}),
     },
     validation_config: {},
-    portfolio_config: maxRisk ? { overrides: { max_risk_contribution: Number(maxRisk) } } : {},
+    // Submit flat values. The service wraps each partition in overrides when freezing the manifest.
+    portfolio_config: maxRisk ? { max_risk_contribution: Number(maxRisk) } : {},
     risk_config: {},
     execution_config: {},
-    fee_config: commission || slippage ? { overrides: {
+    fee_config: {
       ...(commission ? { commission_rate: Number(commission) / 10_000 } : {}),
       ...(slippage ? { slippage_bps: Number(slippage) } : {}),
-    } } : {},
+    },
     benchmark_config: {},
     code_version: "web-ui-v1",
     initial_capital: capital,
@@ -161,6 +163,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
   };
   const effectiveFees = {
     ...object(frozenSpec.execution_model),
+    ...object(manifest.fee_config),
     ...object(object(manifest.fee_config).overrides),
   };
 
@@ -307,7 +310,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
       </div>
       <details className="rounded-lg border bg-card px-3 py-2">
         <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium">{tl({ zh: "组合约束和费用覆盖", en: "Portfolio constraints and fee overrides" })}</summary>
-        <p className="mb-2 text-xs text-muted-foreground">{tl({ zh: "留空会使用冻结策略和资产的既有规则。", en: "Leave fields empty to use the frozen strategy and asset rules." })}</p>
+        <p className="mb-2 text-xs text-muted-foreground">{tl({ zh: "留空沿用冻结策略和资产的既有规则。填写 0 会明确覆盖该项费用。1 个基点等于 0.01%。", en: "Leave blank to use the frozen strategy and asset rules. Zero explicitly overrides a cost. One basis point equals 0.01%." })}</p>
         <div className="grid gap-3 sm:grid-cols-3">
           {optionField(tl({ zh: "风险贡献上限（比例）", en: "Risk contribution cap (ratio)" }),
             <Input type="number" min="0.001" max="1" step="any" value={maxRisk} onChange={(event) => setMaxRisk(event.target.value)} disabled={pending} />)}
@@ -352,9 +355,14 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
             <dt>{tl({ zh: "基准", en: "Benchmark" })}</dt>
             <dd>{visible(object(manifest.benchmark_config).symbol ?? frozenPlan.benchmark_symbol)}</dd>
             <dt>{tl({ zh: "组合约束", en: "Portfolio constraints" })}</dt>
-            <dd className="break-words">{mapRows(effectivePortfolio) || "—"}</dd>
+            <dd className="break-words">{portfolioAssumptions(effectivePortfolio, lang).join(" · ") || mapRows(effectivePortfolio) || "—"}</dd>
             <dt>{tl({ zh: "冻结费用假设", en: "Frozen fee assumptions" })}</dt>
-            <dd className="break-words">{mapRows(effectiveFees) || "—"}</dd>
+            <dd className="break-words">{feeAssumptions(effectiveFees, lang).join(" · ")}
+              <span className="mt-1 block text-xs text-muted-foreground">{tl({
+                zh: "实际费用还取决于标的规则，请在本次报告中核对。",
+                en: "Actual costs also depend on each instrument. Check the resulting report.",
+              })}</span>
+            </dd>
           </dl>
           {strings(object(manifest.data_scope).warnings).map((warning) => (
             <p key={warning} className="break-words text-xs text-warning">{warning}</p>
@@ -362,6 +370,8 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
           <details className="text-xs">
             <summary className="min-h-8 cursor-pointer py-1">{tl({ zh: "冻结摘要", en: "Manifest checksum" })}</summary>
             <p className="break-all font-mono text-muted-foreground">{resolved.manifest_checksum}</p>
+            <p className="break-words font-mono text-muted-foreground">{mapRows(effectivePortfolio) || "—"}</p>
+            <p className="break-words font-mono text-muted-foreground">{mapRows(effectiveFees) || "—"}</p>
           </details>
         </section>
       )}
