@@ -316,10 +316,33 @@ pub struct GenericStatus {
     pub pending_revocation: bool,
 }
 
+/// Only fixed startup phases and aggregate counts cross the UI boundary.
+#[cfg(windows)]
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum StartupProgress {
+    Verifying,
+    Copy {
+        component: &'static str,
+        verified: usize,
+        total: usize,
+    },
+    Initializing,
+    Database,
+    Migration,
+    Gateway,
+    Worker,
+    Checking,
+    Restoring,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Progress {
     pub stream: &'static str,
     pub line: String,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup: Option<StartupProgress>,
 }
 
 #[derive(Serialize)]

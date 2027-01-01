@@ -169,6 +169,96 @@ test('first launch waits for its receipt, respects preferences and never opens t
   assert.equal(node('start').disabled, true);
 });
 
+test('show only verified startup counts in the main panel and preserve the language choice', async () => {
+  for (const installed of [true, false]) {
+    const s = await loadWorkbench({ installed, running: false });
+    const node = id => s.nodes.get(id);
+    const release = s.pauseStatus();
+    const pending = node('service-form').handlers.submit({ preventDefault() {} });
+    const channel = s.calls.find(([, args]) => args.operation?.kind === 'install')[1].onProgress;
+    const send = startup => channel.onmessage({ stream: 'startup', line: '', startup });
+    const files = (component, verified, total) => send({ stage: 'copy', component, verified, total });
+    assert.equal(node('service-state').textContent, '启动中');
+    assert.equal(node('running-progress').hidden, true);
+    assert.equal(node('service-detail').hidden, true);
+    assert.match(node('startup-wait').textContent, installed ? /就绪后可打开/ : /自动打开/);
+    send({ stage: 'verifying' });
+    assert.match(node('startup-feedback').textContent, /检查安装文件/);
+    assert.equal(node('startup-files').hidden, true);
+    channel.onmessage({ stream: 'stdout', line: 'private diagnostic', startup: { stage: 'checking' } });
+    assert.doesNotMatch(node('startup-feedback').textContent, /private|本机服务状态/);
+    for (const component of ['database', 'service', 'dependencies', 'tools', 'sandbox']) {
+      files(component, 0, 120);
+      assert.equal(node('startup-files').value, 0);
+      files(component, 17, 120);
+      assert.equal(node('startup-files').hidden, false);
+      assert.equal(node('startup-files').max, 120);
+      assert.match(node('startup-count').textContent, /已核验 17 \/ 120/);
+      files(component, 16, 120);
+      files(component, 98, 100);
+      files(component, -1, 120);
+      files(component, 121, 120);
+      files(component, 12.5, 120);
+      files('__proto__', 1, 120);
+      send({ stage: 'unexpected data' });
+      assert.equal(node('startup-files').value, 17);
+    }
+    s.setLanguage('en');
+    assert.match(node('startup-feedback').textContent, /isolated research environment/);
+    assert.match(node('startup-count').textContent, /Verified 17 \/ 120/);
+    files('sandbox', 120, 120);
+    assert.equal(node('open-workbench').disabled, true);
+    for (const stage of ['initializing', 'database', 'migration', 'gateway', 'worker', 'checking']) {
+      send({ stage });
+      assert.equal(node('startup-files').hidden, true);
+      assert.equal(node('startup-count').hidden, true);
+      assert.equal(node('open-workbench').disabled, true);
+    }
+    assert.match(node('startup-feedback').textContent, /Confirming local service/);
+    release();
+    await pending;
+    assert.equal(node('startup-feedback').hidden, true);
+    assert.equal(node('startup-wait').hidden, true);
+    assert.equal(node('service-state').textContent, 'Service ready');
+    assert.equal(node('service-detail').hidden, false);
+    assert.equal(s.calls.filter(([kind]) => kind === 'desktop_open_workbench').length, installed ? 0 : 1);
+    files('tools', 4, 80);
+    assert.equal(node('startup-files').hidden, true);
+    assert.equal(node('service-state').textContent, 'Service ready');
+  }
+});
+
+test('late counts cannot replace a later attempt, and errors retain actionable startup context', async () => {
+  const s = await loadWorkbench({ installed: false, running: false, installReply: { exit_code: 1, elapsed_seconds: 1 } });
+  const node = id => s.nodes.get(id);
+  const start = () => node('service-form').handlers.submit({ preventDefault() {} });
+  const latest = () => s.calls.filter(([, args]) => args.operation?.kind === 'install').at(-1)[1].onProgress;
+  const first = start();
+  const old = latest();
+  const files = { stream: 'startup', startup: { stage: 'copy', component: 'service', verified: 4, total: 11 } };
+  old.onmessage(files);
+  await first;
+  assert.match(node('startup-feedback').textContent, /研究服务组件.*磁盘空间/);
+  assert.equal(node('startup-files').hidden, true);
+  const second = start();
+  latest().onmessage({ stream: 'startup', startup: { stage: 'migration' } });
+  old.onmessage(files);
+  assert.match(node('startup-feedback').textContent, /数据结构/);
+  latest().onmessage({ stream: 'startup', startup: { stage: 'restoring' } });
+  latest().onmessage(files);
+  await second;
+  assert.match(node('startup-feedback').textContent, /数据结构.*保留原数据/);
+  s.setLanguage('en');
+  assert.match(node('startup-feedback').textContent, /Keep your existing data/);
+  const third = start();
+  latest().onmessage({ stream: 'stderr', line: 'desktop_port_in_use' });
+  await third;
+  assert.match(node('startup-feedback').textContent, /port is in use/);
+  assert.equal(node('port-settings').hidden, false);
+  assert.equal(node('startup-wait').hidden, true);
+  assert.equal(s.calls.filter(([kind]) => kind === 'desktop_open_workbench').length, 0);
+});
+
 test('a failed, missing or stale start receipt never launches an unconfirmed workspace', async () => {
   const status = { installed: true, running: true, phase: 'ready', port: 8376, runtime: 'windows-native' };
   for (const installReply of [

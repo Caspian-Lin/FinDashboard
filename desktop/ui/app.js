@@ -561,7 +561,7 @@ function reconcile() {
   ui.confirmation.disabled = ui['show-purge'].disabled;
   ui.purge.disabled = ui.confirmation.disabled || ui.confirmation.value !== 'DELETE-THIS-INSTANCE';
   ui['cancel-purge'].disabled = busy;
-  ui['running-progress'].hidden = !busy;
+  ui['running-progress'].hidden = !busy || ui['startup-wait'].hidden === false;
 }
 
 function renderStatus(next, { keepPortDraft = false } = {}) {
@@ -652,13 +652,119 @@ function reportHostError(error) {
   return copy(detail, message ?? 'The local operation failed. Open Diagnostics for details.');
 }
 
-function run(operation, reportLog = true) {
-  const onProgress = new core.Channel();
-  if (reportLog) onProgress.onmessage = addLog;
-  return core.invoke('desktop_operation', { operation, onProgress });
+// Only the typed channel can supply startup text. Raw logs remain in Diagnostics.
+const startupStages = {
+  verifying: copy('正在检查安装文件', 'Checking installed files'),
+  initializing: copy('正在创建本机研究数据库', 'Creating the local research database'),
+  database: copy('正在启动本机研究数据库', 'Starting the local research database'),
+  migration: copy('正在核对和更新研究数据结构', 'Checking and updating the research database schema'),
+  gateway: copy('正在启动工作台服务', 'Starting the workspace service'),
+  worker: copy('正在启动后台任务进程', 'Starting the background worker'),
+  checking: copy('正在确认本机服务状态', 'Confirming local service status'),
+  restoring: copy('新端口启动未成功，正在尝试恢复原服务', 'The new port failed. Trying to restore the previous service'),
+};
+const startupFiles = {
+  database: copy('正在准备数据库组件', 'Preparing database files'),
+  service: copy('正在准备研究服务组件', 'Preparing the research service'),
+  dependencies: copy('正在准备计算组件', 'Preparing research libraries'),
+  tools: copy('正在准备版本管理工具', 'Preparing version control tools'),
+  sandbox: copy('正在准备研究隔离环境', 'Preparing the isolated research environment'),
+};
+const startupRecovery = {
+  files: copy('请检查磁盘空间和目录权限，再查看运行诊断。', 'Check free disk space and folder permissions, then review Diagnostics.'),
+  database: copy('请保留原数据，在运行诊断中检查数据库状态。', 'Keep your existing data and check the database status in Diagnostics.'),
+  service: copy('请刷新状态，再查看运行诊断和本机端口。', 'Refresh the status, then check Diagnostics and the local port.'),
+};
+
+function startupTracker(firstStart) {
+  const bar = ui['startup-files'];
+  const count = ui['startup-count'];
+  const feedback = ui['startup-feedback'];
+  const note = ui['startup-wait'];
+  let last;
+  let interrupted;
+  let portBusy = false;
+  const clearCount = () => {
+    bar.hidden = true;
+    count.hidden = true;
+  };
+  clearCount();
+  note.hidden = false;
+  ui['service-detail'].hidden = true;
+  showCopy(note, firstStart
+    ? copy('准备可能需要几分钟。请保持管理台开启，就绪后会自动打开工作台。',
+      'Setup can take several minutes. Keep the manager open. The workspace will open when ready.')
+    : copy('准备可能需要几分钟。请保持管理台开启，就绪后可打开工作台。',
+      'Setup can take several minutes. Keep the manager open, then open the workspace when ready.'));
+  showCopy(ui['service-state'], copy('启动中', 'Starting'));
+  ui['service-state'].dataset.tone = 'neutral';
+
+  function update(step) {
+    const files = step.stage === 'copy';
+    const key = files ? step.component : step.stage;
+    const labels = files ? startupFiles : startupStages;
+    if (typeof key !== 'string' || !Object.hasOwn(labels, key)) return;
+    const label = labels[key];
+    if (files) {
+      const { verified, total } = step;
+      if (!Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(verified)
+          || verified < 0 || verified > total) return;
+      if (last?.label === label && (total !== bar.max || verified < bar.value)) return;
+      bar.max = total;
+      bar.value = verified;
+      showCopy(count, copy(`本组已核验 ${verified} / ${total} 个文件`, `Verified ${verified} / ${total} files in this group`));
+      bar.hidden = false;
+      count.hidden = false;
+    } else {
+      clearCount();
+    }
+    if (step.stage === 'restoring' && last) interrupted = last;
+    if (last?.label !== label) showCopy(feedback, withEllipsis(label));
+    const recovery = files || step.stage === 'verifying' ? 'files'
+      : ['initializing', 'database', 'migration'].includes(step.stage) ? 'database' : 'service';
+    last = { label, recovery };
+  }
+  return {
+    receive(event) {
+      if (event?.stream === 'startup' && event.startup) update(event.startup);
+      if (event?.stream === 'stderr' && event.line === 'desktop_port_in_use') portBusy = true;
+    },
+    get checkPort() {
+      return portBusy || !last || !!interrupted || last.recovery === 'service';
+    },
+    finish() {
+      clearCount();
+      note.hidden = true;
+      ui['service-detail'].hidden = false;
+      if (portBusy) return copy('当前端口已被占用。请在启动选项中更换本机端口，再重试。',
+        'This port is in use. Choose another local port in Startup options and try again.');
+      const failed = interrupted ?? last;
+      if (!failed) return copy('启动未确认。请刷新状态或查看运行诊断。若端口被占用，请更换端口后重试。',
+        'Start not confirmed. Refresh the status or check Diagnostics. If the port is in use, choose another and try again.');
+      const advice = startupRecovery[failed.recovery];
+      return copy(`启动未确认。上次进度为「${failed.label.zh}」。${advice.zh}`,
+        `Start not confirmed. Last stage was “${failed.label.en}”. ${advice.en}`);
+    },
+  };
 }
 
-async function perform(operation) {
+async function run(operation, reportLog = true, tracker) {
+  const onProgress = new core.Channel();
+  let receiving = true;
+  if (reportLog) onProgress.onmessage = event => {
+    if (!receiving) return;
+    tracker?.receive(event);
+    if (event && event.stream !== 'startup') addLog(event);
+  };
+  try {
+    return await core.invoke('desktop_operation', { operation, onProgress });
+  } finally {
+    // A delayed message from this channel must not update a later startup.
+    receiving = false;
+  }
+}
+
+async function perform(operation, tracker) {
   if (busy) return;
   if (!core) {
     setResult(copy('请在已安装的 FinDashboard 桌面应用内打开此界面。', 'Open this screen in the installed FinDashboard desktop app.'), true);
@@ -680,7 +786,7 @@ async function perform(operation) {
   notify?.(withEllipsis(labels[operation.kind]));
   reconcile();
   try {
-    const result = await run(operation);
+    const result = await run(operation, true, tracker);
     ui['command-text'].value = result.command;
     ui.command.hidden = false;
     ui['diagnostic-details'].hidden = false;
@@ -725,7 +831,7 @@ async function perform(operation) {
     }
     return result;
   } catch (error) {
-    if (operation.kind === 'status') setStatusUnknown();
+    if (operation.kind === 'status' || operation.kind === 'install') setStatusUnknown();
     const message = reportHostError(error);
     if (operation.kind.startsWith('source_')) {
       showCopy(ui['source-state'], message);
@@ -787,18 +893,17 @@ ui['service-form'].addEventListener('submit', async (event) => {
   const feedback = ui['startup-feedback'];
   feedback.hidden = false;
   feedback.dataset.error = 'false';
-  showCopy(feedback, firstStart
-    ? copy('正在准备本地工作台，请保持管理台开启。', 'Preparing your local workspace. Keep this manager open.')
-    : labels.install);
-  const result = await perform({ kind: 'install', port });
+  showCopy(feedback, labels.install);
+  const tracker = startupTracker(firstStart);
+  const result = await perform({ kind: 'install', port }, tracker);
+  const recovery = tracker.finish();
   // A refresh may have observed an older service. Only trust this start's own receipt.
   const started = result?.status;
   if (result?.exit_code !== 0 || !started?.running || started.runtime !== 'windows-native'
       || !started.installed || started.port !== port || started.phase !== 'ready') {
     feedback.dataset.error = 'true';
-    showCopy(feedback, copy('启动未确认。请刷新状态或查看运行诊断。若端口被占用，请更换端口后重试。',
-      'Start not confirmed. Refresh the status or check Diagnostics. If the port is in use, choose another and try again.'));
-    setPortOptions(true);
+    showCopy(feedback, recovery);
+    if (tracker.checkPort) setPortOptions(true);
     return;
   }
   feedback.hidden = true;

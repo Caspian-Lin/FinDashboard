@@ -7,10 +7,16 @@ use std::{
 
 use super::{
     ensure_directory, locate_file, private_directory, regular_file, remove_directory_if_present,
-    verify_file, verify_hash, HostResult, Manifest, MANIFEST, SANDBOX_LAUNCHER,
+    startup, verify_file, verify_hash, HostResult, Manifest, Progress, StartupProgress, MANIFEST,
+    SANDBOX_LAUNCHER,
 };
 
-pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+pub(super) fn postgres(
+    edition: &Path,
+    root: &Path,
+    manifest: &Manifest,
+    emit: &dyn Fn(Progress),
+) -> HostResult<()> {
     copy(
         edition,
         root,
@@ -18,10 +24,16 @@ pub(super) fn postgres(edition: &Path, root: &Path, manifest: &Manifest) -> Host
         "runtime/postgres/",
         private_directory::create,
         "desktop_native_database_runtime_unavailable",
+        Some(("database", emit)),
     )
 }
 
-pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+pub(super) fn service_runtime(
+    edition: &Path,
+    root: &Path,
+    manifest: &Manifest,
+    emit: &dyn Fn(Progress),
+) -> HostResult<()> {
     let error = "desktop_native_service_python_unavailable";
     private_directory::create(root).map_err(|_| error)?;
     copy(
@@ -31,6 +43,7 @@ pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) 
         "runtime/python/",
         private_directory::create,
         error,
+        Some(("service", emit)),
     )?;
     // Private Python dependencies include extension DLLs loaded by the service process.
     copy(
@@ -40,6 +53,7 @@ pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) 
         "runtime/app/",
         private_directory::create,
         error,
+        Some(("dependencies", emit)),
     )?;
     // The Git wrapper also launches sibling executables from its distribution.
     copy(
@@ -49,10 +63,15 @@ pub(super) fn service_runtime(edition: &Path, root: &Path, manifest: &Manifest) 
         "runtime/git/",
         private_directory::create,
         "desktop_native_git_runtime_unavailable",
+        Some(("tools", emit)),
     )
 }
 
-pub(super) fn ensure_client_python(edition: &Path, root: &Path, manifest: &Manifest) -> HostResult<()> {
+pub(super) fn ensure_client_python(
+    edition: &Path,
+    root: &Path,
+    manifest: &Manifest,
+) -> HostResult<()> {
     let error = "desktop_native_service_python_unavailable";
     private_directory::create(root).map_err(|_| error)?;
     let python = root.join("python");
@@ -63,7 +82,15 @@ pub(super) fn ensure_client_python(edition: &Path, root: &Path, manifest: &Manif
 
     // Inventory and detach also read Codex configuration before the services start.
     let staging = root.join("python-staging");
-    copy(edition, &staging, manifest, "runtime/python/", private_directory::create, error)?;
+    copy(
+        edition,
+        &staging,
+        manifest,
+        "runtime/python/",
+        private_directory::create,
+        error,
+        None,
+    )?;
     remove_directory_if_present(&python)?;
     fs::rename(staging, python).map_err(|_| error.into())
 }
@@ -72,6 +99,7 @@ pub(super) fn sandbox_python(
     edition: &Path,
     root: &Path,
     manifest: &Manifest,
+    emit: &dyn Fn(Progress),
 ) -> HostResult<PathBuf> {
     copy(
         edition,
@@ -80,6 +108,7 @@ pub(super) fn sandbox_python(
         "runtime/python/",
         private_directory::create_public_runtime,
         "desktop_native_sandbox_runtime_unavailable",
+        Some(("sandbox", emit)),
     )?;
     Ok(root.join("python.exe"))
 }
@@ -107,17 +136,48 @@ fn copy(
     prefix: &str,
     create_root: fn(&Path) -> io::Result<()>,
     error: &str,
+    progress: Option<(&'static str, &dyn Fn(Progress))>,
 ) -> HostResult<()> {
+    // Count the same manifest range as the copy loop. Every batch is local to this directory.
+    let entries = || {
+        manifest
+            .files
+            .range(prefix.to_owned()..)
+            .map_while(|(name, checksum)| {
+                name.strip_prefix(prefix)
+                    .map(|relative| (name, relative, checksum))
+            })
+    };
+    let total = if progress.is_some() {
+        entries().count()
+    } else {
+        0
+    };
+    let report = |verified| {
+        if let Some((component, emit)) = progress {
+            // Bound UI traffic even when there are thousands of small files.
+            if total > 0
+                && (verified <= 1 || verified == total || verified % total.div_ceil(50) == 0)
+            {
+                startup(
+                    emit,
+                    StartupProgress::Copy {
+                        component,
+                        verified,
+                        total,
+                    },
+                );
+            }
+        }
+    };
+    report(0);
     let unavailable = || error.to_owned();
     remove_directory_if_present(root)?;
     create_root(root).map_err(|_| unavailable())?;
     let mut source_dirs = BTreeSet::new();
     let mut target_dirs = BTreeSet::new();
     let mut buffer = vec![0; 64 * 1024];
-    for (name, checksum) in manifest.files.range(prefix.to_owned()..) {
-        let Some(relative) = name.strip_prefix(prefix) else {
-            break;
-        };
+    for (index, (name, relative, checksum)) in entries().enumerate() {
         let (source, _) = locate_file(edition, name, &mut source_dirs)?;
         let target = root.join(relative);
         let mut directory = root.to_path_buf();
@@ -136,6 +196,7 @@ fn copy(
         drop(output);
         let (target, stamp) = locate_file(root, relative, &mut target_dirs)?;
         verify_hash(&target, checksum, stamp, &mut buffer)?;
+        report(index + 1);
     }
     Ok(())
 }
