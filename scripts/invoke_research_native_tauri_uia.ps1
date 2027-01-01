@@ -43,6 +43,8 @@ $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $themeNames = @('Switch to light theme', 'Switch to dark theme', '切换到浅色主题', '切换到深色主题')
 $startNames = @('Set up and open workspace', '初始化并打开工作台', 'Install and start', 'Start service', '安装并启动', '启动服务', 'Restore and start service', '恢复并启动服务')
+$knownStartStates = @('Setup needed', '待初始化', 'Installation pending', '等待完成安装',
+    'Not installed', '待安装', 'Stopped', '已停止', 'Research data kept', '研究数据已保留')
 $inAppNames = @('Open in app', '在应用内打开')
 $browserNames = @('Open in browser', '在浏览器中打开')
 $serviceFailureMessages = @('The operation did not finish. Review Diagnostics and try again.',
@@ -286,11 +288,13 @@ function Get-StartupDiagnostic {
         }
     })
     $known = @{
-        'service-state' = @('Installation pending', '等待完成安装', 'Service ready', '服务就绪',
-            'Stopped', '已停止', 'Not installed', '待安装', 'Unconfirmed', '未确认',
+        'service-state' = $knownStartStates + @('Starting', '启动中', 'Service ready', '服务就绪',
+            'Unconfirmed', '未确认',
             'Docker Desktop is missing', '未安装 Docker Desktop', 'Docker Desktop unavailable', 'Docker Desktop 不可用',
             'Linux containers required', '需要 Linux 容器模式')
         'service-detail' = @('Refresh local status.', '请刷新本机状态。',
+            'First start checks local components and prepares your research database, then opens the workspace using your preferred method.',
+            '首次启动会检查本机组件并准备研究数据库。就绪后会按你的偏好打开工作台。',
             'The first start verifies the local runtime and creates the private database.',
             '首次启动会校验本机组件并创建专用数据库。',
             'Local setup needs attention. Open Diagnostics for details.', '本机配置需要检查。请打开运行诊断查看详情。')
@@ -344,8 +348,6 @@ $startSeconds = $null
 
 function Start-ResearchGateway([int]$ControlWaitSeconds = 40) {
     $script:startDispatch = $null
-    $knownStartStates = @('Installation pending', '等待完成安装', 'Not installed', '待安装',
-        'Stopped', '已停止', 'Research data kept', '研究数据已保留')
     $observed = @{ state = $null }
     $controlWait = [Diagnostics.Stopwatch]::StartNew()
     $start = Wait-Uia 'the enabled start control after native status initialization' {

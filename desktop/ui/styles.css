@@ -179,7 +179,11 @@ p { color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
 .panel .actions { margin-block-start: .45rem; }
 #port-settings { flex-basis: 100%; align-items: end; gap: .65rem; }
 #port-settings:not([hidden]) { display: flex; }
+#startup-feedback { color: hsl(var(--foreground)); font-weight: 600; }
 #startup-feedback[data-error="true"] { color: hsl(var(--destructive)); }
+#startup-files { margin-block: 0; }
+#startup-count { font-variant-numeric: tabular-nums; }
+#startup-count, #startup-wait { font-size: .875rem; }
 .optional-settings > summary { padding-block: .65rem; font-size: 1rem; }
 .optional-settings[open] > summary { margin-block-end: .5rem; }
 .backup-guide { display: grid; gap: .35rem; max-width: 75ch; margin-block: 1rem; }

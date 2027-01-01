@@ -29,7 +29,9 @@ use windows_sys::Win32::{
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
 };
 
-use crate::operator::{self, Invocation, OperationResult, Progress, SourceRestart, Status};
+use crate::operator::{
+    self, Invocation, OperationResult, Progress, SourceRestart, StartupProgress, Status,
+};
 
 use self::process::{Job, Process};
 
@@ -300,6 +302,7 @@ impl NativeRuntime {
         if running_port != Some(port) && loopback_listener(port).is_err() {
             return Err("desktop_port_in_use".into());
         }
+        startup(emit, StartupProgress::Verifying);
         if protected_install {
             noteline(
                 emit,
@@ -327,11 +330,13 @@ impl NativeRuntime {
             Ok(services) => {
                 self.save(port, Phase::Ready)?;
                 self.services = Some(services);
+                startup(emit, StartupProgress::Checking);
                 noteline(emit, "stdout", "FinDashboard Research is ready.");
                 Ok(())
             }
             Err(code) => {
                 if let Some(old_port) = running_port.filter(|old_port| *old_port != port) {
+                    startup(emit, StartupProgress::Restoring);
                     if let Ok(services) = self.start_services(old_port, &sandbox_root, emit) {
                         self.services = Some(services);
                     }
@@ -401,7 +406,7 @@ impl NativeRuntime {
             // PostgreSQL relaunches itself with a restricted Windows token.
             // Keep that process and its helpers out of the MSIX package directory.
             let staged = private.join("postgres-runtime");
-            runtime_subset::postgres(&self.edition, &staged, &self.manifest)?;
+            runtime_subset::postgres(&self.edition, &staged, &self.manifest, emit)?;
             staged
         } else {
             self.edition.join("runtime/postgres")
@@ -416,6 +421,7 @@ impl NativeRuntime {
                 return Err("desktop_native_database_major_version".into());
             }
         } else {
+            startup(emit, StartupProgress::Initializing);
             noteline(
                 emit,
                 "stdout",
@@ -445,6 +451,7 @@ impl NativeRuntime {
             fs::rename(staging, &pgdata).map_err(|_| "desktop_native_database_init_failed")?;
         }
 
+        startup(emit, StartupProgress::Database);
         let pg_port = loopback_listener(0)
             .and_then(|listener| listener.local_addr())
             .map_err(|_| "desktop_native_database_port_unavailable")?
@@ -508,7 +515,7 @@ impl NativeRuntime {
             noteline(emit, "stdout", "Preparing the research service runtime...");
             record_startup_stage(&log, "service_runtime_copy");
             let staged = private.join("service-runtime");
-            runtime_subset::service_runtime(&self.edition, &staged, &self.manifest)?;
+            runtime_subset::service_runtime(&self.edition, &staged, &self.manifest, emit)?;
             staged
         } else {
             self.edition.join("runtime")
@@ -520,10 +527,12 @@ impl NativeRuntime {
                 &self.edition,
                 &state.join("sandbox-python"),
                 &self.manifest,
+                emit,
             )?)
         } else {
             None
         };
+        startup(emit, StartupProgress::Migration);
         noteline(emit, "stdout", "Applying database migrations...");
         record_startup_stage(&log, "gateway_spawn");
         let gateway = job
@@ -541,6 +550,7 @@ impl NativeRuntime {
             .map_err(|_| "desktop_native_migration_failed")?;
         record_startup_stage(&log, "gateway_spawned");
         await_migrating_gateway(&gateway, port, &gateway_log, emit)?;
+        startup(emit, StartupProgress::Worker);
         let worker = job
             .spawn(
                 &self.python(
@@ -1402,6 +1412,7 @@ fn await_migrating_gateway(
                 scanned = bytes;
                 if let Some(elapsed_ms) = migrations_elapsed(&prefix) {
                     ready = true;
+                    startup(emit, StartupProgress::Gateway);
                     deadline = Instant::now() + Duration::from_secs(90);
                     noteline(emit, "stdout", &format!("Database migrations finished in {:.3}s. Starting the research workbench...", elapsed_ms / 1000.0));
                 }
@@ -1452,6 +1463,15 @@ fn noteline(emit: &impl Fn(Progress), stream: &'static str, line: &str) {
     emit(Progress {
         stream,
         line: line.into(),
+        startup: None,
+    });
+}
+
+fn startup(emit: &dyn Fn(Progress), step: StartupProgress) {
+    emit(Progress {
+        stream: "startup",
+        line: String::new(),
+        startup: Some(step),
     });
 }
 
@@ -1492,6 +1512,87 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn startup_counts_only_verified_files_in_the_current_component() {
+        let fixture = Fixture::new();
+        let edition = fixture.0.join("edition");
+        let base = edition.join("runtime/postgres/bin");
+        fs::create_dir_all(&base).unwrap();
+        let digest: String = Sha256::digest(b"good")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let mut manifest = Manifest {
+            schema_version: 1,
+            backend: BACKEND.into(),
+            channel: Channel::Release,
+            version: "1.0.0".into(),
+            source_revision: "test".into(),
+            files: BTreeMap::new(),
+        };
+        for file in ["first", "second"] {
+            manifest
+                .files
+                .insert(format!("runtime/postgres/bin/{file}"), digest.clone());
+        }
+        manifest
+            .files
+            .insert("runtime/postgres-extra/outside".into(), digest);
+        fs::write(base.join("first"), "good").unwrap();
+        fs::write(base.join("second"), "changed").unwrap();
+
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |message: Progress| {
+            assert_eq!(message.stream, "startup");
+            assert!(message.line.is_empty());
+            let value = serde_json::to_value(message).unwrap();
+            assert_eq!(value["startup"]["stage"], "copy");
+            assert_eq!(value["startup"]["component"], "database");
+            assert_eq!(value["startup"]["total"], 2);
+            assert!(!value.to_string().contains("second"));
+            events
+                .borrow_mut()
+                .push(value["startup"]["verified"].as_u64().unwrap());
+        };
+        let copy_to = |name: &str| {
+            runtime_subset::postgres(&edition, &fixture.0.join(name), &manifest, &emit)
+        };
+        assert_eq!(
+            copy_to("bad").unwrap_err(),
+            "desktop_native_payload_checksum"
+        );
+        assert_eq!(*events.borrow(), vec![0, 1]);
+        events.borrow_mut().clear();
+        fs::write(base.join("second"), "good").unwrap();
+        copy_to("restored").unwrap();
+        assert_eq!(*events.borrow(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn startup_stages_have_no_estimates_and_diagnostics_keep_their_shape() {
+        startup(
+            &|progress| {
+                let message = serde_json::to_value(progress).unwrap();
+                assert_eq!(
+                    message["startup"],
+                    serde_json::json!({ "stage": "migration" })
+                );
+            },
+            StartupProgress::Migration,
+        );
+        noteline(
+            &|progress| {
+                let message = serde_json::to_value(progress).unwrap();
+                assert_eq!(
+                    message,
+                    serde_json::json!({ "stream": "stderr", "line": "test" })
+                );
+            },
+            "stderr",
+            "test",
+        );
     }
 
     #[test]
