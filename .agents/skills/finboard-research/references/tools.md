@@ -103,7 +103,7 @@ D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`exte
 
 | 工具 | 参数 | 返回/限制 |
 |---|---|---|
-| finboard_run_diagnostics | run_id,start,end,yearly=true,view="full" | 默认返回 period/years/markdown 同源收益与费用，252 交易日年化、日历年化、rf0/ddof1。最多 100 年、10000 权益点，SQL 先检查字节。已完成运行可用 view="performance" 只读同期对照、最近两个 12 个月、冻结基准和现金参照。优先检查 benchmark.status、reason、period.status 与 provenance，缺数不改用其他发布。 |
+| finboard_run_diagnostics | run_id,start,end,yearly=true,view="full" | 默认返回 period/years/markdown 同源收益与费用，252 交易日年化、日历年化、rf0/ddof1。最多 100 年、10000 权益点，SQL 先检查字节。已完成运行可用 view="performance" 只读同期对照、最近两个 12 个月、冻结基准和现金参照。优先检查 benchmark.status、reason、period.status 与 provenance，缺数不改用其他发布。view="capital" 按决策日读已归档三档可执行性，至多 10000 次决策，不分年。先报 assessed/decisions、missing、inconsistent 和运行中无法归期的 undated_in_run。各档以相同输入从纯现金试算，resolved_vs_lowest / additional_vs_lowest 是相对 10 万档解除 / 新增阻塞的次数。minimum_lot 仅计明确提及最小交易单位的受阻决策。均值只含可行决策。用 first_blocked.day 调 finboard_run_day 核对原运行。不能将三档视作三条收益曲线。 |
 | finboard_run_compare | run_ids（2–6个）,allowed_differences | 返回 `controlled_difference`、`confounded` 或 `incomparable`。维度可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`，长值返回摘要。 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL 白名单投影分页，最多 200 条/256 KiB，带总数、偏移、原 trace 和 checksum。`orders` 可选 `raw_open` 和 `instruction_id`。 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |

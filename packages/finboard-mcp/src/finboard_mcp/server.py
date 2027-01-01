@@ -366,6 +366,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   coverage_pct 属于原发布。保留 warnings。再核对 source、复权和窗口缺口。
 - 探索回测 finboard_backtest_history_get(include_performance=true) 与已完成研究 finboard_run_diagnostics(view="performance")
   读同区间逐年、trailing_12m、previous_12m。保留 benchmark.source、不可比原因与 cash_returns 缺失,不以零代填。
+- finboard_run_diagnostics(view="capital") 对已完成运行按决策日核对三档可执行性。先读 assessed/decisions、
+  missing/inconsistent/undated_in_run,再读各档相对 10 万的解除和新增阻塞。只比较同输入的空仓定手,
+  不当作三条收益曲线或真实成交。复核 first_blocked.day 可用 finboard_run_day,原有持仓可能改变实际执行。
 - 全局数据目录(✅ #509,只读):finboard_data_catalog_list(数据集列表,
   可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
   fields/field_labels/unit_notes/pit_rule/calendar_market + 最近 releases/batches/

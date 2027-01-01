@@ -15,6 +15,7 @@ import pyarrow as pa
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_app.capital_diagnostics import capital_review
 from finboard_app.cash_reference import CASH_VERSION, cash_returns
 from finboard_app.research_diagnostics import (
     MAX_POINTS,
@@ -43,7 +44,7 @@ from finboard_shared.types import BarPeriod, Market
 
 type Row = dict[str, Any]
 type Curve = list[tuple[date, Decimal]]
-type IntervalView = Literal["full", "performance"]
+type IntervalView = Literal["full", "performance", "capital"]
 
 
 @dataclass(frozen=True)
@@ -297,11 +298,13 @@ async def diagnostics_view(
 ) -> Row:
     if view == "full":
         return await interval_report(session, run_id=run_id, start=start, end=end, yearly=yearly)
-    if view != "performance":
+    if view not in {"performance", "capital"}:
         raise ValueError("invalid_interval_view")
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     if first > last or last.year - first.year >= 100:
         raise ValueError("invalid_performance_window")
+    if view == "capital":
+        return await capital_review(session, run_id=run_id, first=first, last=last)
     async with bounded_read(session):
         frozen = await frozen_input(session, run_id)
         if frozen["status"] != "completed":

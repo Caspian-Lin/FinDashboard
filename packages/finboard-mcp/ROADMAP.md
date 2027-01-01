@@ -6,6 +6,7 @@
 ## 同期参照与研究工作台 (#657)
 
 - `finboard_opportunity_single` 增加 D 的五档本金、按年和近期对照、选股时已知平仓记录，以及低频策略的连续账户比较。用 `flat_interval` 分页核对 D 区间初空仓的独立记录、连续账户和同等市值重算。[计算与限制](../../docs/research/rounds/2027-01-01-opportunity-review/report.md)
+- 正式研究报告的 `finboard_run_diagnostics(view="capital")` 按冻结决策对照三档资金的可执行性。单列缺失、解除与新增阻塞，保留首次受阻日期供 `finboard_run_day` 继续复核。无撮合或重算。
 - `finboard_opportunity_carry_scan` 的分页与排名按本金隔离。`finboard_opportunities` 支持独立目标价试算、分期净达标及跟踪进度。
 - `finboard_run_diagnostics(view="performance")` 与 `finboard_backtest_history_get(include_performance=true)` 按同一估值区间对照冻结基准与现金参照。
 - `finboard_data_catalog_presence` 通过逐标的索引反查发布。以上均使用 `research.read`，不启动研究或变更账户。

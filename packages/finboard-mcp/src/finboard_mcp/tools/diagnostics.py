@@ -69,6 +69,8 @@ def register(mcp: MCPServer) -> None:
             "显式日期闭区间/逐年确定性指标。full 默认含成交和 Markdown。rf=0/ddof=1。"
             "view=performance 仅限已完成运行。按估值日核对冻结基准、现金代理与最近两段 12 个月。"
             "不加载决策产物。缺失项不作零收益。事后分段不能替代新样本外验证。"
+            "view=capital 只读已完成运行在区间内的三档资金可行性,统计同一目标从现金起步的比较,"
+            "不计算收益。按决策日和输入签名配对,无记录单列,yearly 不适用。"
         ),
     )
     async def interval(

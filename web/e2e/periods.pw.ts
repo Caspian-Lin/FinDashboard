@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { capitalReview } from "../src/test/capital-review";
 import { evidenceRun, failedJob, jobId, mockApi, preferences, releaseId, runId, stamp, topicId } from "./fixtures";
 
 const row = (start: string, end: string, net: number, benchmark: number) => ({
@@ -34,6 +35,47 @@ const historical = {
     { date: "2026-02-13", equity: 5450, benchmark: 5550 },
   ], performance: { ...comparison, run_id: 777 },
 };
+
+test("已完成运行按需读取三档可执行性，受阻日期能回到当日账本", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");
+  await page.setViewportSize({ width: 375, height: 815 });
+  const diagnostics = "/api/research/diagnostics/" + runId;
+  const checksum = "checked-result";
+  let checks = 0;
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/research/runs/" + runId) return { json: {
+      ...evidenceRun, status: "completed", result_checksum: checksum,
+      result: { ...evidenceRun.result, equity_curve: historical.equity_curve.map(p => ({
+        trade_date: p.date, equity: String(p.equity),
+      })) },
+    } };
+    if (url.pathname === diagnostics + "/interval") {
+      if (url.searchParams.get("view") === "capital") {
+        checks++;
+        return { json: capitalReview(runId, "2023-12-29", "2026-02-13", checksum) };
+      }
+      return { json: { ...comparison, provenance: { result_checksum: checksum } } };
+    }
+    if (url.pathname === diagnostics + "/day") return { json: {
+      trade_date: url.searchParams.get("trade_date") ?? "2026-02-13", ledger_available: false,
+      ledger: null, decision: null, on_decision_date: false, stage: "orders", stage_recorded: false,
+    } };
+  });
+  await page.goto("/research/runs?run=" + runId + "&tab=report");
+  const button = page.getByText(/资金能否买到目标组合/);
+  await expect(button).toBeVisible();
+  expect(checks).toBe(0);
+  await button.click();
+  const table = page.getByRole("table", { name: "同一目标的三档资金可行性" });
+  await expect(table).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await table.getByRole("button", { name: /2023-12-29/ }).click();
+  await expect(page).toHaveURL(/date=2023-12-29/);
+  await expect.poll(() => wire.requests.some(({ url }) => url.pathname === diagnostics + "/day" &&
+    url.searchParams.get("trade_date") === "2023-12-29")).toBe(true);
+  expect(checks).toBe(1);
+  expect(wire.writes()).toEqual([]);
+});
 
 test("a completed run links back to its topic and drills from a year to the daily ledger", async ({ page }) => {
   await preferences(page, "zh", "dark");

@@ -9,6 +9,7 @@ import {
   type CashBasis, type ComparisonPeriod, type PerformanceView,
 } from "@/lib/period-performance";
 import type { ResearchRunSummary } from "@/lib/research";
+import { CapitalReview } from "./CapitalReview";
 import "./period-comparison.css";
 
 const missing: Record<string, LocalizedText> = {
@@ -269,9 +270,12 @@ export function RunPeriodComparison({ detail, pickDay }: {
     refetchOnWindowFocus: false,
     staleTime: 300_000,
   });
-  if (!available) return <p className="text-sm text-muted-foreground">{tl({
+  if (!available) return <><p className="text-sm text-muted-foreground">{tl({
     zh: "逐年对照需要至少两个归档估值日。", en: "Period comparison requires at least two archived valuations.",
-  })}</p>;
+  })}</p>
+    {detail.status === "completed" && typeof first === "string" && first === last &&
+      <CapitalReview runId={detail.run_id} start={first} end={first} checksum={detail.result_checksum} pickDay={pickDay} />}
+  </>;
   return <div className="space-y-2">
     <details className="text-sm" key={detail.run_id}>
       <summary className="cursor-pointer py-2 text-primary">
@@ -306,5 +310,7 @@ export function RunPeriodComparison({ detail, pickDay }: {
     </div> : !query.data ? <p className="text-sm text-muted-foreground" role="status">
       {tl({ zh: "正在核对同期表现…", en: "Checking same-period returns…" })}
     </p> : <PeriodComparison data={query.data} pickDay={pickDay} custom={custom} />)}
+    {valid && <CapitalReview runId={detail.run_id} start={start} end={end}
+      checksum={detail.result_checksum} pickDay={pickDay} />}
   </div>;
 }
