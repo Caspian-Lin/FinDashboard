@@ -1,5 +1,6 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Table } from "@/components/ui/table";
+import { CapitalTable } from "@/components/research/report/CapitalTable";
 import { dataHref } from "@/lib/data-links";
 import { pct, type Rate } from "@/lib/opportunities";
 import type { CapitalSummary, ComparisonReport, ReviewWindow, SingleTrade } from "@/lib/single-opportunity";
@@ -49,34 +50,22 @@ export function CapitalComparison({ options, current, choose }: {
         `本档 ${e.fills} 次买卖中，${e.minimum_charged} 次按最低 5 元计佣金。按相同成交额、未取整费用估算，比单纯按万三多付 ¥${formatCurrency(e.minimum_premium)}。这是费用差额，未计入复利影响。`,
         `The ¥5 minimum applied to ${e.minimum_charged} of ${e.fills} fills. Before rounding, this added ¥${formatCurrency(e.minimum_premium)} over 0.03% of the same trades. Compounding effects are excluded.`,
       )}</p>}
-      <Table className={tableStyle} aria-label={t("五档起始资金比较", "Five starting balances")}>
-        <thead className="bg-muted"><tr>
-          <th scope="col" className="text-left">{t("初始资金", "Start")}</th>
-          <th scope="col">{t("近 12 个月", "Last 12m")}</th>
-          <th scope="col">{t("累计净收益", "Net return")}</th>
-          <th scope="col">{t("最大回撤", "Drawdown")}</th>
-          <th scope="col">{t("按投入达标", "Met on invested")}</th>
-          <th scope="col">{t("按全部现金达标", "Met on cash")}</th>
-          <th scope="col">{t("双倍成本收益", "2× cost return")}</th>
-          <th scope="col">{t("最低佣金 / 买入", "Min. fee / buys")}</th>
-          <th scope="col">{t("平均现金余量", "Cash left")}</th>
-          <th scope="col">{t("成本 / 成交额", "Cost / turnover")}</th>
-          <th scope="col">{t("一手受限日", "Lot exclusions")}</th>
-        </tr></thead>
-        <tbody>{options.map(({ budget, net, recent, stress, drawdown, met, closed, met_on_cash, signals, issues, execution: x }) =>
-          <tr key={budget} className={cn(budget === current && "bg-accent font-semibold")}>
-            <th scope="row" className="text-left"><button className="min-h-9 text-primary underline underline-offset-4"
-              type="button" aria-pressed={budget === current} onClick={() => choose(budget)}>¥{formatCurrency(budget, 0)}</button>
-              {issues > 0 && t(" 有缺口", " Gaps")}</th>
-            <td>{formatPercent(recent)}</td><td>{formatPercent(net)}</td><td>{pct(drawdown)}</td>
-            <td>{closed ? met + " / " + closed : "—"}</td>
-            <td>{closed && met_on_cash != null ? met_on_cash + " / " + closed : "—"}</td>
-            <td>{formatPercent(stress)}</td>
-            <td>{x.below_min_commission} / {x.bought}</td><td>{pct(x.mean_unspent)}</td>
-            <td>{x.fee_per_turnover == null ? "—" : (x.fee_per_turnover * 100).toFixed(3) + "%"}</td>
-            <td>{x.days_with_lot_exclusions} / {signals}</td>
-          </tr>)}</tbody>
-      </Table>
+      <CapitalTable label={t("五档起始资金比较", "Five starting balances")} current={current}
+        columns={[t("初始资金", "Start"), t("近 12 个月", "Last 12m"), t("累计净收益", "Net return"),
+          t("最大回撤", "Drawdown"), t("按投入达标", "Met on invested"), t("按全部现金达标", "Met on cash"),
+          t("双倍成本收益", "2× cost return"), t("最低佣金 / 买入", "Min. fee / buys"),
+          t("平均现金余量", "Cash left"), t("成本 / 成交额", "Cost / turnover"), t("一手受限日", "Lot exclusions")]}
+        rows={options.map(({ budget, net, recent, stress, drawdown, met, closed, met_on_cash, signals, issues, execution: x }) => ({
+          budget,
+          heading: <><button className="min-h-9 text-primary underline underline-offset-4"
+            type="button" aria-pressed={budget === current} onClick={() => choose(budget)}>¥{formatCurrency(budget, 0)}</button>
+            {issues > 0 && t(" 有缺口", " Gaps")}</>,
+          values: [formatPercent(recent), formatPercent(net), pct(drawdown), closed ? met + " / " + closed : "—",
+            closed && met_on_cash != null ? met_on_cash + " / " + closed : "—", formatPercent(stress),
+            x.below_min_commission + " / " + x.bought, pct(x.mean_unspent),
+            x.fee_per_turnover == null ? "—" : (x.fee_per_turnover * 100).toFixed(3) + "%",
+            x.days_with_lot_exclusions + " / " + signals],
+        }))} />
       <p className="py-2 text-xs leading-5 text-muted-foreground">{t(
         `在本档 ${selected.signals} 个选股日中，${e.excluded_stock_days} 个股票日因买不起一手被排除，次日开盘资金不足 ${e.budget_skips} 次。各档独立筛选、买整手、滚动可用现金。两列达标数均以平仓笔数为分母，分别按含费投入和买入前全部现金计算单笔净收益。余量取每次买入后剩余现金占买入前现金的平均比例。成交额含买卖两边，成本含滑点。除近 12 个月外均为全期。未模拟大额成交冲击。`,
         `On ${selected.signals} selection days, ${e.excluded_stock_days} stock-days were excluded by the lot minimum. ${e.budget_skips} skips for insufficient cash at the open. Each balance reruns selection, lots and cash. Targets count closed trades using either entry outlay with fees or all cash before each buy. Cash left is the mean fraction of pre-entry cash unspent. Turnover covers both sides. Costs include slippage. Full history except the 12m column. Market impact is not modeled.`,

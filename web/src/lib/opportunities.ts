@@ -237,6 +237,11 @@ function matchesCase(quote: TargetCase, body: TargetRequest) {
       quote.target !== body.target || quote.cost_model !== body.cost_model ||
       !Number.isFinite(quote.one_lot) || quote.one_lot <= 0) return false;
   if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget && !quote.hypothetical;
+  if (!Number.isSafeInteger(quote.shares) || quote.shares <= 0 || quote.shares % 100 !== 0 ||
+      ![quote.invested, quote.cash_left, quote.buy_fees].every(Number.isFinite) ||
+      quote.invested < quote.one_lot || quote.invested > body.budget || quote.cash_left < 0 || quote.buy_fees < 0 ||
+      Math.abs(quote.invested + quote.cash_left - body.budget) > 1e-7 ||
+      Math.abs(quote.shares * body.entry_cents / 100 + quote.buy_fees - quote.invested) > 1e-7) return false;
   const sale = quote.hypothetical;
   if (body.exit_cents != null) {
     if (!sale || !quote.net_target || !quote.budget_target || sale.price !== body.exit_cents / 100 ||
@@ -246,10 +251,11 @@ function matchesCase(quote: TargetCase, body: TargetRequest) {
         sale.vs_budget_cents !== body.exit_cents - Math.round(quote.budget_target.price * 100) ||
         sale.met !== (sale.vs_net_cents >= 0) || sale.budget_met !== (sale.vs_budget_cents >= 0)) return false;
   } else if (sale) return false;
-  return quote.status === "illustration" && quote.shares > 0 && quote.shares % 100 === 0 &&
-    quote.invested > 0 && quote.invested <= body.budget && quote.cash_left >= 0 && quote.buy_fees >= 0 &&
+  return quote.status === "illustration" &&
     [quote.break_even, quote.nominal, quote.net_target, quote.budget_target].every(sale =>
-      sale?.price > 0 && sale.sell_fees >= 0 && [sale.price, sale.sell_fees, sale.net, sale.profit, sale.budget_return].every(Number.isFinite)) &&
+      sale?.price > 0 && sale.sell_fees >= 0 && sale.price === Math.round(sale.price * 100) / 100 &&
+      [sale.price, sale.sell_fees, sale.net, sale.profit, sale.budget_return].every(Number.isFinite) &&
+      matchesExitCash(sale, quote.shares, quote.invested, body.budget)) &&
     quote.nominal.price === targetPrice(body.entry_cents / 100, body.target) &&
     quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100 &&
     quote.budget_target.price >= quote.net_target.price && quote.budget_target.budget_return >= body.target / 100;
@@ -265,6 +271,8 @@ export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
     if (o.budget !== quote.budget) return true;
     if (o.shares !== quote.shares || o.hypothetical?.profit !== quote.hypothetical?.profit) return false;
     return o.status === "budget_short" || (quote.status === "illustration" &&
+      o.invested === quote.invested && o.cash_left === quote.cash_left &&
+      o.break_even.price === quote.break_even.price && o.nominal.profit === quote.nominal.profit &&
       o.net_target.price === quote.net_target.price && o.budget_target.price === quote.budget_target.price);
   });
 }

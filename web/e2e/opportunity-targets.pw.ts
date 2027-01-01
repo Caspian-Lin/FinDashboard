@@ -20,15 +20,34 @@ test("卖价和预算不写进地址，五档对照只取一次且保留分母�
   await page.getByRole("button", { name: "计算卖价" }).click();
   await expect(page.getByText(/按全部预算 4.03%/)).toContainText("还差 ¥0.13/股");
   await page.getByText("按相同入场价比较五档预算").click();
-  await expect(page.getByRole("table", { name: "五档预算与净目标" })).toContainText("5.12%");
+  const matrix = page.getByRole("table", { name: "五档预算与净目标" });
+  await expect(matrix).toContainText("5.12%");
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 820 });
+    expect(await matrix.evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth &&
+      [...el.querySelectorAll("tbody td")].every(c => c.scrollWidth <= c.clientWidth + 1))).toBe(true);
+  }
   expect(wire.writes()).toHaveLength(1);
   expect(wire.writes()[0].body).toEqual({
     mode: "target", cost_model: "screen", entry_cents: 1000, exit_cents: 1056, target: 5, budget: 5000,
   });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.getByRole("button", { name: "¥5万" }).click();
-  await expect(page.getByText(/按全部预算 5.12%/)).toContainText("高出 ¥0.01/股");
-  expect(wire.writes()[1].body.exit_cents).toBe(1056);
+  await page.context().setOffline(true);
+  try {
+    await matrix.getByRole("button", { name: "查看 50000 元预算" }).click();
+    await expect(page.getByText(/按全部预算 5.12%/)).toContainText("高出 ¥0.01/股");
+    await expect(page.getByLabel("可用预算（元）")).toHaveValue("50000");
+    await expect(page.getByRole("button", { name: "¥5万" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "¥5,000" }).click();
+    await expect(page.getByText(/按全部预算 4.03%/)).toBeVisible();
+    await expect(matrix).toBeVisible();
+    expect(wire.writes()).toHaveLength(1);
+    await page.getByLabel("参考入场价（元）").fill("10.01");
+    await expect(matrix).toHaveCount(0);
+    await expect(page.getByText(/按全部预算 4.03%/)).toHaveCount(0);
+  } finally {
+    await page.context().setOffline(false);
+  }
   expect(page.url()).not.toMatch(/budget|5000|1056|10\.56|exit_cents/);
 });
 

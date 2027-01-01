@@ -68,6 +68,7 @@ test("已完成运行按需读取三档可执行性，受阻日期能回到当�
   await button.click();
   const table = page.getByRole("table", { name: "同一目标的三档资金可行性" });
   await expect(table).toBeVisible();
+  expect(await table.evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await table.getByRole("button", { name: /2023-12-29/ }).click();
   await expect(page).toHaveURL(/date=2023-12-29/);

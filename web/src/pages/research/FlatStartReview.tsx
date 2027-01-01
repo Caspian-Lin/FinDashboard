@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Table } from "@/components/ui/table";
+import { CapitalTable } from "@/components/research/report/CapitalTable";
 import { pct, price } from "@/lib/opportunities";
 import { flatTrades, type FlatStart, type FlatStarts, type ReviewWindow } from "@/lib/single-opportunity";
-import { cn, formatCurrency, formatPercent } from "@/lib/utils";
+import { formatCurrency, formatPercent } from "@/lib/utils";
 import { useText, useTradeStatus } from "./opportunity-labels";
 
 const tableStyle = "whitespace-nowrap text-right text-xs [&_td]:px-2 [&_td]:py-2 [&_th]:px-2 [&_th]:py-2 [&_th]:font-medium [&_tr]:border-b";
@@ -55,22 +56,14 @@ export function StartCosts({ budget, fresh }: { budget: number; fresh: FlatStart
         "Equal equity assumes cash on hand, without a sale. Prior positions, lot rounding and trading dates can change later selections.",
       )}</p>
     </div>
-    <Table className={tableStyle} aria-label={t("区间首日五档现金起步", "Five cash starts in this interval")}>
-      <thead className="bg-muted"><tr>
-        <th scope="col" className="text-left">{t("起始现金", "Cash")}</th>
-        <th scope="col">{t("净收益", "Net")}</th><th scope="col">{t("回撤", "Drawdown")}</th>
-        <th scope="col">{t("按投入达标", "Met on invested")}</th>
-        <th scope="col">{t("按买前现金达标", "Met on cash")}</th>
-        <th scope="col">{t("费用", "Costs")}</th>
-      </tr></thead>
-      <tbody>{fresh.capital_options.map(o => <tr key={o.budget} className={cn(o.budget === budget && "bg-accent")}>
-        <th scope="row" className="text-left">¥{formatCurrency(o.budget, 0)}</th>
-        <td>{formatPercent(o.net)}</td><td>{pct(o.drawdown)}</td>
-        <td>{o.closed ? o.met + " / " + o.closed : "—"}</td>
-        <td>{o.closed ? o.met_on_cash + " / " + o.closed : "—"}</td>
-        <td>¥{formatCurrency(o.fees)}</td>
-      </tr>)}</tbody>
-    </Table>
+    <CapitalTable label={t("区间首日五档现金起步", "Five cash starts in this interval")} current={budget}
+      columns={[t("起始现金", "Cash"), t("净收益", "Net"), t("回撤", "Drawdown"),
+        t("按投入达标", "Met on invested"), t("按买前现金达标", "Met on cash"), t("费用", "Costs")]}
+      rows={fresh.capital_options.map(o => ({
+        budget: o.budget,
+        values: [formatPercent(o.net), pct(o.drawdown), o.closed ? o.met + " / " + o.closed : "—",
+          o.closed ? o.met_on_cash + " / " + o.closed : "—", "¥" + formatCurrency(o.fees)],
+      }))} />
     <p className="pt-2 text-xs leading-5">{t("所选本金期末资产", "Ending equity at selected balance")} ¥{formatCurrency(fresh.ending_equity)}
       {" · "}{t("最低佣金触发 / 成交", "Minimum fees / fills")} {fresh.minimum_charged} / {fresh.fills}
       {" · "}{t("平均买入余款", "Average cash left")} {pct(fresh.mean_unspent)}

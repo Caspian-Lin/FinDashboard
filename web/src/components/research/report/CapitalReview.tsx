@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Table } from "@/components/ui/table";
+import { CapitalTable } from "./CapitalTable";
 import { useT } from "@/i18n";
 import { fetchJSON } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
@@ -109,33 +109,29 @@ export function CapitalReview(props: Props) {
           zh: "没有三档输入一致的可比记录，无法判断资金是否足够。",
           en: "No matched observations for all three balances. Funding adequacy is unknown.",
         })}</p> : <>
-          <Table className="whitespace-nowrap text-right text-xs [&_td]:px-2 [&_td]:py-1 [&_th]:p-2 [&_tr]:border-b"
-            aria-label={tl({ zh: "同一目标的三档资金可行性", en: "Capital feasibility for identical targets" })}>
-            <thead className="bg-muted"><tr>
-              <th scope="col" className="text-left">{tl({ zh: "本金", en: "Capital" })}</th>
-              <th scope="col">{tl({ zh: "可执行", en: "Feasible" })}</th>
-              <th scope="col">{tl({ zh: "受阻", en: "Blocked" })}</th>
-              <th scope="col">{tl({ zh: "含整手限制", en: "Min. lot flagged" })}</th>
-              <th scope="col">{tl({ zh: "解除 / 新增", en: "Resolved / new" })}</th>
-              <th scope="col">{tl({ zh: "平均资金利用率", en: "Avg. utilization" })}</th>
-              <th scope="col">{tl({ zh: "平均预计费用", en: "Avg. est. costs" })}</th>
-              <th scope="col">{tl({ zh: "首次受阻", en: "First blocked" })}</th>
-            </tr></thead>
-            <tbody>{data.tiers.map((tier, i) => {
+          <CapitalTable label={tl({ zh: "同一目标的三档资金可行性", en: "Capital feasibility for identical targets" })}
+            columns={[
+              tl({ zh: "本金", en: "Capital" }), tl({ zh: "可执行", en: "Feasible" }),
+              tl({ zh: "受阻", en: "Blocked" }), tl({ zh: "含整手限制", en: "Min. lot flagged" }),
+              tl({ zh: "解除 / 新增", en: "Resolved / new" }), tl({ zh: "平均资金利用率", en: "Avg. utilization" }),
+              tl({ zh: "平均预计费用", en: "Avg. est. costs" }), tl({ zh: "首次受阻", en: "First blocked" }),
+            ]}
+            rows={data.tiers.map((tier, i) => {
               const failure = tier.first_blocked;
-              return <tr key={tier.tier}>
-                <th scope="row" className="text-left">¥{formatCurrency(tier.capital, 0)}</th>
-                <td>{tier.feasible} / {data.assessed}</td><td>{tier.blocked}</td><td>{tier.minimum_lot}</td>
-                <td>{i ? tier.resolved_vs_lowest + " / " + tier.additional_vs_lowest : "—"}</td>
-                <td>{tier.mean_cash_utilization == null ? "—" : (tier.mean_cash_utilization * 100).toFixed(2) + "%"}</td>
-                <td>{tier.mean_estimated_costs == null ? "—" : "¥" + formatCurrency(tier.mean_estimated_costs)}</td>
-                <td>{failure ? <button type="button" className="min-h-10 text-primary underline underline-offset-4"
-                  onClick={() => pickDay(failure.day)}>
-                  {failure.day}{failure.example ? " · " + failure.example : ""}
-                </button> : "—"}</td>
-              </tr>;
-            })}</tbody>
-          </Table>
+              return {
+                budget: tier.capital,
+                values: [
+                  tier.feasible + " / " + data.assessed, tier.blocked, tier.minimum_lot,
+                  i ? tier.resolved_vs_lowest + " / " + tier.additional_vs_lowest : "—",
+                  tier.mean_cash_utilization == null ? "—" : (tier.mean_cash_utilization * 100).toFixed(2) + "%",
+                  tier.mean_estimated_costs == null ? "—" : "¥" + formatCurrency(tier.mean_estimated_costs),
+                  failure ? <button type="button" className="min-h-10 text-primary underline underline-offset-4"
+                    onClick={() => pickDay(failure.day)}>
+                    {failure.day}{failure.example ? " · " + failure.example : ""}
+                  </button> : "—",
+                ],
+              };
+            })} />
           <p>{tl({
             zh: "解除和新增均与 10 万元档逐次比较。受阻还可能来自成交容量、可交易状态等限制。点日期核对原决策。",
             en: "Resolved and new blocks are relative to ¥100k for each decision. Trading status or volume can also block sizing. Select a date to review the original decision.",

@@ -17,6 +17,13 @@
   display: none;
 }
 
+.capital-table td,
+.capital-table th {
+  padding-block: 0.5rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 @container (max-width: 46rem) {
   .same-period-table,
   .same-period-table tbody {
@@ -66,6 +73,32 @@
     display: block;
     margin-bottom: 0.125rem;
     white-space: normal;
+  }
+
+  .capital-table tbody tr {
+    align-items: end;
+    padding: 0.25rem;
+  }
+
+  .capital-table th[scope="row"] {
+    display: block;
+    grid-column: auto;
+  }
+
+  .capital-table td[colspan] {
+    grid-column: 2 / -1;
+  }
+
+  .capital-table .same-period-label {
+    font-weight: 400;
+  }
+
+  .capital-table th:has(button) {
+    padding-block: 0;
+  }
+
+  .capital-table th:has(button) .same-period-label {
+    display: none;
   }
 }
 

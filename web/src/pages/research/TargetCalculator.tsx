@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Table } from "@/components/ui/table";
+import { CapitalTable } from "@/components/research/report/CapitalTable";
 import { ApiError } from "@/lib/api";
 import { matchesTarget, pct, price, quoteTarget, type TargetQuote, type TargetRequest } from "@/lib/opportunities";
 import { useText } from "./opportunity-labels";
@@ -12,7 +12,7 @@ import { OpportunityBudgets } from "./OpportunityBudgets";
 // lot down to the nearest cent would make the budget warning self-contradictory.
 const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
-function BudgetOutcomes({ quote }: { quote: TargetQuote }) {
+function BudgetOutcomes({ quote, choose }: { quote: TargetQuote; choose: (value: string) => void }) {
   const t = useText();
   const [open, setOpen] = useState(false);
   if (!quote.capital_options) return null;
@@ -24,27 +24,24 @@ function BudgetOutcomes({ quote }: { quote: TargetQuote }) {
       <p className="pb-2 text-xs leading-5">{quote.exit_cents != null
         ? t(`假设以 ¥${price(quote.exit_cents / 100)} 全部卖出。`, `Assume one sale at ¥${price(quote.exit_cents / 100)}. `)
         : t("假设按名义涨幅对应的价格卖出。", "Assume a sale at the nominal target. ")}
-        {t(`下表两种最低卖价均以净赚 ${quote.target}% 为目标。`, `Each required price targets ${quote.target}% after costs.`)}
+        {t(`下表两种最低卖价均以净赚 ${quote.target}% 为目标。点预算金额可查看该档费用与盈亏。`,
+          `Each required price targets ${quote.target}% after costs. Select a budget to review costs and P/L.`)}
       </p>
-      <Table aria-label={t("五档预算与净目标", "Budgets and net targets")}
-        className="whitespace-nowrap text-right text-xs tabular-nums [&_td]:p-2 [&_th]:p-2 [&_th]:font-medium [&_tr]:border-b">
-        <thead className="bg-muted"><tr><th scope="col" className="text-left">{t("预算", "Budget")}</th>
-          <th scope="col">{t("股数", "Shares")}</th><th scope="col">{t("预算净收益", "Net on budget")}</th>
-          <th scope="col">{t("按投入最低卖价", "Min. on invested")}</th><th scope="col">{t("按预算最低卖价", "Min. on budget")}</th>
-          <th scope="col">{t("余款占比", "Idle cash")}</th>
-        </tr></thead>
-        <tbody>{quote.capital_options.map(o => <tr key={o.budget} className={o.budget === quote.budget ? "bg-accent" : undefined}>
-          <th scope="row" className="text-left">¥{o.budget.toLocaleString("en-US")}</th>
-          {o.status === "budget_short" ? <td colSpan={5} className="text-left">
-            {t("不足一手，还差", "Below one lot, short by")} ¥{money.format(o.one_lot - o.budget)}
-          </td> : <>
-            <td>{o.shares.toLocaleString("en-US")}</td>
-            <td>{pct((o.hypothetical ?? o.nominal).budget_return)}</td>
-            <td>¥{price(o.net_target.price)}</td><td>¥{price(o.budget_target.price)}</td>
-            <td>{pct(o.cash_left / o.budget)}</td>
-          </>}
-        </tr>)}</tbody>
-      </Table>
+      <CapitalTable label={t("五档预算与净目标", "Budgets and net targets")} current={quote.budget}
+        columns={[t("预算", "Budget"), t("股数", "Shares"), t("预算净收益", "Net on budget"),
+          t("按投入最低卖价", "Min. on invested"), t("按预算最低卖价", "Min. on budget"), t("余款占比", "Idle cash")]}
+        rows={quote.capital_options.map(o => ({
+          budget: o.budget,
+          heading: <button type="button" className="min-h-9 text-primary underline underline-offset-4"
+            aria-pressed={o.budget === quote.budget} onClick={() => choose(String(o.budget))}
+            aria-label={t(`查看 ${o.budget} 元预算`, `Review budget of ${o.budget} CNY`)}>
+            ¥{o.budget.toLocaleString("en-US")}
+          </button>,
+          values: o.status === "budget_short"
+            ? t("不足一手，还差", "Below one lot, short by") + " ¥" + money.format(o.one_lot - o.budget)
+            : [o.shares.toLocaleString("en-US"), pct((o.hypothetical ?? o.nominal).budget_return),
+              "¥" + price(o.net_target.price), "¥" + price(o.budget_target.price), pct(o.cash_left / o.budget)],
+        }))} />
     </>}
   </details>;
 }
@@ -132,12 +129,27 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
   const initial = !edited && close != null && preview && matchesTarget(preview, {
     mode: "target", cost_model: costModel, entry_cents: Math.round(close * 100), budget, target,
   }) ? preview : undefined;
-  const current = quote.data ?? initial;
+  const response = quote.data ?? initial;
+  // Only a complete, validated quote can be re-used. Editing any field detaches it.
+  const selected = response?.capital_options?.find(o => o.budget === Number(cash));
+  const current = selected ? { ...selected, capital_options: response?.capital_options }
+    : response?.budget === Number(cash) ? response : undefined;
   const update = () => {
     // Detach from an in-flight request too. Its result belongs to the old inputs.
     quote.reset();
     setError(null);
     setEdited(true);
+  };
+  const choose = (value: string) => {
+    if (value === cash) return;
+    setCash(value);
+    if (current?.capital_options?.some(o => o.budget === Number(value))) return;
+    update();
+    // Legacy quotes and observation previews only describe the original budget.
+    if (current) quote.mutate({
+      mode: "target", cost_model: costModel, entry_cents: current.entry_cents, target: current.target, budget: Number(value),
+      ...(current.exit_cents != null && { exit_cents: current.exit_cents }),
+    });
   };
   const calculate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -175,7 +187,7 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
             <option value="screen">{t("自选与扫描 · 规则 C", "Watchlist & scan · Rule C")}</option>
           </select>
         </label>}
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] items-end gap-2 text-xs [&_label]:min-w-0 [&_label]:space-y-1">
+        <div className="grid grid-cols-2 items-end gap-2 text-xs sm:grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] [&_label]:min-w-0 [&_label]:space-y-1">
           <label><span>{t("参考入场价（元）", "Entry (CNY)")}</span>
             <Input className="h-11 sm:h-9" name="entry" inputMode="decimal"
               defaultValue={close?.toFixed(2)} aria-invalid={error === "entry"} placeholder={t("输入价格", "Enter price")} /></label>
@@ -188,19 +200,11 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
           <label><span>{t("假设卖价（元，选填）", "Exit (CNY, optional)")}</span>
             <Input className="h-11 sm:h-9" name="exit" inputMode="decimal"
               aria-invalid={error === "exit"} placeholder={t("可留空", "Optional")} /></label>
-          <Button type="submit" variant="outline" className="h-11 sm:h-9" disabled={quote.isPending}>
+          <Button type="submit" variant="outline" className="col-span-full h-11 sm:col-auto sm:h-9" disabled={quote.isPending}>
             {quote.isPending ? t("计算中…", "Calculating…") : t("计算卖价", "Calculate")}
           </Button>
         </div>
-        <OpportunityBudgets value={cash} choose={value => {
-          if (value === cash) return;
-          update();
-          setCash(value);
-          if (current) quote.mutate({
-            mode: "target", cost_model: costModel, entry_cents: current.entry_cents, target: current.target, budget: Number(value),
-            ...(current.exit_cents != null && { exit_cents: current.exit_cents }),
-          });
-        }} />
+        <OpportunityBudgets value={cash} choose={choose} />
         {error && <p role="alert" className="text-xs">{error === "entry" || error === "exit"
           ? t("请输入 0.01 至 1,000,000 元的价格，最多两位小数。", "Enter ¥0.01 to ¥1,000,000, up to two decimals.")
           : error === "budget" ? t("预算须为 1 至 500,000 的整数。", "Enter a whole budget from 1 to 500,000.")
@@ -209,7 +213,7 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
       {quote.isError && <p role="alert">{unsupported
         ? t("当前服务不支持此试算，请核对版本与输入。", "Check the service version and inputs. This calculation is unavailable.")
         : t("无法核对试算结果，请重新计算。", "Could not verify the result. Recalculate to try again.")}</p>}
-      {current?.capital_options && <BudgetOutcomes quote={current} />}
+      {current?.capital_options && <BudgetOutcomes quote={current} choose={choose} />}
       {current && <QuoteResult quote={current} close={close} />}
       <p className="text-xs leading-5 text-muted-foreground">{costModel === "single"
         ? t("单持仓费用。每边含 0.001% 过户费，单边费用按分结算。", "Single-account costs include 0.001% transfer per side, rounded to cents per side.")

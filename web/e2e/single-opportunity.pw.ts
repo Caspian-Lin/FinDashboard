@@ -113,6 +113,9 @@ test("空仓起步在窄屏保留本金与区间，独立加载记录并可重�
   await expect(flat).toHaveAttribute("aria-pressed", "true");
   await panel.getByText(/五档本金与同等市值对照/).click();
   await expect(panel.getByText("+0.76%")).toBeVisible();
+  const balances = panel.getByRole("table", { name: "区间首日五档现金起步" });
+  await expect(balances.getByRole("columnheader", { name: "费用" })).toHaveCount(1);
+  expect(await balances.evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth)).toBe(true);
   expect(loads).toBe(0);
   await panel.getByText(/核对空仓起步/).click();
   await expect(panel.getByRole("alert")).toContainText("区间记录无法核对");

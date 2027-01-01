@@ -37,17 +37,23 @@ it("自定卖价同时比较五档本金，切换保留卖价，编辑时清除�
   expect(requests).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "¥5万" }));
   expect(await screen.findByRole("status")).toHaveTextContent("达标，高出 ¥0.01/股");
-  expect(JSON.parse(String(requests.mock.calls[1][1].body))).toMatchObject({ exit_cents: 1056, budget: 50000 });
+  expect(screen.getByLabelText("可用预算（元）")).toHaveValue("50000");
+  expect(within(table).getByRole("button", { name: "查看 50000 元预算" })).toHaveAttribute("aria-pressed", "true");
+  await user.click(within(table).getByRole("button", { name: "查看 10000 元预算" }));
+  expect(screen.getByRole("status")).toHaveTextContent("按全部预算 4.66%");
+  await user.click(within(table).getByRole("button", { name: "查看 50000 元预算" }));
+  expect(requests).toHaveBeenCalledTimes(1);
   await user.clear(exit);
   expect(screen.queryByRole("status")).toBeNull();
   await user.type(exit, "9.501");
   await user.click(submit);
   expect(screen.getByRole("alert")).toHaveTextContent("最多两位小数");
-  expect(requests).toHaveBeenCalledTimes(2);
+  expect(requests).toHaveBeenCalledTimes(1);
   await user.clear(exit);
   await user.type(exit, "9.50");
   await user.click(submit);
   expect(await screen.findByRole("status")).toHaveTextContent("¥-2,620.765");
+  expect(JSON.parse(String(requests.mock.calls[1][1].body))).toMatchObject({ exit_cents: 950, budget: 50000 });
 });
 
 it("拒收卖价、目标差额或档位混用", () => {
@@ -61,6 +67,43 @@ it("拒收卖价、目标差额或档位混用", () => {
   expect(matchesTarget(quote, quote5k)).toBe(false);
   const changed = { ...quote.hypothetical!, profit: quote.hypothetical!.profit + 1 };
   expect(matchesTarget({ ...quote, hypothetical: changed }, expected)).toBe(false);
+  // A switch may use any row, even one that wasn't initially selected.
+  const others = quote.capital_options!;
+  const last = others[4];
+  if (last.status !== "illustration") throw new Error("missing quote");
+  for (const replaced of [
+    { ...last, cash_left: last.cash_left + 1 },
+    { ...last, buy_fees: last.buy_fees + 1 },
+    { ...last, nominal: { ...last.nominal, profit: last.nominal.profit + 1 } },
+    { ...last, break_even: { ...last.break_even, price: last.break_even.price + 0.001 } },
+  ]) {
+    expect(matchesTarget({ ...quote, capital_options: [...others.slice(0, 4), replaced] }, expected)).toBe(false);
+  }
+});
+
+it("自填预算不足一手仍可切换到可买的档位，修改费率或价格后不沿用旧报价", async () => {
+  const onlyPresets = quoteAtExit().capital_options;
+  const short: TargetQuote = {
+    mode: "target", verified: false, filled: false, entry_cents: 1000, budget: 1000, target: 5,
+    cost_model: "screen", exit_cents: 1056, shares: 0, one_lot: 1006, status: "budget_short",
+    capital_options: onlyPresets,
+  };
+  const fetcher = vi.fn(async () => Response.json(short));
+  vi.stubGlobal("fetch", fetcher);
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={new QueryClient()}>
+    <TargetCalculator budget={1000} target={5} costModel="screen" standalone />
+  </QueryClientProvider>);
+  await user.type(screen.getByLabelText("参考入场价（元）"), "10");
+  await user.type(screen.getByLabelText("假设卖价（元，选填）"), "10.56");
+  await user.click(screen.getByRole("button", { name: "计算卖价" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("还差 ¥6.00");
+  await user.click(screen.getByRole("button", { name: "¥5万" }));
+  expect(screen.getByRole("status")).toHaveTextContent("按全部预算 5.12%");
+  await user.selectOptions(screen.getByLabelText("费用口径"), "single");
+  await user.click(screen.getByRole("button", { name: "¥5,000" }));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 it("极端价格比按成交金额校验浮点精度，达标差值仍精确到分", () => {
