@@ -9,7 +9,7 @@ from typing import Any, Literal
 import numpy as np
 
 from finboard_app.cash_reference import CASH_VERSION, cash_returns
-from finboard_backtest.opportunities import COST, Plan
+from finboard_backtest.opportunities import COST, Plan, buy_cost
 from finboard_backtest.opportunity_data import (
     CLOCK,
     Sample,
@@ -238,13 +238,51 @@ def _comparison(net: Vector, reference: Vector) -> Row:
     }
 
 
+def _invested(events: dict[str, Vector], index: Vector | slice, budget: int) -> Vector:
+    """Use the paired screen's original lots and unrounded charges, never resize a trade."""
+    shares = events["shares"][index]
+    paid = buy_cost(events["entry"][index] * shares)
+    if not (
+        (shares > 0)
+        & (shares % 100 == 0)
+        & (events["entry"][index] > 0)
+        & np.isfinite(paid)
+        & (paid <= budget + 1e-8)
+        & np.isfinite(events["net"][index])
+        & np.isfinite(events["hold"][index])
+    ).all():
+        raise ValueError("opportunity_budget_mismatch")
+    return paid
+
+
+def budget_case(events: dict[str, Vector], index: int, plan: Plan) -> Row:
+    """An early indicative exit alone does not establish either paired return."""
+    if events["status"][index] != "closed":
+        return {"invested": None, "budget_return": None, "budget_hold": None, "budget_met": None}
+    paid = float(_invested(events, slice(index, index + 1), plan.budget)[0])
+    fraction = paid / plan.budget
+    net = float(events["net"][index]) * fraction
+    return {
+        "invested": paid,
+        "budget_return": net,
+        "budget_hold": float(events["hold"][index]) * fraction,
+        "budget_met": net >= plan.target / 100 - 1e-12,
+    }
+
+
 def target_review(
-    days: Vector, events: dict[str, Vector], target: int, openings: Vector | None = None
+    days: Vector,
+    events: dict[str, Vector],
+    target: int,
+    openings: Vector | None = None,
+    *,
+    budget: int | None = None,
 ) -> Row:
     """Split the same non-overlapping signals by observation day, never by exit.
 
     The last 365 calendar days end at the pinned observation, even if newer data
     was requested for a separate follow-up. The sample grid may start later.
+    Older callers without a recorded budget get only the invested basis.
     """
     first_recent = int(np.searchsorted(days, days[-1] - np.timedelta64(364, "D")))
     references = _references(days, events, openings)
@@ -256,9 +294,24 @@ def target_review(
         closed = signals & (events["status"] == "closed")
         net = events["net"][closed]
         hold = events["hold"][closed]
-        # _net computes a float ratio. Allow only machine noise at exact equality.
-        met = net >= target / 100 - 1e-12
-        return {
+
+        def outcomes(returns: Vector, at_expiry: Vector) -> Row:
+            # _net computes a float ratio. Allow only machine noise at exact equality.
+            met = returns >= target / 100 - 1e-12
+            return {
+                "confirmed_met": int((confirmed[closed] & met).sum()),
+                "met": int(met.sum()),
+                "met_rate": float(met.mean()) if len(returns) else None,
+                "mean_net": float(returns.mean()) if len(returns) else None,
+                "mean_hold": float(at_expiry.mean()) if len(returns) else None,
+                "mean_delta": float((returns - at_expiry).mean()) if len(returns) else None,
+                "worst_net": float(returns.min()) if len(returns) else None,
+                "comparisons": {
+                    key: _comparison(returns, data[closed]) for key, data in references.items()
+                },
+            }
+
+        row: Row = {
             "start": str(days[start]),
             "end": str(days[stop - 1]),
             "last_signal": str(days[events["day"][signals][-1]]) if signals.any() else None,
@@ -270,20 +323,21 @@ def target_review(
             "closed": len(net),
             "wins": int((net > 0).sum()),
             "confirmed_closed": int(confirmed[closed].sum()),
-            "confirmed_met": int((confirmed[closed] & met).sum()),
-            "met": int(met.sum()),
-            "met_rate": float(met.mean()) if len(net) else None,
-            "mean_net": float(net.mean()) if len(net) else None,
-            "mean_hold": float(hold.mean()) if len(net) else None,
-            "mean_delta": float((net - hold).mean()) if len(net) else None,
-            "worst_net": float(net.min()) if len(net) else None,
-            "comparisons": {
-                key: _comparison(net, data[closed]) for key, data in references.items()
-            },
+            **outcomes(net, hold),
         }
+        if budget is not None:
+            # Idle cash earns zero. Scale both exits trade by trade, while a
+            # market or cash alternative uses the whole available amount.
+            fraction = _invested(events, closed, budget) / budget
+            row["on_budget"] = {
+                **outcomes(net * fraction, hold * fraction),
+                "mean_unspent": float(np.maximum(0, 1 - fraction).mean()) if len(net) else None,
+            }
+        return row
 
     return {
         "target": target,
+        **({"budget": budget} if budget is not None else {}),
         "basis": "signal_day",
         "benchmark": CLOCK,
         "cash_version": CASH_VERSION,

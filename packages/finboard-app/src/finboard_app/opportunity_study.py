@@ -26,6 +26,7 @@ from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_app.opportunity_targets import (
     CostModel,
     benchmark_openings,
+    budget_case,
     observed_progress,
     target_quote,
     target_review,
@@ -434,7 +435,7 @@ def _review(
     if scan:
         return result
 
-    result["target_review"] = target_review(t.days, scored, p.target, openings)
+    result["target_review"] = target_review(t.days, scored, p.target, openings, budget=p.budget)
     if hit:
         result["flat_open"] = target_quote(
             entry_cents=round(float(price) * 100),
@@ -484,6 +485,7 @@ def _review(
                 "exit_price": number(t.opening[sale]) if sale >= 0 else None,
                 "net": number(scored["net"][j]),
                 "hold": number(scored["hold"][j]),
+                **budget_case(scored, j, p),
             }
         )
     return result
@@ -511,12 +513,14 @@ def _follow(t: Tape, updated: Tape, p: Plan) -> Row:
         "status": str(event["status"][0]),
         "observed": observed_progress(updated, event, 0, p),
         "entry": number(event["entry"][0]),
+        "shares": int(event["shares"][0]),
         "target": number(event["target"][0]),
         "exit_day": session("exit"),
         "touch": session("touch"),
         "confirmation": session("confirm"),
         "net": number(event["net"][0]),
         "hold": number(event["hold"][0]),
+        **budget_case(event, 0, p),
     }
 
 

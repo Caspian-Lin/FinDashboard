@@ -18,6 +18,7 @@ from finboard_app.cash_reference import cash_returns
 from finboard_app.opportunity_study import OpportunityRequest, _follow, _review
 from finboard_app.opportunity_targets import (
     CostModel,
+    budget_case,
     observed_progress,
     target_quote,
     target_review,
@@ -174,7 +175,7 @@ def test_recent_window_uses_signal_day_and_keeps_incomplete_observations() -> No
     index = np.full(len(t.days), 2000.0)
     index[94:98] = [5000, 4000, 6000, 4200]  # Only the two execution opens count.
     index[118] = 0  # One dropped price invalidates this period, not the prior period.
-    review = target_review(t.days, events, 5, index)
+    review = target_review(t.days, events, 5, index, budget=5000)
     assert review["recent"]["start"] == str(t.days[95])
     assert review["earlier"]["end"] == str(t.days[94])
     assert review["earlier"]["met_rate"] == 1
@@ -184,11 +185,26 @@ def test_recent_window_uses_signal_day_and_keeps_incomplete_observations() -> No
     assert earlier["market"]["mean"] == pytest.approx(0.05)
     assert earlier["market"]["excess"] == pytest.approx(events["net"][0] - 0.05)
     assert earlier["market"]["beats"] == 1
+    # ¥4,009 of the ¥5,000 budget bought 400 shares. +5% on the outlay,
+    # but less than +5% on all cash. The index uses the entire alternative.
+    assert review["budget"] == 5000
+    whole = review["earlier"]["on_budget"]
+    assert whole["mean_unspent"] == pytest.approx(991 / 5000)
+    assert whole["mean_net"] == pytest.approx(events["net"][0] * 4009 / 5000)
+    assert whole["mean_hold"] == pytest.approx(events["hold"][0] * 4009 / 5000)
+    assert whole["mean_delta"] == pytest.approx(whole["mean_net"] - whole["mean_hold"])
+    assert whole["met"] == whole["met_rate"] == whole["confirmed_met"] == 0
+    assert whole["comparisons"]["market"]["mean"] == pytest.approx(0.05)
+    assert whole["comparisons"]["market"]["excess"] == pytest.approx(whole["mean_net"] - 0.05)
+    assert whole["comparisons"]["market"]["beats"] == 0
     rates = cash_returns(
         date(2024, 1, 1) + timedelta(days=94), date(2024, 1, 1) + timedelta(days=96)
     )
     for key, rate in rates.items():
         assert earlier[key]["mean"] == rate
+        assert whole["comparisons"][key]["mean"] == rate
+        assert rate is not None
+        assert whole["comparisons"][key]["excess"] == pytest.approx(whole["mean_net"] - rate)
     recent = review["recent"]
     assert (recent["total"], recent["paths"], recent["closed"]) == (4, 3, 2)
     assert (recent["touched"], recent["confirmed"], recent["confirmed_closed"]) == (3, 2, 1)
@@ -204,9 +220,86 @@ def test_recent_window_uses_signal_day_and_keeps_incomplete_observations() -> No
         "beats": None,
     }
     assert recent["comparisons"]["treasury"]["paired"] == 2
+    assert recent["on_budget"]["comparisons"]["market"] == recent["comparisons"]["market"]
     assert review["all"]["comparisons"]["market"]["paired"] == 2
     assert review["all"]["comparisons"]["market"]["excess"] is None
     assert review["all"]["met_rate"] == pytest.approx(2 / 3)
+    assert review["all"]["on_budget"]["met_rate"] == pytest.approx(1 / 3)
+
+
+def test_budget_scales_paired_exits_before_averaging_and_preserves_original_lots() -> None:
+    t = _tape(70)
+    t.opening[11] = 10.6
+    t.close[21] = t.opening[22] = 16
+    t.up[22] = 17.6
+    t.opening[32] = 15
+    events = evaluate(t, np.array([0, 21, 69]), Plan())
+    assert list(events["shares"]) == [400, 300, 0]
+    original = {k: v.copy() for k, v in events.items()}
+    market = np.full(len(t.days), 100.0)
+    data = target_review(t.days, events, 5, market, budget=5000)["all"]
+    whole = data["on_budget"]
+    expected = events["net"][:2] * np.array([4009, 4809.8]) / 5000
+    assert whole["mean_net"] == pytest.approx(expected.mean())
+    assert whole["worst_net"] == pytest.approx(expected.min())
+    assert whole["mean_unspent"] == pytest.approx(1 - (4009 + 4809.8) / 10000)
+    assert whole["mean_net"] != pytest.approx(data["mean_net"] * (1 - whole["mean_unspent"]))
+    assert whole["comparisons"]["market"]["paired"] == data["closed"] == 2
+    assert whole["comparisons"]["market"]["beats"] == data["wins"] == 1
+    for k, v in original.items():
+        np.testing.assert_array_equal(events[k], v)
+    with pytest.raises(ValueError, match="opportunity_budget_mismatch"):
+        target_review(t.days, events, 5, market, budget=4500)
+
+
+@pytest.mark.parametrize(
+    ("budget", "quantity", "paid", "profit", "met"),
+    [(5000, 300, 4815.806, 245.042, False), (50000, 3100, 49726.5606, 2604.7998, True)],
+)
+def test_same_openings_have_distinct_follow_and_example_budget_returns(
+    budget: int, quantity: int, paid: float, profit: float, met: bool
+) -> None:
+    # 000001.SZ on 2022-01-28: preserve the entry and exit references.
+    before = _tape(27)
+    after = _tape(38)
+    for t in (before, after):
+        t.close[:] = 17.5
+        t.close[22:27] = [17.2, 16.9, 16.6, 16.3, 16]
+        t.up[:] = 19
+        t.down[:] = 14
+        t.opening[:] = 16.02
+        t.high[:] = t.close
+    after.close[28] = after.high[28] = 16.9
+    after.opening[29] = 16.92
+    after.opening[37] = 16.66
+    p = Plan(budget=budget)
+    follow = _follow(before, after, p)
+    report = _review(after, p, "C", scan=False)
+    assert report is not None
+    example = next(r for r in report["examples"] if r["day"] == str(before.days[-1]))
+    for case in (example, follow):
+        assert case["status"] == "closed"
+        assert case["shares"] == quantity
+        assert case["invested"] == pytest.approx(paid)
+        assert case["net"] == pytest.approx(profit / paid)
+        assert case["net"] >= 0.05
+        assert case["budget_return"] == pytest.approx(profit / budget)
+        assert case["budget_met"] is met
+        assert case["budget_hold"] == pytest.approx(case["hold"] * paid / budget)
+    assert report["target_review"]["budget"] == budget
+    assert report["target_review"]["all"]["on_budget"]["met"] == int(met)
+
+
+def test_exact_budget_boundary_reuses_realized_not_requoted_quantity() -> None:
+    events = evaluate(_tape(), np.array([0]), Plan())
+    # Deliberately use one original lot and a tiny float error at the threshold.
+    events["shares"][0] = 100
+    events["net"][0] = 250 / 1006 - 1e-15
+    result = budget_case(events, 0, Plan())
+    assert result["invested"] == 1006
+    assert result["budget_return"] == pytest.approx(0.05)
+    assert result["budget_met"] is True
+    assert target_review(_tape().days, events, 5, budget=5000)["all"]["on_budget"]["met"] == 1
 
 
 def test_cash_reference_stops_at_coverage_and_uses_the_entry_date() -> None:
@@ -233,10 +326,16 @@ def test_empty_slice_is_not_zero_and_signal_day_gets_only_a_hypothetical_quote()
     assert row
     assert row["matched"]
     review = row["target_review"]
+    assert "on_budget" not in target_review(t.days, evaluate(t, np.array([26]), Plan()), 5)["all"]
     assert review["earlier"] is None
     assert review["recent"] == review["all"]
     assert review["recent"]["met_rate"] is review["recent"]["worst_net"] is None
     assert review["recent"]["last_exit"] is review["recent"]["mean_delta"] is None
+    empty = review["recent"]["on_budget"]
+    assert empty["met_rate"] is empty["mean_net"] is empty["mean_unspent"] is None
+    assert empty["comparisons"]["market"]["excess"] is None
+    assert row["examples"][0]["budget_return"] is None
+    assert row["examples"][0]["budget_met"] is None
     assert row["flat_open"]["entry_cents"] == 910
     assert row["flat_open"]["filled"] is False
     assert row["examples"][0]["entry"] is None
@@ -341,6 +440,7 @@ def test_early_exit_reference_survives_a_later_corporate_action_or_failed_contro
         result = _follow(before, later, plan)
         assert result["status"] in {"incomplete_path", "exit_unavailable"}
         assert result["exit_day"] is result["net"] is result["hold"] is None
+        assert result["budget_return"] is result["budget_hold"] is result["budget_met"] is None
         visible = result["observed"]
         assert visible["state"] == "exit_reference"
         assert visible["trigger"] == "confirmation"

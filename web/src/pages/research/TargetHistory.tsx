@@ -1,5 +1,11 @@
-import { pct, type TargetPeriod, type TargetReview } from "@/lib/opportunities";
+import { useState } from "react";
+import {
+  matchesBudgetCase, matchesBudgetReview, pct, type PairedOutcome, type TargetPeriod, type TargetReview,
+} from "@/lib/opportunities";
+import { formatCurrency } from "@/lib/utils";
 import { useText } from "./opportunity-labels";
+
+const entryAmount = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 function Count({ label, hits, total }: { label: string; hits: number; total: number }) {
   return <div>
@@ -11,7 +17,7 @@ function Count({ label, hits, total }: { label: string; hits: number; total: num
   </div>;
 }
 
-function PeriodComparison({ report }: { report: TargetReview }) {
+function PeriodComparison({ report, hasBudget }: { report: TargetReview; hasBudget: boolean }) {
   const t = useText();
   const { all, earlier, recent } = report;
   const periods: [string, TargetPeriod][] = earlier
@@ -48,6 +54,8 @@ function PeriodComparison({ report }: { report: TargetReview }) {
             {periods.map(([label, row]) => <td key={label}>{pct(row.worst_net)}</td>)}</tr>
           <tr><th scope="row" className="text-left">{t("到期均值", "Hold avg.")}</th>
             {periods.map(([label, row]) => <td key={label}>{pct(row.mean_hold)}</td>)}</tr>
+          {hasBudget && <tr><th scope="row" className="text-left">{t("平均未投入", "Avg. idle")}</th>
+            {periods.map(([label, row]) => <td key={label}>{pct(row.on_budget?.mean_unspent)}</td>)}</tr>}
           {references.map(([key, name]) => <tr key={key}>
             <th scope="row" className="text-left">{name}
               <span className="block text-muted-foreground">{t("超额 / 跑赢", "Diff. / wins")}</span></th>
@@ -80,19 +88,69 @@ function PeriodComparison({ report }: { report: TargetReview }) {
         "以观察日归组，退出可能跨组。仅使用截至原观察日的行情。未完成、无法买入和退出受阻的记录保留在观察数中。历史比例不能预测未来。",
         "Grouped by signal date. Exits may fall in a later period. Data stops at the original cutoff. Signals include pending, skipped and blocked cases. Historical rates are not forecasts.",
       )}</p>
+      {hasBudget && <p>{t(
+        "平均未投入只看已配对退出，逐笔计算买入后剩余现金占预算的比例。按全部预算比较时，假设替代方案将全部资金用于指数或现金参照。",
+        "Idle cash is the mean share of each paired trade’s budget left after entry. On the budget basis the alternative allocates the entire amount to the index or cash reference.",
+      )}</p>}
     </details>
   </div>;
 }
 
-export function TargetHistory({ report }: { report: TargetReview }) {
+/** A follow-up and a historical example must show the same two denominators. */
+export function PairedReturns({ row, budget, target }: {
+  row: PairedOutcome; budget: number; target: number;
+}) {
   const t = useText();
-  const { all, recent, earlier, target } = report;
+  if (row.status !== "closed" || row.net == null || row.hold == null) return null;
+  const whole = matchesBudgetCase(row, budget, target);
+  const result = (met: boolean) => met ? t("达标", "Met") : t("未达标", "Missed");
+  return <div className="space-y-1 text-xs leading-5">
+    <p>{t("含费投入", "Entry outlay")}{whole && row.invested != null && " ¥" + entryAmount.format(row.invested)}
+      {" · "}<strong>{pct(row.net)} {result(row.net >= target / 100 - 1e-12)}</strong>
+      {" · "}{t("持有到期", "Hold")} {pct(row.hold)}</p>
+    {whole && <p>{t("全部预算", "Full budget")} ¥{formatCurrency(budget, 0)}
+      {" · "}<strong>{pct(row.budget_return)} {result(row.budget_met === true)}</strong>
+      {" · "}{t("持有到期", "Hold")} {pct(row.budget_hold)}</p>}
+    {!whole && row.budget_return != null && <p className="text-warning">
+      {t("无法核对预算收益，已隐藏。", "Could not verify the budget return. It is hidden.")}
+    </p>}
+  </div>;
+}
+
+export function TargetHistory({ report, budget }: { report: TargetReview; budget?: number }) {
+  const t = useText();
+  const [useBudget, setUseBudget] = useState(false);
+  const hasBudget = matchesBudgetReview(report, budget);
+  const whole = hasBudget && useBudget;
+  const select = (row: TargetPeriod) => whole ? { ...row, ...row.on_budget } : row;
+  const recent = select(report.recent);
+  const all = select(report.all);
+  const earlier = report.earlier && select(report.earlier);
+  const { target } = report;
   const label = earlier ? t("近 365 天", "Last 365 days") : t("已覆盖时段", "Available period");
   return <section className="space-y-2 py-1" aria-label={t("净收益达标复核", "Net target review")}>
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
       <h4 className="font-semibold">{label} · {t("净赚至少 ", "Net gain of at least ")}{target}%</h4>
       <span className="text-xs text-muted-foreground">{recent.start} – {recent.end}</span>
     </div>
+    {hasBudget && budget != null && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <label className="inline-flex items-center gap-2 text-xs font-medium">
+        {t("净收益分母", "Return basis")}
+        <select className="min-h-11 max-w-full rounded-md border bg-background px-2 text-sm sm:min-h-9"
+          value={whole ? "budget" : "invested"} onChange={e => setUseBudget(e.target.value === "budget")}>
+          <option value="invested">{t("含费投入", "Entry outlay incl. costs")}</option>
+          <option value="budget">{t("全部预算", "Full budget")} ¥{formatCurrency(budget, 0)}</option>
+        </select>
+      </label>
+      <span className="text-xs text-muted-foreground">{t(
+        "每笔按同一预算独立计算，未投入现金不计息。",
+        "Each trade starts with the same budget. Idle cash earns no interest.",
+      )}</span>
+    </div>}
+    {!hasBudget && report.budget != null && <p className="text-xs text-warning">{t(
+      "预算数据与筛查不符，以下仅显示含费投入收益。",
+      "Budget results do not match this study. Only returns on entry outlay are shown.",
+    )}</p>}
     <p className="text-sm">{!recent.closed
       ? recent.total ? t("这段时间触发的观察没有完成退出的记录，无法估计达标率。", "No completed exits for signals in this period. Target rate unavailable.")
         : t("没有触发观察条件，无法估计达标率。", "No signals in this period. Target rate unavailable.")
@@ -115,9 +173,10 @@ export function TargetHistory({ report }: { report: TargetReview }) {
       <Count label={t("净收益达标", "Net target met")} hits={recent.met} total={recent.closed} />
     </dl>}
     {recent.paths > 0 && <p className="text-xs leading-5 text-muted-foreground">{t(
-      "触价、确认看路径完整的记录。盈利、达标只看能与持有到期对照的退出，以含费投入为分母。",
-      "Touches and confirmations use complete paths. Wins and net targets use paired exits with the hold control, based on entry outlay including costs.",
-    )} {recent.confirmed_closed > 0 && t(
+      "触价、确认看路径完整的记录。盈利、达标只看能与持有到期对照的退出。",
+      "Touches and confirmations use complete paths. Wins and net targets use exits paired with the hold control. ",
+    )}{whole ? t("净收益按每笔全部预算计算。", "Returns use each trade’s full budget. ")
+      : t("净收益按含费投入计算。", "Returns use entry outlay including costs. ")}{recent.confirmed_closed > 0 && t(
       "收盘确认且完成退出的 " + recent.confirmed_closed + " 笔里，" + recent.confirmed_met + " 笔扣费后达标。",
       "Of " + recent.confirmed_closed + " confirmed exits, " + recent.confirmed_met + " met the net goal.",
     )}</p>}
@@ -125,6 +184,6 @@ export function TargetHistory({ report }: { report: TargetReview }) {
       {t("对比同次入场后持有到期，平均净收益差", "Mean net difference vs. holding the same entries to maturity")}
       {" "}{recent.mean_delta > 0 ? "+" : ""}{(recent.mean_delta * 100).toFixed(2)} {t("个百分点。提前退出后的现金不计息。", "pp. Cash earns no interest after an early exit.")}
     </p>}
-    {all.total > 0 && <PeriodComparison report={report} />}
+    {all.total > 0 && <PeriodComparison report={{ ...report, all, recent, earlier }} hasBudget={hasBudget} />}
   </section>;
 }

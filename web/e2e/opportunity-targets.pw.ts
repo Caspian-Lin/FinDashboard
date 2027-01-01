@@ -114,3 +114,38 @@ test("后续价与原日证据分开，未提交的新日期不会沿用旧日�
   expect(wire.writes().map(request => request.body.mode)).toEqual(["study", "study"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("full budget and outlay use the same paired cases without a new lookup", async ({ page }) => {
+  await preferences(page, "en", "light");
+  const period = { ...reviewFixture.recent, on_budget: {
+    confirmed_met: 0, met: 0, met_rate: 0, mean_net: -0.048, mean_hold: -0.024,
+    mean_delta: -0.024, worst_net: -0.064, mean_unspent: 0.20,
+    comparisons: {
+      market: { paired: 2, mean: -0.02, excess: -0.028, beats: 0 },
+      demand: { paired: 2, mean: 0.0001, excess: -0.0481, beats: 0 },
+      treasury: { paired: 1, mean: null, excess: null, beats: null },
+    },
+  } };
+  const trade = { status: "closed", shares: 300, entry: 16.02, target: 16.83, exit_day: "2024-02-08",
+    invested: 4815.806, net: 245.042 / 4815.806, hold: 167.198 / 4815.806,
+    budget_return: 245.042 / 5000, budget_hold: 167.198 / 5000, budget_met: false };
+  const wire = await mockApi(page, ({ url, body }) => url.pathname !== endpoint ? undefined : { json: {
+    as_of: period.end, start: period.start, total: 1, scanned: 1, next_offset: null, follow_until: "2024-02-29",
+    plan: body, releases: ["bars", "metrics", "execution"], quality: [], missing: [], age_days: 40,
+    rows: [{ symbol: "000001.SZ", price: 16, matched: true, blocked_by: [], one_lot: 1606.6,
+      link: "/research/symbol?symbol=000001.SZ", history: { ...period, states: {} }, examples: [],
+      target_review: { ...reviewFixture, budget: 5000, all: period, recent: period, earlier: null },
+      adverse_paths: 3, follow: trade,
+    }],
+  } });
+  await page.goto("/research/opportunities?mode=study&symbols=000001&date=2024-02-05&releases=bars,metrics,execution&through=latest");
+  const stock = page.getByRole("article");
+  await expect(stock.getByText(/Entry outlay ¥4,815/)).toContainText("5.09% Met");
+  await expect(stock.getByText(/Full budget ¥5,000/).filter({ hasText: /Missed/ })).toContainText("4.90% Missed");
+  await stock.getByRole("combobox", { name: "Return basis" }).selectOption("budget");
+  await expect(stock.getByRole("row", { name: /Avg. net/ })).toContainText("-4.80%");
+  await expect(stock.getByRole("row", { name: /CSI 300/ })).toContainText("-2.80 · 0/2");
+  await expect(stock.getByRole("row", { name: /Avg. idle/ })).toContainText("20.00%");
+  expect(wire.writes().map(request => request.body.mode)).toEqual(["study"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

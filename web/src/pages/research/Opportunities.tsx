@@ -15,7 +15,7 @@ import { EvidenceView, Rates } from "./OpportunityEvidence";
 import { ObservedProgress, PairingNote } from "./ObservedProgress";
 import { OpportunityBudgets } from "./OpportunityBudgets";
 import { TargetCalculator } from "./TargetCalculator";
-import { TargetHistory } from "./TargetHistory";
+import { PairedReturns, TargetHistory } from "./TargetHistory";
 import { SingleOpportunity } from "./SingleOpportunity";
 import { RankingTable } from "./SingleDecision";
 import { useStateLabel, useText } from "./opportunity-labels";
@@ -75,26 +75,26 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
       <TargetCalculator close={item.price} budget={plan.plan.budget} target={plan.plan.target} costModel="screen" preview={preview} />}
     {item.follow && <div className="space-y-1 bg-muted p-3 text-xs leading-relaxed">
       <strong>{t("查看后续", "Follow-up through")} {plan.follow_until} · {t("到期配对", "Hold comparison")} · {label(item.follow.status)}</strong>
-      <p>{t("参考开盘", "Entry")} {price(item.follow.entry)} · {t("目标价", "Target")} {price(item.follow.target)}
+      <p>{t("参考开盘", "Entry")} {price(item.follow.entry)}
+        {!!item.follow.shares && <> × {item.follow.shares} {t("股", "shares")}</>} · {t("目标价", "Target")} {price(item.follow.target)}
         {!item.follow.observed && <> · {t("触价", "Touch")} {item.follow.touch ?? "—"} · {t("收盘确认", "Confirmation")} {item.follow.confirmation ?? "—"}</>}</p>
       {item.follow.observed && <ObservedProgress data={item.follow.observed} cutoff={plan.follow_until} paired={item.follow.status} />}
-      {(!item.follow.observed || item.follow.status === "closed") &&
-        <p>{t("退出日", "Exited")} {item.follow.exit_day ?? "—"} · {t("净收益", "Net")} {pct(item.follow.net)} · {t("持有到期", "Hold")} {pct(item.follow.hold)}</p>}
-      {item.follow.status === "closed" && item.follow.net != null && <p className="font-semibold">
-        {item.follow.net >= plan.plan.target / 100 - 1e-12
-          ? t("扣费后达到目标", "Met net target") : t("扣费后未达目标", "Missed net target")} · {plan.plan.target}%
-      </p>}
+      {item.follow.status === "closed" && <p>{t("退出日", "Exited")} {item.follow.exit_day ?? "—"}
+        {" · "}{t("扣费后净收益目标", "Net target")} {plan.plan.target}%</p>}
+      <PairedReturns row={item.follow} budget={plan.plan.budget} target={plan.plan.target} />
       <PairingNote />
     </div>}
     {drill ? <Button variant="outline" size="sm" onClick={drill}>{t("查看这只股票的历史", "Study this stock")}</Button> : <>
-      {netReview ? <TargetHistory report={netReview} /> : <Rates data={history} />}
-      <p className="text-xs leading-6 text-muted-foreground">{t("全期观察", "All signals")} {history.total} · {t("路径完整", "Paths")} {history.paths} · {t("完成退出", "Closed")} {history.closed} · {t("平均净收益", "Avg. net")} {pct(history.mean_net)} · {t("持有到期", "Hold")} {pct(history.mean_hold)}</p>
+      {netReview ? <TargetHistory report={netReview} budget={plan.plan.budget} /> : <Rates data={history} />}
+      <p className="text-xs leading-6 text-muted-foreground">{t("全期观察", "All signals")} {history.total} · {t("路径完整", "Paths")} {history.paths} · {t("完成退出", "Closed")} {history.closed}
+        {!netReview && <> · {t("含费投入平均净收益", "Avg. net on outlay")} {pct(history.mean_net)} · {t("持有到期", "Hold")} {pct(history.mean_hold)}</>}
+      </p>
       {netReview && <p className="text-xs leading-6 text-muted-foreground">
         {t("全期收盘上涨", "Up at horizon, all")} {pct(history.up_rate)} · {t("触价", "Touch")} {pct(history.touch_rate)}
         {" · "}{t("收盘确认", "Confirmed")} {pct(history.close_rate)} · {t("扣费盈利", "Net win")} {pct(history.win_rate)}
       </p>}
       <p className="text-xs leading-6">{t("持有到期扣费盈利率", "Hold win rate")} {pct(item.hold_win_rate)} · {t("观察期最低价相对入场最大跌幅", "Worst low vs entry over full window")} {pct(item.worst_excursion)} ({item.adverse_paths})</p>
-      {item.other_days && <p className="text-xs leading-6 text-muted-foreground">{t("同股合格但未触发的其他日期", "Other eligible dates for this stock")} · {item.other_days.closed} {t("笔完成", "completed")} · {t("盈利率", "Win rate")} {pct(item.other_days.win_rate)} · {t("平均净收益", "Avg. net")} {pct(item.other_days.mean_net)}</p>}
+      {item.other_days && <p className="text-xs leading-6 text-muted-foreground">{t("同股合格但未触发的其他日期", "Other eligible dates for this stock")} · {item.other_days.closed} {t("笔完成", "completed")} · {t("盈利率", "Win rate")} {pct(item.other_days.win_rate)} · {t("含费投入平均净收益", "Avg. net on outlay")} {pct(item.other_days.mean_net)}</p>}
       {!netReview && history.closed < 30 && <p>{t("完整记录少于 30 笔，个股比例容易受单次涨跌影响。", "Fewer than 30 complete cases. One move can materially change the rate.")}</p>}
       {examples.length > 0 && <details>
         <summary className="cursor-pointer py-2 font-medium">{t("最近的观察记录", "Recent cases")} ({examples.length})</summary>
@@ -107,7 +107,7 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
               {!e.observed && <> · {t("触价", "Touch")} {e.touch ?? "—"}<p>{t("收盘确认", "Confirmed")} {e.confirmation ?? "—"}</p></>}
             </div>
             <div>{!e.observed && <p>{t("退出", "Exit")} {e.exit_day || "—"} · {price(e.exit_price)}</p>}
-              {(!e.observed || e.status === "closed") && <p>{t("净收益", "Net")} {pct(e.net)} · {t("持有", "Hold")} {pct(e.hold)}</p>}
+              <PairedReturns row={e} budget={plan.plan.budget} target={plan.plan.target} />
             </div>
             {e.observed && <div className="col-span-full">
               <ObservedProgress data={e.observed} cutoff={plan.as_of} paired={e.status} />

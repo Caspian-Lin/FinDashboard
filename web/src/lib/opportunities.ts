@@ -51,9 +51,13 @@ export interface VisibleProgress {
   touch: string | null; confirmation: string | null; trigger: "confirmation" | "expiry" | null;
   reference_day: string | null; reference_open: Rate; blocked_at: string | null; blocked_by: string | null;
 }
-interface Example {
-  day: string; status: string; entry_day: string | null; entry: Rate; shares: number; target: Rate;
-  touch: string | null; confirmation: string | null; exit_day: string | null; exit_price: Rate; net: Rate; hold: Rate;
+export interface PairedOutcome {
+  status: string; net: Rate; hold: Rate;
+  invested?: Rate; budget_return?: Rate; budget_hold?: Rate; budget_met?: boolean | null;
+}
+interface Example extends PairedOutcome {
+  day: string; entry_day: string | null; entry: Rate; shares: number; target: Rate;
+  touch: string | null; confirmation: string | null; exit_day: string | null; exit_price: Rate;
   observed?: VisibleProgress;
 }
 export interface Observation {
@@ -68,21 +72,64 @@ export interface Observation {
   adverse_paths: number;
   worst_excursion: Rate;
   examples: Example[];
-  follow?: Pick<Example, "status" | "entry" | "target" | "exit_day" | "touch" | "confirmation" | "net" | "hold" | "observed">;
+  follow?: PairedOutcome & Pick<Example, "entry" | "target" | "exit_day" | "touch" | "confirmation" | "observed"> & { shares?: number };
 }
-export interface TargetPeriod {
-  start: string; end: string;
-  last_signal: string | null; last_exit: string | null;
-  total: number; paths: number; touched: number; confirmed: number;
-  closed: number; wins: number; confirmed_closed: number; confirmed_met: number;
+interface ReturnSummary {
+  confirmed_met: number;
   met: number; met_rate: Rate; mean_net: Rate; mean_hold: Rate; mean_delta: Rate; worst_net: Rate;
   comparisons: Record<"market" | "demand" | "treasury", { paired: number; mean: Rate; excess: Rate; beats: number | null }>;
 }
+export interface TargetPeriod extends ReturnSummary {
+  start: string; end: string;
+  last_signal: string | null; last_exit: string | null;
+  total: number; paths: number; touched: number; confirmed: number;
+  closed: number; wins: number; confirmed_closed: number;
+  on_budget?: ReturnSummary & { mean_unspent: Rate };
+}
 export interface TargetReview {
-  target: number; basis: "signal_day";
+  target: number; basis: "signal_day"; budget?: number;
   benchmark: "000300.SH"; cash_version: string; comparison_window: "entry_open_to_exit_open";
   all: TargetPeriod; recent: TargetPeriod; earlier: TargetPeriod | null;
 }
+
+const sameRate = (value: Rate | undefined, expected: number) =>
+  value != null && Number.isFinite(value) && Math.abs(value - expected) < 1e-9;
+
+/** Reject a partial upgrade or a result for a different initial balance. */
+export function matchesBudgetReview(report: TargetReview, budget?: number) {
+  if (!budget || budget <= 0 || report.budget !== budget) return false;
+  return [report.all, report.recent, report.earlier].every(row => {
+    if (row === null) return true;
+    const b = row.on_budget;
+    if (!b || !Number.isInteger(b.met) || b.met < 0 || b.met > row.met ||
+        !Number.isInteger(b.confirmed_met) || b.confirmed_met < 0 ||
+        b.confirmed_met > Math.min(b.met, row.confirmed_met)) return false;
+    const values = [b.mean_unspent, b.met_rate, b.mean_net, b.mean_hold, b.worst_net, b.mean_delta];
+    if (!row.closed) {
+      if (b.met !== 0 || !values.every(value => value === null)) return false;
+    } else if (!values.every(Number.isFinite) || b.mean_unspent == null || b.mean_unspent < 0 || b.mean_unspent >= 1 ||
+        b.mean_net == null || b.mean_hold == null || !sameRate(b.mean_delta, b.mean_net - b.mean_hold) ||
+        !sameRate(b.met_rate, b.met / row.closed)) return false;
+    return (["market", "demand", "treasury"] as const).every(key => {
+      const ref = b.comparisons?.[key];
+      const original = row.comparisons?.[key];
+      if (!ref || !original || ref.paired !== original.paired || ref.mean !== original.mean) return false;
+      if (!row.closed || ref.paired !== row.closed) return ref.mean === null && ref.excess === null && ref.beats === null;
+      return ref.mean != null && b.mean_net != null && sameRate(ref.excess, b.mean_net - ref.mean) &&
+        ref.beats != null && Number.isInteger(ref.beats) && ref.beats >= 0 && ref.beats <= row.closed;
+    });
+  });
+}
+
+export function matchesBudgetCase(row: PairedOutcome, budget: number, target: number) {
+  const paid = row.invested;
+  return row.status === "closed" && paid != null && paid > 0 && paid <= budget + 1e-8 &&
+    row.net != null && row.hold != null && row.budget_return != null &&
+    sameRate(row.budget_return, row.net * paid / budget) &&
+    sameRate(row.budget_hold, row.hold * paid / budget) &&
+    row.budget_met === (row.budget_return >= target / 100 - 1e-12);
+}
+
 export interface TargetRequest {
   mode: "target"; entry_cents: number; target: number; budget: number; cost_model: "screen" | "single";
 }
