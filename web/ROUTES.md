@@ -2,6 +2,13 @@
 
 首页提供只读样例、独立问题和已有结果的入口。已有研究时展示最近课题、待查运行及数据发布。两版都提供首页、课题、选股与目标价、探索回测、数据基座、任务与审计、设置和高级工具。完整版另有实盘入口。
 
+## 课题准备与恢复
+
+- 从课题到数据页保留 `topic`。查找已有行情或预览缺口，补数必须显式提交，生成新发布后由用户选择。将行情交给策略模板前，核对原发布编号、校验和、质量和类型，拒绝同名替换。选择数据不会修改原策略或运行。
+- 策略版本通过 `/research/topics?topic=RT-…&section=runs&goal=v1&configure=1&strategy=…&version=…` 带回。只有当前课题目标仍有效才打开指定版本的预检表单，链接不提交研究。返回时不自动选用其他版本。独立课题不继承练习的合成发布。
+- `/jobs?job=BJ-…` 回到原任务。揭盲任务按关联的 `experiment_id` 读取同一实验，连接失败时不能推断最终窗口可用。未确认结果时先重新查询，不因为等待恢复或网络失败发起新任务。
+- 报告 `?tab=report` 可回到同一运行的 `?run=RR-…&inspect=inputs`，保留来源课题。页面等待输入区域加载后再定位。CSV 与 Markdown 下载仍使用原报告路由。
+
 ## 部署能力和深链
 
 | 地址 | 完整版 | 研究版 | 深链与恢复 |
@@ -16,7 +23,7 @@
 | `/research/symbol` | 查股与复盘 | 查股与复盘 | 支持 `symbol`、`date`、日线 `release` 和 `run`。指定运行须同时指定决策日，详见[标的复盘](../docs/research/symbol-review.md) |
 | `/research/tools` | 高级工具 | 高级工具 | 仅展示当前部署支持的工具 |
 | `/research/factors` | 因子实验室 | 因子实验室 | 保留项目范围、已冻结因子和相关结果链接 |
-| `/research/strategy` | 策略 Studio | 策略 Studio | 保留精确策略版本与 diff 入口 |
+| `/research/strategy` | 策略 Studio | 策略 Studio | 保留精确策略版本与差异入口。`topic`、`goal` 带回原课题，`release` 和 `checksum` 共同核验行情 |
 | `/research/runs` | 研究运行 | 研究运行 | 保留 `run` 和 `topic` 上下文，`tab=report` 可附 `date`、`stage`、`offset` 和 `symbol` 定位按日复盘 |
 | `/research/experiments` | 正式实验与 OOS | 正式实验与 OOS | 保留实验和课题链接 |
 | `/research/portfolio` | 组合与风险 | 组合与风险 | 保留冻结参数及资金可行性 |

@@ -16,6 +16,7 @@ test("create and activate a manual topic without starting work", async ({ page }
       draft = { ...draft, status: "active", goal: body.goal, revision: 2 };
       return { json: draft };
     }
+    if (url.pathname === "/api/research/docs/ROADMAP.md") return { json: { path: "ROADMAP.md", content: "研究路线" } };
     if (url.pathname === "/api/research/docs") return { json: { docs: [{ path: "ROADMAP.md", title: "研究路线" }] } };
     if (url.pathname === `/api/research/topics/${manualId}/context`) return { status: 404, json: { detail: "No historical rounds" } };
     if (url.pathname === `/api/research/topics/${manualId}/artifacts`) return { json: { items: [], total: 0 } };

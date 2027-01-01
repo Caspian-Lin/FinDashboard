@@ -1,5 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { strategyStudioUrl, isPracticeStrategy } from "@/lib/study-links";
+import { dataHref } from "@/lib/data-links";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +47,9 @@ function createRunOperationId() {
 
 interface ResearchRunSetupProps {
   initialVersion?: { strategyId: string; version: number };
+  topicId?: string;
+  goalVersion?: string;
+  independent?: boolean;
   onStart: (payload: ResearchRunQueueIn) => void;
   onCancel: () => void;
   onRepreview: () => void;
@@ -52,7 +57,7 @@ interface ResearchRunSetupProps {
   error?: Error | null;
 }
 
-export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pending, error, initialVersion }: ResearchRunSetupProps) {
+export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pending, error, initialVersion, topicId, goalVersion, independent }: ResearchRunSetupProps) {
   const { tl } = useT();
   const fields = useId();
   const [strategyKey, setStrategyKey] = useState(initialVersion ? `${initialVersion.strategyId}@${initialVersion.version}` : "");
@@ -70,14 +75,17 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
   const [slippage, setSlippage] = useState("");
   const [idempotencyKey] = useState(createRunOperationId);
   const strategies = useQuery({ queryKey: ["spec-list", "run-setup"], queryFn: () => strategySpecApi.list(100, true) });
-  const listed = strategies.data?.filter((item) => item.published) ?? [];
+  const listed = strategies.isSuccess ? strategies.data.filter((item) => item.published) : [];
   const inList = listed.some((item) => item.strategy_id === initialVersion?.strategyId && item.version === initialVersion.version);
   const linked = useQuery({
     queryKey: ["spec-version", initialVersion?.strategyId, initialVersion?.version],
     queryFn: () => strategySpecApi.version(initialVersion!.strategyId, initialVersion!.version),
     enabled: !!initialVersion && !inList,
   });
-  const published = linked.data?.published && !inList ? [linked.data, ...listed] : listed;
+  const verifiedLink = linked.isSuccess && linked.data.published
+    && linked.data.strategy_id === initialVersion?.strategyId && linked.data.version === initialVersion.version;
+  const availableVersions = verifiedLink && !inList ? [linked.data, ...listed] : listed;
+  const published = independent ? availableVersions.filter((item) => !isPracticeStrategy(item)) : availableVersions;
   const selected = published.find((item) => `${item.strategy_id}@${item.version}` === strategyKey);
   const validation = object(selected?.spec.validation_plan);
   const releaseIds = strings(validation.dataset_release_ids);
@@ -140,7 +148,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
     } }),
   } : null;
   const currentPreview = previewPayload && JSON.stringify(preview.variables) === JSON.stringify(previewPayload);
-  const resolved = currentPreview ? preview.data : undefined;
+  const resolved = currentPreview && preview.data?.manifest_checksum ? preview.data : undefined;
   const previewRejected = error instanceof ApiError && error.status === 409;
   const manifest = object(resolved?.manifest);
   const parameters = object(manifest.parameters);
@@ -167,7 +175,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
   return (
     <form className="space-y-4" onSubmit={(event) => {
       event.preventDefault();
-      if (payload && resolved && !pending && !preview.isPending && !previewRejected) {
+      if (payload && resolved && !pending && !preview.isPending && !error) {
         const frozenScope = object(manifest.data_scope);
         onStart({
           ...payload,
@@ -180,10 +188,20 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
       }
     }}>
       <div className="space-y-2">
+        {topicId && <p className="text-sm text-muted-foreground">{tl({
+          zh: "选择一个已发布版本。预览会按该版本核对数据、基准、日期、费用和资金。修改设置后需要重新预览。",
+          en: "Choose a published version. Preview checks the data, benchmark, dates, fees and capital. Changed inputs require a new preview.",
+        })}</p>}
         <Label htmlFor={`${fields}-strategy`}>{tl({ zh: "已发布策略版本", en: "Published strategy version" })}</Label>
         {(strategies.isPending || linked.isLoading) && <LoadingState rows={1} />}
-        {linked.isError && <ErrorState message={linked.error.message} onRetry={() => void linked.refetch()} />}
+        {linked.isError && !selected && <ErrorState message={linked.error.message} onRetry={() => void linked.refetch()} />}
         {strategies.isError && <ErrorState onRetry={() => void strategies.refetch()} />}
+        {initialVersion && strategies.isSuccess && !linked.isLoading && !selected && strategyKey && (
+          <p role="alert" className="break-words text-sm text-warning">{tl({
+            zh: "指定版本未发布、不可用或仅供练习。请重新选择，不会自动切换版本。",
+            en: "The linked version is unpublished, unavailable or for practice only. Choose a version explicitly.",
+          })}</p>
+        )}
         {strategies.isSuccess && !published.length && (
           <BlockedState title={tl({ zh: "请先发布策略版本", en: "Publish a strategy version first" })} />
         )}
@@ -204,7 +222,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
             {item.name || item.strategy_id} · v{item.version}
           </option>)}
         </select>
-        <Link className="inline-flex min-h-8 items-center text-sm text-primary underline" to="/research/strategy">
+        <Link className="inline-flex min-h-8 items-center text-sm text-primary underline" to={strategyStudioUrl(topicId, goalVersion)}>
           {tl({ zh: "打开策略 Studio", en: "Open Strategy Studio" })}
         </Link>
       </div>
@@ -213,7 +231,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
           <div className="flex flex-wrap items-baseline gap-2 p-3">
             <span className="font-medium">{tl({ zh: "冻结发布", en: "Frozen releases" })}</span>
             {releaseIds.map((id) => (
-              <Link key={id} to={`/data?tab=datasets&release=${encodeURIComponent(id)}`} className="break-all text-primary underline">{id}</Link>
+              <Link key={id} to={dataHref({ tab: "datasets", release: id, topic: topicId })} className="break-all text-primary underline">{id}</Link>
             ))}
             {!releaseIds.length && <span className="text-warning">{tl({ zh: "策略缺少冻结发布", en: "The strategy has no frozen release" })}</span>}
           </div>
@@ -303,6 +321,10 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
         <div role="alert" className="break-words text-sm text-destructive">
           <p className="font-medium">{tl({ zh: "研究预检失败", en: "Research preflight failed" })}</p>
           <p>{preview.error.message}</p>
+          {topicId && <Link className="inline-flex min-h-11 items-center text-primary underline"
+            to={dataHref({ tab: "sync", topic: topicId })}>
+            {tl({ zh: "检查课题数据范围和缺口", en: "Check topic coverage and gaps" })}
+          </Link>}
         </div>
       )}
       {error && (
@@ -311,14 +333,20 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
             ? tl({ zh: "冻结输入已变化，请重新预检", en: "Frozen inputs changed. Preview them again." })
             : tl({ zh: "研究运行提交失败", en: "Could not queue the research run" })}</p>
           <p>{error.message}</p>
+          {!previewRejected && <p>{tl({
+            zh: "若提交时断线，请先核对原运行和任务记录。确认没有登记后再重新预览。",
+            en: "If disconnected, check the original runs and jobs. Preview again only after confirming nothing was registered.",
+          })}</p>}
         </div>
       )}
-      {resolved && (
+      {resolved && !error && (
         <section className="space-y-2 rounded-lg border bg-card p-3 text-sm" aria-live="polite">
           <h3 className="font-semibold">{tl({ zh: "预检通过", en: "Preflight passed" })}</h3>
           <dl className="grid gap-2 text-xs sm:grid-cols-[auto_1fr]">
             <dt>{tl({ zh: "冻结策略", en: "Frozen strategy" })}</dt>
             <dd className="break-words font-medium">{visible(frozenSpec.name)} · v{visible(manifest.strategy_version)}</dd>
+            <dt>{tl({ zh: "初始资金", en: "Initial capital" })}</dt>
+            <dd className="tabular-nums">{visible(manifest.initial_capital ?? capital)}</dd>
             <dt>{tl({ zh: "窗口", en: "Window" })}</dt>
             <dd>{visible(scopedWindow.decision_start ?? frozenPlan.test_start)} – {visible(scopedWindow.decision_end ?? frozenPlan.test_end)}</dd>
             <dt>{tl({ zh: "基准", en: "Benchmark" })}</dt>
@@ -338,7 +366,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
         </section>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant={resolved ? "outline" : "default"} disabled={!payload || pending || preview.isPending}
+        <Button type="button" variant={resolved && !error ? "outline" : "default"} disabled={!payload || pending || preview.isPending}
           onClick={() => {
             if (previewPayload) {
               onRepreview();
@@ -349,7 +377,7 @@ export default function ResearchRunSetup({ onStart, onCancel, onRepreview, pendi
             ? tl({ zh: "正在预检", en: "Checking" })
             : tl({ zh: "预览生效输入", en: "Preview effective inputs" })}
         </Button>
-        <Button type="submit" disabled={!resolved || pending || preview.isPending || previewRejected} variant={resolved ? "default" : "outline"}>
+        <Button type="submit" disabled={!resolved || pending || preview.isPending || !!error} variant={resolved && !error ? "default" : "outline"}>
           {tl({ zh: "启动研究运行", en: "Start research run" })}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>

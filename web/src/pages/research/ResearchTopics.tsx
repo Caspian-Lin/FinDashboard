@@ -13,6 +13,11 @@ import { ResearchMemoryArticle } from "@/components/research/ResearchMemoryArtic
 import FormalExperimentDialog from "@/components/research/FormalExperimentDialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ResearchRunSetup from "@/components/research/ResearchRunSetup";
+import StudyPreparation from "@/components/research/StudyPreparation";
+import { linkedSpec } from "@/lib/study-links";
+import { GoalHelp, QuestionTemplates } from "@/components/research/StudyQuestions";
+import { StudyProgress } from "@/components/jobs/StudyProgress";
+import { guidance } from "@/lib/research-progress";
 import { useT, type Language, type LocalizedText } from "@/i18n";
 import { researchDocsApi, type ResearchRunQueueIn } from "@/lib/research";
 import { ResearchTimestamp } from "@/components/research/ResearchTimestamp";
@@ -205,7 +210,7 @@ function lifecycleActions(status: string): string[] {
 
 function activationFrom(topic: Topic): ActivateInput {
   return {
-    goal: topic.goal ?? { ...EMPTY_GOAL, source: { ...EMPTY_GOAL.source } },
+    goal: topic.goal ?? { ...EMPTY_GOAL, version: "v1", source: { ...EMPTY_GOAL.source } },
     conclusion: topic.conclusion,
     summary: topic.summary,
     open_questions: topic.open_questions,
@@ -391,7 +396,7 @@ function TopicGoalSource({ value, onChange }: { value: string; onChange: (value:
   const { tl } = useT();
   const [manual, setManual] = useState(false);
   const docs = useQuery({ queryKey: ["research-docs"], queryFn: researchDocsApi.list });
-  const options = docs.data?.docs ?? [];
+  const options = docs.data?.docs?.filter((doc) => doc.path !== "starter-exercise.md") ?? [];
   const hasCatalog = options.length > 0;
   return (
     <div className="min-w-0 space-y-1">
@@ -918,7 +923,12 @@ function TopicArtifactsCard({ topic }: { topic: Topic }) {
   );
 }
 
-const TERMINAL_TOPIC_RUN_STATES = new Set(["succeeded", "failed", "cancelled"]);
+function topicFacts(run: TopicRunLink, unavailable = false) {
+  return {
+    state: run.state, job: run.job_status, run: run.run_status, code: run.error_code,
+    attempt: run.job_attempt, limit: run.job_max_attempts, unavailable,
+  };
+}
 
 function newOperationId(prefix: string): string {
   const token =
@@ -935,10 +945,25 @@ function TopicRunsCard({ topic, visible, onRecord }: {
 }) {
   const { tl, lang } = useT();
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [operationId, setOperationId] = useState("");
+  const [params, setParams] = useSearchParams();
+  const initialVersion = linkedSpec(params);
+  const configure = params.get("configure") === "1" && params.get("section") === "runs";
+  const staleGoal = configure && params.has("goal") && params.get("goal") !== topic.goal?.version;
+  const invalidVersion = configure && !initialVersion && (params.has("strategy") || params.has("version"));
+  const requested = configure && !staleGoal && !invalidVersion && !!topic.goal && topic.status === "active";
+  const [open, setOpen] = useState(requested);
+  const [operationId, setOperationId] = useState(() => requested ? newOperationId("OP-topic-run") : "");
+  function closeSetup(runId?: string) {
+    setOpen(false);
+    if (configure) {
+      const clean = new URLSearchParams(params);
+      for (const field of ["configure", "goal", "strategy", "version"]) clean.delete(field);
+      if (runId) clean.set("receipt", runId);
+      setParams(clean, { replace: true });
+    }
+  }
   const [notice, setNotice] = useState<LocalizedText | null>(null);
-  const [receipt, setReceipt] = useState<{ run_id: string; job_id?: string | null } | null>(null);
+  const [savedReceipt, setReceipt] = useState<{ run_id: string; job_id?: string | null } | null>(null);
   const runsQuery = useInfiniteQuery({
     queryKey: ["topic-runs", topic.topic_id],
     initialPageParam: undefined as string | undefined,
@@ -947,7 +972,7 @@ function TopicRunsCard({ topic, visible, onRecord }: {
     enabled: visible,
     refetchInterval: (query) => {
       const items = query.state.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-      return items.some((item) => !TERMINAL_TOPIC_RUN_STATES.has(item.state)) ? 5_000 : false;
+      return items.some((item) => !guidance(topicFacts(item), lang).finished) ? 5_000 : false;
     },
   });
   const refresh = () => {
@@ -963,14 +988,18 @@ function TopicRunsCard({ topic, visible, onRecord }: {
         operation_id: operationId,
       });
     },
+    onError: () => {
+      // A lost response can follow a committed start. Always check this operation first.
+      refresh();
+    },
     onSuccess: (receipt) => {
       setReceipt(receipt);
-      setOpen(false);
+      closeSetup(receipt.run_id);
       const { run_id, job_id } = receipt;
       setNotice(receipt.created
         ? {
-            zh: `已登记 ${run_id}（${job_id ?? "无任务"}），等待 worker 执行。`,
-            en: `Registered ${run_id} (${job_id ?? "no job"}). Waiting for a worker.`,
+            zh: `已登记 ${run_id}（${job_id ?? "无任务"}）。任务已排队，可以稍后回来查看。`,
+            en: `Registered ${run_id} (${job_id ?? "no job"}). You can return to the job later.`,
           }
         : {
             zh: `幂等命中：返回原运行 ${run_id}，未重复登记。`,
@@ -998,8 +1027,8 @@ function TopicRunsCard({ topic, visible, onRecord }: {
     mutationFn: (run: TopicRunLink) => topicRunApi.cancel(topic.topic_id, run.run_id),
     onSuccess: () => {
       setNotice({
-        zh: "已请求取消；worker 在下一个 checkpoint 收口。",
-        en: "Cancellation requested. The worker will stop at the next checkpoint.",
+        zh: "已请求取消。请等待后台任务确认停止。",
+        en: "Cancellation requested. Wait for the job to confirm it has stopped.",
       });
       refresh();
     },
@@ -1015,11 +1044,17 @@ function TopicRunsCard({ topic, visible, onRecord }: {
 
   const mutationError = retry.error ?? cancel.error;
   const runItems = runsQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const receipt = savedReceipt ?? (!open && params.has("receipt") ? runItems.find((run) =>
+    run.run_id === params.get("receipt") && run.topic_id === topic.topic_id,
+  ) : undefined);
+  const recovered = start.isError && operationId ? runItems.find((run) =>
+    run.operation_id === operationId && run.topic_id === topic.topic_id && run.goal_version === topic.goal?.version,
+  ) : null;
   return (
     <section hidden={!visible} aria-label={tl({ zh: "课题研究运行", en: "Topic research runs" })} className="space-y-3 rounded-lg border border-border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">{tl({ zh: "课题回测记录", en: "Research runs" })}</h3>
-        <Button onClick={openForm} disabled={topic.status !== "active" || !topic.goal}>
+        <Button onClick={openForm} disabled={(open && !recovered) || start.isPending || runsQuery.isRefetchError || topic.status !== "active" || !topic.goal}>
           {tl({ zh: "发起研究运行", en: "Start research run" })}
         </Button>
       </div>
@@ -1044,20 +1079,38 @@ function TopicRunsCard({ topic, visible, onRecord }: {
           {String(mutationError)}
         </p>
       )}
-      {open && topic.goal && (
+      {recovered && (
+        <div role="status" className="space-y-2 text-sm">
+          <p>{tl({ zh: "已查到本次提交的原运行，无需再次提交。", en: "The original run was found. No resubmission is needed." })}</p>
+          <Link className="text-primary underline" to={topicRunLink(topic.topic_id, recovered.run_id, recovered.run_status === "completed")}>
+            {tl({ zh: "查看原运行", en: "View original run" })}
+          </Link>
+        </div>
+      )}
+      {(staleGoal || invalidVersion) && (
+        <p className="text-sm text-warning" role="alert">{tl({
+          zh: "目标版本已变化或策略链接不完整。请核对当前目标，重新选择策略并预检。",
+          en: "The goal changed or the strategy link is incomplete. Review the goal and select the version again.",
+        })}</p>
+      )}
+      {open && !recovered && topic.goal && (
         <ResearchRunSetup
           key={`${topic.topic_id}:${topic.goal.version}:${operationId}`}
+          topicId={topic.topic_id}
+          goalVersion={topic.goal.version}
+          independent={topic.goal.source.ref_id !== "starter-exercise.md"}
+          initialVersion={requested ? initialVersion : undefined}
           onStart={(payload) => start.mutate(payload)}
           pending={start.isPending}
           error={start.error}
           onRepreview={() => start.reset()}
-          onCancel={() => setOpen(false)}
+          onCancel={() => closeSetup()}
         />
       )}
       {runsQuery.isLoading ? (
         <LoadingState />
       ) : runsQuery.isError && !runItems.length ? (
-        <ErrorState message={String(runsQuery.error)} onRetry={() => runsQuery.refetch()} />
+        <ErrorState title={tl({ zh: "暂时无法确认原运行状态", en: "Could not confirm original run status" })} message={String(runsQuery.error)} onRetry={() => runsQuery.refetch()} />
       ) : runItems.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           {tl({ zh: "本课题还没有关联运行。", en: "No runs are linked to this topic. " })}
@@ -1079,6 +1132,7 @@ function TopicRunsCard({ topic, visible, onRecord }: {
                 {run.job_id && <Link className="break-all font-mono text-xs text-primary underline" to={`/jobs?job=${encodeURIComponent(run.job_id)}`}>{run.job_id}</Link>}
                 <span className="text-xs text-muted-foreground">{tl({ zh: "目标 ", en: "Goal " })}{run.goal_version}</span>
               </div>
+              <StudyProgress compact facts={topicFacts(run, runsQuery.isRefetchError)} checked={runsQuery.dataUpdatedAt} />
               {run.progress_total ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {tl({ zh: "进度 ", en: "Progress " })}{run.progress_done ?? 0}/{run.progress_total}
@@ -1108,12 +1162,13 @@ function TopicRunsCard({ topic, visible, onRecord }: {
                     </Button>
                   )}
                 </>}
-                {(run.state === "succeeded" || run.state === "interrupted") && (
+                {guidance(topicFacts(run, runsQuery.isRefetchError), lang).replay
+                  && run.goal_version === topic.goal?.version && (
                   <Button size="sm" variant="outline" onClick={() => retry.mutate(run)} disabled={retry.isPending || topic.status !== "active"}>
                     {tl({ zh: "重放运行", en: "Replay run" })}
                   </Button>
                 )}
-                {!TERMINAL_TOPIC_RUN_STATES.has(run.state) && (
+                {!runsQuery.isRefetchError && (run.job_status === "queued" || run.job_status === "running") && run.state !== "interrupted" && !guidance(topicFacts(run), lang).finished && (
                   <Button size="sm" variant="outline" onClick={() => cancel.mutate(run)} disabled={cancel.isPending}>
                     {tl({ zh: "取消", en: "Cancel" })}
                   </Button>
@@ -1318,13 +1373,26 @@ export default function ResearchTopics() {
     },
     onError: onConflict,
   });
+  async function verifyStudyDocument(path: string) {
+    const message = tl({
+      zh: "未能核实目标来源。草稿已保留，请选择匹配问题且可打开的研究文档。",
+      en: "Could not verify the goal source. The draft is saved. Choose an accessible study document that fits the question.",
+    });
+    if (!path.endsWith(".md") || path !== path.trim() || path.includes("\\") || path === "starter-exercise.md"
+      || path.split("/").some((part) => !part || part === ".." || part === ".")) throw new Error(message);
+    const doc = await researchDocsApi.get(path).catch(() => null);
+    if (doc?.path !== path || !doc.content?.trim()) throw new Error(message);
+  }
   const activateTopic = useMutation({
-    mutationFn: () =>
-      workspaceApi.activate(
-        topicId!,
-        activation!,
-        pinnedRevision ?? topic.data?.revision ?? 1,
-      ),
+    mutationFn: async () => {
+      const value = activation!;
+      const revision = pinnedRevision ?? topic.data?.revision;
+      if (!topicId || !revision || !value.goal.criteria.trim() || !value.goal.version.trim()) {
+        throw new Error(tl({ zh: "请补齐目标版本和判断标准。", en: "Enter a goal version and criteria." }));
+      }
+      await verifyStudyDocument(value.goal.source.ref_id);
+      return workspaceApi.activate(topicId, value, revision);
+    },
     onSuccess: () => {
       setActivation(null);
       setPinnedRevision(null);
@@ -1362,10 +1430,15 @@ export default function ResearchTopics() {
     onError: onConflict,
   });
   const save = useMutation({
-    mutationFn: () =>
-      topicId && topic.data
-        ? workspaceApi.update(topicId, form!, pinnedRevision ?? topic.data.revision)
-        : workspaceApi.create(form!),
+    mutationFn: async () => {
+      const value = form!;
+      if (value.goal.source.kind === "document" && value.goal.source.ref_id !== topic.data?.goal?.source.ref_id) {
+        await verifyStudyDocument(value.goal.source.ref_id);
+      }
+      return topicId && topic.data
+        ? workspaceApi.update(topicId, value, pinnedRevision ?? topic.data.revision)
+        : workspaceApi.create(value);
+    },
     onSuccess: (t) => {
       setForm(null);
       setPinnedRevision(null);
@@ -1553,6 +1626,7 @@ export default function ResearchTopics() {
               en: "Saving the question creates a stable RT ID. In step 2, add the goal version, acceptance criteria, and source to activate the topic.",
             })}
           </p>
+          <QuestionTemplates draft={draftForm} choose={setDraftForm} />
           <Field
             label={tl({ zh: "课题标题", en: "Topic title" })}
             required
@@ -1793,6 +1867,9 @@ export default function ResearchTopics() {
                   )}
                 </header>
                 {!pendingInterview && <TopicNavigation selected={section} />}
+                {!pendingInterview && topic.data.status === "active" && topic.data.goal
+                  && topic.data.goal.source.ref_id !== "starter-exercise.md" && (showAll || section === "data")
+                  && <StudyPreparation topic={topic.data} />}
                 {showAll && <section className="space-y-3 border-b border-border pb-5">
                   <p className="max-w-prose text-sm">{topic.data.question}</p>
                   <p className="text-sm text-muted-foreground">
@@ -2029,6 +2106,7 @@ export default function ResearchTopics() {
                     <p className="text-sm text-muted-foreground">
                       {tl({ zh: "激活只表示课题具备可执行目标，不会自动发起研究运行。", en: "Activating the topic enables you to start research separately." })}
                     </p>
+                    <GoalHelp question={topic.data.question} goal={activation.goal} change={(goal) => setActivation({ ...activation, goal })} />
                     <div className="grid gap-4 md:grid-cols-2">
                       <Field
                         label={tl({ zh: "目标版本", en: "Goal version" })}
@@ -2150,7 +2228,7 @@ export default function ResearchTopics() {
                 {!pendingInterview && (
                   <>
                     {(showAll || section === "context") && <ContextCard topicId={topic.data.topic_id} />}
-                    <TopicRunsCard key={"runs:" + topic.data.topic_id} topic={topic.data} visible={showAll || section === "runs"}
+                    <TopicRunsCard key={JSON.stringify([topic.data.topic_id, topic.data.goal?.version, params.get("configure"), params.get("strategy"), params.get("version"), params.get("goal")])} topic={topic.data} visible={showAll || section === "runs"}
                       onRecord={topic.data.status === "active" && !round ? recordRun : undefined} />
                     {(showAll || section === "checks") && <TopicArtifactsCard key={"checks:" + topic.data.topic_id} topic={topic.data} />}
                   </>

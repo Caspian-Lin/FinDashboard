@@ -67,6 +67,11 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
   ) : query.data ? (
     (() => {
       const data = query.data;
+      if (!Array.isArray(data.releases) || !Array.isArray(data.gaps) || !data.coverage
+          || !Array.isArray(data.coverage.warnings) || data.topic_id !== topicId) {
+        return <ErrorState title={tl({ zh: "无法核对本课题的数据范围", en: "Could not verify this topic’s coverage" })}
+          onRetry={() => void query.refetch()} />;
+      }
       const empty = data.releases.length === 0 && data.gaps.length === 0;
       return (
         <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">

@@ -467,6 +467,10 @@ describe("研究解释与课题的可核验界面", () => {
     });
     fireEvent.change(screen.getByLabelText("目标和验收门槛"), { target: { value: "年化15%" } });
     fireEvent.click(screen.getByRole("button", { name: "激活课题" }));
+    expect(await screen.findByText(/未能核实目标来源/)).toBeInTheDocument();
+    expect(workspaceApi.activate).not.toHaveBeenCalled();
+    vi.mocked(fetchJSON).mockResolvedValueOnce({ path: "ROADMAP.md", content: "该课题的真实来源" });
+    fireEvent.click(screen.getByRole("button", { name: "激活课题" }));
     await waitFor(() =>
       expect(workspaceApi.activate).toHaveBeenCalledWith(
         "RT-draft",

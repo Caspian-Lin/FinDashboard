@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { DatasetSample } from "@/components/data/DatasetSample";
+import { isStudyPrice, strategyStudioUrl } from "@/lib/study-links";
 import { ReviewLink } from "@/components/data/DataLink";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -177,6 +178,13 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                {topic && isStudyPrice(release.data) && release.data.release_checksum && (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to={strategyStudioUrl(topic, undefined, release.data)}>
+                      {tl({ zh: "用这份行情准备策略", en: "Prepare strategy with these prices" })}
+                    </Link>
+                  </Button>
+                )}
                 {topic && release.data.release_checksum && release.data.version && (
                   <Button variant="outline" size="sm" asChild>
                     <Link to={"/research/topics?" + new URLSearchParams({

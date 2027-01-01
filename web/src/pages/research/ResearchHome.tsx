@@ -12,6 +12,8 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useLanguage, useT } from "@/i18n";
 import { datasetApi, researchRunApi } from "@/lib/research";
+import { isStudyPrice } from "@/lib/study-links";
+import { guidance } from "@/lib/research-progress";
 import { timeAgo } from "@/lib/utils";
 
 const shortcuts = [
@@ -37,8 +39,7 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
 
   const ready = topics.isSuccess && runs.isSuccess && releases.isSuccess;
   const newWorkspace = ready && topics.data.items.length === 0 && !topics.data.has_more && !runs.data.length;
-  const hasData = releases.data?.some((r) => r.release_id !== STARTER_ID
-    && r.dataset_kind === "bars" && ["passed", "warnings"].includes(r.quality_status)) ?? false;
+  const hasData = releases.data?.some(isStudyPrice) ?? false;
 
   return (
     <PageContainer>
@@ -79,11 +80,14 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
               {runs.data.map((run) => (
                 <li key={run.run_id}>
                   <Link
-                    to={`/research/runs?run=${encodeURIComponent(run.run_id)}`}
+                    to={"/research/runs?" + new URLSearchParams({ run: run.run_id, ...(run.status === "completed" ? { tab: "report" } : {}) })}
                     className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
                     <StatusBadge status={run.status} />
-                    <span className="min-w-0 flex-1 break-all font-mono text-xs">{run.run_id}</span>
+                    <span className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
+                      <span className="block font-medium">{run.strategy_id} · {guidance({ state: run.status, run: run.status, code: run.error_code }, lang).title}</span>
+                      <span className="block font-mono text-xs text-muted-foreground">{run.run_id}</span>
+                    </span>
                     <span className="text-xs text-muted-foreground">{timeAgo(run.created_at, lang)}</span>
                   </Link>
                 </li>
