@@ -49,6 +49,25 @@ def test_recent_windows_are_adjacent_even_on_leap_day_and_stop_at_last_valuation
     assert cropped["trailing_12m"]["reason"] == "short_history"
 
 
+@pytest.mark.parametrize(("year", "key"), [(2024, "trailing_12m"), (2025, "previous_12m")])
+def test_review_starting_on_first_valuation_after_new_year_is_not_short(year, key):
+    first, end = date(2024, 1, 2), date(year, 12, 31)
+    curve = [(date(2023, 12, 29), Decimal(1000))]
+    curve.extend(
+        (first + timedelta(days=i), Decimal(1001 + i))
+        for i in range((end - first).days + 1) if (first + timedelta(days=i)).weekday() < 5
+    )
+    row = period_performance(curve, Decimal(1000), first, end, Benchmark(None, {}))[key]
+    assert row["status"] == "completed"
+    assert row["anchor_date"] == "2023-12-29"
+    assert row["observed_start"] == "2024-01-02"
+    assert row["observed_end"] == "2024-12-31"
+    cropped = period_performance(curve, Decimal(1000), date(2024, 1, 3), end, Benchmark(None, {}))
+    assert cropped[key]["reason"] == "short_history"
+    no_anchor = period_performance(curve[1:], Decimal(1000), first, end, Benchmark(None, {}))
+    assert no_anchor[key]["reason"] == "short_history"
+
+
 def test_year_end_hole_is_not_a_completed_year_or_previous_twelve_months():
     start, end = date(2023, 1, 1), date(2025, 12, 31)
     curve = [
@@ -90,8 +109,15 @@ def test_backtest_references_actual_curve_and_retains_complete_years_despite_hol
     assert report["years"][1]["benchmark_return"] is None
     assert report["years"][1]["excess_return"] is None
     assert report["years"][1]["net_return"] == pytest.approx(0.10)
-    history.equity_curve[2]["benchmark"] = 0
-    assert backtest_performance(history)["period"]["excess_return"] is None
+    for bad_price in (0, "not-a-price"):
+        history.equity_curve[2]["benchmark"] = bad_price
+        damaged = backtest_performance(history)
+        assert damaged["benchmark"]["status"] == "partial"
+        assert damaged["period"]["excess_return"] is None
+        assert damaged["period"]["net_return"] == pytest.approx(0.32)
+        assert damaged["years"][0]["benchmark_return"] == 0
+        assert damaged["years"][1]["benchmark_return"] is None
+        assert damaged["years"][1]["net_return"] == pytest.approx(0.10)
     history.equity_curve.append(history.equity_curve[-1])
     assert backtest_performance(history)["status"] == "unsupported"
 

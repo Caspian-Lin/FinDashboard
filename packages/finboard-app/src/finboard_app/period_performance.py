@@ -135,7 +135,9 @@ def period_performance(
             return short
         lower = _anniversary(latest, offset + 1)
         upper = _anniversary(latest, offset)
-        if lower < curve[0][0] or lower + timedelta(days=1) < start:
+        # The day after an anniversary can be a non-trading day. Only a
+        # missing anchor or an excluded valuation shortens the actual window.
+        if lower < curve[0][0] or any(lower < day < start for day, _ in curve):
             return short
         return _period(curve, initial, lower + timedelta(days=1), upper, benchmark)
 
@@ -150,6 +152,20 @@ def period_performance(
     }
 
 
+def backtest_chart_point(item: Row) -> Row:
+    """Project damaged benchmark prices as gaps without altering the stored point."""
+    raw = item.get("benchmark")
+    if raw is None:
+        return item
+    try:
+        price = float(raw)
+    except (ArithmeticError, TypeError, ValueError):
+        price = math.nan
+    if isinstance(raw, bool) or not 0 < price < math.inf:
+        return {**item, "benchmark": None}
+    return item if isinstance(raw, (int, float)) else {**item, "benchmark": price}
+
+
 def backtest_performance(row: BacktestRunModel) -> Row:
     """Use full archived points before transport downsampling. Never fetch new bars."""
     if len(row.equity_curve or []) > MAX_POINTS:
@@ -160,10 +176,9 @@ def backtest_performance(row: BacktestRunModel) -> Row:
         for item in row.equity_curve or []:
             day = date.fromisoformat(item["date"])
             curve.append((day, Decimal(str(item["equity"]))))
-            if item.get("benchmark") is not None:
-                value = Decimal(str(item["benchmark"]))
-                if value.is_finite() and value > 0:
-                    prices[day] = value
+            price = backtest_chart_point(item).get("benchmark")
+            if price is not None:
+                prices[day] = Decimal(str(price))
         if not curve:
             return {"status": "unsupported", "reason": "empty_equity_window"}
         configured = (row.benchmark_config or {}).get("symbol")

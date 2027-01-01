@@ -22,7 +22,7 @@ from finboard_api.schemas import (
 )
 from finboard_api.strategy_validation import strategy_info
 from finboard_app.backtest_preflight import describe_backtest_inputs
-from finboard_app.period_performance import backtest_performance
+from finboard_app.period_performance import backtest_chart_point, backtest_performance
 from finboard_app.selection_schema import FactorSelectionParams
 from finboard_persistence import BackgroundJobPersistenceConflictError, ResearchDatasetRepository
 
@@ -226,7 +226,7 @@ async def get_history(
         selection=FactorSelectionParams.model_validate(r.selection),
         metrics=r.metrics,
         equity_curve=[
-            EquityPointOut(**p)
+            EquityPointOut(**(backtest_chart_point(p) if include_performance else p))
             for p in apply_equity_mode(
                 all_equity,
                 equity_mode=resolved_equity_mode,

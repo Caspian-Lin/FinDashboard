@@ -877,7 +877,7 @@ async def backtest_history_get(
     """历史详情(equity 降采样;fills 默认有界 200 条,issue #206;
     选股快照默认不回,只附计数,issue #258)。"""
     async def _do() -> dict[str, Any]:
-        from finboard_app.period_performance import backtest_performance
+        from finboard_app.period_performance import backtest_chart_point, backtest_performance
         from finboard_persistence import BacktestRunRepository
 
         async with app.session_maker() as session:
@@ -894,6 +894,7 @@ async def backtest_history_get(
                 selection_snapshots=selection_snapshots,
             )
             if include_performance:
+                detail["equity_curve"] = [backtest_chart_point(p) for p in detail["equity_curve"]]
                 detail["performance"] = backtest_performance(row)
             return detail
 

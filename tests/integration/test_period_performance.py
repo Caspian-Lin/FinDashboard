@@ -162,3 +162,24 @@ async def test_exploratory_detail_uses_full_archive_before_downsampling(db_sessi
         selection_snapshots="full", session=db_session,
     )
     assert "performance" not in default.model_dump()
+
+    # The REST chart's float validator must not reject an otherwise valid ledger.
+    row.equity_curve = [
+        {**point, "benchmark": "bad"} if i == 2 else point
+        for i, point in enumerate(row.equity_curve)
+    ]
+    await db_session.commit()
+    damaged = await get_history(
+        row.id, equity_mode="full", max_points=200, fills_limit=None, fills_offset=0,
+        selection_snapshots="summary", include_performance=True, session=db_session,
+    )
+    projected = await backtest_history_get(app, row.id, equity_mode="full", include_performance=True)
+    assert projected.status == "ok", projected.error
+    assert damaged.performance == projected.data["performance"]
+    assert damaged.performance is not None
+    assert damaged.performance["years"][0]["benchmark_return"] == pytest.approx(-0.1)
+    assert damaged.performance["years"][1]["benchmark_return"] is None
+    assert damaged.performance["years"][1]["net_return"] == pytest.approx(-0.1)
+    assert damaged.equity_curve[2].benchmark is None
+    assert projected.data["equity_curve"][2]["benchmark"] is None
+    assert row.equity_curve[2]["benchmark"] == "bad"
