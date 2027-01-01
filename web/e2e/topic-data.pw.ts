@@ -185,3 +185,45 @@ test("an empty lookup can carry its search criteria to a blocked preview", async
   await expect(panel.getByRole("link", { name: "BF-previous" })).toHaveAttribute("href", "/data?tab=sync&backfill=BF-previous");
   expect(wire.writes().map(({ url }) => url.pathname)).toEqual(["/api/data/backfills/preview"]);
 });
+
+test("a fully covered scope links to frozen inputs without losing the preview", async ({ page }, info) => {
+  if (info.project.name === "research") await page.setViewportSize({ width: 360, height: 780 });
+  await preferences(page, "en", "light");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/data/instruments") return { json: { items: [
+      { code: symbol, name: "Example", market: "a_share", instrument_type: "stock" },
+    ] } };
+    if (url.pathname === "/api/data/backfills/preview") return { json: {
+      plan_checksum: "c".repeat(64), warnings: [], blockers: [], quota: { estimated_total: 0 },
+      overlaps: [], publish_impact: { new_releases: 0 },
+      items: [{ dataset: "bars", source: "tushare", adjustment: "qfq", missing_ranges: [],
+        action: "noop", blockers: [], covered_by: [{
+          kind: "release", id: releaseId, status: "passed", ranges: [["2024-01-02", "2024-01-12"]], symbols: 1,
+        }],
+      }],
+    } };
+    if (url.pathname === "/api/data/catalog/releases/" + releaseId) return { json: release };
+    if (url.pathname.endsWith("/coverage")) return { json: release };
+    if (url.pathname.endsWith("/references")) return { json: { items: [] } };
+    if (url.pathname.endsWith("/instruments")) return { json: { items: [], total: 0 } };
+    if (url.pathname === "/api/data/catalog/sample") return { json: {
+      source: { ...release, kind: "bars", symbol, name: "Example" }, as_of: stamp,
+      rows: [{ close: 14 }], visible_rows: 1, fields: [{ key: "close", label: "收盘", type: "double" }],
+    } };
+  });
+  await page.goto(`/data?tab=sync&lookup=${symbol}&lookupStart=2024-01-02&lookupEnd=2024-01-12&topic=${topicId}`);
+  const panel = page.getByRole("region", { name: "Shared data backfill" });
+  await panel.getByRole("button", { name: "Select instrument Example" }).click();
+  await panel.getByRole("button", { name: "Preview Scope" }).click();
+  await expect(panel.getByText("The requested range is already covered.", { exact: false })).toBeVisible();
+  await panel.getByText("Check existing coverage", { exact: false }).click();
+  await panel.getByRole("link", { name: releaseId }).click();
+  await expect(page.getByRole("dialog").getByText("合成日线")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel.getByRole("link", { name: releaseId })).toBeVisible();
+  await expect(panel.getByLabel("Backfill decision start")).toHaveValue("2024-01-02");
+  await expect(panel.getByText("The requested range is already covered.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Back to topic/ })).toHaveAttribute("href", `/research/topics?topic=${topicId}&section=data`);
+  expect(wire.writes().map(({ url }) => url.pathname)).toEqual(["/api/data/backfills/preview"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

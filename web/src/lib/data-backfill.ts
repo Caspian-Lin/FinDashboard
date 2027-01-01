@@ -16,6 +16,13 @@ export interface BackfillSpec {
 
 interface Blocker { code: string; message: string; dataset?: string | null; }
 interface PublishPreview { release_id: string; version: string; }
+export interface BackfillCoverage {
+  kind: "release" | "batch" | "request";
+  id: string;
+  status: string | null;
+  ranges: [string, string][];
+  symbols: number | null;
+}
 interface PreviewItem {
   dataset: string;
   source: string;
@@ -23,6 +30,7 @@ interface PreviewItem {
   action: string;
   missing_ranges: [string, string][];
   missing_symbols?: { count: number; preview: string[] };
+  covered_by?: BackfillCoverage[];
   warnings?: string[];
   estimated_requests: number;
   blockers: Blocker[];

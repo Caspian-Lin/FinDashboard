@@ -9,10 +9,10 @@ import { ErrorState, LoadingState } from "@/components/ui/states";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useT, type LocalizedText } from "@/i18n";
 import { ApiError, api, type InstrumentItem } from "@/lib/api";
-import { backfillApi, type BackfillReceipt, type BackfillSpec } from "@/lib/data-backfill";
+import { backfillApi, type BackfillCoverage, type BackfillReceipt, type BackfillSpec } from "@/lib/data-backfill";
 import { researchRunApi } from "@/lib/research";
 import { topicRunApi } from "@/lib/research-workspace";
-import { dataHref, dataOrigin, normalizeLookupCode, validLookupCode, validLookupDate } from "@/lib/data-links";
+import { clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, validLookupCode, validLookupDate } from "@/lib/data-links";
 
 const datasetLabels: Record<string, LocalizedText> = {
   bars: { zh: "日线行情", en: "Daily bars" },
@@ -38,6 +38,46 @@ function strings(value: unknown): string[] {
 }
 
 type SelectedInstrument = Pick<InstrumentItem, "code" | "market" | "name" | "instrument_type">;
+
+function ExistingCoverage({ records }: { records: BackfillCoverage[] }) {
+  const { tl } = useT();
+  const [params] = useSearchParams();
+  // Keep the preview mounted when inspecting one of its frozen inputs.
+  function releaseSearch(id: string) {
+    const next = clearReleaseView(params);
+    next.set("release", id);
+    return { search: next.toString() };
+  }
+  return (
+    <details className="my-1">
+      <summary className="cursor-pointer py-1 text-primary">
+        {tl({ zh: "核对已有覆盖来源", en: "Check existing coverage" })} ({records.length})
+      </summary>
+      <p className="text-xs text-muted-foreground">
+        {tl({
+          zh: "按来源列出已有区间。单份发布可能只覆盖部分日期或标的。",
+          en: "Ranges are listed by source. A release may cover only some dates or symbols.",
+        })}
+      </p>
+      <ul className="mt-1 max-h-56 divide-y overflow-auto text-xs">
+        {records.map((record) => (
+          <li key={record.kind + ":" + record.id} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {record.kind === "release"
+                ? <Link className="break-all text-primary underline" to={releaseSearch(record.id)}>{record.id}</Link>
+                : <span className="break-all">{record.kind === "batch"
+                  ? tl({ zh: "同步批次", en: "Sync batch" })
+                  : tl({ zh: "补数请求", en: "Backfill request" })} {record.id}</span>}
+              {record.status && <StatusBadge status={record.status} />}
+              {record.symbols != null && <span>{tl({ zh: "标的数", en: "Symbols" })} {record.symbols}</span>}
+            </div>
+            <p className="tabular-nums">{record.ranges.map(([from, to]) => `${from} – ${to}`).join(" / ")}</p>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 async function findTopicScope({ topicId, fromRun }: { topicId: string | null; fromRun: string | null }) {
   let runId = fromRun;
@@ -298,10 +338,19 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
                 {" · "}{tl({ zh: "预计新增发布", en: "Planned new releases" })} {plan.publish_impact.new_releases}
               </p>
               {plan.quota.status === "defer" && <p className="text-warning">{tl({ zh: "配额不足时任务等待并重试", en: "The job waits and retries when quota is low" })}</p>}
+              {!blocked && plan.items.length > 0 && plan.items.every((item) => item.action === "noop") && (
+                <p className="font-medium">{tl({
+                  zh: "当前范围已有覆盖，无需补数。请先核对已有来源和质量状态。",
+                  en: "The requested range is already covered. Check existing sources and quality before proceeding.",
+                })}</p>
+              )}
               <ul className="space-y-1">{plan.items.map((item) => (
                 <li key={`${item.dataset}:${item.source}:${item.adjustment}`} className="break-words">
                   {tl(datasetLabels[item.dataset] ?? { zh: item.dataset, en: item.dataset })} · {item.source} · {item.adjustment} · {tl(actions[item.action] ?? { zh: item.action, en: item.action })}
-                  {item.missing_ranges.length > 0 && <span className="block text-muted-foreground">{item.missing_ranges.map(([from, to]) => `${from} – ${to}`).join(" / ")}</span>}
+                  {item.covered_by && item.covered_by.length > 0 && <ExistingCoverage records={item.covered_by} />}
+                  {item.missing_ranges.length > 0 && <span className="block text-muted-foreground">
+                    {tl({ zh: "待补区间", en: "Missing ranges" })} · {item.missing_ranges.map(([from, to]) => `${from} – ${to}`).join(" / ")}
+                  </span>}
                   {item.missing_symbols && item.missing_symbols.count > 0 && <span className="block text-muted-foreground">
                     {tl({ zh: "存在缺口的标的", en: "Symbols with gaps" })} · {item.missing_symbols.count}
                     {item.missing_symbols.preview.length > 0 && " · " + item.missing_symbols.preview.join(", ")}
@@ -314,7 +363,9 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
                   {item.warnings?.filter((message) => !plan.warnings.includes(message)).map((message) => (
                     <span key={message} className="block text-warning">{message}</span>
                   ))}
-                  {item.publish_preview && <span className="block break-all">{item.publish_preview.release_id}</span>}
+                  {item.publish_preview && <span className="block break-all">
+                    {tl({ zh: "拟新建发布", en: "Proposed release" })} · {item.publish_preview.release_id}
+                  </span>}
                 </li>
               ))}</ul>
               {plan.overlaps?.map(({ request_id, reuse }) => (
@@ -356,6 +407,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
               {tl({ zh: "确认提交补数请求", en: "Submit Backfill Request" })}
             </Button>
           </div>
+          {requestId && detail.isLoading && !lastReceipt && <LoadingState rows={2} />}
           {requestId && detail.isError && <ErrorState message={detail.error.message} onRetry={() => void detail.refetch()} />}
           {lastReceipt && (
             <div className="space-y-2 rounded-md border p-3 text-sm" role="status">

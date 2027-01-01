@@ -2148,6 +2148,17 @@ export default function ResearchTopics() {
                     {(showAll || section === "checks") && <TopicArtifactsCard key={"checks:" + topic.data.topic_id} topic={topic.data} />}
                   </>
                 )}
+                {section === "timeline" && !round && !citation && params.has("citeRelease") && (
+                  <p className="rounded-md border p-3 text-sm" role="alert">
+                    {tl({
+                      zh: "发布链接中的编号、版本或校验和无效。请从数据目录重新打开发布。",
+                      en: "The release ID, version or checksum is invalid. Reopen the release from the catalog.",
+                    })}{" "}
+                    <Link className="text-primary underline" to={`/data?tab=datasets&topic=${encodeURIComponent(topic.data.topic_id)}`}>
+                      {tl({ zh: "返回数据目录", en: "Return to catalog" })}
+                    </Link>
+                  </p>
+                )}
                 {section === "timeline" && citation && !round && (
                   <section className="space-y-2 rounded-md border p-4 text-sm">
                     <h3 className="font-medium">{tl({ zh: "核验从目录带回的发布", en: "Verify a release from the catalog" })}</h3>

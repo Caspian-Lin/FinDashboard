@@ -252,6 +252,15 @@ describe("研究解释与课题的可核验界面", () => {
     expect(workspaceApi.append).not.toHaveBeenCalled();
   });
 
+  it("不完整的发布引用可返回数据目录，不能被当成已核验证据", async () => {
+    vi.mocked(workspaceApi.topic).mockResolvedValue(activeTopic);
+    vi.mocked(workspaceApi.entries).mockResolvedValue(emptyPage);
+    show(<ResearchTopics />, "/research/topics?topic=RT-draft&section=timeline&citeRelease=DR-2025&citeChecksum=broken");
+    expect(await screen.findByRole("link", { name: "返回数据目录" })).toHaveAttribute("href", "/data?tab=datasets&topic=RT-draft");
+    expect(screen.queryByRole("button", { name: "引用此发布到新轮次" })).toBeNull();
+    expect(workspaceApi.append).not.toHaveBeenCalled();
+  });
+
   it("只在已核验的发布版本和校验和匹配时提供预填引用", async () => {
     vi.mocked(workspaceApi.topic).mockResolvedValue(activeTopic);
     vi.mocked(workspaceApi.entries).mockResolvedValue(emptyPage);

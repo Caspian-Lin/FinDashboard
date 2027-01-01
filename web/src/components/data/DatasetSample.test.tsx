@@ -1,9 +1,41 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { symbolApi } from "@/lib/symbol-review";
 import { DatasetSample } from "./DatasetSample";
+
+it("只在本地报告异常样例，重试拒绝错发布与错标的后可恢复", async () => {
+  const row = {
+    as_of: "2024-01-03T16:00:00+08:00", visible_rows: 1, url: "/data?release=DR-target",
+    source: {
+      release_id: "DR-target", source: "tushare", kind: "bars", version: "v1", adjustment: "none",
+      start_date: "2024-01-02", end_date: "2024-01-05", quality_status: "passed", release_checksum: "checksum",
+      name: "样例", symbol: "000642.SZ", market: "a_share", instrument_type: "stock",
+      listing_board: "szse_main", first_date: "2024-01-02", last_date: "2024-01-05", row_count: 4,
+    },
+    fields: [{ key: "close", label: "收盘", type: "double", unit: "元" }],
+    rows: [{ close: 12.5 }],
+  };
+  const sample = vi.spyOn(symbolApi, "sample")
+    .mockResolvedValueOnce([] as unknown as typeof row)
+    .mockResolvedValueOnce({ ...row, source: { ...row.source, release_id: "DR-other" } })
+    .mockResolvedValueOnce({ ...row, source: { ...row.source, symbol: "000999.SZ" } })
+    .mockResolvedValueOnce(row);
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter><DatasetSample release={row.source.release_id} symbol={row.source.symbol} /></MemoryRouter>
+  </QueryClientProvider>);
+  for (let i = 0; i < 3; i++) {
+    expect(await screen.findByText(/样例格式异常/)).toBeInTheDocument();
+    expect(screen.queryByText("12.5")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /重试/ }));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  }
+  expect(await screen.findByText("12.5")).toBeInTheDocument();
+  expect(sample).toHaveBeenCalledTimes(4);
+  sample.mockRestore();
+});
 
 it("按中文过滤真实样例，保留空值和零，链接携带日期和发布", async () => {
   const asOf = "2024-01-03T16:00:00+08:00";

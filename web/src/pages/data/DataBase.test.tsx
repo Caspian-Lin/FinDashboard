@@ -280,18 +280,20 @@ describe("数据基座页面(#512)", () => {
     expect(screen.getByText("最近同步批次")).toBeInTheDocument();
   });
 
-  it("从数据集打开历史发布只保留一个抽屉，转技术详情仍能返回课题和运行", async () => {
+  it("从数据集打开历史发布只保留一个抽屉", async () => {
     const user = userEvent.setup();
     renderPage("/data?tab=datasets&topic=RT-home&fromRun=RR-home");
     await user.click(await screen.findByRole("button", { name: /查看 每日指标 详情/ }));
     await user.click(await screen.findByRole("button", { name: "查看发布" }));
     await screen.findByText("暂无引用");
     expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
-    const dialog = screen.getByRole("dialog");
-    await user.click(within(dialog).getByText("技术详情"));
-    await user.click(await screen.findByRole("tab", { name: "数据集" }));
+  });
+
+  it("数据集详情转技术详情仍能返回课题和运行", async () => {
+    const user = userEvent.setup();
+    renderPage("/data?tab=datasets&topic=RT-home&fromRun=RR-home");
     await user.click(await screen.findByRole("button", { name: /查看 每日指标 详情/ }));
-    await user.click(within(await screen.findByRole("dialog")).getByText("技术详情"));
+    await user.click(await within(await screen.findByRole("dialog")).findByText("技术详情"));
     expect(await screen.findByRole("link", { name: /返回课题 RT-home/ })).toHaveAttribute("href", "/research/topics?topic=RT-home&section=data");
     expect(screen.getByRole("link", { name: /返回运行报告 RR-home/ })).toHaveAttribute("href", "/research/runs?run=RR-home&tab=report&topic=RT-home");
   });
@@ -310,7 +312,7 @@ describe("数据基座页面(#512)", () => {
   });
 
   it("发布详情「技术详情」按钮跳到技术详情 tab 并关闭抽屉", async () => {
-    renderPage("/data?tab=datasets&dataset=daily_metrics&release=DR-512");
+    renderPage("/data?tab=datasets&dataset=daily_metrics&release=DR-512&topic=RT-home&fromRun=RR-home");
     await screen.findByText("DR-512");
     const dialog = await screen.findByRole("dialog");
     const user = userEvent.setup();
@@ -319,6 +321,8 @@ describe("数据基座页面(#512)", () => {
     expect(selected?.textContent).toContain("技术详情");
     // 抽屉依赖 ?release= 打开;跳转不再带 release,应已关闭。
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("link", { name: /返回课题 RT-home/ })).toHaveAttribute("href", "/research/topics?topic=RT-home&section=data");
+    expect(screen.getByRole("link", { name: /返回运行报告 RR-home/ })).toHaveAttribute("href", "/research/runs?run=RR-home&tab=report&topic=RT-home");
   });
 
   it("退役的数据 tab 名称回到概览", async () => {

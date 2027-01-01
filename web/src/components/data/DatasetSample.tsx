@@ -27,7 +27,15 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
     staleTime: 120_000,
     retry: false,
   });
-  const sample = query.data;
+  // A malformed sample should leave the release header, coverage and retry action usable.
+  const data = query.data;
+  const invalid = query.isSuccess && (
+    !data?.source || data.source.release_id !== release || (symbol && data.source.symbol !== symbol)
+    || !Array.isArray(data.fields) || !Array.isArray(data.rows)
+    || data.fields.some((field) => typeof field?.key !== "string" || typeof field.label !== "string")
+    || data.rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))
+  );
+  const sample = invalid || query.isError ? undefined : data;
   const source = sample?.source;
   const needle = filter.trim().toLowerCase();
   const fields = sample?.fields
@@ -45,6 +53,13 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
         )}
       </div>
       {query.isPending && <LoadingState rows={3} />}
+      {invalid && <ErrorState
+        message={tl({
+          zh: "样例格式异常或与所选发布、标的不符。可重试，或继续核对下方发布信息。",
+          en: "Invalid sample or mismatched release or symbol. Retry, or check the release details below.",
+        })}
+        onRetry={() => void query.refetch()}
+      />}
       {query.isError && <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />}
       {source && sample && (
         <>
