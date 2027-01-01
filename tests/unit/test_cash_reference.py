@@ -1,9 +1,28 @@
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
 
-from finboard_app.cash_reference import _schedules, cash_returns
+from finboard_app.cash_reference import CASH_END, CASH_START, _schedules, cash_returns
+
+
+def test_full_schedule_matches_daily_decimal_accrual_to_the_last_bit() -> None:
+    # The result is serialized in a checksummed cross-platform file. Do not use
+    # approximate equality here: glibc and the Windows CRT can differ by one ulp.
+    result = cash_returns(CASH_START, CASH_END)
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for name, schedule in zip(("demand", "treasury"), _schedules(), strict=True):
+            balance = Decimal(1)
+            changes = dict(schedule)
+            rate = next(bp for day, bp in reversed(schedule) if day <= CASH_START)
+            day = CASH_START
+            while day < CASH_END:
+                day += timedelta(days=1)
+                rate = changes.get(day, rate)
+                balance += balance * rate / 10_000 / 365
+            assert result[name] == float(balance - 1)
 
 
 def test_demand_reprices_on_publication_day_and_treasury_lags_a_month() -> None:

@@ -104,6 +104,9 @@ def test_windows_match_frozen_account_and_reference_dates(study: str, budget: in
         assert actual["12m"]["exposure"]["indices"]["000300.SH"] == pytest.approx(-0.1368, abs=5e-5)
     assert sum(k.startswith("rolling_") for k in actual) == 12
     for k, window in actual.items():
+        assert window["cash"] == cash_returns(
+            date.fromisoformat(window["anchor"]), date.fromisoformat(window["end"])
+        )
         if k.startswith("rolling_"):
             assert window["end"].startswith(k[8:])
         cash_met = sum(
@@ -123,9 +126,6 @@ def test_windows_match_frozen_account_and_reference_dates(study: str, budget: in
             if t["status"] == "closed" and t["exit_day"].startswith(year)
         )
         assert w["met"] == expected
-        assert w["cash"] == cash_returns(
-            date.fromisoformat(w["anchor"]), date.fromisoformat(w["end"])
-        )
     assert actual["2024"]["anchor"] == ("2024-01-02" if study == "original" else "2023-12-29")
 
 

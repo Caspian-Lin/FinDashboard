@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +13,7 @@ CASH_START = date(2015, 1, 1)
 CASH_END = date(2026, 12, 31)
 CASH_SHA256 = "6f4b3c34e7035ddc4dfb3a5d9e29ea1eb81a2721ee94c550e726b790d62ab139"
 DAY = timedelta(days=1)
+DAILY_BP_DENOMINATOR = 10_000 * 365
 
 type Schedule = tuple[tuple[date, int], ...]
 
@@ -45,19 +45,23 @@ def _schedules() -> tuple[Schedule, Schedule]:
     return demand, treasury
 
 
+@lru_cache(maxsize=4096)
 def _compound(schedule: Schedule, start: date, end: date) -> float:
     # Account values are end-of-day. Apply the rate for each day in (start, end].
+    # Rates are integer bp. Keep the product exact until the final division:
+    # platform libm differences in log1p/expm1 would change the frozen JSON digest.
     stop = end + DAY
     first = start + DAY
-    log_returns = []
+    numerator = 1
     for index, (effective, bp) in enumerate(schedule):
         if effective >= stop:
             break
         until = min(stop, schedule[index + 1][0]) if index + 1 < len(schedule) else stop
         days = (until - max(first, effective)).days
         if days > 0:
-            log_returns.append(days * math.log1p(bp / 10_000 / 365))
-    return math.expm1(math.fsum(log_returns))
+            numerator *= (DAILY_BP_DENOMINATOR + bp) ** days
+    denominator: int = DAILY_BP_DENOMINATOR ** (end - start).days
+    return (numerator - denominator) / denominator
 
 
 def cash_returns(start: date, end: date) -> dict[str, float | None]:

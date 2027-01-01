@@ -137,6 +137,8 @@ O 在 2024-01-02 至 2026-11-27 全期净亏 17.84%，同期沪深 300 涨 19.98
 
 ## 复现
 
+现金参照把年利率记作整数基点。对每段相同利率，逐日复利因子的分子为 3,650,000 加年利率基点数，分母为 3,650,000。对分子和分母分别取整数幂并连乘，扣除本金后只在最后一次相除时转为浮点数。这样可避免 Windows 与 Linux 的数学库在对数和指数函数末位上的差异改变文件摘要。31 份账本共 750 个区间标签，活期和国债共 1,500 个数值，与另用 42 位十进制精度分段复利的结果转成浮点后逐个相等。
+
 在仓库根目录使用同一版代码和本地冻结发布，选择尚未使用的输出文件名。生成器以独占创建方式写文件，不覆盖旧结果。前四条离线执行。空仓重算直接核验随包的连续账户和区间摘要，先核实前三条与下表一致。最后一条才会联网核对两个公开来源，不回写应用数据。
 
 ```sh
@@ -151,8 +153,8 @@ uv run python -m scripts.check_opportunity_cash --public
 |---|---|
 | [利率表](../../../../packages/finboard-app/src/finboard_app/cash_rates_v1.json) | `6f4b3c34e7035ddc4dfb3a5d9e29ea1eb81a2721ee94c550e726b790d62ab139` |
 | [资金重算](../../../../packages/finboard-app/src/finboard_app/single_capital_v1.json) | `0bcf4f794e930e3924516fec2dd9b15e26d840e037948f6c68f52e953b527ad9` |
-| [区间比较](../../../../packages/finboard-app/src/finboard_app/single_comparisons_v1.json) | `21bdd72d315c7654636e89684a24569849e3421371c2d7b39115709dea97a854` |
-| [各段空仓重算](../../../../packages/finboard-app/src/finboard_app/single_starts_v1.json) | `e7af62edf812b10779aad300a841895e2d2a10535f80924f684436c0036ecb8d` |
+| [区间比较](../../../../packages/finboard-app/src/finboard_app/single_comparisons_v1.json) | `eeeaab886cc8258fd6d8c1de7a5f1ccecd67ceb8bcb5f55dc222197fb3133419` |
+| [各段空仓重算](../../../../packages/finboard-app/src/finboard_app/single_starts_v1.json) | `6148984f063a63cf4502916fda85dfdf5ef4ccf291cde2129923ffdfb42e4ec1` |
 
 应用读取预计算数据时校验摘要。对照来源包括原始 O、D、增量资金档和低频汇总，25 份低频明细另逐份核对 `ledger_sha256`。网页不会在线抓取利率或在打开单持仓结果时重跑账户。
 
