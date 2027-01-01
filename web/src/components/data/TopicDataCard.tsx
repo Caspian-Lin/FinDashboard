@@ -80,7 +80,7 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
             <span>
               {tl({
                 zh: `${data.coverage.release_count} 份发布 · ${data.coverage.dataset_count} 个数据集`,
-                en: `${data.coverage.release_count} releases · ${data.coverage.dataset_count} datasets`,
+                en: `${data.coverage.release_count} release${data.coverage.release_count === 1 ? "" : "s"} · ${data.coverage.dataset_count} dataset${data.coverage.dataset_count === 1 ? "" : "s"}`,
               })}
             </span>
             <span>
@@ -154,7 +154,7 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
                 <div className="rounded-lg border border-warning/30 bg-warning/5 p-3">
                   <h4 className="flex items-center gap-1 text-xs font-semibold text-warning">
                     <TriangleAlert className="h-3.5 w-3.5" />
-                    {tl({ zh: `缺口 ${data.gaps.length} 项`, en: `${data.gaps.length} gaps` })}
+                    {tl({ zh: `缺口 ${data.gaps.length} 项`, en: `${data.gaps.length} gap${data.gaps.length === 1 ? "" : "s"}` })}
                   </h4>
                   <ul className="mt-2 space-y-1 text-xs">
                     {data.gaps.map((gap, index) => (

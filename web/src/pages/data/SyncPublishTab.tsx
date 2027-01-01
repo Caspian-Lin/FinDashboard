@@ -34,7 +34,7 @@ export function SyncPublishTab({
   const { tl, lang } = useT();
   const topicId = params.get("topic");
   const origin = dataOrigin(params);
-  const showRequestFirst = Boolean(topicId || origin.fromRun || params.get("backfill"));
+  const showRequestFirst = Boolean(topicId || origin.fromRun || params.get("backfill") || params.get("lookup"));
 
   // 目录未就绪时不能渲染「全部数据集均处于可研究状态」这类健康文案:
   // 首加载(entries=[]+loading)与 500(entries=[])都会走到 pending.length===0。
@@ -86,7 +86,10 @@ export function SyncPublishTab({
 
   return (
     <div className="space-y-4">
-      {showRequestFirst && <BackfillRequestCard key={JSON.stringify(origin)} topicId={topicId} />}
+      {showRequestFirst && <BackfillRequestCard
+        key={JSON.stringify([origin, params.get("lookup"), params.get("lookupStart"), params.get("lookupEnd")])}
+        topicId={topicId}
+      />}
       <ReleaseBundlePanel entries={entries} onImported={reload} />
       <Alert>
         <FolderClock className="h-4 w-4" />

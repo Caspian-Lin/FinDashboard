@@ -42,6 +42,7 @@ test("navigate from a topic to a gap and a frozen report without starting work",
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("checkbox", { name: "仅看缺口" })).toBeChecked();
   await expect(dialog.getByText(/样例股票/)).toBeInViewport();
+  await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(dialog).not.toContainText("样例与字段字典");
   expect(wire.requests.find(({ url }) => url.pathname.endsWith("/instruments"))?.url.searchParams.get("missing_only")).toBe("true");
   await page.keyboard.press("Escape");
@@ -135,10 +136,52 @@ test("reuse the originating run's raw scope and invalidate the preview on a basi
   await panel.getByLabel("搜索标的或基准").press("Enter");
   await panel.getByLabel("日线价格口径").selectOption("qfq");
   await expect(submit).toBeDisabled();
+  await expect(panel.getByText("补数条件已修改，提交前请重新预检。")).toBeVisible();
   expect(wire.writes()).toHaveLength(1);
   expect(wire.writes()[0].body.spec).toMatchObject({
     scope: { bars_adjustment: "none", universe: { explicit_symbols: [symbol] } },
     datasets: [{ dataset: "bars", source: "tushare", adjustment: "none" }],
   });
   expect(wire.requests.some(({ url }) => url.pathname.endsWith("/runs"))).toBe(false);
+});
+
+test("an empty lookup can carry its search criteria to a blocked preview", async ({ page }, info) => {
+  test.skip(info.project.name !== "research", "Same controls in both editions.");
+  await preferences(page, "zh", "light");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/data/catalog/instruments/" + symbol) return { json: {
+      code: symbol, items: [], total: 0, warnings: [],
+    } };
+    if (url.pathname === "/api/data/instruments") return { json: { items: [
+      { code: symbol, name: "样例股票", market: "a_share", instrument_type: "stock" },
+    ] } };
+    if (url.pathname === "/api/data/backfills/preview") return { json: {
+      plan_checksum: "b".repeat(64), warnings: [], blockers: [], quota: { estimated_total: 1 },
+      overlaps: [{ request_id: "BF-previous", reuse: "ranges" }], publish_impact: { new_releases: 0 },
+      items: [{ dataset: "bars", source: "tushare", adjustment: "qfq", missing_ranges: [],
+        missing_symbols: { count: 1, preview: [symbol] }, action: "sync", blockers: [
+          { code: "fixture_blocked", message: "样例数据源不可用" },
+        ] }],
+    } };
+  });
+  const panel = page.getByRole("region", { name: "共享数据补数" });
+  const preview = panel.getByRole("button", { name: "范围预检", exact: true });
+  await page.goto(`/data?tab=sync&lookup=${symbol}&lookupStart=2024-02-30&lookupEnd=2024-04-30`);
+  await panel.getByRole("button", { name: "选择标的 样例股票" }).click();
+  await expect(panel.getByLabel("补数决策开始")).toHaveValue("");
+  await expect(preview).toBeDisabled();
+  await page.goto(`/data?tab=datasets&view=instruments&lookup=${symbol}&lookupStart=2024-01-02&lookupEnd=2024-01-12`);
+  await page.getByRole("link", { name: "带入补数搜索" }).click();
+  await expect(panel.getByLabel("搜索标的或基准")).toHaveValue(symbol);
+  await expect(panel.getByLabel("补数决策开始")).toHaveValue("2024-01-02");
+  await expect(panel.getByLabel("补数决策结束")).toHaveValue("2024-01-12");
+  await expect(preview).toBeDisabled();
+  await panel.getByRole("button", { name: "选择标的 样例股票" }).click();
+  expect(wire.writes()).toEqual([]);
+  await preview.click();
+  await expect(panel.getByRole("alert")).toContainText("样例数据源不可用");
+  await expect(panel.getByText(/存在缺口的标的/)).toContainText(symbol);
+  await expect(panel.getByRole("button", { name: "确认提交补数请求" })).toBeDisabled();
+  await expect(panel.getByRole("link", { name: "BF-previous" })).toHaveAttribute("href", "/data?tab=sync&backfill=BF-previous");
+  expect(wire.writes().map(({ url }) => url.pathname)).toEqual(["/api/data/backfills/preview"]);
 });

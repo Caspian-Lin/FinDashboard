@@ -36,6 +36,8 @@ export interface DataHrefParts {
   fromRun?: string | null;
   missing?: "1" | null;
   lookup?: string | null;
+  lookupStart?: string | null;
+  lookupEnd?: string | null;
   status?: string | null;
   source?: string | null;
   asset_class?: string | null;
@@ -59,6 +61,8 @@ export function dataHref(parts: DataHrefParts): string {
     "fromRun",
     "missing",
     "lookup",
+    "lookupStart",
+    "lookupEnd",
     "status",
     "source",
     "asset_class",
@@ -94,4 +98,21 @@ export function clearReleaseView(params: URLSearchParams) {
 export function pageOffset(raw: string | null, pageSize: number): number {
   const offset = Number(raw);
   return Number.isSafeInteger(offset) && offset > 0 && offset % pageSize === 0 ? offset : 0;
+}
+
+/** Keep the case of exchange-specific instruments such as commodity contracts. */
+export function normalizeLookupCode(value: string) {
+  const code = value.trim();
+  return /^\d{6}\.[a-z]+$/i.test(code) ? code.toUpperCase() : code;
+}
+
+export function validLookupCode(value: string) {
+  return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value);
+}
+
+/** The native date input hides invalid strings. Never silently pass one to a preview. */
+export function validLookupDate(value: string) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(value) || value.startsWith("0000-")) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
 }

@@ -12,7 +12,6 @@ import { catalogApi, type CatalogEntry } from "@/lib/data-catalog";
 import {
   DATA_TABS,
   clearReleaseView,
-  dataHref,
   dataOrigin,
   parseDataTab,
   RELEASE_KIND_DATASET,
@@ -49,6 +48,9 @@ export default function DataBase() {
   const [params, setSearchParams] = useSearchParams();
   const releaseId = params.get("release");
   const { topic, fromRun } = dataOrigin(params);
+  const lookup = clearReleaseView(params);
+  lookup.set("tab", "datasets");
+  lookup.set("view", "instruments");
   const tab = parseDataTab(params.get("tab") ?? (releaseId ? "datasets" : null));
   const all = useCatalogEntries();
   // 只读发布头:仅用于把 `?release=` 深链落到对应数据集的过滤条件。
@@ -105,7 +107,11 @@ export default function DataBase() {
   // 每个 release 只自动补一次,避免用户切到其他 tab 后被反复拉回。
   const autoLinkedRelease = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!releaseId || !releaseHeader.data) return;
+    if (!releaseId) {
+      autoLinkedRelease.current = null;
+      return;
+    }
+    if (!releaseHeader.data) return;
     if (autoLinkedRelease.current === releaseId) return;
     autoLinkedRelease.current = releaseId;
     const datasetKey = RELEASE_KIND_DATASET[releaseHeader.data.dataset_kind];
@@ -138,7 +144,7 @@ export default function DataBase() {
         actions={
           <>
             <Button variant="outline" size="sm" asChild>
-              <Link to={dataHref({ tab: "datasets", view: "instruments", topic, fromRun })}>
+              <Link to={{ search: lookup.toString() }}>
                 {tl({ zh: "按代码查数据", en: "Find symbol data" })}
               </Link>
             </Button>

@@ -304,7 +304,10 @@ function CatalogOverview({ entries, entriesLoading, entriesError, entriesErrorMe
           <CardHeader>
             <CardTitle className="text-base">{tl({ zh: "最近发布", en: "Recent releases" })}</CardTitle>
             <CardDescription>
-              {tl({ zh: "按发布时间倒序;点击进入发布详情。", en: "Newest first; click to open release detail." })}
+              {tl({
+                zh: "按发布时间倒序。发布窗口内仍可能缺失部分标的或日期。",
+                en: "Sorted by publication time. Some symbols or dates may be missing within a release window.",
+              })}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -320,11 +323,21 @@ function CatalogOverview({ entries, entriesLoading, entriesError, entriesErrorMe
               <ul className="divide-y divide-border">
                 {recent.map((entry) => (
                   <li key={entry.key} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                    <span className="min-w-0 break-all font-mono text-xs">{entry.release.release_id}</span>
-                    <Badge variant="secondary">{lang === "zh" ? entry.title : entry.title_en}</Badge>
-                    <span className="text-xs text-muted-foreground">
-                      {formatDateTime(entry.release.published_at)} · {timeAgo(entry.release.published_at, lang)}
-                    </span>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <Badge variant="secondary">{lang === "zh" ? entry.title : entry.title_en}</Badge>
+                        <span className="break-words text-xs text-muted-foreground">
+                          {entry.release.source}{entry.key === "bars" && ` · ${entry.release.adjustment}`}
+                        </span>
+                      </div>
+                      <p className="font-medium tabular-nums">
+                        {tl({ zh: "发布窗口", en: "Release window" })} {entry.release.start_date} → {entry.release.end_date}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {tl({ zh: "发布于", en: "Published" })} {formatDateTime(entry.release.published_at)} · {timeAgo(entry.release.published_at, lang)}
+                      </p>
+                      <p className="break-all font-mono text-xs text-muted-foreground">{entry.release.release_id}</p>
+                    </div>
                     <Button asChild variant="ghost" size="sm" className="ml-auto">
                       <Link to={dataHref({ ...origin, tab: "datasets", dataset: entry.key, release: entry.release.release_id })}>
                         {tl({ zh: "查看", en: "Open" })}

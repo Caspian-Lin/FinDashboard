@@ -241,6 +241,9 @@ describe("数据基座页面(#512)", () => {
     expect(screen.getByText("快捷入口")).toBeInTheDocument();
     // 最近发布里的 bars 发布可直接点开
     expect(screen.getByText("DR-BARS")).toBeInTheDocument();
+    expect(screen.getByText("发布窗口 2024-01-02 → 2024-12-31")).toBeInTheDocument();
+    expect(screen.getByText(/发布于 2026/)).toBeInTheDocument();
+    expect(screen.getByText("tushare · none")).toBeInTheDocument();
     // 四个一级 tab 都存在
     for (const label of ["概览", "数据集", "同步与发布", "技术详情"]) {
       expect(screen.getByRole("tab", { name: label })).toBeInTheDocument();
@@ -275,6 +278,22 @@ describe("数据基座页面(#512)", () => {
     expect(await screen.findByText("覆盖与缺口")).toBeInTheDocument();
     expect(await screen.findByText("trade_date 17:00 Asia/Shanghai(T 日收盘后)")).toBeInTheDocument();
     expect(screen.getByText("最近同步批次")).toBeInTheDocument();
+  });
+
+  it("从数据集打开历史发布只保留一个抽屉，转技术详情仍能返回课题和运行", async () => {
+    const user = userEvent.setup();
+    renderPage("/data?tab=datasets&topic=RT-home&fromRun=RR-home");
+    await user.click(await screen.findByRole("button", { name: /查看 每日指标 详情/ }));
+    await user.click(await screen.findByRole("button", { name: "查看发布" }));
+    await screen.findByText("暂无引用");
+    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByText("技术详情"));
+    await user.click(await screen.findByRole("tab", { name: "数据集" }));
+    await user.click(await screen.findByRole("button", { name: /查看 每日指标 详情/ }));
+    await user.click(within(await screen.findByRole("dialog")).getByText("技术详情"));
+    expect(await screen.findByRole("link", { name: /返回课题 RT-home/ })).toHaveAttribute("href", "/research/topics?topic=RT-home&section=data");
+    expect(screen.getByRole("link", { name: /返回运行报告 RR-home/ })).toHaveAttribute("href", "/research/runs?run=RR-home&tab=report&topic=RT-home");
   });
 
   it("数据集和发布深链打开指定数据集及发布详情", async () => {
@@ -542,6 +561,9 @@ describe("数据基座页面(#512)", () => {
     );
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText(/查询结果可能不完整/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "带入补数搜索" })).toHaveAttribute(
+      "href", "/data?tab=sync&topic=RT-512&lookup=600001.SH&lookupStart=2025-01-01",
+    );
     await user.click(screen.getByRole("button", { name: "不限日期重查" }));
     expect(await screen.findByText("标的未就绪")).toBeVisible();
     const href = screen.getByRole("link", { name: /查看缺项/ }).getAttribute("href")!;

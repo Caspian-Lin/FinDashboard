@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Sheet,
   SheetContent,
@@ -18,7 +18,7 @@ import { StatusPill } from "@/components/data/StatusPill";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
 import { statusHint } from "@/lib/data-labels";
-import { dataHref } from "@/lib/data-links";
+import { dataHref, dataOrigin } from "@/lib/data-links";
 import { formatDateTime, timeAgo } from "@/lib/utils";
 
 interface DatasetDetailSheetProps {
@@ -36,6 +36,11 @@ interface DatasetDetailSheetProps {
 export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: DatasetDetailSheetProps) {
   const { tl, lang } = useT();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  function openRelease(id: string) {
+    onClose();
+    onOpenRelease(id);
+  }
   const detail = useQuery({
     queryKey: ["data-catalog", "dataset", datasetKey],
     queryFn: () => catalogApi.dataset(datasetKey as string),
@@ -75,6 +80,12 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
                 {entry.source && <Badge variant="secondary">{entry.source}</Badge>}
               </div>
               <p className="text-xs text-muted-foreground">{statusHint(entry.status, lang)}</p>
+              {entry.release && (
+                <p className="break-words text-sm tabular-nums">
+                  {tl({ zh: "发布窗口", en: "Release window" })} {entry.release.start_date} → {entry.release.end_date}
+                  {" · "}{entry.release.source}{entry.key === "bars" && ` · ${entry.release.adjustment}`}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 {tl({ zh: "最近更新", en: "Last update" })}: {formatDateTime(entry.updated_at)}
                 {entry.updated_at ? ` (${timeAgo(entry.updated_at, lang)})` : ""}
@@ -89,7 +100,7 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
             </section>
 
             {entry.release ? (
-              <DatasetSample key={entry.release.release_id} release={entry.release.release_id} onOpenRelease={onOpenRelease} />
+              <DatasetSample key={entry.release.release_id} release={entry.release.release_id} onOpenRelease={openRelease} />
             ) : (
               <p className="rounded-md border p-3 text-sm text-muted-foreground">
                 {tl({ zh: "暂无冻结发布可供抽样，可在下方核对字段和单位。", en: "No frozen sample available. See fields and units below." })}
@@ -184,7 +195,7 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => navigate(dataHref({ tab: "tech", dataset: datasetKey }))}
+                  onClick={() => navigate(dataHref({ ...dataOrigin(params), tab: "tech", dataset: datasetKey }))}
                 >
                   {tl({ zh: "技术详情", en: "Tech detail" })}
                 </Button>
@@ -201,17 +212,18 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
                 <ul className="divide-y divide-border rounded-lg border border-border">
                   {detail.data.releases.map((release) => (
                     <li key={release.release_id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs">{release.release_id}</span>
+                      <span className="break-all font-mono text-xs">{release.release_id}</span>
                       <Badge variant="secondary">{release.version}</Badge>
                       <StatusBadge status={release.quality_status} />
                       <span className="text-xs text-muted-foreground">
-                        {release.start_date} → {release.end_date} · {release.symbol_count} 标的
+                        {release.start_date} → {release.end_date} · {release.source}
+                        {entry.key === "bars" && ` · ${release.adjustment}`} · {release.symbol_count} {tl({ zh: "标的", en: "symbols" })}
                       </span>
                       <Button
                         variant="ghost"
                         size="sm"
                         className="ml-auto"
-                        onClick={() => onOpenRelease(release.release_id)}
+                        onClick={() => openRelease(release.release_id)}
                       >
                         {tl({ zh: "查看发布", en: "Open release" })}
                       </Button>

@@ -269,8 +269,8 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
                 {tl({
-                  zh: "状态与覆盖率均来自服务端目录接口;过滤在服务端执行。",
-                  en: "Status and coverage come from the catalog API; filtering runs server-side.",
+                  zh: "点击数据集名称可核对发布、单位和可见时间。按股票代码查数据，请切换到“按标的查发布”。",
+                  en: "Select a dataset to inspect releases, units and availability times. For an exact symbol, use By symbol.",
                 })}
               </p>
               {hasFilters && (

@@ -1431,12 +1431,12 @@ export default function ResearchTopics() {
     setPinnedRevision(null);
     refreshTopic();
   };
+  const topicHelp = tl({
+    zh: "先保存一个问题作为草稿，补齐目标与来源后再激活。也可以复制访谈指令到已连接的 Codex 等助手，按提示建题。",
+    en: "Save a question as a draft, then add a goal and source to activate it. You can also paste the interview prompt into a connected assistant such as Codex.",
+  });
   const heading = {
     title: tl({ zh: "研究课题", en: "Research topics" }),
-    description: topicId ? undefined : tl({
-      zh: "想从一个投资想法开始？复制访谈指令到已连接的 Codex 等助手，按提示建题。也可以手动新建课题。",
-      en: "Copy the interview prompt into a connected assistant such as Codex to explore an idea, or create a topic manually.",
-    }),
     actions: (
       <div className="flex flex-wrap items-center gap-2">
         <CopyButton
@@ -1730,10 +1730,7 @@ export default function ResearchTopics() {
               ) : topics.data?.items.length === 0 ? (
                 <EmptyState
                   title={tl({ zh: "还没有研究课题", en: "No research topics yet" })}
-                  description={tl({
-                    zh: "先保存一个问题作为草稿，补齐目标与来源后再激活。",
-                    en: "Save a question as a draft, then add a goal and source to activate it.",
-                  })}
+                  description={topicHelp}
                 />
               ) : (
                 topics.data?.items.map((t) => (

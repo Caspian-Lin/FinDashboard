@@ -12,7 +12,7 @@ import { ApiError, api, type InstrumentItem } from "@/lib/api";
 import { backfillApi, type BackfillReceipt, type BackfillSpec } from "@/lib/data-backfill";
 import { researchRunApi } from "@/lib/research";
 import { topicRunApi } from "@/lib/research-workspace";
-import { dataHref, dataOrigin } from "@/lib/data-links";
+import { dataHref, dataOrigin, normalizeLookupCode, validLookupCode, validLookupDate } from "@/lib/data-links";
 
 const datasetLabels: Record<string, LocalizedText> = {
   bars: { zh: "日线行情", en: "Daily bars" },
@@ -60,7 +60,8 @@ async function findTopicScope({ topicId, fromRun }: { topicId: string | null; fr
   const symbols = strings(universe.explicit_symbols);
   const start = window.decision_start ?? window.start ?? plan.test_start;
   const end = window.decision_end ?? window.end ?? plan.test_end;
-  if (!symbols.length || typeof start !== "string" || typeof end !== "string") return null;
+  if (!symbols.length || typeof start !== "string" || typeof end !== "string"
+    || !validLookupDate(start) || !validLookupDate(end) || start > end) return null;
   const adjustment = scope.bars_adjustment;
   if (adjustment !== "qfq" && adjustment !== "none") return null;
   const datasets = strings(object(scope.datasets).required);
@@ -77,11 +78,15 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   const [params, setParams] = useSearchParams();
   const requestId = params.get("backfill");
   const fromRun = params.get("fromRun");
-  const [search, setSearch] = useState("");
+  const lookup = normalizeLookupCode(params.get("lookup") ?? "");
+  const suggestedCode = validLookupCode(lookup) ? lookup : "";
+  const lookupStart = params.get("lookupStart") ?? "";
+  const lookupEnd = params.get("lookupEnd") ?? "";
+  const [search, setSearch] = useState(suggestedCode);
   const [selected, setSelected] = useState<SelectedInstrument[]>([]);
   const [benchmark, setBenchmark] = useState<SelectedInstrument | null>(null);
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+  const [start, setStart] = useState(suggestedCode && validLookupDate(lookupStart) ? lookupStart : "");
+  const [end, setEnd] = useState(suggestedCode && validLookupDate(lookupEnd) ? lookupEnd : "");
   const [warmup, setWarmup] = useState(0);
   const [tail, setTail] = useState(1);
   const [source, setSource] = useState("");
@@ -94,6 +99,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
     mutationFn: findTopicScope,
     onSuccess: (scope) => {
       if (!scope) return;
+      setSearch("");
       setSelected(scope.symbols.map((code) => ({ code, name: code, market: "", instrument_type: "" })));
       setStart(scope.start);
       setEnd(scope.end);
@@ -155,7 +161,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   };
   const unsupportedStock = raw && selected.some((item) =>
     !/\.(SH|SZ|BJ)$/.test(item.code) || (item.instrument_type && item.instrument_type !== "stock"));
-  const valid = selected.length > 0 && !unsupportedStock && start && end && start <= end
+  const valid = selected.length > 0 && !unsupportedStock && validLookupDate(start) && validLookupDate(end) && start <= end
     && Number.isInteger(warmup) && warmup >= 0 && warmup <= 5000
     && Number.isInteger(tail) && tail >= 0 && tail <= 250;
   const matching = JSON.stringify(spec) === JSON.stringify(preview.variables);
@@ -195,6 +201,11 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
             </div>
           )}
           <fieldset className="space-y-2" disabled={startRequest.isPending || reuseScope.isPending}>
+            {suggestedCode && search === suggestedCode && !selected.length && (
+              <p className="text-sm text-muted-foreground">
+                {tl({ zh: "已带入查询条件。请在搜索结果中选择标的，再核对日期和价格口径。", en: "Search criteria carried over. Select an instrument, then check dates and price adjustment." })}
+              </p>
+            )}
             <label className="grid gap-1 text-sm">
               {tl({ zh: "搜索标的或基准", en: "Search instruments or benchmarks" })}
               <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={tl({ zh: "输入名称或代码", en: "Enter a name or symbol" })} />
@@ -291,15 +302,38 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
                 <li key={`${item.dataset}:${item.source}:${item.adjustment}`} className="break-words">
                   {tl(datasetLabels[item.dataset] ?? { zh: item.dataset, en: item.dataset })} · {item.source} · {item.adjustment} · {tl(actions[item.action] ?? { zh: item.action, en: item.action })}
                   {item.missing_ranges.length > 0 && <span className="block text-muted-foreground">{item.missing_ranges.map(([from, to]) => `${from} – ${to}`).join(" / ")}</span>}
+                  {item.missing_symbols && item.missing_symbols.count > 0 && <span className="block text-muted-foreground">
+                    {tl({ zh: "存在缺口的标的", en: "Symbols with gaps" })} · {item.missing_symbols.count}
+                    {item.missing_symbols.preview.length > 0 && " · " + item.missing_symbols.preview.join(", ")}
+                    {item.missing_symbols.count > item.missing_symbols.preview.length && " …"}
+                  </span>}
+                  {item.blockers.filter((blocker) => !plan.blockers.some((other) =>
+                    other.code === blocker.code && other.message === blocker.message)).map((blocker, index) => (
+                    <span key={index} role="alert" className="block text-destructive">{blocker.message}</span>
+                  ))}
+                  {item.warnings?.filter((message) => !plan.warnings.includes(message)).map((message) => (
+                    <span key={message} className="block text-warning">{message}</span>
+                  ))}
                   {item.publish_preview && <span className="block break-all">{item.publish_preview.release_id}</span>}
                 </li>
               ))}</ul>
+              {plan.overlaps?.map(({ request_id, reuse }) => (
+                <p key={request_id} className="break-words text-muted-foreground">
+                  {reuse === "all" ? tl({ zh: "复用已有请求", en: "Reuse existing request" }) : tl({ zh: "复用部分区间", en: "Reuse overlapping dates" })} ·{" "}
+                  <Link className="break-all text-primary underline" to={dataHref({ tab: "sync", ...dataOrigin(params), backfill: request_id })}>{request_id}</Link>
+                </p>
+              ))}
               {blocked && <p className="font-medium text-destructive">
                 {tl({ zh: "补数计划受阻", en: "Backfill plan blocked" })}
               </p>}
               {plan.blockers.map((blocker, index) => <p role="alert" className="break-words text-destructive" key={`${blocker.code}:${index}`}>{blocker.message}</p>)}
               {plan.warnings.map((warning) => <p className="break-words text-warning" key={warning}>{warning}</p>)}
             </div>
+          )}
+          {!matching && preview.data && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {tl({ zh: "补数条件已修改，提交前请重新预检。", en: "The request changed. Preview it again before submitting." })}
+            </p>
           )}
           {matching && preview.error && (
             <div role="alert" className="break-words text-sm text-destructive">

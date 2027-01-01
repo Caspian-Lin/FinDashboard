@@ -22,6 +22,8 @@ interface PreviewItem {
   adjustment: string;
   action: string;
   missing_ranges: [string, string][];
+  missing_symbols?: { count: number; preview: string[] };
+  warnings?: string[];
   estimated_requests: number;
   blockers: Blocker[];
   publish_preview: PublishPreview | null;

@@ -7,6 +7,15 @@
 import type { LocalizedText } from "@/i18n";
 import type { CatalogStatus } from "@/lib/data-catalog";
 
+/** Only an exact 0 or 1 should read as no coverage or full coverage. */
+export function formatCoverage(value: number | null, digits: 1 | 2 = 1) {
+  if (value === null || !Number.isFinite(value) || value < 0 || value > 1) return "—";
+  const display = (value * 100).toFixed(digits);
+  if (value > 0 && Number(display) === 0) return digits === 1 ? "<0.1%" : "<0.01%";
+  if (value < 1 && Number(display) === 100) return digits === 1 ? ">99.9%" : ">99.99%";
+  return display + "%";
+}
+
 export interface CatalogStatusMeta {
   label: LocalizedText;
   variant: "default" | "secondary" | "destructive" | "success" | "warning" | "info" | "outline";

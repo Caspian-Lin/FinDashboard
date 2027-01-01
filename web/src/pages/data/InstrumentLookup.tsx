@@ -9,31 +9,21 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useT } from "@/i18n";
 import { CATALOG_DATASET_LABELS, catalogApi, type PresencePage } from "@/lib/data-catalog";
-import { clearReleaseView, dataHref, dataOrigin, pageOffset, RELEASE_KIND_DATASET } from "@/lib/data-links";
+import { formatCoverage } from "@/lib/data-labels";
+import {
+  clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, pageOffset, RELEASE_KIND_DATASET, validLookupCode, validLookupDate,
+} from "@/lib/data-links";
 import type { DataTabProps } from "./DataBase";
 
 const PAGE_SIZE = 10;
 type Props = Pick<DataTabProps, "params" | "setParams">;
 type WindowQuery = { code: string; start: string; end: string };
 
-function normalizeCode(value: string) {
-  const code = value.trim();
-  // Preserve case for exchange-specific instruments, e.g. commodity contracts.
-  return /^\d{6}\.[a-z]+$/i.test(code) ? code.toUpperCase() : code;
-}
-
-function validDate(value: string) {
-  if (!value) return true;
-  const time = Date.parse(value);
-  return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(time)
-    && new Date(time).toISOString().slice(0, 10) === value;
-}
-
 function problem({ code, start, end }: WindowQuery) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(code)) {
+  if (!validLookupCode(code)) {
     return { zh: "请填写完整的标的代码，例如 000001.SZ。", en: "Enter the full symbol, for example 000001.SZ." };
   }
-  if (!validDate(start) || !validDate(end) || (start && end && start > end)) {
+  if ((start && !validLookupDate(start)) || (end && !validLookupDate(end)) || (start && end && start > end)) {
     return { zh: "请检查日期，开始日期不能晚于结束日期。", en: "Check the dates. The start cannot follow the end." };
   }
   return null;
@@ -47,7 +37,7 @@ function SymbolForm({ initial, setParams }: { initial: WindowQuery } & Pick<Prop
       onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
-        const code = normalizeCode(String(fields.get("symbol")));
+        const code = normalizeLookupCode(String(fields.get("symbol")));
         const start = String(fields.get("start"));
         const end = String(fields.get("end"));
         const issue = problem({ code, start, end });
@@ -114,7 +104,7 @@ function ReleaseRow({ row, params, request }: {
         <p>{row.start_date} – {row.end_date}</p>
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
           {partial && <span className="font-medium text-warning">{tl({ zh: "只覆盖部分区间", en: "Partial date range" })}</span>}
-          <span>{tl({ zh: "标的覆盖率", en: "Symbol coverage" })} {Number.isFinite(row.coverage_pct) ? (row.coverage_pct * 100).toFixed(2) + "%" : "—"}</span>
+          <span>{tl({ zh: "标的覆盖率", en: "Symbol coverage" })} {formatCoverage(row.coverage_pct, 2)}</span>
           {!row.ready && <span className="text-warning">{tl({ zh: "标的未就绪", en: "Symbol not ready" })}</span>}
         </div>
       </div>
@@ -131,7 +121,7 @@ function ReleaseRow({ row, params, request }: {
 export function InstrumentLookup({ params, setParams }: Props) {
   const { tl } = useT();
   const request = {
-    code: normalizeCode(params.get("lookup") ?? ""),
+    code: normalizeLookupCode(params.get("lookup") ?? ""),
     start: params.get("lookupStart") ?? "",
     end: params.get("lookupEnd") ?? "",
   };
@@ -176,17 +166,18 @@ export function InstrumentLookup({ params, setParams }: Props) {
               zh: "请核对交易所后缀和日期，也可查看导入与补数选项。",
               en: "Check the exchange suffix and dates, or review import and backfill options.",
             })}
-            action={offset || start || end ? (
-              <Button variant="outline" onClick={() => setParams(offset
+            action={<div className="flex flex-wrap justify-center gap-2">
+              {(offset || start || end) && <Button variant="outline" onClick={() => setParams(offset
                 ? { lookupOffset: null }
                 : { lookupStart: null, lookupEnd: null, lookupOffset: null })}>
                 {offset ? tl({ zh: "回到首页", en: "First page" }) : tl({ zh: "不限日期重查", en: "Search all dates" })}
-              </Button>
-            ) : (
-              <Button variant="outline" asChild>
-                <Link to={dataHref({ tab: "sync", ...dataOrigin(params) })}>{tl({ zh: "查看数据准备方式", en: "Data setup options" })}</Link>
-              </Button>
-            )}
+              </Button>}
+              {!offset && <Button variant="outline" asChild>
+                <Link to={dataHref({ tab: "sync", ...dataOrigin(params), lookup: code, lookupStart: start, lookupEnd: end })}>
+                  {tl({ zh: "带入补数搜索", en: "Find symbol for backfill" })}
+                </Link>
+              </Button>}
+            </div>}
           /> : <>
             <p className="text-xs leading-5 text-muted-foreground">{tl({
               zh: "按发布时间从新到旧列出。覆盖率按每份发布的原有范围计算，未按搜索日期重算。打开发布可核对来源、复权方式和缺口。",
