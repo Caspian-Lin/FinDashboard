@@ -53,6 +53,7 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
 }
 
 interface Props {
+  standalone?: boolean;
   close?: number;
   budget: number;
   target: number;
@@ -60,8 +61,9 @@ interface Props {
   preview?: TargetQuote;
 }
 
-export function TargetCalculator({ close, budget, target, costModel, preview }: Props) {
+export function TargetCalculator({ close, budget, target, costModel: initialModel, preview, standalone }: Props) {
   const t = useText();
+  const [costModel, setCostModel] = useState(initialModel);
   const quote = useMutation({ mutationFn: quoteTarget, retry: false, gcTime: 0 });
   const [edited, setEdited] = useState(false);
   const [cash, setCash] = useState(String(budget));
@@ -93,14 +95,21 @@ export function TargetCalculator({ close, budget, target, costModel, preview }: 
   const heading = close == null
     ? t("按入场价试算保本和净收益目标", "Calculate break-even and net targets")
     : t("调整入场价，查看保本和净收益目标", "Change entry price and check net targets");
-  return <details className="min-w-0 text-sm">
-    <summary className="cursor-pointer py-2.5 font-medium text-primary">{heading}</summary>
+  const fields =
     <div className="max-w-3xl space-y-3 pb-3">
       <p className="text-xs leading-5 text-muted-foreground">{t(
         "按 100 股整手试算。调整参数只影响下方结果，不改变历史筛查或持仓。",
         "Uses 100-share lots. Changing these values leaves the historical screen and holdings untouched.",
       )}</p>
       <form className="space-y-2" autoComplete="off" onChange={update} onSubmit={calculate} noValidate>
+        {standalone && <label className="flex flex-wrap items-center gap-2">
+          <span>{t("费用口径", "Cost model")}</span>
+          <select className="h-11 max-w-full rounded-md border bg-background px-2 sm:h-9"
+            value={costModel} onChange={e => setCostModel(e.target.value === "screen" ? "screen" : "single")}>
+            <option value="single">{t("单持仓 · 含过户费", "Single holding · with transfer fees")}</option>
+            <option value="screen">{t("自选与扫描 · 规则 C", "Watchlist & scan · Rule C")}</option>
+          </select>
+        </label>}
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] items-end gap-2 text-xs [&_label]:min-w-0 [&_label]:space-y-1">
           <label><span>{t("参考入场价（元）", "Entry (CNY)")}</span>
             <Input className="h-11 sm:h-9" name="entry" inputMode="decimal"
@@ -137,6 +146,14 @@ export function TargetCalculator({ close, budget, target, costModel, preview }: 
         : t("规则 C 费用。不计过户费，计算保留分以下费用。", "Rule C excludes transfer fees and keeps sub-cent charges.")}
         {" "}{t("佣金双边 0.03%，每边最低 5 元。滑点每边 0.1%，卖出税 0.1%。未计分红送转、排队与冲击。",
           "Commission 0.03% (¥5 minimum) and slippage 0.1% each way, plus 0.1% sell tax. Excludes distributions, queueing and market impact.")}</p>
-    </div>
+    </div>;
+  return standalone ? <section className="space-y-3 py-2 text-sm">
+    <h2 className="text-base font-semibold">{heading}</h2>
+    <p>{t("输入参考买入价，比较保本、股价涨幅、实际投入和全部本金四种卖价。结果只说明达到目标需要的价格，不预测股价能否达到。",
+      "Compare break-even, price gain, return on invested cash and return on the whole budget. Required prices are not forecasts.")}</p>
+    {fields}
+  </section> : <details className="min-w-0 text-sm">
+    <summary className="cursor-pointer py-2.5 font-medium text-primary">{heading}</summary>
+    {fields}
   </details>;
 }

@@ -6,11 +6,11 @@ import { Progress } from "@/components/ui/progress";
 import { ApiError } from "@/lib/api";
 import { scanCarry, type CarryPage, type CarryProgress } from "@/lib/carry-scan";
 import { studyLink } from "@/lib/single-opportunity";
+import { formatCurrency } from "@/lib/utils";
 import { useText } from "./opportunity-labels";
 import { FlatOpenExample } from "./FlatOpenExample";
 import { RankingTable } from "./SingleDecision";
 
-const cacheKey = ["opportunities", "carry-scan"];
 type State = { kind: "idle" | "cancelled" } | { kind: "running"; progress?: CarryProgress }
   | { kind: "failed"; error: unknown } | { kind: "done"; page: CarryPage };
 
@@ -31,8 +31,10 @@ function ScanError({ error }: { error: unknown }) {
   )} <Link to="/data?tab=datasets" className="text-primary underline">{t("查看数据", "Local data")}</Link></>;
 }
 
-export function CarryScan({ returnDay }: { returnDay: string }) {
+export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; budget?: number }) {
   const t = useText();
+  const cacheKey = ["opportunities", "carry-scan", budget];
+  const amount = formatCurrency(budget, 0);
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
   const [state, setState] = useState<State>(() => {
@@ -49,7 +51,7 @@ export function CarryScan({ returnDay }: { returnDay: string }) {
     client.removeQueries({ queryKey: cacheKey, exact: true });
     setState({ kind: "running" });
     try {
-      const page = await scanCarry(controller.signal, progress => setState({ kind: "running", progress }));
+      const page = await scanCarry(controller.signal, progress => setState({ kind: "running", progress }), budget);
       if (controller.signal.aborted) return;
       client.setQueryData(cacheKey, page);
       setState({ kind: "done", page });
@@ -78,8 +80,8 @@ export function CarryScan({ returnDay }: { returnDay: string }) {
         </Button>}
     </div>
     <p className="text-xs leading-5 text-muted-foreground">{t(
-      "假设空仓且有 5,000 元，用本地发布逐批核对，每批最多 80 只。与冻结报告分开，未验证后续走势。",
-      "Assume ¥5,000 in cash and no holdings. Scan up to 80 stocks per batch using local releases. Separate from the frozen report, with no follow-up validation.",
+      `假设空仓且有 ${amount} 元，用本地发布逐批核对，每批最多 80 只。与冻结报告分开，未验证后续走势。`,
+      `Assume ¥${amount} in cash and no holdings. Scan up to 80 stocks per batch using local releases. Separate from the frozen report, with no follow-up validation.`,
     )}</p>
     {state.kind === "running" && <div className="space-y-2" role="status">
       <span>{progress ? t(
@@ -94,15 +96,15 @@ export function CarryScan({ returnDay }: { returnDay: string }) {
       "已停止请求后续批次，未生成完整排名。", "Stopped requesting further batches. No complete ranking.",
     )}</p>}
     {page && <div className="max-w-3xl space-y-2 tabular-nums">
-      <h4 className="font-semibold" role="status">{page.as_of} · {t("假设空仓 ¥5,000", "Assume ¥5,000 cash")}</h4>
+      <h4 className="font-semibold" role="status">{page.as_of} · {t(`假设空仓 ¥${amount}`, `Assume ¥${amount} cash`)}</h4>
       <p className="text-xs leading-5">{t(
         `核对 ${page.total} 只 · 数据距今 ${page.age_days} 天`,
         `Checked ${page.total} stocks · Data age ${page.age_days} days`,
       )}{page.quality?.includes("warnings") && " · " + t("发布含质量警告", "Data quality warnings")}</p>
-      <FlatOpenExample example={page.ranking.reference} first={page.ranking.top[0]?.symbol} />
+      <FlatOpenExample example={page.ranking.reference} first={page.ranking.top[0]?.symbol} budget={budget} />
       {page.ranking.top.length ? <RankingTable
-        ranking={{ day: page.as_of, pool: page.ranking.matched, top: page.ranking.top }}
-        factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true) }} />
+        ranking={{ day: page.as_of, pool: page.ranking.matched, top: page.ranking.top, prior: page.ranking.prior }}
+        factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true, budget) }} />
         : <p>{t("当日没有足够候选可供排名。", "Not enough candidates to rank on this date.")}</p>}
       <details className="text-xs">
         <summary className="cursor-pointer py-2">{t("本次使用的数据发布", "Releases used in this scan")}</summary>

@@ -5,6 +5,32 @@ import { decisionAt, largestLead, studyLink, type Ranking, type SingleReport, ty
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
 import { useText, useTradeStatus } from "./opportunity-labels";
 
+function PriorCases({ ranking }: { ranking: Ranking }) {
+  const t = useText();
+  const { prior } = ranking;
+  if (!prior) return null;
+  if (prior.status !== "observed" || prior.day !== ranking.day || prior.symbol !== ranking.top[0]?.symbol) {
+    return <p className="text-xs text-warning">{t(
+      "本次数据发布或日期与已核对账本不符，无法沿用历史首选记录。",
+      "The release or date differs from the checked ledger. Prior picks are unavailable.",
+    )}</p>;
+  }
+  const same = prior.same_symbol;
+  const recent = prior.recent;
+  return <section className="space-y-1 border-l-2 border-muted-foreground/50 pl-3 text-xs leading-5"
+    aria-label={t("选股时已知结果", "Outcomes known at selection")}>
+    <h4 className="font-semibold">{t("截至选股日已平仓", "Closed by selection date")} · {prior.day}</h4>
+    <p>{t(`本方案自 ${prior.recent_start} 起`, `Study since ${prior.recent_start}`)} · {recent.closed
+      ? t(`${recent.profitable} / ${recent.closed} 笔盈利，净赚至少 ${prior.target}% 有 ${recent.met} 笔，最低净收益 ${formatPercent(recent.worst_net)}。`,
+        `${recent.profitable} / ${recent.closed} profitable, ${recent.met} earned ≥${prior.target}% net. Lowest return ${formatPercent(recent.worst_net)}.`)
+      : t("无已平仓记录。", "No closed trades.")}</p>
+    <p>{prior.symbol} · {same.closed ? t(
+      `本账本此前 ${same.closed} 笔，${same.profitable} 笔盈利，${same.met} 笔净达标。上次退出 ${same.last_exit}。`,
+      `${same.closed} earlier closes, ${same.profitable} profitable, ${same.met} met target net. Last exit ${same.last_exit}.`,
+    ) : t("本账本此前没有该股的平仓记录。", "No earlier closed trades in this stock.")}</p>
+  </section>;
+}
+
 export function RankingTable({ ranking, factors, origin }: {
   ranking: Ranking; factors: SingleReport["factors"];
   origin: { opportunity: string; budget?: number };
@@ -36,6 +62,7 @@ export function RankingTable({ ranking, factors, origin }: {
         `Largest edge from ${strongest.en} (+${price(lead.points)} points).`,
       )}
     </p>}
+    <PriorCases ranking={ranking} />
     <Table aria-label={t("候选股得分明细", "Factor scores by stock")}
       className="text-right text-xs [&_td]:px-1 [&_td]:py-1.5 [&_th]:px-1 [&_th]:font-medium [&_tr]:border-b">
       <thead className="bg-muted"><tr>
@@ -154,7 +181,7 @@ function Renewals({ trade, report, day, choose }: {
         {check.day !== day && <button type="button" className="min-h-11 text-primary underline underline-offset-4 sm:min-h-8"
           onClick={() => choose(check.day)}>{t("查看续持日", "Review extension date")} · {check.day}</button>}
         {check.link && <Link className="inline-flex min-h-11 items-center text-primary underline underline-offset-4 sm:min-h-8"
-          to={check.link} state={{ opportunity: studyLink("carry", check.day) }}>{t("续持日行情", "Extension day chart")}
+          to={check.link} state={{ opportunity: studyLink("carry", check.day, false, report.budget) }}>{t("续持日行情", "Extension day chart")}
           {check.close != null && " · ¥" + price(check.close)}</Link>}
       </div>
     </details>;
@@ -176,7 +203,7 @@ export function SingleDecision({ report, day, choose }: {
     {ranking && ranking.top.length > 0 ? (
       <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <RankingTable ranking={ranking} factors={report.factors}
-          origin={{ opportunity: studyLink(report.selected.id === "D" ? "carry" : "original", day) }} />
+          origin={{ opportunity: studyLink(report.selected.id === "D" ? "carry" : "original", day, false, report.budget) }} />
         {trade ? <div className="min-w-0">
           <CashFlow trade={trade} />
           <Renewals trade={trade} report={report} day={day} choose={choose} />

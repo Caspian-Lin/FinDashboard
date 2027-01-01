@@ -7,13 +7,16 @@ import { Input } from "@/components/ui/input";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { Table } from "@/components/ui/table";
 import { pct, price } from "@/lib/opportunities";
-import { decisionAt, singleReport, studyFrom, studyLink, type SingleReport, type SingleStats, type SingleStudy, type SingleTrade } from "@/lib/single-opportunity";
+import { decisionAt, openingCapital, singleReport, studyFrom, studyLink, type SingleReport, type SingleStats, type SingleStudy, type SingleTrade } from "@/lib/single-opportunity";
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
+import { useReviewParams } from "@/lib/use-review-params";
 import { useGapLabels, useText, useTradeStatus } from "./opportunity-labels";
 import { CarryScan } from "./CarryScan";
 import { FlatOpenExample } from "./FlatOpenExample";
 import { SingleEquityChart } from "./SingleEquityChart";
 import { RankingTable, SingleDecision } from "./SingleDecision";
+import { CapitalComparison, OpportunityComparison } from "./OpportunityComparison";
+import { SelectiveOpportunity } from "./SelectiveOpportunity";
 
 function sharpe(value?: number | null) {
   return value == null ? "—" : value.toFixed(3);
@@ -196,7 +199,7 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
           `数据截至 ${watch.day}，假设当天空仓并有 ¥${formatCurrency(watch.budget)} 可用。仅按方案 D 的规则排序，未使用后续行情，也不计入回测或胜率。`,
           `Data through ${watch.day}. This assumes ¥${formatCurrency(watch.budget)} cash and no position. D ranks stocks without future quotes. The snapshot is excluded from the backtest and win rate.`,
         )}</p>
-        <FlatOpenExample example={watch.reference} first={watch.top[0]?.symbol} />
+        <FlatOpenExample example={watch.reference} first={watch.top[0]?.symbol} budget={watch.budget} />
         {data.latest.day === watch.day && position && position.symbol === data.latest.holding && <p className="font-medium tabular-nums">{t(
           `持仓账本 · ${position.entry_day} 按 ¥${price(position.entry)} 买入 ${position.symbol} 共 ${position.qty} 股，收盘确认价 ¥${price(position.target)}。`,
           `Ledger · ${position.qty} shares of ${position.symbol} at ¥${price(position.entry)} on ${position.entry_day}. Closing target ¥${price(position.target)}.`,
@@ -208,9 +211,9 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
         <p className="text-xs text-warning">{t("仅供核对历史数据，不提供买入建议。", "Historical data only. No buy recommendation.")}</p>
       </div>
       {watch.top.length > 0 ? <RankingTable ranking={watch} factors={data.factors}
-        origin={{ opportunity: studyLink("carry", day, true) }} /> : <p>{t("当日没有符合条件的股票。", "No matches that day.")}</p>}
+        origin={{ opportunity: studyLink("carry", day, true, data.budget) }} /> : <p>{t("当日没有符合条件的股票。", "No matches that day.")}</p>}
     </div>}
-    {open && <CarryScan returnDay={day} />}
+    {open && <CarryScan returnDay={day} budget={watch.budget} />}
   </details>;
 }
 
@@ -261,7 +264,7 @@ function CarrySummary({ data }: { data: SingleReport }) {
 function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
   const t = useText();
   const gap = useGapLabels();
-  const [params, navigate] = useSearchParams();
+  const { params, update } = useReviewParams();
   const decision = useRef<HTMLElement>(null);
   const { latest, selected, trades } = data;
   const carry = study === "carry";
@@ -272,14 +275,19 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
   const warnings = new Set(data.gaps.map(code => carry && code === "unstable"
     ? t("稳定性尚待检验", "Stability untested") : gap(code)));
   if (data.quality === "warnings") warnings.add(gap("data_quality"));
-  const day = params.get("date") || busiest?.day || latest.day;
+  const day = params.get("date") || (data.comparison ? trades.at(-1)?.day : busiest?.day) || latest.day;
   const { previous, next, ranking } = decisionAt(data, day);
   const showDecision = () => {
     decision.current?.focus({ preventScroll: true });
     decision.current?.scrollIntoView({ block: "start" });
   };
-  const choose = (date: string) => navigate({ mode: "single", study, date }, { replace: true, preventScrollReset: true });
+  const choose = (date: string) => update({
+    mode: "single", study, date, watch: null, capital: data.budget === 5000 ? null : String(data.budget),
+  });
   return <div className="space-y-4 text-sm tabular-nums">
+    {carry && data.comparison?.capital_options && <CapitalComparison
+      options={data.comparison.capital_options} current={data.budget}
+      choose={budget => update({ mode: "single", study: "carry", capital: String(budget) }, false)} />}
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h2 className="text-base font-semibold">
@@ -296,7 +304,7 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
         `到期时若仍未确认止盈，且原股依然排名第一，可续持两次，计划最长 ${data.sessions * 3} 个交易日。续持不重复买入，不重置目标价。`,
         `At expiry, extend only if the target remains unconfirmed and the stock still ranks first. Up to two extensions (${data.sessions * 3} planned sessions) without a new purchase or target reset.`,
       )}</p>}
-      {carry && <TargetSummary data={data} />}
+      <TargetSummary data={data} />
       {(!data.verified || data.historical_passed === false || warnings.size > 0) && <div className="flex items-start gap-2 text-xs leading-5 text-warning">
         <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
         <div>
@@ -313,6 +321,10 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
         </div>
       </div>}
     </div>
+    {data.comparison && <OpportunityComparison report={data.comparison} target={data.target_pct} trades={trades} update={update} review={date => {
+      choose(date);
+      showDecision();
+    }} />}
     <div className="grid items-center gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-6">
       <div className="min-w-0 lg:order-2"><Comparison selected={selected} baseline={data.baseline} /></div>
       <SingleEquityChart points={data.equity} budget={data.budget} day={day} choose={choose} />
@@ -372,31 +384,38 @@ export function SingleOpportunity() {
   const t = useText();
   const [params, navigate] = useSearchParams();
   const requested = studyFrom(params);
+  const selective = params.get("study") === "selective";
+  const budget = openingCapital(params);
   const query = useQuery({
-    queryKey: ["opportunities", "single", requested],
+    queryKey: ["opportunities", "single", requested, budget],
     // Tabs can keep the outgoing panel mounted for a frame as the URL changes.
-    enabled: !["scan", "study", "explore", "evidence"].includes(params.get("mode") ?? ""),
+    enabled: !selective && !["scan", "study", "explore", "evidence", "target"].includes(params.get("mode") ?? ""),
     // A fixed report can finish once and be shared across remounts and date changes.
-    queryFn: () => singleReport(requested),
+    queryFn: () => singleReport(requested, budget),
     staleTime: Infinity,
     retry: false,
   });
-  const fallback = requested === "carry" && query.data?.selected.id === "O";
+  const fallback = !selective && requested === "carry" && query.data?.selected.id === "O";
   const study = fallback ? "original" : requested;
-  const options: [SingleStudy, string, string][] = [
-    ["carry", t("D · 连续分红与低回撤", "D · Dividends and low drawdown"), t("探索", "Exploratory")],
+  const active = selective ? "selective" : study;
+  const options: [SingleStudy | "selective", string, string][] = [
+    ["carry", t("D · 连续分红与低回撤", "D · Dividends and low drawdown"), t("五档本金", "Five balances")],
     ["original", t("O · 市场转强与股息", "O · Market breadth and dividends"), t("留段复核", "Holdout review")],
+    ["selective", t("低频 · 20% 目标", "Low frequency · 20% target"), t("分段复核", "Period review")],
   ];
   return <div className="space-y-3">
-    <div className="grid max-w-2xl grid-cols-2 gap-2" role="group" aria-label={t("选择单只回测方案", "Choose account study")}>
+    <div className="grid grid-cols-3 gap-2" role="group" aria-label={t("选择单只回测方案", "Choose account study")}>
       {options.map(([key, name, status]) => <button key={key} type="button" className={cn(
         "rounded-md border px-2 py-2 text-left text-xs hover:bg-muted sm:px-3 sm:text-sm",
-        study === key && "border-primary bg-accent",
-      )} aria-pressed={study === key} onClick={() => {
+        active === key && "border-primary bg-accent",
+      )} aria-label={name + " · " + status} aria-pressed={active === key} onClick={() => {
         if (fallback && key === "carry") void query.refetch();
-        else if (key !== study || fallback) navigate({ mode: "single", study: key });
+        else if (key !== active || fallback || query.isError) navigate(key === "carry"
+          ? { mode: "single", study: key, capital: "50000" } : { mode: "single", study: key });
       }}>
-        <span className="block font-medium">{name}</span>
+        <span className="hidden font-medium sm:block">{name}</span>
+        <span className="block font-medium sm:hidden">{key === "carry" ? t("D · 连续分红", "D · Dividends")
+          : key === "original" ? t("O · 市场转强", "O · Breadth") : t("低频 · 20%", "20% goal")}</span>
         <span className="text-xs text-muted-foreground">{status}</span>
       </button>)}
     </div>
@@ -404,12 +423,15 @@ export function SingleOpportunity() {
       "当前服务未提供 D 探索报告，以下显示原有 O 留段复核。点击 D 可重试。",
       "D is unavailable on this server. Showing holdout O. Select D to retry.",
     )}</p>}
-    {query.isPending ? <div role="status">
+    {!selective && !fallback && query.data && query.data.budget !== budget && <p role="status" className="text-sm text-warning">{t(
+      "此服务只提供原始 5,000 元报告，无法显示所选资金档。", "Only the original ¥5,000 report is available on this server.",
+    )}</p>}
+    {selective ? <SelectiveOpportunity /> : query.isPending ? <div role="status">
       <p className="mb-3 text-sm">{t("正在读取单只回测…", "Loading single-stock study…")}</p>
       <LoadingState />
     </div> : query.isError ? <div role="alert"><ErrorState
       title={t("暂时无法读取单只回测报告", "Single-stock report unavailable")}
       message={t("请核对服务端版本。仍可切换到其他方案、自选与扫描或历史信号统计。", "Check the server version. The other study and local screens remain available.")}
-      onRetry={() => void query.refetch()} /></div> : <Review key={study} data={query.data} study={study} />}
+      onRetry={() => void query.refetch()} /></div> : <Review key={study + query.data.budget} data={query.data} study={study} />}
   </div>;
 }

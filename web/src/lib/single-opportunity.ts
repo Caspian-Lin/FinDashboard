@@ -2,6 +2,13 @@ import { ApiError, fetchJSON } from "@/lib/api";
 import type { RankedPool, Rate } from "@/lib/opportunities";
 
 export type SingleStudy = "carry" | "original";
+export const capitalLevels = [5000, 10000, 50000, 100000, 200000];
+
+/** Only a fresh visit uses the same starting balance as the low-frequency study. */
+export function openingCapital(params: URLSearchParams) {
+  if (params.has("capital")) return Number(params.get("capital"));
+  return params.has("study") || params.has("date") ? 5000 : 50000;
+}
 
 export function studyFrom(params: URLSearchParams): SingleStudy {
   const study = params.get("study");
@@ -9,10 +16,33 @@ export function studyFrom(params: URLSearchParams): SingleStudy {
   return study === "original" || (!study && params.has("date")) ? "original" : "carry";
 }
 
-export function studyLink(study: SingleStudy, date: string, watch = false) {
+export function studyLink(study: SingleStudy, date: string, watch = false, budget = 5000) {
   const params = new URLSearchParams({ mode: "single", study, date });
   if (watch) params.set("watch", "1");
+  if (budget !== 5000) params.set("capital", String(budget));
   return "/research/opportunities?" + params;
+}
+
+export interface ReviewWindow {
+  anchor: string; end: string; net: number; drawdown: number;
+  indices: Record<string, Rate>;
+  cash: { demand: Rate; treasury: Rate };
+  closed: number; won: number; confirmed: number; met: number;
+}
+
+export interface CapitalSummary {
+  budget: number; net: number; recent: number; drawdown: number; stress: number;
+  signals: number; fees: number; closed: number; met: number; issues: number;
+  execution: {
+    bought: number; below_min_commission: number; mean_unspent: Rate; fee_per_turnover: Rate;
+    days_with_lot_exclusions: number; excluded_stock_days: number; budget_skips: number;
+  };
+}
+
+export interface ComparisonReport {
+  version: string; release: string; checksum: string; cash_version: string;
+  windows: Record<string, ReviewWindow>;
+  capital_options?: CapitalSummary[];
 }
 
 interface Performance {
@@ -40,7 +70,17 @@ export interface SingleStats extends Performance {
   by_year?: Record<string, { wins: number; closed: number; return: number }>;
 }
 
+interface PriorCounts {
+  closed: number; met: number; profitable: number; last_exit: string | null; worst_net: Rate;
+}
+
+export type PriorOutcomes = {
+  status: "observed"; day: string; symbol: string; target: number; recent_start: string;
+  recent: PriorCounts; same_symbol: PriorCounts;
+} | { status: "different_releases" | "outside_ledger" };
+
 export interface Ranking {
+  prior?: PriorOutcomes;
   day: string;
   pool: number;
   top: RankedPool["top"];
@@ -63,6 +103,7 @@ export interface SingleTrade extends Ranking {
 }
 
 export interface SingleReport {
+  comparison?: ComparisonReport;
   version: string;
   verified: boolean;
   historical_passed?: boolean;
@@ -92,17 +133,22 @@ export interface SingleReport {
   watch?: Ranking & { budget: number; reference?: EntryReference };
 }
 
-export async function singleReport(study: SingleStudy) {
+export async function singleReport(study: SingleStudy, budget = 5000) {
   const path = "/research/opportunities/single";
+  if (!capitalLevels.includes(budget) || (study === "original" && budget !== 5000)) {
+    throw new Error("unsupported_capital");
+  }
+  const extra = budget === 5000 ? "" : "&budget=" + budget;
   let data: SingleReport;
   try {
-    data = await fetchJSON<SingleReport>(study === "carry" ? path + "?study=carry" : path);
+    data = await fetchJSON<SingleReport>(study === "carry" ? path + "?study=carry" + extra : path);
   } catch (error) {
     // Older services may reject a study argument, or ignore it and return O.
     if (study !== "carry" || !(error instanceof ApiError) || ![400, 404, 422].includes(error.status)) throw error;
     data = await fetchJSON<SingleReport>(path);
   }
   if (!data?.selected || !["O", "D"].includes(data.selected.id) ||
+      (data.budget !== budget && !(data.budget === 5000 && !data.comparison)) ||
       (study === "original" && data.selected.id !== "O") || !data.baseline || !data.latest ||
       ![data.trades, data.equity, data.factors, data.validation, data.gaps].every(Array.isArray)) {
     throw new Error("missing_single_report");

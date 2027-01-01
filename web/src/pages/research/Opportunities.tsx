@@ -289,19 +289,24 @@ export default function Opportunities() {
   const location = useLocation();
   const [params, navigate] = useSearchParams();
   const mode = params.get("mode");
-  const tab = mode === "evidence" ? mode : mode === "explore" || mode === "scan" || mode === "study" ? "explore" : "single";
+  const tab = mode === "evidence" || mode === "target" ? mode
+    : mode === "explore" || mode === "scan" || mode === "study" ? "explore" : "single";
   return <PageContainer className="min-w-0 space-y-4">
     <PageHeader title={t("选股与止盈复盘", "Stock & exit review")} className="mb-0"
       description={t("沪深主板 · 手动做多 · 暂无通过独立验证的买入提示。", "Shanghai and Shenzhen main boards · Long only · No independently verified buy signals.")} />
     <Tabs value={tab} onValueChange={value => navigate({ mode: value })} activationMode="manual">
-      <TabsList className="grid h-auto grid-cols-3 sm:inline-flex [&_button]:min-h-11 [&_button]:whitespace-normal [&_button]:px-1 [&_button]:text-xs sm:[&_button]:min-h-8 sm:[&_button]:px-4 sm:[&_button]:text-sm"
+      <TabsList className="grid h-auto grid-cols-2 min-[500px]:grid-cols-4 md:inline-flex [&_button]:min-h-11 [&_button]:whitespace-normal [&_button]:px-1 [&_button]:text-xs md:[&_button]:min-h-8 md:[&_button]:px-4 md:[&_button]:text-sm"
         aria-label={t("选择复盘方式", "Review type")}>
         <TabsTrigger value="single">{t("单只滚动回测", "One at a time")}</TabsTrigger>
         <TabsTrigger value="explore">{t("自选与扫描", "Watchlist & scan")}</TabsTrigger>
+        <TabsTrigger value="target">{t("目标价试算", "Target calculator")}</TabsTrigger>
         <TabsTrigger value="evidence">{t("历史信号统计", "Signal history")}</TabsTrigger>
       </TabsList>
       <TabsContent className="mt-4" value="single"><SingleOpportunity /></TabsContent>
       <TabsContent className="mt-4" value="explore"><StockLookup key={location.key} /></TabsContent>
+      <TabsContent className="mt-4" value="target">
+        <TargetCalculator budget={50000} target={5} costModel="single" standalone />
+      </TabsContent>
       <TabsContent className="mt-4" value="evidence"><HistoricalEvents /></TabsContent>
     </Tabs>
   </PageContainer>;

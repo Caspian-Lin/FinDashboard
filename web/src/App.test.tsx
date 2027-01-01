@@ -45,10 +45,10 @@ describe("工作台导航与部署能力 (#521)", () => {
 
   it("完整与研究版各有明确的一级入口", () => {
     expect(primaryNavigation(false).map((item) => item.to)).toEqual([
-      "/research/topics", "/data", "/jobs", "/live", "/settings",
+      "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/live", "/settings",
     ]);
     expect(primaryNavigation(true).map((item) => item.to)).toEqual([
-      "/research/topics", "/data", "/jobs", "/settings",
+      "/research/topics", "/research/opportunities", "/backtest", "/data", "/jobs", "/settings",
     ]);
     expect(availableResearchTools(false).some((tool) => tool.to === "/research/simulation")).toBe(true);
     expect(availableResearchTools(true).some((tool) => tool.to === "/research/simulation")).toBe(false);
@@ -69,6 +69,8 @@ describe("工作台导航与部署能力 (#521)", () => {
     renderApp("/");
     expect(await screen.findByRole("heading", { name: "研究总览" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^实盘$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "选股与目标价" })).toHaveAttribute("href", "/research/opportunities");
+    expect(screen.getByRole("link", { name: "探索回测" })).toHaveAttribute("href", "/backtest");
     expect(mocks.health).not.toHaveBeenCalled();
   });
 

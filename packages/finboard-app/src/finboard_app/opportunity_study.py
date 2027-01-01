@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_app.opportunity_comparison import capital_ledger, comparison
+from finboard_app.opportunity_comparison import attach_prior, capital_ledger, comparison
 from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_app.opportunity_targets import (
     CostModel,
@@ -124,6 +124,7 @@ def single_report(study: str = "original", *, budget: int = 5000) -> Row:
         account = capital_ledger(budget)
         attach_terms(account, account.pop("first_name"))
         account["comparison"] = comparison(str(budget))
+        attach_prior(account)
         return account
     if study == "carry":
         filename, version = "single_carry_evidence.json", "single_carry_647_v1"
@@ -139,6 +140,7 @@ def single_report(study: str = "original", *, budget: int = 5000) -> Row:
     report["comparison"] = comparison(
         str(budget) if study == "carry" else "original", source=(filename, raw)
     )
+    attach_prior(report)
     return report
 
 

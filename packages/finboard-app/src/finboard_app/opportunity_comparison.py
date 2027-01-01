@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -68,3 +69,43 @@ def comparison(key: str, *, source: tuple[str, str] | None = None) -> Row:
     if key.isdigit():
         result["capital_options"] = deepcopy(data["capital_options"])
     return result
+
+
+def prior_outcomes(report: Row, day: date, symbol: str) -> Row:
+    """Only exits already known at this close, including same-day opening sales."""
+    if not report["selected"]["start"] <= str(day) <= report["selected"]["end"]:
+        return {"status": "outside_ledger"}
+    closed = [
+        r
+        for r in report["trades"]
+        if r["status"] == "closed" and r["day"] < str(day) and r["exit_day"] <= str(day)
+    ]
+    recent_start = str(day - timedelta(days=364))
+
+    def counts(rows: list[Row]) -> Row:
+        return {
+            "closed": len(rows),
+            "met": sum(r["net"] >= report["target_pct"] / 100 for r in rows),
+            "profitable": sum(r["profit"] > 0 for r in rows),
+            "last_exit": rows[-1]["exit_day"] if rows else None,
+            "worst_net": min((r["net"] for r in rows), default=None),
+        }
+
+    return {
+        "status": "observed",
+        "day": str(day),
+        "symbol": symbol,
+        "target": report["target_pct"],
+        "recent_start": max(recent_start, report["selected"]["start"]),
+        "recent": counts([r for r in closed if r["exit_day"] >= recent_start]),
+        "same_symbol": counts([r for r in closed if r["top"][0]["symbol"] == symbol]),
+    }
+
+
+def attach_prior(report: Row) -> None:
+    """Augment the read projection, leaving the archived ledger and ranking intact."""
+    for row in report["trades"] + ([report["watch"]] if report.get("watch") else []):
+        if row["top"]:
+            row["prior"] = prior_outcomes(
+                report, date.fromisoformat(row["day"]), row["top"][0]["symbol"]
+            )

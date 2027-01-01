@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_app.opportunity_comparison import CAPITALS
+from finboard_app.opportunity_comparison import CAPITALS, prior_outcomes
 from finboard_app.opportunity_ranking import RankingCache
 from finboard_app.opportunity_study import (
     BUSY,
@@ -25,12 +25,13 @@ from finboard_app.opportunity_study import (
     Row,
     _release,
     resolve,
+    single_report,
 )
 from finboard_app.single_account_metrics import entry_reference
 from finboard_backtest.opportunity_data import Sample, eligible_stock
 from finboard_backtest.single_account import INITIAL
 from finboard_backtest.single_durability import income_rule, income_signals, minimum_yield
-from finboard_backtest.single_market import assemble_market
+from finboard_backtest.single_market import ANCHORS, assemble_market
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import DatasetReleaseError
 from finboard_persistence.models import ResearchDatasetReleaseModel as Release
@@ -137,6 +138,11 @@ def rank_page(root: Path, q: CarryScan, anchors: Anchors, now: datetime) -> Row:
         name, exact = name_at_decision(sample.bars.instrument(first["symbol"]), end)
         ranking["reference"] = entry_reference(
             first, q.budget, income_rule().target, name=name if exact else None
+        )
+        ranking["prior"] = (
+            prior_outcomes(single_report("carry", budget=q.budget), end, first["symbol"])
+            if dict(anchors) == ANCHORS
+            else {"status": "different_releases"}
         )
     offset = q.offset + len(stocks)
     return {

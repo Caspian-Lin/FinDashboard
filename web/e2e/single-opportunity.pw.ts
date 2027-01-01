@@ -48,7 +48,7 @@ test("探索账户默认打开，续持、冻结日空仓榜和留段复核保�
   await expect(page.getByText(/冻结日空仓排名/)).toHaveCount(0);
   await page.getByRole("button", { name: /D · 连续分红/ }).click();
   await expect(page.getByText(/尚未正式验证/)).toBeVisible();
-  expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["?study=carry", ""]);
+  expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["?study=carry&budget=50000", "?study=carry", ""]);
   expect(wire.writes()).toEqual([]);
 });
 
@@ -121,7 +121,7 @@ test("单只复盘从资金曲线定位持仓、比较评分并返回原日，�
   await page.getByRole("tab", { name: "单只滚动回测" }).click();
   await expect(page.getByText(/一次只持有一只/)).toBeVisible();
   await expect(page.getByText(/当前服务未提供 D/)).toBeVisible();
-  expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["", "?study=carry"]);
+  expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["", "?study=carry&budget=50000"]);
   expect(wire.writes()).toEqual([]);
 });
 

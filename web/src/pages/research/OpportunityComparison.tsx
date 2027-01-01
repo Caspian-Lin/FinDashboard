@@ -1,0 +1,218 @@
+import { Link, useSearchParams } from "react-router-dom";
+import { Table } from "@/components/ui/table";
+import { dataHref } from "@/lib/data-links";
+import { pct, type Rate } from "@/lib/opportunities";
+import type { CapitalSummary, ComparisonReport, ReviewWindow, SingleTrade } from "@/lib/single-opportunity";
+import { cn, formatCurrency, formatPercent } from "@/lib/utils";
+import { useText } from "./opportunity-labels";
+
+const selectStyle = "min-h-11 max-w-full rounded-md border bg-background px-2 text-sm sm:min-h-9";
+const tableStyle = "whitespace-nowrap text-right text-xs [&_td]:px-2 [&_td]:py-2 [&_th]:px-2 [&_th]:py-2 [&_th]:font-medium [&_tr]:border-b";
+const indexCodes = ["000300.SH", "000905.SH", "000852.SH", "000001.SH"];
+
+function difference(net: number, other?: Rate) {
+  if (other == null) return "—";
+  const delta = (net - other) * 100;
+  return (delta > 0 ? "+" : "") + delta.toFixed(2);
+}
+
+function outcome(row: ReviewWindow) {
+  return row.closed ? row.met + " / " + row.closed : "—";
+}
+
+export function CapitalComparison({ options, current, choose }: {
+  options: CapitalSummary[]; current: number; choose: (value: number) => void;
+}) {
+  const t = useText();
+  const selected = options.find(o => o.budget === current);
+  if (!selected) return null;
+  const { execution: e } = selected;
+  return <section className="space-y-1 border-y py-2" aria-label={t("本金与执行", "Capital and execution")}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <label className="flex items-center gap-2 text-sm font-medium">
+        {t("初始资金", "Starting balance")}
+        <select value={current} className={selectStyle} onChange={event => choose(Number(event.target.value))}>
+          {options.map(({ budget }) => <option key={budget} value={budget}>¥{formatCurrency(budget, 0)}</option>)}
+        </select>
+      </label>
+      <span className="text-xs">{t("买入触发最低佣金", "Minimum commission on buys")} {e.below_min_commission} / {e.bought}
+        {" · "}{t("买入后平均现金余量", "Avg. cash left after entry")} {pct(e.mean_unspent)}</span>
+    </div>
+    <details>
+      <summary className="cursor-pointer py-1 text-sm font-medium text-primary">
+        {t("比较五档本金的成本和表现", "Compare costs and returns at five starting balances")}
+      </summary>
+      <Table className={tableStyle} aria-label={t("五档起始资金比较", "Five starting balances")}>
+        <thead className="bg-muted"><tr>
+          <th scope="col" className="text-left">{t("初始资金", "Start")}</th>
+          <th scope="col">{t("近 12 个月", "Last 12m")}</th>
+          <th scope="col">{t("累计净收益", "Net return")}</th>
+          <th scope="col">{t("最大回撤", "Drawdown")}</th>
+          <th scope="col">{t("双倍成本收益", "2× cost return")}</th>
+          <th scope="col">{t("最低佣金 / 买入", "Min. fee / buys")}</th>
+          <th scope="col">{t("平均现金余量", "Cash left")}</th>
+          <th scope="col">{t("成本 / 成交额", "Cost / turnover")}</th>
+          <th scope="col">{t("一手受限日", "Lot exclusions")}</th>
+        </tr></thead>
+        <tbody>{options.map(({ budget, net, recent, stress, drawdown, signals, issues, execution: x }) =>
+          <tr key={budget} className={cn(budget === current && "bg-accent font-semibold")}>
+            <th scope="row" className="text-left"><button className="min-h-9 text-primary underline underline-offset-4"
+              type="button" aria-pressed={budget === current} onClick={() => choose(budget)}>¥{formatCurrency(budget, 0)}</button>
+              {issues > 0 && t(" 有缺口", " Gaps")}</th>
+            <td>{formatPercent(recent)}</td><td>{formatPercent(net)}</td><td>{pct(drawdown)}</td><td>{formatPercent(stress)}</td>
+            <td>{x.below_min_commission} / {x.bought}</td><td>{pct(x.mean_unspent)}</td>
+            <td>{x.fee_per_turnover == null ? "—" : (x.fee_per_turnover * 100).toFixed(3) + "%"}</td>
+            <td>{x.days_with_lot_exclusions} / {signals}</td>
+          </tr>)}</tbody>
+      </Table>
+      <p className="py-2 text-xs leading-5 text-muted-foreground">{t(
+        `本档有 ${e.excluded_stock_days} 个股票日因买不起一手被排除，次日开盘资金不足 ${e.budget_skips} 次。各档独立筛选、买整手、滚动可用现金。余量按每次买入后剩余现金占买入前现金的比例平均。成交额含买卖两边，成本含滑点。除近 12 个月外均为全期。未模拟大额成交冲击。`,
+        `${e.excluded_stock_days} stock-days excluded by the lot minimum, ${e.budget_skips} skips for insufficient cash at the open. Each balance reruns selection, lots and cash. Cash left is the mean fraction of pre-entry cash unspent. Turnover covers both sides. Costs include slippage. Full history except the 12m column. Market impact is not modeled.`,
+      )}</p>
+    </details>
+  </section>;
+}
+
+function ReferenceBars({ row, index, label }: { row: ReviewWindow; index: string; label: string }) {
+  const t = useText();
+  const rows: [string, Rate, string][] = [
+    [t("账户净收益", "Account net"), row.net, "bg-chart-1"],
+    [label, row.indices[index], "bg-chart-4"],
+    [t("3 月期国债估算", "3m govt. proxy"), row.cash.treasury, "bg-chart-3"],
+    [t("活期估算", "Demand proxy"), row.cash.demand, "bg-muted-foreground"],
+  ];
+  const values = rows.map(([, v]) => v ?? 0);
+  const low = Math.min(0, ...values);
+  const range = Math.max(0.0001, Math.max(0, ...values) - low);
+  const zero = 100 * -low / range;
+  return <div className="space-y-1.5 text-xs sm:text-sm">
+    <div className="flex justify-end gap-2 text-xs text-muted-foreground">
+      <span className="w-16 text-right">{t("区间收益", "Return")}</span>
+      <span className="w-24 text-right">{t("账户差值 (百分点)", "Net less ref. (pp)")}</span>
+    </div>
+    {rows.map(([name, value, color], i) => <div key={name} className="flex items-center gap-2">
+      <span className="w-24 shrink-0 leading-5 sm:w-28">{name}</span>
+      <div aria-hidden className="relative hidden h-2.5 flex-1 bg-muted min-[430px]:block">
+        <div className="absolute -inset-y-1 w-px bg-foreground/50" style={{ left: zero + "%" }} />
+        {value != null && <div className={cn("absolute inset-y-0", color)} style={{
+          left: (zero + Math.min(0, value) / range * 100) + "%", width: (Math.abs(value) / range * 100) + "%",
+        }} />}
+      </div>
+      <span className={cn("ml-auto w-16 text-right", i === 0 && "font-semibold")}>{formatPercent(value)}</span>
+      <span className={cn("w-24 text-right font-medium", i && value != null && row.net < value && "text-warning")}>
+        {i ? difference(row.net, value) : "—"}
+      </span>
+    </div>)}
+  </div>;
+}
+
+export function OpportunityComparison({ report, target, trades, review, update }: {
+  report: ComparisonReport; target: number; trades?: SingleTrade[]; review?: (day: string) => void;
+  update: (changes: Record<string, string>) => void;
+}) {
+  const t = useText();
+  const [params] = useSearchParams();
+  const index = indexCodes.find(code => code === params.get("index")) ?? indexCodes[0];
+  function change(name: "index" | "interval", value: string) {
+    update({ [name]: value });
+  }
+  const { windows } = report;
+  const labels = [t("沪深 300", "CSI 300"), t("中证 500", "CSI 500"), t("中证 1000", "CSI 1000"), t("上证指数", "SSE Composite")];
+  const label = labels[indexCodes.indexOf(index)];
+  const years = Object.keys(windows).filter(k => /^\d{4}$/.test(k)).sort().reverse();
+  const intervals = [
+    ["12m", t("近 12 个月", "Last 12 months")], ["prior_12m", t("此前 12 个月", "Prior 12 months")],
+    ["6m", t("近 6 个月", "Last 6 months")], ["3m", t("近 3 个月", "Last 3 months")],
+    ["all", t("全部样本", "Full period")], ...years.map(year => [year, year]),
+  ];
+  const key = intervals.find(([id]) => id === params.get("interval"))?.[0] ?? "12m";
+  const row = windows[key];
+  if (!row) return <p role="status">{t("区间数据缺失，无法比较。", "Period unavailable for comparison.")}</p>;
+  const closed = trades?.filter(r => r.status === "closed" && r.exit_day && r.exit_day > row.anchor && r.exit_day <= row.end).reverse();
+  const previous = windows.prior_12m;
+  const note = row.net < 0 && row.indices[index] != null && row.net > row.indices[index]
+    ? t("虽跑赢指数，账户仍亏损。", "Ahead of the index, but the account lost money.")
+    : row.cash.treasury != null && row.net < row.cash.treasury
+    ? t("净收益低于短期国债利率估算。", "Net return trails the short-term government yield proxy.")
+    : null;
+  return <section className="min-w-0 space-y-3 border-b pb-3 text-sm tabular-nums" aria-label={t("同期有效性复核", "Same-period review")}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">{t("同期表现", "Same-period returns")}</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label={t("比较区间", "Comparison period")} className={selectStyle} value={key} onChange={e => change("interval", e.target.value)}>
+          {intervals.map(([id, text]) => windows[id] && <option key={id} value={id}>{text}</option>)}
+        </select>
+        <select aria-label={t("对照指数", "Comparison index")} className={selectStyle} value={index} onChange={e => change("index", e.target.value)}>
+          {indexCodes.map((code, i) => <option key={code} value={code}>{labels[i]}</option>)}
+        </select>
+      </div>
+    </div>
+    <div className="grid min-w-0 gap-x-8 gap-y-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+      <ReferenceBars row={row} index={index} label={label} />
+      <div className="space-y-1 border-l-2 pl-3 text-xs leading-5" aria-live="polite">
+        <div className="flex flex-wrap gap-x-3 font-medium">
+          <span>{row.anchor} – {row.end}</span>
+          <span>{t("最大回撤", "Max drawdown")} {pct(row.drawdown)}</span>
+        </div>
+        <p>{t(`平仓 ${row.closed} 笔，盈利 ${row.won} 笔，收盘确认 ${row.confirmed} 笔。`, `${row.closed} closed, ${row.won} profitable, ${row.confirmed} confirmed at close. `)}
+          <strong>{t(`净赚 ≥${target}%`, `Net ≥${target}%`)} {outcome(row)}</strong></p>
+        {key === "12m" && previous && <p>{t("此前 12 个月", "Prior 12 months")} · {t("净收益", "Net")} {formatPercent(previous.net)}
+          {" · "}{label} {formatPercent(previous.indices[index])} · {t("达标", "Met")} {outcome(previous)}</p>}
+        {note && <p className="font-medium text-warning">{note}</p>}
+        {row.closed < 30 && <p className="text-muted-foreground">{row.closed
+          ? t("样本少，单笔结果对达标比例影响较大。", "Small sample. Individual trades can shift the rate.")
+          : t("没有平仓，无法估计达标率。", "No closed trades to estimate a rate.")}</p>}
+      </div>
+    </div>
+    <details>
+      <summary className="cursor-pointer py-1 text-primary">{t("逐年对照与计算口径", "Year-by-year returns and method")}</summary>
+      <Table className={tableStyle} aria-label={t("逐年市场与现金对照", "Yearly market and cash comparison")}>
+        <thead className="bg-muted"><tr>
+          <th scope="col" className="text-left">{t("计价起止日", "Valuation dates")}</th>
+          <th scope="col">{t("净收益", "Net")}</th><th scope="col">{label}</th>
+          <th scope="col">{t("相差 (百分点)", "Gap (pp)")}</th>
+          <th scope="col">{t("国债估算", "Govt. proxy")}</th><th scope="col">{t("活期估算", "Demand proxy")}</th>
+          <th scope="col">{t("最大回撤", "Max DD")}</th><th scope="col">{t("净达标 / 平仓", "Met / closed")}</th>
+        </tr></thead>
+        <tbody>{years.map(year => {
+          const w = windows[year];
+          return <tr key={year} className={cn(year === key && "bg-accent")}>
+            <th scope="row" className="text-left">
+              <button type="button" aria-pressed={year === key} className="min-h-9 text-primary underline underline-offset-4" onClick={() => change("interval", year)}>
+                {w.anchor} – {w.end}
+              </button>
+            </th>
+            <td>{formatPercent(w.net)}</td><td>{formatPercent(w.indices[index])}</td>
+            <td>{difference(w.net, w.indices[index])}</td><td>{formatPercent(w.cash.treasury)}</td>
+            <td>{formatPercent(w.cash.demand)}</td><td>{pct(w.drawdown)}</td><td>{outcome(w)}</td>
+          </tr>;
+        })}</tbody>
+      </Table>
+      <p className="pt-2 text-xs leading-5 text-muted-foreground">{t(
+        "区间按收盘权益计算，首尾年仅覆盖样本。跨年沿用上年末余额与持仓，净达标按退出日归年。价格指数未计现金红利再投资，账户含分红与费用。差值为账户收益减参照。现金不计息时收益为零。活期取中国银行当日挂牌年利率，3 月期国债取财政部上月末最后报价，均按实际天数除以 365 逐日复利。仅估算机会成本，未计入账户或夏普。",
+        "Close to close, with partial first and last years. Positions carry over. Net targets count at exit. Price indices omit dividend reinvestment. Accounts include dividends and fees. The gap subtracts the reference from account return. Idle cash earns zero. Proxies compound daily on ACT/365 using Bank of China demand rates or the prior month’s last 3-month Ministry of Finance yield. They do not change the account or Sharpe.",
+      )}</p>
+      <p className="break-all text-xs leading-5 text-muted-foreground">
+        <Link className="text-primary underline underline-offset-4" to={dataHref({ tab: "datasets", dataset: "bars", release: report.release })}>
+          {report.release}
+        </Link> · {index} · {report.cash_version}
+      </p>
+    </details>
+    {closed && closed.length > 0 && review && <details key={key}>
+      <summary className="cursor-pointer py-1 text-primary">{t("核对区间内平仓", "Review trades closed in this period")} · {closed.length}</summary>
+      <Table className={tableStyle} aria-label={t("区间平仓逐笔核对", "Trades closed in period")}>
+        <thead className="bg-muted"><tr>
+          <th scope="col" className="text-left">{t("选股日", "Selection")}</th>
+          <th scope="col">{t("股票", "Stock")}</th><th scope="col">{t("收盘确认日", "Confirmed")}</th>
+          <th scope="col">{t("退出日", "Exit")}</th><th scope="col">{t("净收益", "Net")}</th>
+          <th scope="col">{t("净达标", "Met net target")}</th>
+        </tr></thead>
+        <tbody>{closed.map(r => <tr key={r.day}>
+          <th scope="row" className="text-left"><button type="button" className="min-h-9 text-primary underline underline-offset-4" onClick={() => review(r.day)}>{r.day}</button></th>
+          <td>{r.top[0]?.symbol}</td><td>{r.confirmed ?? "—"}</td><td>{r.exit_day}</td><td>{formatPercent(r.net)}</td>
+          <td>{r.net == null ? "—" : r.net >= target / 100 ? t("达到", "Yes") : t("未达", "No")}</td>
+        </tr>)}</tbody>
+      </Table>
+    </details>}
+  </section>;
+}

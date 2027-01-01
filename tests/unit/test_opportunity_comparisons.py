@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from scripts.opportunity_comparisons import INDICES, compare, months_before, windows
+
+from finboard_api.routes.opportunities import router
+from finboard_app.cash_reference import cash_returns
+from finboard_app.opportunity_carry import CarryScan
+from finboard_app.opportunity_comparison import CAPITALS, _verified, comparison, prior_outcomes
+from finboard_app.opportunity_study import selective_report, single_page, single_report
+from finboard_backtest.single_account import fees, lots
+
+
+@pytest.mark.parametrize("capital", CAPITALS)
+def test_same_rules_recompute_all_lots_and_costs_at_each_balance(capital: int) -> None:
+    report = single_report("carry", budget=capital)
+    assert report["verified"] is False
+    assert report["budget"] == report["watch"]["budget"] == capital
+    original = single_report("carry")
+    assert report["rules"] == original["rules"]
+    assert report["anchors"] == original["anchors"]
+    assert report["equity"][0]["value"] == capital
+    assert report["equity"][-1]["value"] == report["selected"]["ending_equity"]
+    assert report["selected"]["issues"] == report["selected"]["stress_issues"] == []
+    assert report["watch"]["reference"]["qty"] == lots(
+        capital, report["watch"]["reference"]["entry"], 1
+    )
+    assert [(t["day"], t["top"][0]["symbol"]) for t in report["trades"]] == [
+        (t["day"], t["top"][0]["symbol"]) for t in original["trades"]
+    ]
+    comparison_data = report["comparison"]
+    summary = next(v for v in comparison_data["capital_options"] if v["budget"] == capital)
+    assert summary["net"] == pytest.approx(report["selected"]["total_return"])
+    assert summary["recent"] == comparison_data["windows"]["12m"]["net"]
+    assert summary["fees"] == pytest.approx(sum(t["fees"] or 0 for t in report["trades"]))
+    assert summary["stress"] == report["selected"]["stress_return"]
+    assert summary["issues"] == 0
+    buys, idle, minimum = 0, 0.0, 0
+    for trade in report["trades"]:
+        if trade["entry_day"] is None:
+            continue
+        buys += 1
+        price = trade["entry"]
+        gross = round(price * trade["qty"], 2)
+        assert trade["qty"] == lots(trade["cash_before"], price, 1)
+        assert trade["invested"] == round(gross + fees(gross, sell=False, pressure=1), 2)
+        minimum += int(gross * 0.0003 < 5)
+        idle += (trade["cash_before"] - trade["invested"]) / trade["cash_before"]
+    execution = summary["execution"]
+    assert buys == execution["bought"] == 80
+    assert minimum == execution["below_min_commission"]
+    assert idle / buys == pytest.approx(execution["mean_unspent"])
+    assert execution["days_with_lot_exclusions"] == {5000: 18, 10000: 8}.get(capital, 0)
+    assert execution["budget_skips"] == 0
+    page = single_page(study="carry", budget=capital, limit=1)
+    assert len(page["trades"]) == 1
+    assert page["comparison"] == comparison_data
+    assert ("capital=" + str(capital) in page["link"]) is (capital != 5000)
+    assert CarryScan.model_validate({"budget": capital}).budget == capital
+
+
+@pytest.mark.parametrize(
+    ("study", "budget"), [("original", 5000), *(("carry", b) for b in CAPITALS)]
+)
+def test_windows_match_frozen_account_and_reference_dates(study: str, budget: int) -> None:
+    report = single_report(study, budget=budget)
+    actual = report["comparison"]["windows"]
+    assert actual["all"]["net"] == pytest.approx(report["selected"]["total_return"])
+    assert actual["all"]["drawdown"] == pytest.approx(report["selected"]["max_drawdown"])
+    assert actual["prior_12m"]["end"] == actual["12m"]["anchor"] == "2025-11-27"
+    assert actual["12m"]["indices"]["000300.SH"] == pytest.approx(-0.1002, abs=0.00005)
+    assert actual["12m"]["end"] == report["latest"]["day"]
+    for year, stats in report["selected"]["by_year"].items():
+        w = actual[year]
+        assert w["won"] == stats["wins"]
+        assert w["closed"] == stats["closed"]
+        assert w["net"] == pytest.approx(stats["return"])
+        expected = sum(
+            t["net"] >= 0.05
+            for t in report["trades"]
+            if t["status"] == "closed" and t["exit_day"].startswith(year)
+        )
+        assert w["met"] == expected
+        assert w["cash"] == cash_returns(
+            date.fromisoformat(w["anchor"]), date.fromisoformat(w["end"])
+        )
+    assert actual["2024"]["anchor"] == ("2024-01-02" if study == "original" else "2023-12-29")
+
+
+def test_price_gaps_and_tampered_sources_cannot_generate_comparisons() -> None:
+    ledger = {
+        "equity": [{"day": d, "value": 100} for d in ("2024-01-02", "2024-01-03", "2024-01-04")],
+        "trades": [],
+    }
+    market = {k: {date(2024, 1, n): 100.0 for n in range(2, 5)} for k in INDICES}
+    del market[INDICES[2]][date(2024, 1, 3)]
+    with pytest.raises(ValueError, match="comparison_session_mismatch"):
+        compare(ledger, market, budget=100, target=5)
+    with pytest.raises(ValueError, match="comparison_checksum"):
+        _verified("single_capital_v1.json", "invalid")
+    with pytest.raises(ValueError, match="comparison_ledger"):
+        comparison("5000", source=("single_carry_evidence.json", "{}"))
+    assert months_before(date(2024, 2, 29), 12) == date(2023, 2, 28)
+    short = windows([date(2024, 12, 31), date(2025, 1, 2)])
+    assert "3m" not in short
+
+
+def test_capital_is_bounded_and_cache_cannot_leak_between_requests() -> None:
+    app = FastAPI()
+    app.include_router(router)
+    route = "/api/research/opportunities/single"
+    with TestClient(app) as client:
+        invalid: tuple[dict[str, str | int], ...] = (
+            {"budget": 10000},
+            {"study": "carry", "budget": 6000},
+            {"study": "carry", "budget": 0},
+        )
+        for params in invalid:
+            assert client.get(route, params=params).status_code == 422
+        response = client.get(route, params={"study": "carry", "budget": 50000})
+        assert response.status_code == 200
+        assert len(response.content) < 500_000
+        assert response.json() == single_report("carry", budget=50000)
+        assert client.get("/api/research/opportunities/selective").json() == selective_report()
+    with pytest.raises(ValueError, match="unsupported_capital"):
+        single_page(study="selective", budget=50000)
+    x = single_report("carry", budget=50000)
+    x["trades"].clear()
+    x["comparison"]["windows"].clear()
+    assert single_report("carry", budget=50000) == response.json()
+
+
+def test_prior_counts_never_include_the_current_pick_or_unfinished_outcomes() -> None:
+    report = single_report("carry", budget=50000)
+    assert report["trades"][0]["prior"]["recent"]["closed"] == 0
+    assert report["trades"][0]["prior"]["same_symbol"]["last_exit"] is None
+    for current in [*report["trades"], report["watch"]]:
+        prior = current["prior"]
+        completed = [
+            r for r in report["trades"] if r["exit_day"] and r["exit_day"] <= current["day"]
+        ]
+        recent = [r for r in completed if r["exit_day"] >= prior["recent_start"]]
+        same = [r for r in completed if r["top"][0]["symbol"] == current["top"][0]["symbol"]]
+        assert prior["recent"]["closed"] == len(recent)
+        assert prior["same_symbol"]["closed"] == len(same)
+        assert prior["recent"]["met"] == sum(r["net"] >= 0.05 for r in recent)
+        assert prior["same_symbol"]["last_exit"] == (same[-1]["exit_day"] if same else None)
+    assert prior_outcomes(report, date(2026, 12, 1), "000001.SZ") == {"status": "outside_ledger"}
+
+
+def test_low_frequency_uses_continuous_history_not_restart() -> None:
+    report = selective_report()
+    assert report["verified"] is False
+    assert len(report["records"]) == report["total"] == 25
+    for r in report["records"]:
+        data = json.loads(
+            (Path("docs/research/rounds/2026-12-18-selective") / (r["id"] + ".json")).read_text(
+                encoding="utf8"
+            )
+        )
+        review = r["comparison"]["windows"]
+        assert review["all"]["closed"] == r["account"]["completed"]
+        assert review["all"]["met"] == r["account"]["net_20"]
+        assert review["all"]["net"] == pytest.approx(r["account"]["total_return"])
+        for year, stats in data["by_year"].items():
+            assert review[year]["net"] == pytest.approx(stats["return"])
+    low = next(r for r in report["records"] if r["id"] == "B1")
+    assert low["account"]["net_20"] == 4
+    assert low["recent"]["net_20"] == 0
+    assert low["recent"]["completed"] == 2
+    assert low["recent"]["total_return"] == pytest.approx(-0.1916062)
+    assert (
+        low["comparison"]
+        == single_page(study="selective", offset=20, limit=1)["records"][0]["comparison"]
+    )
