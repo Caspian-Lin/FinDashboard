@@ -11,15 +11,77 @@ function Count({ label, hits, total }: { label: string; hits: number; total: num
   </div>;
 }
 
-function Period({ label, row }: { label: string; row: TargetPeriod }) {
-  return <tr className="border-b">
-    <th scope="row" className="text-left font-medium">{label}
-      <span className="mt-1 block font-normal text-muted-foreground">{row.start} – {row.end}</span>
-    </th>
-    <td>{row.total}</td>
-    <td className="font-medium">{pct(row.met_rate)}<span className="block text-muted-foreground">{row.met} / {row.closed}</span></td>
-    <td>{pct(row.mean_net)}</td><td>{pct(row.mean_hold)}</td><td>{pct(row.worst_net)}</td>
-  </tr>;
+function PeriodComparison({ report }: { report: TargetReview }) {
+  const t = useText();
+  const { all, earlier, recent } = report;
+  const periods: [string, TargetPeriod][] = earlier
+    ? [[t("近 365 天", "Last 365d"), recent], [t("此前", "Earlier"), earlier], [t("全期", "All"), all]]
+    : [[t("已覆盖时段", "Available period"), all]];
+  const references = [
+    ["market", t("沪深 300", "CSI 300")],
+    ["demand", t("活期", "Demand deposit")],
+    ["treasury", t("3 个月国债", "3m Treasury")],
+  ] as const;
+  return <div className="space-y-2">
+    <div className="overflow-x-auto">
+      <table aria-label={t("按观察日比较净达标率与同期参照", "Net targets and matched returns by signal date")}
+        className="w-full table-fixed text-right text-xs leading-5 tabular-nums [&_td]:px-0.5 [&_td]:py-1.5 [&_th]:px-0.5 [&_th]:py-1.5 [&_th]:font-medium [&_tr]:border-b sm:[&_td]:px-2 sm:[&_th]:px-2">
+        <thead className="bg-muted"><tr>
+          <th scope="col" className="text-left">{t("按观察日", "Signal date")}</th>
+          {periods.map(([label, row]) => <th scope="col" key={label} className="align-top">{label}
+            <span className="block text-[11px] font-normal text-muted-foreground">
+              <span className="block whitespace-nowrap lg:inline">{row.start}</span>
+              <span className="hidden lg:inline"> – </span><span className="whitespace-nowrap">{row.end}</span>
+            </span>
+          </th>)}
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row" className="text-left">{t("观察数", "Signals")}</th>
+            {periods.map(([label, row]) => <td key={label}>{row.total}</td>)}</tr>
+          <tr><th scope="row" className="text-left">{t("净达标率", "Net target")}
+            <span className="block text-muted-foreground">{t("达标 / 退出", "Met / exits")}</span></th>
+            {periods.map(([label, row]) => <td key={label}>{pct(row.met_rate)}
+              <span className="block text-muted-foreground">{row.met} / {row.closed}</span></td>)}</tr>
+          <tr className="bg-muted/70 font-semibold"><th scope="row" className="text-left">{t("平均净收益", "Avg. net")}</th>
+            {periods.map(([label, row]) => <td key={label}>{pct(row.mean_net)}</td>)}</tr>
+          <tr><th scope="row" className="text-left">{t("最差净收益", "Worst net")}</th>
+            {periods.map(([label, row]) => <td key={label}>{pct(row.worst_net)}</td>)}</tr>
+          <tr><th scope="row" className="text-left">{t("到期均值", "Hold avg.")}</th>
+            {periods.map(([label, row]) => <td key={label}>{pct(row.mean_hold)}</td>)}</tr>
+          {references.map(([key, name]) => <tr key={key}>
+            <th scope="row" className="text-left">{name}
+              <span className="block text-muted-foreground">{t("超额 / 跑赢", "Diff. / wins")}</span></th>
+            {periods.map(([label, row]) => {
+              const ref = row.comparisons[key];
+              return <td key={label}>{row.closed && ref.paired === row.closed && ref.mean != null && ref.excess != null ?
+                <>
+                  <div>{(ref.mean * 100).toFixed(key === "market" ? 2 : 3)}%</div>
+                  <div className="text-muted-foreground">
+                    <span className="whitespace-nowrap">{ref.excess > 0 ? "+" : ""}{(ref.excess * 100).toFixed(2)}</span>
+                    {" · "}<span className="whitespace-nowrap">{ref.beats}/{row.closed}</span>
+                  </div>
+                </> : row.closed ? <>{t("覆盖", "Paired")} {ref.paired}/{row.closed}</> : "—"}</td>;
+            })}
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p className="text-xs leading-5 text-muted-foreground">{t(
+      "每个参照列出平均收益、个股扣费收益减参照的差值（百分点）和跑赢笔数。逐笔配对，缺一笔只列覆盖数。单笔均值不能当作账户年化。",
+      "Each reference shows its average, net minus reference in percentage points, and wins. Gaps show coverage only. These are per-trade means.",
+    )}</p>
+    <details className="text-xs leading-5 text-muted-foreground">
+      <summary className="cursor-pointer py-2 text-foreground">{t("同期参照与样本口径", "Reference and sample details")}</summary>
+      <p>{t(
+        "沪深 300 使用同一份日线发布的入场与退出开盘价，不计指数交易成本。中行挂牌活期和上月末财政部 3 个月国债收益率按实际天数除以 365 逐日复利，从入场日计到退出日前一天，仅估算现金机会成本。",
+        "CSI 300 uses matching opens in the same bars release, without trading costs. Bank of China demand rates and prior month-end Chinese Treasury yields compound daily on ACT/365 from the entry date through the day before exit. Cash references are estimates.",
+      )} · {report.benchmark} · {report.cash_version}</p>
+      <p>{t(
+        "以观察日归组，退出可能跨组。仅使用截至原观察日的行情。未完成、无法买入和退出受阻的记录保留在观察数中。历史比例不能预测未来。",
+        "Grouped by signal date. Exits may fall in a later period. Data stops at the original cutoff. Signals include pending, skipped and blocked cases. Historical rates are not forecasts.",
+      )}</p>
+    </details>
+  </div>;
 }
 
 export function TargetHistory({ report }: { report: TargetReview }) {
@@ -32,7 +94,7 @@ export function TargetHistory({ report }: { report: TargetReview }) {
       <span className="text-xs text-muted-foreground">{recent.start} – {recent.end}</span>
     </div>
     <p className="text-sm">{!recent.closed
-      ? recent.total ? t("没有完成退出的记录，无法估计达标率。", "No completed exits. Target rate unavailable.")
+      ? recent.total ? t("这段时间触发的观察没有完成退出的记录，无法估计达标率。", "No completed exits for signals in this period. Target rate unavailable.")
         : t("没有触发观察条件，无法估计达标率。", "No signals in this period. Target rate unavailable.")
       : t(
         recent.closed + " 笔退出中有 " + recent.met + " 笔达标，最差一笔净收益 " + pct(recent.worst_net) + "。",
@@ -63,24 +125,6 @@ export function TargetHistory({ report }: { report: TargetReview }) {
       {t("对比同次入场后持有到期，平均净收益差", "Mean net difference vs. holding the same entries to maturity")}
       {" "}{recent.mean_delta > 0 ? "+" : ""}{(recent.mean_delta * 100).toFixed(2)} {t("个百分点。提前退出后的现金不计息。", "pp. Cash earns no interest after an early exit.")}
     </p>}
-    {earlier && <div className="overflow-x-auto">
-      <table aria-label={t("按观察日比较净达标率", "Net target rates by observation date")}
-        className="w-full min-w-[36rem] text-right text-xs tabular-nums [&_td]:p-2 [&_th]:p-2">
-        <thead className="bg-muted"><tr>
-          <th scope="col" className="text-left">{t("观察日", "Signal date")}</th>
-          <th scope="col">{t("观察数", "Signals")}</th><th scope="col">{t("净达标 / 退出", "Met / exited")}</th>
-          <th scope="col">{t("平均净收益", "Avg. net")}</th><th scope="col">{t("持有到期均值", "Hold avg.")}</th><th scope="col">{t("最差净收益", "Worst net")}</th>
-        </tr></thead>
-        <tbody>
-          <Period label={label} row={recent} />
-          <Period label={t("此前", "Earlier")} row={earlier} />
-          <Period label={t("全期", "All")} row={all} />
-        </tbody>
-      </table>
-    </div>}
-    <p className="text-xs leading-5 text-muted-foreground">{t(
-      "以观察日归组，只使用截至原观察日的行情。未完成、无法买入和退出受阻的记录保留在观察数中。历史比例不能预测未来。",
-      "Grouped by signal date using data through the original cutoff. Signals include pending, skipped and blocked cases. Historical rates are not forecasts.",
-    )}</p>
+    {all.total > 0 && <PeriodComparison report={report} />}
   </section>;
 }

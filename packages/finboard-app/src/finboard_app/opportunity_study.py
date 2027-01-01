@@ -76,7 +76,7 @@ class OpportunityRequest(BaseModel):
     sessions: Literal[5, 10, 20] = 10
     target: int = Field(5, ge=1, le=30, strict=True)
     offset: int = Field(0, ge=0, le=100000, strict=True)
-    entry_cents: int | None = Field(None, ge=1, le=100000000, strict=True)
+    entry_cents: int | None = Field(default=None, ge=1, le=100000000, strict=True)
     cost_model: CostModel | None = None
 
     @model_validator(mode="after")

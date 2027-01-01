@@ -88,10 +88,13 @@ it("触价、确认与完成退出分母独立，近期零达标与无退出分�
   const { rerender } = render(<TargetHistory report={reviewFixture} />);
   expect(screen.getByText(/2 笔退出中有 0 笔达标/)).toHaveTextContent("-8.00%");
   expect(screen.getByText(/收盘确认且完成退出的 1 笔/)).toBeInTheDocument();
-  expect(screen.getByRole("row", { name: /此前/ })).toHaveTextContent("66.67%");
-  expect(screen.getByRole("row", { name: /近 365 天/ })).toHaveTextContent("0.00%");
+  const cells = within(screen.getByRole("row", { name: /净达标率/ })).getAllByRole("cell");
+  expect(cells[1]).toHaveTextContent("66.67%");
+  expect(cells[0]).toHaveTextContent("0.00%");
+  expect(screen.getByRole("row", { name: /沪深 300/ })).toHaveTextContent("-4.00 · 0/2");
+  expect(screen.getByRole("row", { name: /3 个月国债/ })).toHaveTextContent("覆盖 1/2");
   rerender(<TargetHistory report={{ ...reviewFixture, recent: { ...reviewFixture.recent, closed: 0,
     mean_net: null, worst_net: null, met_rate: null, confirmed_closed: 0 } }} />);
   expect(screen.getByText(/没有完成退出/)).toBeInTheDocument();
-  expect(screen.getByRole("row", { name: /近 365 天/ })).not.toHaveTextContent("0.00%");
+  expect(cells[0]).not.toHaveTextContent("0.00%");
 });

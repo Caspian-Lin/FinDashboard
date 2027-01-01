@@ -27,7 +27,9 @@ test("个股对比近期、较早与净达标，快捷改本金只重算费用�
   await expect(stock.getByText(/按此卖出净收益/)).toContainText("10.56");
   await expect(stock.getByText(/2 笔退出中有 0 笔达标/)).toBeVisible();
   await expect(stock.getByText(/平均净收益差/)).toContainText("-3.00 个百分点");
-  await expect(stock.getByRole("row", { name: /此前/ })).toContainText("66.67%");
+  await expect(stock.getByRole("row", { name: /净达标率/ })).toContainText("66.67%");
+  await expect(stock.getByRole("row", { name: /沪深 300/ })).toContainText("-4.00 · 0/2");
+  await expect(stock.getByRole("row", { name: /3 个月国债/ })).toContainText("覆盖 1/2");
   await stock.getByText(/调整入场价/).click();
   await expect(stock.getByRole("status")).toContainText("¥10.56");
   await stock.getByRole("button", { name: "¥5万" }).click();
