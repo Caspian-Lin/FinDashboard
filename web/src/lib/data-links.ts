@@ -18,6 +18,9 @@ export const RELEASE_KIND_DATASET: Record<string, string> = {
   balance_sheets: "balance_sheets",
   cashflow_statements: "cashflow_statements",
   dividends: "dividends",
+  industry_memberships: "industry_memberships",
+  equity_execution_daily: "equity_execution_daily",
+  corporate_actions: "corporate_actions",
   multi_asset_mixed: "bars",
   a_share_tushare: "bars",
 };
@@ -30,6 +33,9 @@ export interface DataHrefParts {
   view?: "catalog" | "ops" | string | null;
   sub?: string | null;
   topic?: string | null;
+  fromRun?: string | null;
+  missing?: "1" | null;
+  lookup?: string | null;
   status?: string | null;
   source?: string | null;
   asset_class?: string | null;
@@ -50,6 +56,9 @@ export function dataHref(parts: DataHrefParts): string {
     "view",
     "sub",
     "topic",
+    "fromRun",
+    "missing",
+    "lookup",
     "status",
     "source",
     "asset_class",
@@ -65,4 +74,24 @@ export function dataHref(parts: DataHrefParts): string {
   }
   const qs = params.toString();
   return qs ? `/data?${qs}` : "/data";
+}
+
+/** Carry only research IDs between data tools, never a user-controlled redirect. */
+export function dataOrigin(params: URLSearchParams) {
+  return { topic: params.get("topic"), fromRun: params.get("fromRun") };
+}
+
+/** Changes local to a release must not affect the catalog or another release. */
+export function clearReleaseView(params: URLSearchParams) {
+  const next = new URLSearchParams(params);
+  for (const key of [
+    "release", "symbol", "as_of", "review_run", "review_date", "review_release",
+    "missing", "releaseQ", "releaseOffset",
+  ]) next.delete(key);
+  return next;
+}
+
+export function pageOffset(raw: string | null, pageSize: number): number {
+  const offset = Number(raw);
+  return Number.isSafeInteger(offset) && offset > 0 && offset % pageSize === 0 ? offset : 0;
 }

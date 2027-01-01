@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/ui/page-header";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
@@ -17,6 +17,8 @@ import { useT, type Language, type LocalizedText } from "@/i18n";
 import { researchDocsApi, type ResearchRunQueueIn } from "@/lib/research";
 import { ResearchTimestamp } from "@/components/research/ResearchTimestamp";
 import { TopicDataCard } from "@/components/data/TopicDataCard";
+import { TopicNavigation } from "@/components/research/TopicNavigation";
+import { memoryLink, pageStart, releaseReference, topicRunLink, topicSection, withOrigin } from "@/lib/topic-navigation";
 import {
   workspaceApi,
   topicRunApi,
@@ -298,10 +300,11 @@ function InterviewHandoff({ topic, interview }: { topic: Topic; interview: Topic
 
 export function EvidenceLinks({ refs }: { refs: EvidenceRef[] }) {
   const { tl, lang } = useT();
+  const [params] = useSearchParams();
   return (
     <ul className="space-y-2">
       {refs.map((r, i) => {
-        const url = evidenceUrl(r);
+        const url = withOrigin(evidenceUrl(r), r, params);
         return (
           <li key={i} className="break-all text-sm">
             {url ? (
@@ -336,7 +339,7 @@ function MemoryEvidence({ refs }: { refs: EvidenceRef[] }) {
     </details>
   );
 }
-function SourceFact({ reference }: { reference: EvidenceRef }) {
+function SourceFact({ reference, onVerified }: { reference: EvidenceRef; onVerified?: () => void }) {
   const { tl } = useT();
   const q = useQuery({
     queryKey: ["source-fact", reference],
@@ -346,8 +349,13 @@ function SourceFact({ reference }: { reference: EvidenceRef }) {
       ),
     enabled: !!reference.ref_id && reference.kind !== "unknown",
   });
-  if (q.isError) return <p className="text-xs text-warning">{tl({ zh: "来源核验暂不可用", en: "Source verification is temporarily unavailable" })}</p>;
-  if (!q.data) return null;
+  if (q.isError) return <p className="text-xs text-warning">
+    {tl({ zh: "来源核验暂不可用", en: "Source verification is temporarily unavailable" })}{" "}
+    <button type="button" className="min-h-9 text-primary underline" onClick={() => void q.refetch()}>
+      {tl({ zh: "重新核验", en: "Retry verification" })}
+    </button>
+  </p>;
+  if (!q.data) return onVerified ? <LoadingState rows={1} /> : null;
   return (
     <div className="mt-1 text-xs text-muted-foreground">
       <p>
@@ -358,6 +366,8 @@ function SourceFact({ reference }: { reference: EvidenceRef }) {
             ? tl({ zh: "断链，产物不存在", en: "Broken reference: artifact missing" })
             : q.data.status === "checksum_mismatch"
               ? tl({ zh: "checksum不一致", en: "Checksum mismatch" })
+              : q.data.status === "version_mismatch"
+                ? tl({ zh: "版本不一致", en: "Version mismatch" })
               : q.data.status === "version_required"
                 ? tl({ zh: "需补精确版本", en: "Exact version required" })
                 : q.data.status}
@@ -367,6 +377,12 @@ function SourceFact({ reference }: { reference: EvidenceRef }) {
           <summary className="cursor-pointer">{tl({ zh: "查看产物事实（独立于轮次解释）", en: "View artifact facts (separate from the round's interpretation)" })}</summary>
           <EvidenceFields value={q.data.facts} />
         </details>
+      )}
+      {onVerified && !q.isFetching && q.data.status === "matched" &&
+        q.data.facts?.checksum === reference.checksum && q.data.facts?.version === reference.version && (
+        <Button type="button" className="mt-2" onClick={onVerified}>
+          {tl({ zh: "引用此发布到新轮次", en: "Cite this release in a new round" })}
+        </Button>
       )}
     </div>
   );
@@ -557,8 +573,11 @@ function ContextCard({ topicId }: { topicId: string }) {
           <ul className="list-disc space-y-1 pl-5 text-sm">
             {context.active_links.map((link) => (
               <li key={`${link.entity_type}-${link.entity_id}`} className="break-all">
-                {STATES[link.entity_type]?.[lang] ?? link.entity_type}{tl({ zh: "：", en: ": " })}{link.entity_id}
-                {link.job_id ? ` · ${link.job_id}` : ""}
+                {STATES[link.entity_type]?.[lang] ?? link.entity_type} ·{" "}
+                {link.entity_type === "research_run" ? (
+                  <Link className="text-primary underline" to={topicRunLink(topicId, link.entity_id)}>{link.entity_id}</Link>
+                ) : link.entity_id}
+                {link.job_id && <> · <Link className="text-primary underline" to={`/jobs?job=${encodeURIComponent(link.job_id)}`}>{link.job_id}</Link></>}
                 {link.goal_version ? `${tl({ zh: " · 目标 ", en: " · Goal " })}${link.goal_version}` : ""} · {ARTIFACT_STATES[link.state]?.[lang] ?? link.state}
               </li>
             ))}
@@ -909,18 +928,25 @@ function newOperationId(prefix: string): string {
   return `${prefix}-${token}`.slice(0, 64);
 }
 
-function TopicRunsCard({ topic }: { topic: Topic }) {
+function TopicRunsCard({ topic, visible, onRecord }: {
+  topic: Topic;
+  visible: boolean;
+  onRecord?: (run: TopicRunLink) => void;
+}) {
   const { tl, lang } = useT();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [operationId, setOperationId] = useState("");
   const [notice, setNotice] = useState<LocalizedText | null>(null);
   const [receipt, setReceipt] = useState<{ run_id: string; job_id?: string | null } | null>(null);
-  const runsQuery = useQuery({
+  const runsQuery = useInfiniteQuery({
     queryKey: ["topic-runs", topic.topic_id],
-    queryFn: () => topicRunApi.list(topic.topic_id),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => topicRunApi.list(topic.topic_id, 20, pageParam),
+    getNextPageParam: (page) => page.has_more && page.next_cursor ? page.next_cursor : undefined,
+    enabled: visible,
     refetchInterval: (query) => {
-      const items = query.state.data?.items ?? [];
+      const items = query.state.data?.pages.flatMap((page) => page.items ?? []) ?? [];
       return items.some((item) => !TERMINAL_TOPIC_RUN_STATES.has(item.state)) ? 5_000 : false;
     },
   });
@@ -988,19 +1014,19 @@ function TopicRunsCard({ topic }: { topic: Topic }) {
   };
 
   const mutationError = retry.error ?? cancel.error;
-  const runItems = runsQuery.data?.items ?? [];
+  const runItems = runsQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   return (
-    <section aria-label={tl({ zh: "课题研究运行", en: "Topic research runs" })} className="space-y-3 rounded-lg border border-border p-4">
+    <section hidden={!visible} aria-label={tl({ zh: "课题研究运行", en: "Topic research runs" })} className="space-y-3 rounded-lg border border-border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">{tl({ zh: "研究运行（运行事实，独立于轮次解释）", en: "Research runs" })}</h3>
+        <h3 className="font-semibold">{tl({ zh: "课题回测记录", en: "Research runs" })}</h3>
         <Button onClick={openForm} disabled={topic.status !== "active" || !topic.goal}>
           {tl({ zh: "发起研究运行", en: "Start research run" })}
         </Button>
       </div>
       <p className="text-sm text-muted-foreground">
         {tl({
-          zh: "发起是独立于保存的显式动作：只冻结已发布策略、数据发布与快照并登记 queued 任务，页面不会在请求内执行回测。运行状态、进度与错误由服务端 join 派生，不会回写课题轮次。",
-          en: "Starting a run freezes the published strategy, data release, and snapshot, then queues the job. The run list shows server-reported status, progress, and errors. Topic rounds are recorded separately.",
+          zh: "提交前先核对策略、冻结数据和快照。已完成运行可打开报告，再把结果引用到课题轮次。",
+          en: "Check the strategy, data release and snapshot before submitting. Open a completed report to review it and reference it in a round.",
         })}
       </p>
       {topic.status !== "active" && (
@@ -1009,7 +1035,7 @@ function TopicRunsCard({ topic }: { topic: Topic }) {
       {notice && <p className="text-sm text-primary">{tl(notice)}</p>}
       {receipt && (
         <div className="flex flex-wrap gap-3 text-sm">
-          <Link className="text-primary underline" to={`/research/runs?run=${encodeURIComponent(receipt.run_id)}`}>{tl({ zh: "查看研究运行", en: "View research run" })}</Link>
+          <Link className="text-primary underline" to={topicRunLink(topic.topic_id, receipt.run_id)}>{tl({ zh: "查看研究运行", en: "View research run" })}</Link>
           {receipt.job_id && <Link className="text-primary underline" to={`/jobs?job=${encodeURIComponent(receipt.job_id)}`}>{tl({ zh: "跟进后台任务", en: "Follow background job" })}</Link>}
         </div>
       )}
@@ -1030,22 +1056,27 @@ function TopicRunsCard({ topic }: { topic: Topic }) {
       )}
       {runsQuery.isLoading ? (
         <LoadingState />
-      ) : runsQuery.isError ? (
+      ) : runsQuery.isError && !runItems.length ? (
         <ErrorState message={String(runsQuery.error)} onRetry={() => runsQuery.refetch()} />
       ) : runItems.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{tl({ zh: "尚未发起运行；轮次记录不能替代运行事实。", en: "No research runs have started yet." })}</p>
+        <p className="text-sm text-muted-foreground">
+          {tl({ zh: "本课题还没有关联运行。", en: "No runs are linked to this topic. " })}
+          <Link className="text-primary underline" to={`/research/topics?topic=${encodeURIComponent(topic.topic_id)}&section=data`}>
+            {tl({ zh: "先核对数据范围", en: "Check data coverage first" })}
+          </Link>
+        </p>
       ) : (
         <ul className="space-y-3">
           {runItems.map((run) => (
             <li key={run.link_id} className="rounded-md border border-border p-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <Link className="font-mono text-primary underline" to={run.deep_link}>
+                <Link className="break-all font-mono text-primary underline" to={topicRunLink(topic.topic_id, run.run_id, run.run_status === "completed")}>
                   {run.run_id}
                 </Link>
                 <span className="rounded bg-muted px-2 py-0.5 text-xs">
                   {ARTIFACT_STATES[run.state]?.[lang] ?? run.state}
                 </span>
-                {run.job_id && <span className="font-mono text-xs text-muted-foreground">{run.job_id}</span>}
+                {run.job_id && <Link className="break-all font-mono text-xs text-primary underline" to={`/jobs?job=${encodeURIComponent(run.job_id)}`}>{run.job_id}</Link>}
                 <span className="text-xs text-muted-foreground">{tl({ zh: "目标 ", en: "Goal " })}{run.goal_version}</span>
               </div>
               {run.progress_total ? (
@@ -1059,16 +1090,26 @@ function TopicRunsCard({ topic }: { topic: Topic }) {
               {run.error_summary && (
                 <p className="mt-1 break-words text-xs text-destructive">{run.error_summary}</p>
               )}
-              {run.result_checksum && (
-                <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
-                  result {run.result_checksum}
-                </p>
-              )}
+              {(run.result_checksum || run.manifest_checksum) && <details className="mt-2 text-xs text-muted-foreground">
+                <summary className="cursor-pointer py-1">{tl({ zh: "核对校验和", en: "Inspect checksums" })}</summary>
+                {run.manifest_checksum && <p className="break-all font-mono">manifest · {run.manifest_checksum}</p>}
+                {run.result_checksum && <p className="break-all font-mono">result · {run.result_checksum}</p>}
+              </details>}
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {run.operation_id && <span className="font-mono">op {run.operation_id}</span>}
                 <ResearchTimestamp value={run.created_at} />
+                {run.run_status === "completed" && <>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to={topicRunLink(topic.topic_id, run.run_id, true)}>{tl({ zh: "查看报告", en: "View report" })}</Link>
+                  </Button>
+                  {onRecord && run.goal_version === topic.goal?.version && run.manifest_checksum && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => onRecord(run)}>
+                      {tl({ zh: "引用到新轮次", en: "Cite in new round" })}
+                    </Button>
+                  )}
+                </>}
                 {(run.state === "succeeded" || run.state === "interrupted") && (
-                  <Button size="sm" variant="outline" onClick={() => retry.mutate(run)} disabled={retry.isPending}>
+                  <Button size="sm" variant="outline" onClick={() => retry.mutate(run)} disabled={retry.isPending || topic.status !== "active"}>
                     {tl({ zh: "重放运行", en: "Replay run" })}
                   </Button>
                 )}
@@ -1081,6 +1122,16 @@ function TopicRunsCard({ topic }: { topic: Topic }) {
             </li>
           ))}
         </ul>
+      )}
+      {runsQuery.isError && runItems.length > 0 && (
+        <ErrorState message={runsQuery.error.message} onRetry={() => void (
+          runsQuery.isFetchNextPageError ? runsQuery.fetchNextPage() : runsQuery.refetch()
+        )} />
+      )}
+      {runsQuery.hasNextPage && !runsQuery.isFetchNextPageError && (
+        <Button type="button" variant="outline" disabled={runsQuery.isFetching} onClick={() => void runsQuery.fetchNextPage()}>
+          {tl({ zh: "加载更早的运行", en: "Load older runs" })}
+        </Button>
       )}
     </section>
   );
@@ -1154,27 +1205,41 @@ function ConflictPanel({
   );
 }
 
+/** Editors live below the topic header. Bring the specific opened editor into
+ * view once, without moving focus as a user types or a query refetches. */
+function focusEditor(element: HTMLFormElement | null) {
+  if (!element) return;
+  element.focus({ preventScroll: true });
+  element.scrollIntoView?.({ block: "start" });
+}
+
 export default function ResearchTopics() {
   const { tl, lang } = useT();
   const [params, setParams] = useSearchParams();
   const topicId = params.get("topic");
   const memoryId = params.get("memory");
   const [savedOffset, setSavedOffset] = useWorkbenchState("topics:offset", "0");
-  const offset = Number(savedOffset) || 0;
+  const offset = pageStart(savedOffset);
   const setOffset = (value: number) => setSavedOffset(String(value));
-  const [entryOffset, setEntryOffset] = useState(0);
-  const [memoryOffset, setMemoryOffset] = useState(0);
+  const entryOffset = pageStart(params.get("entryOffset"));
+  const memoryOffset = pageStart(params.get("memoryOffset"));
+  const setPage = (name: string, value: number) => {
+    const next = new URLSearchParams(params);
+    if (value > 0) next.set(name, String(value));
+    else next.delete(name);
+    setParams(next, { replace: true });
+  };
   const [statusFilter, setStatusFilter] = useWorkbenchState("topics:status", "");
   const [sort, setSort] = useWorkbenchState("topics:sort", "updated");
-  const tab = params.get("tab") ?? (memoryId ? "memories" : "topics");
-  const setTab = (value: string) =>
-    setParams(
-      value === "topics"
-        ? topicId
-          ? { topic: topicId }
-          : {}
-        : { tab: value, ...(memoryId ? { memory: memoryId } : {}) },
-    );
+  const tab = params.get("tab") === "memories" || memoryId ? "memories" : "topics";
+  function setTab(value: "topics" | "memories", memory?: string) {
+    const next = new URLSearchParams(params);
+    if (value === "memories") next.set("tab", value);
+    else next.delete("tab");
+    if (memory) next.set("memory", memory);
+    else next.delete("memory");
+    setParams(next);
+  }
   const [draftForm, setDraftForm] = useState<TopicDraftInput | null>(null);
   const [draftKey, setDraftKey] = useState("");
   const [draftEdit, setDraftEdit] = useState<TopicDraftUpdate | null>(null);
@@ -1187,6 +1252,20 @@ export default function ResearchTopics() {
   // Base revision is pinned when a form opens: a background refetch must not
   // silently upgrade it, otherwise the stale-write 409 never surfaces.
   const [pinnedRevision, setPinnedRevision] = useState<number | null>(null);
+  // Browser Back/Forward can select another topic without a list click. Never
+  // carry an unfinished edit or an optimistic revision to the next topic.
+  const [editorTopic, setEditorTopic] = useState(topicId);
+  if (editorTopic !== topicId) {
+    setEditorTopic(topicId);
+    setForm(null);
+    if (topicId) setDraftForm(null);
+    setRound(null);
+    setActivation(null);
+    setDraftEdit(null);
+    setLifecycle(null);
+    setConflict(null);
+    setPinnedRevision(null);
+  }
   const qc = useQueryClient();
   const topics = useQuery({
     queryKey: ["topics", offset, statusFilter, sort],
@@ -1198,10 +1277,14 @@ export default function ResearchTopics() {
     enabled: !!topicId,
   });
   const pendingInterview = !!topic.data?.interview && !topic.data.goal;
+  const section = pendingInterview ? "all" : topicSection(params.get("section"));
+  const showAll = section === "all";
+  const showTimeline = showAll || section === "timeline";
+  const citation = releaseReference(params);
   const entries = useQuery({
     queryKey: ["topic-entries", topicId, entryOffset],
     queryFn: () => workspaceApi.entries(topicId!, entryOffset),
-    enabled: !!topicId,
+    enabled: tab === "topics" && !!topicId && showTimeline,
   });
   const memories = useQuery({
     queryKey: ["memory-page", memoryOffset],
@@ -1222,6 +1305,7 @@ export default function ResearchTopics() {
     void qc.invalidateQueries({ queryKey: ["topic"] });
     void qc.invalidateQueries({ queryKey: ["topic-entries"] });
     void qc.invalidateQueries({ queryKey: ["topic-context"] });
+    void qc.invalidateQueries({ queryKey: ["data-catalog", "topic-coverage", topicId] });
   };
   const saveDraft = useMutation({
     mutationFn: () => workspaceApi.createDraft(draftForm!, draftKey),
@@ -1292,6 +1376,7 @@ export default function ResearchTopics() {
     mutationFn: () => workspaceApi.append(topicId!, round!, key),
     onSuccess: () => {
       setRound(null);
+      if (topicId) setParams({ topic: topicId, section: "timeline" }, { replace: true });
       refreshTopic();
     },
     onError: onConflict,
@@ -1300,7 +1385,8 @@ export default function ResearchTopics() {
     setForm((f) => (f ? { ...f, [name]: value } : f));
   const setRoundValue = <K extends keyof RoundInput>(name: K, value: RoundInput[K]) =>
     setRound((r) => (r ? { ...r, [name]: value } : r));
-  const startRound = (conclusion = "", entryType: RoundInput["entry_type"] = "round") => {
+  const startRound = (conclusion = "", entryType: RoundInput["entry_type"] = "round", reference?: EvidenceRef) => {
+    append.reset();
     setKey(crypto.randomUUID());
     setRound({
       entry_type: entryType,
@@ -1312,12 +1398,16 @@ export default function ResearchTopics() {
       conclusion,
       confidence: "unknown",
       next_step: "",
-      source_refs: [],
+      source_refs: reference ? [reference] : [],
       supersedes_id: null,
       branch: "main",
       document_ref:
         entryType === "review" ? { kind: "document", ref_id: "", checksum: "" } : null,
     });
+  };
+  const recordRun = (run: TopicRunLink) => {
+    if (round || !run.manifest_checksum || run.goal_version !== topic.data?.goal?.version) return;
+    startRound("", "evidence", { kind: "research_run", ref_id: run.run_id, checksum: run.manifest_checksum });
   };
   const openDraftForm = () => {
     setParams({});
@@ -1343,7 +1433,7 @@ export default function ResearchTopics() {
   };
   const heading = {
     title: tl({ zh: "研究课题", en: "Research topics" }),
-    description: tl({
+    description: topicId ? undefined : tl({
       zh: "想从一个投资想法开始？复制访谈指令到已连接的 Codex 等助手，按提示建题。也可以手动新建课题。",
       en: "Copy the interview prompt into a connected assistant such as Codex to explore an idea, or create a topic manually.",
     }),
@@ -1363,28 +1453,31 @@ export default function ResearchTopics() {
   };
   const hasPanels = tab === "topics" && !form && !draftForm;
   const navigation = (
-    <div className="flex min-w-0 gap-2 overflow-x-auto [&>*]:shrink-0">
-      <Button variant={tab === "topics" ? "default" : "outline"} onClick={() => setTab("topics")}>
-        {tl({ zh: "课题与轮次", en: "Topics and rounds" })}
+    <div className="flex min-w-0 gap-2 overflow-x-auto max-sm:gap-1 max-sm:[&>*]:min-h-10 max-sm:[&>*]:px-2 max-sm:[&>*]:text-xs [&>*]:shrink-0">
+      <Button aria-label={tl({ zh: "课题与轮次", en: "Topics and rounds" })} variant={tab === "topics" ? "default" : "outline"} onClick={() => setTab("topics")}>
+        <span className="sm:hidden">{tl({ zh: "课题", en: "Topics" })}</span>
+        <span className="hidden sm:inline">{tl({ zh: "课题与轮次", en: "Topics and rounds" })}</span>
       </Button>
       <Button
         variant={tab === "memories" ? "default" : "outline"}
+        aria-label={tl({ zh: "研究记忆", en: "Research memory" })}
         onClick={() => setTab("memories")}
       >
-        {tl({ zh: "研究记忆", en: "Research memory" })}
+        <span className="sm:hidden">{tl({ zh: "记忆", en: "Memory" })}</span>
+        <span className="hidden sm:inline">{tl({ zh: "研究记忆", en: "Research memory" })}</span>
       </Button>
       <Button variant="outline" asChild>
-        <Link to="/research/docs">{tl({ zh: "正式研究资料", en: "Canonical research documents" })}</Link>
+        <Link to="/research/docs" aria-label={tl({ zh: "正式研究资料", en: "Canonical research documents" })}>
+          <span className="sm:hidden">{tl({ zh: "资料", en: "Docs" })}</span>
+          <span className="hidden sm:inline">{tl({ zh: "正式研究资料", en: "Canonical research documents" })}</span>
+        </Link>
       </Button>
       <Button variant="outline" asChild>
-        <Link to="/research/tools">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</Link>
+        <Link to="/research/tools" aria-label={tl({ zh: "高级研究工具", en: "Advanced research tools" })}>
+          <span className="sm:hidden">{tl({ zh: "工具", en: "Tools" })}</span>
+          <span className="hidden sm:inline">{tl({ zh: "高级研究工具", en: "Advanced research tools" })}</span>
+        </Link>
       </Button>
-      {topic.data && !pendingInterview && (
-        <CopyButton
-          text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
-          labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
-        />
-      )}
     </div>
   );
   const sourceNotice = params.get("source_kind") && params.get("source_id") && (
@@ -1578,7 +1671,7 @@ export default function ResearchTopics() {
           storageKey="topics"
           heading={heading}
           navigation={navigation}
-          detailKey={topicId}
+          detailKey={showAll ? topicId : `${topicId}:${section}`}
           linkedDetail={topicId}
           sidebar={
             <MasterList
@@ -1625,6 +1718,15 @@ export default function ResearchTopics() {
                 <LoadingState />
               ) : topics.isError ? (
                 <ErrorState message={String(topics.error)} onRetry={() => topics.refetch()} />
+              ) : !topics.data?.items.length && (statusFilter || offset > 0) ? (
+                <EmptyState
+                  title={tl({ zh: "当前页没有匹配的课题", en: "No topics on this page" })}
+                  action={
+                    <Button type="button" variant="outline" onClick={() => { setStatusFilter(""); setOffset(0); }}>
+                      {tl({ zh: "查看全部课题", en: "Show all topics" })}
+                    </Button>
+                  }
+                />
               ) : topics.data?.items.length === 0 ? (
                 <EmptyState
                   title={tl({ zh: "还没有研究课题", en: "No research topics yet" })}
@@ -1641,13 +1743,6 @@ export default function ResearchTopics() {
                     selected={t.topic_id === topicId}
                     onClick={() => {
                       setParams({ topic: t.topic_id });
-                      setEntryOffset(0);
-                      setRound(null);
-                      setActivation(null);
-                      setDraftEdit(null);
-                      setLifecycle(null);
-                      setConflict(null);
-                      setPinnedRevision(null);
                     }}
                   >
                     <p className="font-medium">{t.title}</p>
@@ -1662,7 +1757,7 @@ export default function ResearchTopics() {
             </MasterList>
           }
         >
-          <div className="min-w-0 space-y-6">
+          <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
             {sourceNotice}
             {conflictPanel}
             {!topicId && (
@@ -1680,8 +1775,26 @@ export default function ResearchTopics() {
             )}
             {topic.data && (
               <>
-                <section className="space-y-3 border-b border-border pb-5">
-                  <h2 className="text-xl font-semibold">{topic.data.title}</h2>
+                <header className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <h2 className="min-w-0 text-xl font-semibold">{topic.data.title}</h2>
+                    {!pendingInterview && (
+                      <CopyButton
+                        className="min-h-10 sm:min-h-8"
+                        text={'finboard_topic_read(topic_id=' + JSON.stringify(topic.data.topic_id) + ', view="context")'}
+                        labels={{ copy: tl({ zh: "复制课题交接指令", en: "Copy topic handoff" }) }}
+                      />
+                    )}
+                  </div>
+                  {!showAll && (
+                    <p className="text-xs text-muted-foreground">
+                      {STATES[topic.data.status]?.[lang] ?? topic.data.status}
+                      {topic.data.goal && tl({ zh: " · 目标 ", en: " · Goal " }) + topic.data.goal.version} · {topic.data.topic_id}
+                    </p>
+                  )}
+                </header>
+                {!pendingInterview && <TopicNavigation selected={section} />}
+                {showAll && <section className="space-y-3 border-b border-border pb-5">
                   <p className="max-w-prose text-sm">{topic.data.question}</p>
                   <p className="text-sm text-muted-foreground">
                     {STATES[topic.data.status]?.[lang] ?? topic.data.status}
@@ -1735,11 +1848,11 @@ export default function ResearchTopics() {
                   <div className="flex flex-wrap gap-2">
                     {topic.data.status !== "draft" && !pendingInterview && (
                       <>
-                        <Button onClick={() => startRound()}>{tl({ zh: "记录新轮次（执行后）", en: "Record a completed round" })}</Button>
-                        <Button variant="outline" onClick={() => startRound("", "plan")}>
+                        <Button disabled={!!round} onClick={() => startRound()}>{tl({ zh: "记录新轮次（执行后）", en: "Record a completed round" })}</Button>
+                        <Button disabled={!!round} variant="outline" onClick={() => startRound("", "plan")}>
                           {tl({ zh: "只保存计划（不执行）", en: "Save plan only" })}
                         </Button>
-                        <Button variant="outline" onClick={() => startRound("", "review")}>
+                        <Button disabled={!!round} variant="outline" onClick={() => startRound("", "review")}>
                           {tl({ zh: "记录复核结论", en: "Record reviewed conclusion" })}
                         </Button>
                       </>
@@ -1815,7 +1928,7 @@ export default function ResearchTopics() {
                     <Link className="text-primary underline" to="/research/strategy">
                       {tl({ zh: "策略", en: "Strategies" })}
                     </Link>
-                    <Link className="text-primary underline" to="/research/runs">
+                    <Link className="text-primary underline" to={`/research/topics?topic=${encodeURIComponent(topic.data.topic_id)}&section=runs`}>
                       {tl({ zh: "研究回测", en: "Research backtest" })}
                     </Link>
                     <Link className="text-primary underline" to="/research/experiments">
@@ -1831,12 +1944,12 @@ export default function ResearchTopics() {
                       {tl({ zh: "因子工具", en: "Factor tools" })}
                     </Link>
                   </div>}
-                  {/* 课题数据视图(#512):只读消费 /api/data/catalog/topics/{id}/coverage */}
-                  {!pendingInterview && <TopicDataCard topicId={topic.data.topic_id} bare />}
-                </section>
+                </section>}
+                {!pendingInterview && (showAll || section === "data") && <TopicDataCard topicId={topic.data.topic_id} bare />}
                 {draftEdit && topic.data.status === "draft" && (
                   <form
-                    className="space-y-4 rounded-lg border border-border p-4"
+                    ref={focusEditor} tabIndex={-1}
+                    className="scroll-mt-16 space-y-4 rounded-lg border border-border p-4"
                     onSubmit={(e) => {
                       e.preventDefault();
                       saveDraftEdit.mutate();
@@ -1905,7 +2018,8 @@ export default function ResearchTopics() {
                 )}
                 {activation && topic.data.status === "draft" && (
                   <form
-                    className="space-y-4 rounded-lg border border-border p-4"
+                    ref={focusEditor} tabIndex={-1}
+                    className="scroll-mt-16 space-y-4 rounded-lg border border-border p-4"
                     onSubmit={(e) => {
                       e.preventDefault();
                       activateTopic.mutate();
@@ -1989,6 +2103,7 @@ export default function ResearchTopics() {
                 )}
                 {lifecycle && (
                   <form
+                    ref={focusEditor} tabIndex={-1}
                     role="dialog"
                     aria-label={tl({ zh: "确认生命周期操作", en: "Confirm lifecycle action" })}
                     className="space-y-3 rounded-lg border border-border p-4"
@@ -2030,14 +2145,29 @@ export default function ResearchTopics() {
                 )}
                 {!pendingInterview && (
                   <>
-                    <ContextCard topicId={topic.data.topic_id} />
-                    <TopicRunsCard topic={topic.data} />
-                    <TopicArtifactsCard topic={topic.data} />
+                    {(showAll || section === "context") && <ContextCard topicId={topic.data.topic_id} />}
+                    <TopicRunsCard key={"runs:" + topic.data.topic_id} topic={topic.data} visible={showAll || section === "runs"}
+                      onRecord={topic.data.status === "active" && !round ? recordRun : undefined} />
+                    {(showAll || section === "checks") && <TopicArtifactsCard key={"checks:" + topic.data.topic_id} topic={topic.data} />}
                   </>
+                )}
+                {section === "timeline" && citation && !round && (
+                  <section className="space-y-2 rounded-md border p-4 text-sm">
+                    <h3 className="font-medium">{tl({ zh: "核验从目录带回的发布", en: "Verify a release from the catalog" })}</h3>
+                    <p className="break-all font-mono text-xs">{citation.ref_id} · {citation.version}</p>
+                    <p>{topic.data.status === "active" && topic.data.goal
+                      ? tl({ zh: "核验通过后可预填引用。只有保存轮次后才会关联到课题。", en: "Verification enables prefilling. Saving the round links the release." })
+                      : tl({ zh: "课题需处于研究中才能添加发布引用。", en: "Activate the topic to add a release reference." })}</p>
+                    <SourceFact reference={citation}
+                      onVerified={topic.data.status === "active" && topic.data.goal
+                        ? () => startRound("", "evidence", citation)
+                        : undefined} />
+                  </section>
                 )}
                 {round && (
                   <form
-                    className="space-y-4 rounded-lg border border-border p-4"
+                    ref={focusEditor} tabIndex={-1}
+                    className="scroll-mt-16 space-y-4 rounded-lg border border-border p-4"
                     onSubmit={(e) => {
                       e.preventDefault();
                       append.mutate();
@@ -2181,7 +2311,7 @@ export default function ResearchTopics() {
                           onChange={(v) =>
                             setRoundValue(
                               "source_refs",
-                              round.source_refs.map((x, j) => (j === i ? { ...x, kind: v } : x)),
+                              round.source_refs.map((x, j) => (j === i ? { kind: v, ref_id: x.ref_id } : x)),
                             )
                           }
                         />
@@ -2192,7 +2322,7 @@ export default function ResearchTopics() {
                           onChange={(v) =>
                             setRoundValue(
                               "source_refs",
-                              round.source_refs.map((x, j) => (j === i ? { ...x, ref_id: v } : x)),
+                              round.source_refs.map((x, j) => (j === i ? { ...x, ref_id: v, checksum: undefined } : x)),
                             )
                           }
                         />
@@ -2203,7 +2333,7 @@ export default function ResearchTopics() {
                             setRoundValue(
                               "source_refs",
                               round.source_refs.map((x, j) =>
-                                j === i ? { ...x, version: v || undefined } : x,
+                                j === i ? { ...x, version: v || undefined, checksum: undefined } : x,
                               ),
                             )
                           }
@@ -2220,6 +2350,14 @@ export default function ResearchTopics() {
                         >
                           {tl({ zh: "移除引用", en: "Remove reference" })}
                         </Button>
+                        {r.checksum && (
+                          <div className="col-span-full text-xs text-muted-foreground">
+                            <p className="break-all">{r.kind === "dataset"
+                              ? tl({ zh: "发布校验和", en: "Release checksum" })
+                              : tl({ zh: "冻结输入校验和", en: "Manifest checksum" })} · {r.checksum}</p>
+                            <SourceFact reference={r} />
+                          </div>
+                        )}
                       </div>
                     ))}
                     <Button
@@ -2249,9 +2387,14 @@ export default function ResearchTopics() {
                     </div>
                   </form>
                 )}
-                <section>
+                {showTimeline && <section>
                   <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
                     <h3 className="font-semibold">{tl({ zh: "证据与轮次时间线", en: "Evidence and round timeline" })}</h3>
+                    {!showAll && topic.data.status === "active" && !round && (
+                      <Button type="button" variant="outline" size="sm" onClick={() => startRound()}>
+                        {tl({ zh: "记录新轮次（执行后）", en: "Record a completed round" })}
+                      </Button>
+                    )}
                     {topicId && (
                       <>
                         <Link className="text-sm text-primary underline" to={`/jobs?topic=${encodeURIComponent(topicId)}`}>{tl({ zh: "查看课题任务", en: "View topic jobs" })}</Link>
@@ -2262,6 +2405,13 @@ export default function ResearchTopics() {
                   {entries.isLoading && <LoadingState />}
                   {entries.isError && (
                     <ErrorState message={String(entries.error)} onRetry={() => entries.refetch()} />
+                  )}
+                  {!entries.isError && entries.data?.items.length === 0 && (
+                    <p className="mb-3 text-sm text-muted-foreground">
+                      {entryOffset > 0
+                        ? tl({ zh: "该页已无记录，请返回上一页。", en: "No entries on this page. Go back one page." })
+                        : tl({ zh: "暂无时间线记录。保存轮次后可以在这里核对证据。", en: "No timeline entries yet. Saved rounds and their evidence will appear here." })}
+                    </p>
                   )}
                   {entries.data?.items.map((e) => (
                     <article key={e.entry_id} className="space-y-3 border-t border-border py-4">
@@ -2350,9 +2500,9 @@ export default function ResearchTopics() {
                   <Pager
                     offset={entryOffset}
                     more={entries.data?.has_more}
-                    onChange={setEntryOffset}
+                    onChange={(value) => setPage("entryOffset", value)}
                   />
-                </section>
+                </section>}
               </>
             )}
             {workingNote}
@@ -2369,7 +2519,7 @@ export default function ResearchTopics() {
             <section aria-label={tl({ zh: "选定记忆详情", en: "Selected memory" })} className="min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-base font-semibold">{tl({ zh: "完整记忆", en: "Full memory" })}</h2>
-                <Button variant="outline" onClick={() => setParams({ tab: "memories" })}>
+                <Button variant="outline" onClick={() => setTab("memories")}>
                   {tl({ zh: "返回记忆列表", en: "Back to memory list" })}
                 </Button>
               </div>
@@ -2402,7 +2552,7 @@ export default function ResearchTopics() {
                     memory.data.supersedes_id && (
                       <Link
                         className="break-all text-sm text-primary underline"
-                        to={`/research/topics?memory=${encodeURIComponent(memory.data.supersedes_id)}`}
+                        to={memoryLink(params, memory.data.supersedes_id)}
                       >
                         {tl({ zh: "查看被纠正的记忆：", en: "View corrected memory: " })}{memory.data.supersedes_id}
                       </Link>
@@ -2446,7 +2596,7 @@ export default function ResearchTopics() {
                     {m.supersedes_id && (
                       <Link
                         className="break-all text-sm text-primary underline"
-                        to={`/research/topics?memory=${encodeURIComponent(m.supersedes_id)}`}
+                        to={memoryLink(params, m.supersedes_id)}
                       >
                         {tl({ zh: "查看被纠正的记忆：", en: "View corrected memory: " })}{m.supersedes_id}
                       </Link>
@@ -2454,7 +2604,7 @@ export default function ResearchTopics() {
                   </>
                 }
                 actions={
-                  <Button variant="outline" onClick={() => setParams({ memory: m.memory_id })}>
+                  <Button variant="outline" onClick={() => setTab("memories", m.memory_id)}>
                     {tl({ zh: "查看完整记忆与来源", en: "View full memory and sources" })}
                   </Button>
                 }
@@ -2464,7 +2614,7 @@ export default function ResearchTopics() {
             <Pager
               offset={memoryOffset}
               more={memories.data?.has_more}
-              onChange={setMemoryOffset}
+              onChange={(value) => setPage("memoryOffset", value)}
             />
           )}
         </section>

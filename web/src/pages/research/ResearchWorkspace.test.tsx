@@ -230,6 +230,84 @@ describe("研究解释与课题的可核验界面", () => {
       source: { kind: "document", ref_id: "ROADMAP.md" },
     },
   };
+  it("从记忆返回后仍定位到原课题和轮次页码，修正链不丢失课题", async () => {
+    vi.mocked(workspaceApi.topic).mockResolvedValue(activeTopic);
+    vi.mocked(workspaceApi.entries).mockResolvedValue({ ...emptyPage, offset: 40 });
+    vi.mocked(fetchJSON).mockResolvedValue({
+      memory_id: "RM-present", memory_type: "insight", content: "保留来源", status: "active",
+      source_refs: [], tags: [], created_by: "agent:mcp", created_at: activeTopic.created_at,
+      updated_at: activeTopic.created_at, supersedes_id: "RM-old",
+    });
+    show(<ResearchTopics />,
+      "/research/topics?topic=RT-draft&section=timeline&entryOffset=40&memory=RM-present&memoryOffset=20");
+    const corrected = await screen.findByRole("link", { name: "查看被纠正的记忆：RM-old" });
+    expect(corrected).toHaveAttribute("href", expect.stringContaining("topic=RT-draft&section=timeline"));
+    expect(workspaceApi.entries).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "返回记忆列表" }));
+    await waitFor(() => expect(workspaceApi.memories).toHaveBeenCalledWith(20));
+    fireEvent.click(screen.getByRole("button", { name: "课题与轮次" }));
+    expect(await screen.findByRole("link", { name: "轮次" })).toHaveAttribute("aria-current", "page");
+    expect(workspaceApi.entries).toHaveBeenCalledWith("RT-draft", 40);
+    expect(workspaceApi.context).not.toHaveBeenCalled();
+    expect(workspaceApi.append).not.toHaveBeenCalled();
+  });
+
+  it("只在已核验的发布版本和校验和匹配时提供预填引用", async () => {
+    vi.mocked(workspaceApi.topic).mockResolvedValue(activeTopic);
+    vi.mocked(workspaceApi.entries).mockResolvedValue(emptyPage);
+    const checksum = "a".repeat(64);
+    vi.mocked(fetchJSON).mockResolvedValue({
+      status: "checksum_mismatch", facts: { version: "v3", checksum: "b".repeat(64) },
+    });
+    const { client } = show(<ResearchTopics />,
+      "/research/topics?topic=RT-draft&section=timeline&citeRelease=DR-2025&citeVersion=v3&citeChecksum=" + checksum);
+    expect(await screen.findByText(/checksum不一致/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "引用此发布到新轮次" })).toBeNull();
+    vi.mocked(fetchJSON).mockResolvedValue({ status: "matched", facts: { version: "v3", checksum } });
+    await act(async () => { await client.refetchQueries({ queryKey: ["source-fact"] }); });
+    fireEvent.click(await screen.findByRole("button", { name: "引用此发布到新轮次" }));
+    expect(screen.getByLabelText("产物ID1")).toHaveValue("DR-2025");
+    expect(screen.getByLabelText("版本1")).toHaveValue("v3");
+    expect(screen.getByText(/发布校验和/)).toHaveTextContent(checksum);
+    expect(workspaceApi.append).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("版本1"), { target: { value: "v4" } });
+    expect(screen.queryByText(/发布校验和/)).not.toBeInTheDocument();
+    expect(workspaceApi.append).not.toHaveBeenCalled();
+  });
+
+  it("下一批运行读取失败时保留上一批与任务链接，重试从同一游标继续", async () => {
+    vi.mocked(workspaceApi.topic).mockResolvedValue(activeTopic);
+    const old = {
+      link_id: 1, state: "succeeded", run_status: "completed", run_id: "RR-old", job_id: "BJ-old",
+      goal_version: "old", manifest_checksum: "a".repeat(64), created_at: activeTopic.created_at,
+    };
+    vi.mocked(fetchJSON)
+      .mockResolvedValueOnce({ items: [old], has_more: true, next_cursor: "cursor+1" })
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce({ items: [{ ...old, link_id: 2, run_id: "RR-older", job_id: null }], has_more: false });
+    show(<ResearchTopics />, "/research/topics?topic=RT-draft&section=runs");
+    fireEvent.click(await screen.findByRole("button", { name: "加载更早的运行" }));
+    expect(await screen.findByText("temporary failure")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "BJ-old" })).toHaveAttribute("href", "/jobs?job=BJ-old");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("link", { name: "RR-older" })).toHaveAttribute("href",
+      "/research/runs?run=RR-older&tab=report&topic=RT-draft");
+    expect(screen.getByRole("link", { name: "RR-old" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "引用到新轮次" })).toBeNull();
+    expect(vi.mocked(fetchJSON).mock.calls.filter(([url]) => url.endsWith("cursor=cursor%2B1"))).toHaveLength(2);
+    expect(workspaceApi.append).not.toHaveBeenCalled();
+    expect(workspaceApi.entries).not.toHaveBeenCalled();
+  });
+
+  it("筛选空结果与真的无课题分开，重置后回到首页", async () => {
+    show(<ResearchTopics />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "按状态筛选" }), { target: { value: "paused" } });
+    expect(await screen.findByText("当前页没有匹配的课题")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看全部课题" }));
+    expect(await screen.findByText("还没有研究课题")).toBeInTheDocument();
+    expect(workspaceApi.topics).toHaveBeenLastCalledWith(0, undefined, "updated");
+  });
+
   function contextPayload(overrides: Partial<TopicContext> = {}): TopicContext {
     return {
       topic: {

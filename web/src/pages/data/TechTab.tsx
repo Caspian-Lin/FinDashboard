@@ -19,7 +19,7 @@ import { CoverageBar } from "@/components/data/CoverageBar";
 import { StatusPill } from "@/components/data/StatusPill";
 import { useT } from "@/i18n";
 import { CATALOG_DATASET_LABELS, catalogApi } from "@/lib/data-catalog";
-import { dataHref } from "@/lib/data-links";
+import { dataHref, dataOrigin } from "@/lib/data-links";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 import type { DataTabProps } from "./DataBase";
 
@@ -280,7 +280,7 @@ export function TechTab({ params, setParams, entries, entriesLoading, entriesErr
                       {tl({ zh: "发布详情与引用", en: "Release detail & references" })}
                     </Button>
                     <Button asChild variant="ghost" size="sm">
-                      <Link to={dataHref({ tab: "datasets", dataset, release: latestRelease.release_id })}>
+                      <Link to={dataHref({ tab: "datasets", dataset, release: latestRelease.release_id, ...dataOrigin(params) })}>
                         <ExternalLink className="h-4 w-4" />
                         {tl({ zh: "在目录中打开", en: "Open in catalog" })}
                       </Link>

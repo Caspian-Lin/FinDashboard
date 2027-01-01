@@ -8,7 +8,7 @@ export interface BackfillSpec {
     datasets: { required: string[] };
     warmup_sessions: number;
     tail_sessions: number;
-    bars_adjustment: "qfq";
+    bars_adjustment: "qfq" | "none";
   };
   datasets: { dataset: string; source: string | null; adjustment: "qfq" | "none"; publish: boolean }[];
   quality_profile: "standard" | "strict";

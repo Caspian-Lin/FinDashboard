@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Database, TriangleAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
   TOPIC_RESOLVED_BY_LABELS,
 } from "@/lib/data-labels";
 import { dataHref } from "@/lib/data-links";
+import { CATALOG_DATASET_LABELS } from "@/lib/data-catalog";
 import { formatDateTime } from "@/lib/utils";
 
 interface TopicDataCardProps {
@@ -32,6 +33,8 @@ interface TopicDataCardProps {
  */
 export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) {
   const { tl } = useT();
+  const [params] = useSearchParams();
+  const origin = { topic: topicId, fromRun: params.get("fromRun") };
   const query = useQuery({
     queryKey: ["data-catalog", "topic-coverage", topicId],
     queryFn: () => catalogApi.topicCoverage(topicId as string),
@@ -41,8 +44,8 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
 
   const title = tl({ zh: "课题数据范围", en: "Topic data scope" });
   const description = tl({
-    zh: "按课题轮次的 source_refs 解析发布集合(#514 落地后优先显式 data_scope),复用目录覆盖口径。",
-    en: "Resolves the release set from the topic's round source_refs (explicit data_scope wins once #514 lands), reusing catalog coverage.",
+    zh: "按课题声明的范围或轮次引用核对每份发布。新发布不会替换原回测的冻结输入。",
+    en: "Review releases from this topic’s scope or round references. New releases leave frozen run inputs intact.",
   });
 
   const body = !topicId ? (
@@ -66,7 +69,7 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
       const data = query.data;
       const empty = data.releases.length === 0 && data.gaps.length === 0;
       return (
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Badge variant="outline">
               {tl(TOPIC_RESOLVED_BY_LABELS[data.coverage.resolved_by] ?? {
@@ -96,15 +99,22 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
               icon={<Database className="h-6 w-6" />}
               title={tl({ zh: "本课题还没有引用数据发布", en: "This topic references no releases yet" })}
               description={tl({
-                zh: "先预检并补齐缺口，或从数据目录选择已有冻结发布。",
-                en: "Preview and fill gaps, or choose an existing frozen release in the data catalog.",
+                zh: "先检查已有发布。要让课题引用已有数据，在轮次记录中添加发布 ID。需要新数据时再预检。",
+                en: "Check existing releases first. Add a release ID to a round to reference it here. Preview any missing data separately.",
               })}
               action={
-                <Button asChild variant="outline" size="sm">
-                  <Link to={dataHref({ tab: "sync", topic: topicId })}>
-                    {tl({ zh: "从本课题发起范围预检", en: "Start a scope precheck for this topic" })}
-                  </Link>
-                </Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button asChild variant="outline" size="sm">
+                    <Link to={dataHref({ tab: "datasets", ...origin })}>
+                      {tl({ zh: "查找已有发布", en: "Find existing releases" })}
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to={dataHref({ tab: "sync", ...origin })}>
+                      {tl({ zh: "从本课题发起范围预检", en: "Start a scope precheck for this topic" })}
+                    </Link>
+                  </Button>
+                </div>
               }
             />
           ) : (
@@ -113,8 +123,11 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
                 <ul className="divide-y divide-border rounded-lg border border-border">
                   {data.releases.map((release) => (
                     <li key={release.release_id} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs">{release.release_id}</span>
-                      <Badge variant="secondary">{release.dataset}</Badge>
+                      <span className="min-w-0 break-all font-mono text-xs">{release.release_id}</span>
+                      <Badge variant="secondary">
+                        {CATALOG_DATASET_LABELS[release.dataset] ? tl(CATALOG_DATASET_LABELS[release.dataset]) : release.dataset}
+                      </Badge>
+                      <span className="text-xs text-muted-foreground">{release.source} · {release.version}</span>
                       <StatusBadge status={release.quality_status} />
                       <CoverageBar
                         coveragePct={release.coverage_pct}
@@ -128,7 +141,7 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
                       </span>
                       <Link
                         className="ml-auto text-xs text-primary underline underline-offset-2"
-                        to={dataHref({ tab: "datasets", dataset: release.dataset, release: release.release_id })}
+                        to={dataHref({ tab: "datasets", dataset: release.dataset, release: release.release_id, ...origin })}
                       >
                         {tl({ zh: "在目录中查看", en: "Open in catalog" })}
                       </Link>
@@ -149,8 +162,14 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
                         <Badge variant="warning">
                           {tl(TOPIC_GAP_LABELS[gap.reason] ?? { zh: gap.reason, en: gap.reason })}
                         </Badge>
-                        <span className="font-mono">{gap.release_id || gap.dataset}</span>
+                        <span className="break-all font-mono">{gap.release_id || gap.dataset}</span>
                         <span className="text-muted-foreground">{gap.message}</span>
+                        {gap.reason === "coverage_gap" && gap.missing_sessions > 0 && gap.release_id && (
+                          <Link className="inline-flex min-h-10 items-center text-primary underline underline-offset-2 sm:min-h-7"
+                            to={dataHref({ tab: "datasets", dataset: gap.dataset, release: gap.release_id, ...origin, missing: "1" })}>
+                            {tl({ zh: "定位缺失标的", en: "Inspect missing records" })}
+                          </Link>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -164,14 +183,18 @@ export function TopicDataCard({ topicId, className, bare }: TopicDataCardProps) 
                 <Button asChild variant="outline" size="sm">
                   <Link
                     to={
-                      data.next_step === "ready"
-                        ? dataHref({ tab: "datasets" })
-                        : dataHref({ tab: "sync", topic: topicId })
+                      data.next_step === "fix_gaps"
+                        ? dataHref({ tab: "sync", ...origin })
+                        : data.next_step === "blocked"
+                          ? `/research/topics?topic=${encodeURIComponent(topicId)}&section=timeline`
+                          : dataHref({ tab: "datasets", ...origin })
                     }
                   >
-                    {data.next_step === "ready"
-                      ? tl({ zh: "浏览数据集", en: "Browse datasets" })
-                      : tl({ zh: "去补数(接入位)", en: "Backfill (entry point)" })}
+                    {data.next_step === "fix_gaps"
+                      ? tl({ zh: "预检补数范围", en: "Preview backfill scope" })
+                      : data.next_step === "blocked"
+                        ? tl({ zh: "核对轮次引用", en: "Check round references" })
+                        : tl({ zh: "浏览数据集", en: "Browse datasets" })}
                   </Link>
                 </Button>
               </div>

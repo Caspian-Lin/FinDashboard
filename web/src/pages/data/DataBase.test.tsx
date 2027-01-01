@@ -11,6 +11,7 @@ const catalogMock = vi.hoisted(() => ({
   list: vi.fn(),
   dataset: vi.fn(),
   coverage: vi.fn(),
+  presence: vi.fn(),
   release: vi.fn(),
   releaseInstruments: vi.fn(),
   references: vi.fn(),
@@ -460,5 +461,102 @@ describe("数据基座页面(#512)", () => {
     renderPage("/data?topic=RT-512");
     expect(await screen.findByText("topic coverage down")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  it("目录不可用时仍可核对指定课题，缺口链接固定原始发布及运行", async () => {
+    catalogMock.list.mockRejectedValueOnce(new Error("catalog unavailable"));
+    renderPage("/data?topic=RT-512&fromRun=RR-42");
+    expect(await screen.findByText("catalog unavailable")).toBeVisible();
+    expect(await screen.findByRole("link", { name: "定位缺失标的" })).toHaveAttribute(
+      "href", "/data?tab=datasets&dataset=daily_metrics&release=DR-512&topic=RT-512&fromRun=RR-42&missing=1",
+    );
+    expect(screen.getByRole("link", { name: "预检补数范围" })).toHaveAttribute(
+      "href", "/data?tab=sync&topic=RT-512&fromRun=RR-42",
+    );
+  });
+
+  it("只有失效引用时引导核验轮次，不把断链当作待采购或待补数", async () => {
+    catalogMock.topicCoverage.mockResolvedValueOnce({
+      ...topicCoverage, releases: [], next_step: "blocked",
+      gaps: [{ ...topicCoverage.gaps[0], reason: "release_not_found", message: "not found" }],
+    });
+    renderPage("/data?topic=RT-512");
+    expect(await screen.findByRole("link", { name: "核对轮次引用" })).toHaveAttribute(
+      "href", "/research/topics?topic=RT-512&section=timeline",
+    );
+    expect(screen.queryByRole("link", { name: "预检补数范围" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "定位缺失标的" })).toBeNull();
+  });
+
+  it("缺失数筛选、标的搜索与翻页独立于目录筛选，空页可以回到首页", async () => {
+    const user = userEvent.setup();
+    renderPage("/data?tab=datasets&release=DR-512&missing=1&releaseQ=600001&releaseOffset=20&q=bars");
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("checkbox", { name: "仅看缺口" })).toBeChecked();
+    expect(within(dialog).getByRole("searchbox", { name: "搜索发布标的" })).toHaveValue("600001");
+    expect(catalogMock.releaseInstruments).toHaveBeenCalledWith(
+      "DR-512", { missing_only: true, q: "600001", limit: 20, offset: 20 },
+    );
+    await user.click(within(dialog).getByRole("button", { name: "返回标的首页" }));
+    await waitFor(() => expect(catalogMock.releaseInstruments).toHaveBeenLastCalledWith(
+      "DR-512", { missing_only: true, q: "600001", limit: 20, offset: 0 },
+    ));
+    await user.click(within(dialog).getByRole("button", { name: "清除标的筛选" }));
+    await waitFor(() => expect(catalogMock.releaseInstruments).toHaveBeenLastCalledWith(
+      "DR-512", { missing_only: undefined, q: undefined, limit: 20, offset: 0 },
+    ));
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(await screen.findByLabelText("关键词")).toHaveValue("bars");
+  });
+
+  it("标的反查拒绝非法代码、日期和倒序区间，不发请求", async () => {
+    const user = userEvent.setup();
+    renderPage("/data?tab=datasets&view=instruments&lookup=600001.SH&lookupStart=2024-02-30");
+    expect(await screen.findByRole("alert")).toHaveTextContent("检查日期");
+    const code = screen.getByLabelText("完整标的代码");
+    await user.clear(code);
+    await user.type(code, "bad/code");
+    await user.click(screen.getByRole("button", { name: "查找发布" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("完整的标的代码");
+    await user.clear(code);
+    await user.type(code, "600001.sh");
+    fireEvent.change(screen.getByLabelText("开始日期（可选）"), { target: { value: "2025-01-01" } });
+    fireEvent.change(screen.getByLabelText("结束日期（可选）"), { target: { value: "2024-01-01" } });
+    await user.click(screen.getByRole("button", { name: "查找发布" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("检查日期");
+    expect(catalogMock.presence).not.toHaveBeenCalled();
+  });
+
+  it("按代码反查只发送指定范围。保留索引警告、空态及重试路径", async () => {
+    const user = userEvent.setup();
+    catalogMock.presence.mockRejectedValueOnce(new Error("index down"))
+      .mockResolvedValueOnce({ code: "600001.SH", items: [], total: 0, warnings: ["partial index"] })
+      .mockResolvedValueOnce({
+        code: "600001.SH", total: 1, warnings: [],
+        items: [{ ...makeRelease(), ready: false }],
+      });
+    renderPage("/data?tab=datasets&view=instruments&lookup=600001.sh&lookupStart=2025-01-01&lookupOffset=-3&topic=RT-512");
+    expect(await screen.findByText("index down")).toBeVisible();
+    expect(catalogMock.presence).toHaveBeenCalledWith(
+      "600001.SH", { start: "2025-01-01", end: undefined, offset: 0, limit: 10 }, expect.any(AbortSignal),
+    );
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(/查询结果可能不完整/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "不限日期重查" }));
+    expect(await screen.findByText("标的未就绪")).toBeVisible();
+    const href = screen.getByRole("link", { name: /查看缺项/ }).getAttribute("href")!;
+    const params = new URL(href, "https://local.invalid").searchParams;
+    expect(params.get("topic")).toBe("RT-512");
+    expect(params.get("releaseQ")).toBe("600001.SH");
+    expect(params.has("symbol")).toBe(false);
+    expect(params.has("lookupStart")).toBe(false);
+    expect(catalogMock.presence).toHaveBeenCalledTimes(3);
+  });
+
+  it("没有数据集时明确说明不可判定，避免误报全部可研究", async () => {
+    catalogMock.list.mockResolvedValueOnce({ items: [], total: 0 });
+    renderPage("/data?tab=sync");
+    expect(await screen.findByText(/暂无可核对的同步状态/)).toBeVisible();
+    expect(screen.queryByText("全部数据集均处于可研究状态。")).toBeNull();
   });
 });

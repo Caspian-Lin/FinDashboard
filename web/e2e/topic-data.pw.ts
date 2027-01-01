@@ -1,0 +1,144 @@
+import { expect, test } from "@playwright/test";
+import { evidenceRun, jobId, mockApi, preferences, releaseId, runId, stamp, topicId } from "./fixtures";
+
+const symbol = "600001.SH";
+const release = {
+  release_id: releaseId, source: "tushare", version: "v2", dataset: "bars", dataset_kind: "bars",
+  dataset_name: "合成日线", quality_status: "passed", start_date: "2024-01-02", end_date: "2024-02-29",
+  adjustment: "qfq", symbol_count: 1, row_count: 39, coverage_pct: 0.975, published_at: stamp,
+  release_checksum: "1".repeat(64),
+  denominator: "expected_sessions", expected_sessions: 40, missing_sessions: 1,
+  symbols_with_gaps: 1, warnings: [], ready: true,
+};
+const coverage = {
+  topic_id: topicId,
+  releases: [release],
+  coverage: { release_count: 1, dataset_count: 1, resolved_by: "refs", warnings: [] },
+  gaps: [{ ...release, reason: "coverage_gap", message: "1 missing record" }],
+  next_step: "fix_gaps",
+};
+const run = {
+  topic_id: topicId, run_id: runId, link_id: 1, goal_version: "v1", run_status: "completed", state: "succeeded",
+  job_id: jobId, manifest_checksum: "f".repeat(64), result_checksum: "a".repeat(64), created_at: stamp,
+};
+
+test("navigate from a topic to a gap and a frozen report without starting work", async ({ page }, info) => {
+  const mobile = info.project.name === "research";
+  await preferences(page, "zh", mobile ? "light" : "dark");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === `/api/data/catalog/topics/${topicId}/coverage`) return { json: coverage };
+    if (url.pathname === `/api/data/catalog/releases/${releaseId}`) return { json: release };
+    if (url.pathname.endsWith("/coverage")) return { json: release };
+    if (url.pathname.endsWith("/references")) return { json: { items: [] } };
+    if (url.pathname.endsWith("/instruments")) return { json: {
+      items: [{ ...release, code: symbol, name: "样例股票", issues: [] }], total: 1,
+    } };
+    if (url.pathname === `/api/research/topics/${topicId}/runs`) return { json: { items: [run] } };
+    if (url.pathname === "/api/research/topics/source") return { json: { status: "matched" } };
+    if (url.pathname === "/api/research/topics/memories") return { json: { items: [], has_more: false } };
+  });
+  await page.goto(`/research/topics?topic=${topicId}&section=data`);
+  await page.getByRole("link", { name: "定位缺失标的" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox", { name: "仅看缺口" })).toBeChecked();
+  await expect(dialog.getByText(/样例股票/)).toBeInViewport();
+  await expect(dialog).not.toContainText("样例与字段字典");
+  expect(wire.requests.find(({ url }) => url.pathname.endsWith("/instruments"))?.url.searchParams.get("missing_only")).toBe("true");
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: /返回课题/ }).click();
+  await expect(page).toHaveURL(`/research/topics?topic=${topicId}&section=data`);
+  const sections = page.getByRole("navigation", { name: "课题内容" });
+  await sections.getByRole("link", { name: "回测" }).click();
+  await expect(page.getByRole("link", { name: "查看报告" })).toHaveAttribute(
+    "href", `/research/runs?run=${runId}&tab=report&topic=${topicId}`,
+  );
+  await page.getByRole("button", { name: "研究记忆", exact: true }).click();
+  await page.getByRole("button", { name: "课题与轮次" }).click();
+  await expect(sections.getByRole("link", { name: "回测" })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "引用到新轮次" }).click();
+  await expect(page.getByRole("heading", { name: "追加轮次，保留本次结果" })).toBeInViewport();
+  await expect(page.getByLabel("产物ID1")).toHaveValue(runId);
+  await expect(page.getByText(/冻结输入校验和/)).toContainText(run.manifest_checksum);
+  await expect(page.getByText(/自动来源核验/)).toBeVisible();
+  expect(wire.requests.find(({ url }) => url.pathname.endsWith("/source"))?.url.searchParams.get("checksum")).toBe(run.manifest_checksum);
+  expect(wire.writes()).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("search exact symbol with dates, inspect one release, recover filters and return", async ({ page }, info) => {
+  await preferences(page, "en", info.project.name === "full" ? "light" : "dark");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/data/catalog/instruments/" + symbol) return { json: {
+      code: symbol, total: 1, items: [release], warnings: [],
+    } };
+    if (url.pathname === "/api/research/topics/source") return { json: {
+      status: "matched", facts: { version: release.version, checksum: release.release_checksum },
+    } };
+    if (url.pathname === "/api/data/catalog/releases/" + releaseId) return { json: release };
+    if (url.pathname.endsWith("/coverage")) return { json: release };
+    if (url.pathname.endsWith("/references") || url.pathname.endsWith("/instruments")) return { json: { items: [], total: 0 } };
+    if (url.pathname === "/api/data/catalog/sample") return { json: {
+      source: { ...release, kind: "bars", symbol, name: "Sample" }, as_of: url.searchParams.get("as_of"),
+      rows: [{ close: 13 }], visible_rows: 1, fields: [{ key: "close", label: "收盘", type: "double" }],
+    } };
+  });
+  await page.goto(`/data?topic=${topicId}&fromRun=${runId}&tab=datasets&view=instruments`);
+  await page.getByRole("searchbox", { name: "Full symbol" }).fill(symbol.toLowerCase());
+  await page.getByLabel("Start date (optional)").fill("2024-01-01");
+  await page.getByLabel("End date (optional)").fill("2024-02-05");
+  await page.getByRole("button", { name: "Find releases" }).click();
+  await expect(page.getByText("Partial date range")).toBeVisible();
+  await page.getByRole("link", { name: /Check sample/ }).click();
+  await expect(page.getByRole("dialog").getByText(/Sample 600001\.SH/)).toBeVisible();
+  const sample = wire.requests.find(({ url }) => url.pathname.endsWith("/sample"))?.url;
+  expect(sample?.searchParams.get("as_of")).toBe("2024-02-05T23:59:59.999+08:00");
+  expect(sample?.searchParams.get("symbol")).toBe(symbol);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(page.getByRole("searchbox", { name: "Full symbol" })).toHaveValue(symbol);
+  await expect(page.getByLabel("End date (optional)")).toHaveValue("2024-02-05");
+  await expect(page.getByRole("link", { name: /Back to report/ })).toHaveAttribute(
+    "href", `/research/runs?run=${runId}&tab=report&topic=${topicId}`,
+  );
+  await page.getByRole("link", { name: /Check sample/ }).click();
+  await page.getByRole("link", { name: "Verify in topic" }).click();
+  await page.getByRole("button", { name: "Cite this release in a new round" }).click();
+  await expect(page.getByLabel("Artifact ID 1")).toHaveValue(releaseId);
+  await expect(page.getByLabel("Version 1", { exact: true })).toHaveValue(release.version);
+  await expect(page.getByText(/Release checksum/)).toContainText(release.release_checksum);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(wire.writes()).toEqual([]);
+});
+
+test("reuse the originating run's raw scope and invalidate the preview on a basis change", async ({ page }, info) => {
+  test.skip(info.project.name !== "research", "Same backfill form in both editions.");
+  await preferences(page, "zh", "light");
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === `/api/research/runs/${runId}`) return { json: {
+      ...evidenceRun, manifest: { data_scope: { scope: {
+        universe: { explicit_symbols: [symbol] }, decision: { start: "2024-01-02", end: "2024-02-29" },
+        bars_adjustment: "none", benchmarks: [], datasets: { required: ["bars"] },
+      } } },
+    } };
+    if (url.pathname === "/api/data/backfills/preview") return { json: {
+      plan_checksum: "d".repeat(64), blockers: [], warnings: [], items: [], quota: { estimated_total: 2 },
+      publish_impact: { new_releases: 1 },
+    } };
+  });
+  await page.goto(`/data?tab=sync&fromRun=${runId}&topic=${topicId}`);
+  const panel = page.getByRole("region", { name: "共享数据补数" });
+  await panel.getByRole("button", { name: "预填来源运行的范围" }).click();
+  await expect(panel.getByLabel("日线价格口径")).toHaveValue("none");
+  await panel.getByRole("button", { name: "范围预检", exact: true }).click();
+  const submit = panel.getByRole("button", { name: "确认提交补数请求" });
+  await expect(submit).toBeEnabled();
+  await panel.getByLabel("搜索标的或基准").press("Enter");
+  await panel.getByLabel("日线价格口径").selectOption("qfq");
+  await expect(submit).toBeDisabled();
+  expect(wire.writes()).toHaveLength(1);
+  expect(wire.writes()[0].body.spec).toMatchObject({
+    scope: { bars_adjustment: "none", universe: { explicit_symbols: [symbol] } },
+    datasets: [{ dataset: "bars", source: "tushare", adjustment: "none" }],
+  });
+  expect(wire.requests.some(({ url }) => url.pathname.endsWith("/runs"))).toBe(false);
+});

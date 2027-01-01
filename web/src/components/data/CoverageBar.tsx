@@ -82,12 +82,12 @@ export function CoverageBar({
         {typeof missingSessions === "number" && typeof expectedSessions === "number" && (
           <p className="mt-1">
             {lang === "zh"
-              ? `缺口 ${missingSessions} / 期望 ${expectedSessions} 交易日`
-              : `Gaps ${missingSessions} / expected ${expectedSessions} sessions`}
+              ? `缺口 ${missingSessions} / 期望 ${expectedSessions}`
+              : `Missing ${missingSessions} / expected ${expectedSessions}`}
           </p>
         )}
         <p className="mt-1 text-muted-foreground">
-          {tl({ zh: "数值由服务端计算,前端不自算。", en: "Computed server-side; the UI never derives it." })}
+          {tl({ zh: "覆盖率按原发布或同步批次的范围统计。", en: "Coverage uses the original release or batch scope." })}
         </p>
       </TooltipContent>
     </Tooltip>

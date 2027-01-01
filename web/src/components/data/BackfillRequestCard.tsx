@@ -12,7 +12,7 @@ import { ApiError, api, type InstrumentItem } from "@/lib/api";
 import { backfillApi, type BackfillReceipt, type BackfillSpec } from "@/lib/data-backfill";
 import { researchRunApi } from "@/lib/research";
 import { topicRunApi } from "@/lib/research-workspace";
-import { dataHref } from "@/lib/data-links";
+import { dataHref, dataOrigin } from "@/lib/data-links";
 
 const datasetLabels: Record<string, LocalizedText> = {
   bars: { zh: "日线行情", en: "Daily bars" },
@@ -39,11 +39,15 @@ function strings(value: unknown): string[] {
 
 type SelectedInstrument = Pick<InstrumentItem, "code" | "market" | "name" | "instrument_type">;
 
-async function findTopicScope(topicId: string) {
-  const page = await topicRunApi.list(topicId, 5);
-  const latest = page.items.find((item) => item.run_status === "completed");
-  if (!latest) return null;
-  const run = await researchRunApi.get(latest.run_id);
+async function findTopicScope({ topicId, fromRun }: { topicId: string | null; fromRun: string | null }) {
+  let runId = fromRun;
+  if (!runId && topicId) {
+    const page = await topicRunApi.list(topicId);
+    runId = page.items.find((item) => item.run_status === "completed")?.run_id ?? null;
+  }
+  if (!runId || !/^RR-[a-zA-Z0-9_.-]{1,127}$/.test(runId)) return null;
+  const run = await researchRunApi.get(runId);
+  if (run.run_id !== runId || run.status !== "completed") return null;
   const manifest = run.manifest;
   const scope = object(object(manifest.data_scope).scope);
   const spec = object(manifest.strategy_spec);
@@ -57,11 +61,12 @@ async function findTopicScope(topicId: string) {
   const start = window.decision_start ?? window.start ?? plan.test_start;
   const end = window.decision_end ?? window.end ?? plan.test_end;
   if (!symbols.length || typeof start !== "string" || typeof end !== "string") return null;
-  if (scope.bars_adjustment && scope.bars_adjustment !== "qfq") return null;
+  const adjustment = scope.bars_adjustment;
+  if (adjustment !== "qfq" && adjustment !== "none") return null;
   const datasets = strings(object(scope.datasets).required);
   if (datasets.some((name) => !(name in datasetLabels))) return null;
   return {
-    symbols, start, end, benchmark, datasets,
+    runId, symbols, start, end, benchmark, datasets, adjustment,
     warmup: typeof scope.warmup_sessions === "number" ? scope.warmup_sessions : undefined,
     tail: typeof scope.tail_sessions === "number" ? scope.tail_sessions : undefined,
   };
@@ -71,6 +76,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   const { tl } = useT();
   const [params, setParams] = useSearchParams();
   const requestId = params.get("backfill");
+  const fromRun = params.get("fromRun");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<SelectedInstrument[]>([]);
   const [benchmark, setBenchmark] = useState<SelectedInstrument | null>(null);
@@ -79,6 +85,8 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   const [warmup, setWarmup] = useState(0);
   const [tail, setTail] = useState(1);
   const [source, setSource] = useState("");
+  const [adjustment, setAdjustment] = useState<BackfillSpec["scope"]["bars_adjustment"]>("qfq");
+  const raw = adjustment === "none";
   const [datasets, setDatasets] = useState(["bars"]);
   const [publish, setPublish] = useState(true);
   const [strict, setStrict] = useState(false);
@@ -89,9 +97,10 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
       setSelected(scope.symbols.map((code) => ({ code, name: code, market: "", instrument_type: "" })));
       setStart(scope.start);
       setEnd(scope.end);
-      if (scope.warmup !== undefined) setWarmup(scope.warmup);
-      if (scope.tail !== undefined) setTail(scope.tail);
-      if (scope.datasets.length) setDatasets([...new Set(["bars", ...scope.datasets])]);
+      setWarmup(scope.warmup ?? 0);
+      setTail(scope.tail ?? 1);
+      setAdjustment(scope.adjustment === "none" ? "none" : "qfq");
+      setDatasets([...new Set(["bars", ...scope.datasets])]);
       setBenchmark(typeof scope.benchmark === "string"
         ? { code: scope.benchmark, market: "", name: scope.benchmark, instrument_type: "" }
         : null);
@@ -136,15 +145,17 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
       universe: { explicit_symbols: selected.map((item) => item.code),
         markets: selected.every((item) => item.market) ? [...new Set(selected.map((item) => item.market))] : [] },
       decision: { start, end }, benchmarks: benchmark ? [benchmark.code] : [],
-      datasets: { required: datasets }, warmup_sessions: warmup, tail_sessions: tail, bars_adjustment: "qfq",
+      datasets: { required: datasets }, warmup_sessions: warmup, tail_sessions: tail, bars_adjustment: adjustment,
     },
     datasets: datasets.map((dataset) => ({
-      dataset, source: dataset === "bars" ? source || null : "tushare",
-      adjustment: dataset === "bars" ? "qfq" : "none", publish,
+      dataset, source: dataset === "bars" && !raw ? source || null : "tushare",
+      adjustment: dataset === "bars" ? adjustment : "none", publish,
     })),
     quality_profile: strict ? "strict" : "standard",
   };
-  const valid = selected.length > 0 && start && end && start <= end
+  const unsupportedStock = raw && selected.some((item) =>
+    !/\.(SH|SZ|BJ)$/.test(item.code) || (item.instrument_type && item.instrument_type !== "stock"));
+  const valid = selected.length > 0 && !unsupportedStock && start && end && start <= end
     && Number.isInteger(warmup) && warmup >= 0 && warmup <= 5000
     && Number.isInteger(tail) && tail >= 0 && tail <= 250;
   const matching = JSON.stringify(spec) === JSON.stringify(preview.variables);
@@ -153,36 +164,37 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   const expired = startRequest.error instanceof ApiError && startRequest.error.status === 409;
   const canRetry = lastReceipt && ["failed", "partial", "cancelled"].includes(detail.data?.status ?? lastReceipt.status);
   const idempotencyKey = plan && `web-${plan.plan_checksum}`;
+  const canSubmit = Boolean(valid && plan?.plan_checksum && !blocked && !expired
+    && !reuseScope.isPending && !startRequest.isPending && !startRequest.isSuccess);
 
   return (
     <Card aria-label={tl({ zh: "共享数据补数", en: "Shared data backfill" })} role="region">
       <CardHeader className="pb-3">
         <CardTitle className="text-base">{tl({ zh: "共享数据补数", en: "Shared data backfill" })}</CardTitle>
-        {topicId && <Link className="text-sm text-primary underline" to={dataHref({ tab: "overview", topic: topicId })}>
+        {topicId && <Link className="text-sm text-primary underline" to={dataHref({ tab: "overview", ...dataOrigin(params) })}>
           {tl({ zh: "查看来源课题数据范围", en: "Review originating topic scope" })}
         </Link>}
       </CardHeader>
       <CardContent>
-        <form className="space-y-4" onSubmit={(event) => {
-          event.preventDefault();
-          if (!plan || blocked || expired || startRequest.isPending || startRequest.isSuccess || !idempotencyKey) return;
-          startRequest.mutate({ spec, checksum: plan.plan_checksum, key: idempotencyKey });
-        }}>
-          {topicId && (
+        <form className="space-y-4" onSubmit={(event) => event.preventDefault()}>
+          {(topicId || fromRun) && (
             <div className="space-y-2">
-              <Button type="button" variant="outline" disabled={reuseScope.isPending || startRequest.isPending} onClick={() => reuseScope.mutate(topicId)}>
-                {tl({ zh: "预填最近研究的范围字段", en: "Prefill Latest Research Scope" })}
+              <Button type="button" variant="outline" disabled={reuseScope.isPending || startRequest.isPending}
+                onClick={() => { preview.reset(); startRequest.reset(); reuseScope.mutate({ topicId, fromRun }); }}>
+                {fromRun
+                  ? tl({ zh: "预填来源运行的范围", en: "Use scope from this run" })
+                  : tl({ zh: "预填最近研究的范围字段", en: "Prefill Latest Research Scope" })}
               </Button>
               {reuseScope.isSuccess && !reuseScope.data && <p className="text-sm text-muted-foreground">
-                {tl({ zh: "没有可直接预填的前复权逐标的范围，请从目录选标的并核对窗口。", en: "No reusable adjusted instrument scope. Choose instruments and dates below." })}
+                {tl({ zh: "没有可直接预填的已完成运行。请核对逐标的范围、复权方式与日期。", en: "No completed run with a reusable scope. Check symbols, adjustment and dates." })}
               </p>}
               {reuseScope.data && <p className="text-sm text-muted-foreground">
-                {tl({ zh: "已预填可用字段。请核对标的、窗口、行情来源和发布选项。", en: "Scope fields are prefilled. Check instruments, windows, source, and publishing options." })}
+                <span className="break-all">{reuseScope.data.runId}</span> · {tl({ zh: "已预填范围，请核对标的、日期、来源和发布选项。", en: "Scope prefilled. Check symbols, dates, source and publishing options." })}
               </p>}
               {reuseScope.error && <p role="alert" className="break-words text-sm text-destructive">{reuseScope.error.message}</p>}
             </div>
           )}
-          <fieldset className="space-y-2" disabled={startRequest.isPending}>
+          <fieldset className="space-y-2" disabled={startRequest.isPending || reuseScope.isPending}>
             <label className="grid gap-1 text-sm">
               {tl({ zh: "搜索标的或基准", en: "Search instruments or benchmarks" })}
               <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={tl({ zh: "输入名称或代码", en: "Enter a name or symbol" })} />
@@ -222,12 +234,27 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
             <label className="grid gap-1 text-sm">{tl({ zh: "补数决策开始", en: "Backfill decision start" })}<Input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
             <label className="grid gap-1 text-sm">{tl({ zh: "补数决策结束", en: "Backfill decision end" })}<Input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
           </div>
+          {start && end && start > end && <p role="alert" className="text-sm text-destructive">
+            {tl({ zh: "补数开始日期不能晚于结束日期。", en: "The start date cannot follow the end date." })}
+          </p>}
+          <label className="grid gap-1 text-sm">
+            {tl({ zh: "日线价格口径", en: "Daily bar adjustment" })}
+            <select className="h-11 min-w-0 rounded-md border bg-background px-2" value={adjustment}
+              disabled={reuseScope.isPending || startRequest.isPending}
+              onChange={(event) => setAdjustment(event.target.value === "none" ? "none" : "qfq")}>
+              <option value="qfq">{tl({ zh: "前复权", en: "Forward adjusted" })}</option>
+              <option value="none">{tl({ zh: "不复权原价 · Tushare", en: "Unadjusted · Tushare" })}</option>
+            </select>
+          </label>
+          {raw && <p className={unsupportedStock ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+            {tl({ zh: "原价日线仅支持已登记的沪深北股票。请检查所选标的，预检会再次核对。", en: "Unadjusted bars require registered Shanghai, Shenzhen or Beijing stocks. Preview verifies eligibility." })}
+          </p>}
           <details className="space-y-3 rounded-md border p-3 text-sm">
             <summary className="min-h-8 cursor-pointer font-medium">{tl({ zh: "数据集、来源与覆盖选项", en: "Dataset, source, and coverage options" })}</summary>
-            <p className="text-muted-foreground">{tl({ zh: "行情补数使用前复权。研究指标使用 Tushare 原始口径。", en: "Bar backfills use forward adjustment. Research metrics use their original Tushare values." })}</p>
+            <p className="text-muted-foreground">{tl({ zh: "研究指标使用 Tushare 原始口径。", en: "Research metrics use their original Tushare values." })}</p>
             <label className="grid gap-1">
               {tl({ zh: "行情数据源", en: "Market data provider" })}
-              <select className="h-11 rounded-md border bg-background px-2" value={source} onChange={(event) => setSource(event.target.value)}>
+              <select className="h-11 rounded-md border bg-background px-2" disabled={raw} value={raw ? "tushare" : source} onChange={(event) => setSource(event.target.value)}>
                 <option value="">{tl({ zh: "实例默认", en: "Instance default" })}</option>
                 <option value="tushare">Tushare</option><option value="akshare">AkShare</option><option value="yfinance">yfinance</option>
               </select>
@@ -283,12 +310,15 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
           {startRequest.error && <p role="alert" className="break-words text-sm text-destructive">{expired
             ? tl({ zh: "补数计划已变化，请重新预检。", en: "The backfill plan changed. Preview it again." }) : startRequest.error.message}</p>}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" disabled={!valid || preview.isPending || startRequest.isPending} onClick={() => {
+            <Button type="button" variant="outline" disabled={!valid || preview.isPending || reuseScope.isPending || startRequest.isPending} onClick={() => {
               startRequest.reset();
               retry.reset();
               preview.mutate(spec);
             }}>{tl({ zh: "范围预检", en: "Preview Scope" })}</Button>
-            <Button type="submit" disabled={!plan || blocked || expired || startRequest.isPending || startRequest.isSuccess}>
+            <Button type="button" disabled={!canSubmit} onClick={() => {
+              if (!canSubmit || !plan || !idempotencyKey) return;
+              startRequest.mutate({ spec, checksum: plan.plan_checksum, key: idempotencyKey });
+            }}>
               {tl({ zh: "确认提交补数请求", en: "Submit Backfill Request" })}
             </Button>
           </div>
@@ -306,7 +336,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
                 </Button>
               </div>}
               {detail.data?.release_ids.map((release) => <p key={release} className="break-all"><Link
-                className="text-primary underline" to={dataHref({ tab: "datasets", release })}>{release}</Link></p>)}
+                className="text-primary underline" to={dataHref({ tab: "datasets", release, ...dataOrigin(params) })}>{release}</Link></p>)}
             </div>
           )}
         </form>
