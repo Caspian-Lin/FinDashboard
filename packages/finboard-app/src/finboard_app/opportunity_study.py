@@ -32,6 +32,7 @@ from finboard_app.opportunity_targets import (
     CostModel,
     benchmark_openings,
     budget_case,
+    compare_target_budgets,
     observed_progress,
     target_quote,
     target_review,
@@ -84,6 +85,7 @@ class OpportunityRequest(BaseModel):
     target: int = Field(5, ge=1, le=30, strict=True)
     offset: int = Field(0, ge=0, le=100000, strict=True)
     entry_cents: int | None = Field(default=None, ge=1, le=100000000, strict=True)
+    exit_cents: int | None = Field(default=None, ge=1, le=100000000, strict=True)
     cost_model: CostModel | None = None
 
     @model_validator(mode="after")
@@ -97,7 +99,7 @@ class OpportunityRequest(BaseModel):
                 or self.sessions != 10
             ):
                 raise ValueError("opportunity_target_scope")
-        elif self.entry_cents is not None or self.cost_model is not None:
+        elif self.entry_cents is not None or self.exit_cents is not None or self.cost_model is not None:
             raise ValueError("opportunity_target_scope")
         if (self.mode == "study") != bool(self.symbols) or len(set(self.symbols)) != len(
             self.symbols
@@ -741,8 +743,9 @@ async def opportunities(session: AsyncSession, q: OpportunityRequest) -> Row:
     if q.mode == "target":
         if q.entry_cents is None or q.cost_model is None:
             raise ValueError("opportunity_target_scope")
-        return target_quote(
-            entry_cents=q.entry_cents, budget=q.budget, target=q.target, cost_model=q.cost_model
+        return compare_target_budgets(
+            entry_cents=q.entry_cents, budget=q.budget, target=q.target, cost_model=q.cost_model,
+            exit_cents=q.exit_cents,
         )
     if q.mode == "evidence":
         return evidence()

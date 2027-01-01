@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Table } from "@/components/ui/table";
 import { ApiError } from "@/lib/api";
 import { matchesTarget, pct, price, quoteTarget, type TargetQuote, type TargetRequest } from "@/lib/opportunities";
 import { useText } from "./opportunity-labels";
@@ -11,6 +12,43 @@ import { OpportunityBudgets } from "./OpportunityBudgets";
 // lot down to the nearest cent would make the budget warning self-contradictory.
 const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
+function BudgetOutcomes({ quote }: { quote: TargetQuote }) {
+  const t = useText();
+  const [open, setOpen] = useState(false);
+  if (!quote.capital_options) return null;
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer py-2 text-sm font-medium text-primary">
+      {t("按相同入场价比较五档预算", "Compare five budgets at this entry price")}
+    </summary>
+    {open && <>
+      <p className="pb-2 text-xs leading-5">{quote.exit_cents != null
+        ? t(`假设以 ¥${price(quote.exit_cents / 100)} 全部卖出。`, `Assume one sale at ¥${price(quote.exit_cents / 100)}. `)
+        : t("假设按名义涨幅对应的价格卖出。", "Assume a sale at the nominal target. ")}
+        {t(`下表两种最低卖价均以净赚 ${quote.target}% 为目标。`, `Each required price targets ${quote.target}% after costs.`)}
+      </p>
+      <Table aria-label={t("五档预算与净目标", "Budgets and net targets")}
+        className="whitespace-nowrap text-right text-xs tabular-nums [&_td]:p-2 [&_th]:p-2 [&_th]:font-medium [&_tr]:border-b">
+        <thead className="bg-muted"><tr><th scope="col" className="text-left">{t("预算", "Budget")}</th>
+          <th scope="col">{t("股数", "Shares")}</th><th scope="col">{t("预算净收益", "Net on budget")}</th>
+          <th scope="col">{t("按投入最低卖价", "Min. on invested")}</th><th scope="col">{t("按预算最低卖价", "Min. on budget")}</th>
+          <th scope="col">{t("余款占比", "Idle cash")}</th>
+        </tr></thead>
+        <tbody>{quote.capital_options.map(o => <tr key={o.budget} className={o.budget === quote.budget ? "bg-accent" : undefined}>
+          <th scope="row" className="text-left">¥{o.budget.toLocaleString("en-US")}</th>
+          {o.status === "budget_short" ? <td colSpan={5} className="text-left">
+            {t("不足一手，还差", "Below one lot, short by")} ¥{money.format(o.one_lot - o.budget)}
+          </td> : <>
+            <td>{o.shares.toLocaleString("en-US")}</td>
+            <td>{pct((o.hypothetical ?? o.nominal).budget_return)}</td>
+            <td>¥{price(o.net_target.price)}</td><td>¥{price(o.budget_target.price)}</td>
+            <td>{pct(o.cash_left / o.budget)}</td>
+          </>}
+        </tr>)}</tbody>
+      </Table>
+    </>}
+  </details>;
+}
+
 function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
   const t = useText();
   if (quote.status === "budget_short") return <p role="status" className="text-sm">
@@ -19,6 +57,11 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
     {quote.one_lot <= 500000 && <> · {t("按整元试算最低需", "Minimum whole-yuan budget")} ¥{Math.ceil(quote.one_lot).toLocaleString("en-US")}</>}
   </p>;
   const { target, nominal, break_even, net_target, budget_target } = quote;
+  const custom = quote.hypothetical;
+  const threshold = (delta: number) => delta === 0
+    ? t("达到最低卖价", "At the required price")
+    : (delta < 0 ? t("未达，还差", "Short by") : t("达标，高出", "Above by")) +
+      " ¥" + price(Math.abs(delta) / 100) + t("/股", "/share");
   const gap = close != null && Math.abs(quote.entry_cents - Math.round(close * 100)) * 100 > Math.round(close * 100) * 3;
   const cases = [
     { label: t("保本最低卖价", "Break-even sale"), sale: break_even },
@@ -35,6 +78,17 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
       {" · "}{t("含费投入", "Invested")} ¥{money.format(quote.invested)}
       {" · "}{t("买入费用", "Entry costs")} ¥{money.format(quote.buy_fees)}
       {" · "}{t("剩余现金", "Cash left")} ¥{money.format(quote.cash_left)} ({pct(quote.cash_left / quote.budget)})</p>
+    {custom && <div className="space-y-1 border-l-2 border-primary bg-muted/40 px-3 py-2">
+      <p className="flex flex-wrap gap-x-3 font-medium">
+        <span>{t("假设卖价", "Exit scenario")} ¥{price(custom.price)}</span>
+        <strong className={custom.profit < 0 ? "text-warning" : undefined}>
+          {t("净盈亏", "Net P/L")} ¥{money.format(custom.profit)}
+        </strong>
+        <span>{t("卖出费用", "Exit costs")} ¥{money.format(custom.sell_fees)}</span>
+      </p>
+      <p>{t("按投入", "On invested")} {pct(custom.net)} · {threshold(custom.vs_net_cents)}</p>
+      <p>{t("按全部预算", "On budget")} {pct(custom.budget_return)} · {threshold(custom.vs_budget_cents)}</p>
+    </div>}
     <dl className="divide-y border-y">
       {cases.map(({ label, sale }) => <div key={label} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 py-2">
         <dt className="font-medium">{label}</dt>
@@ -74,7 +128,7 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
     setValue(value);
     onBudgetChange?.(value);
   };
-  const [error, setError] = useState<"entry" | "budget" | "target" | null>(null);
+  const [error, setError] = useState<"entry" | "budget" | "target" | "exit" | null>(null);
   const initial = !edited && close != null && preview && matchesTarget(preview, {
     mode: "target", cost_model: costModel, entry_cents: Math.round(close * 100), budget, target,
   }) ? preview : undefined;
@@ -89,14 +143,18 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const entry = String(values.get("entry")).trim();
+    const exit = String(values.get("exit") ?? "").trim();
+    const exitCents = Math.round(Number(exit) * 100);
     const budgetValue = cash.trim();
     const targetValue = String(values.get("target")).trim();
     const cents = Math.round(Number(entry) * 100);
     if (!/^\d+(\.\d{1,2})?$/.test(entry) || cents < 1 || cents > 100000000) return setError("entry");
     if (!/^\d+$/.test(budgetValue) || +budgetValue < 1 || +budgetValue > 500000) return setError("budget");
     if (!/^\d+$/.test(targetValue) || +targetValue < 1 || +targetValue > 30) return setError("target");
+    if (exit && (!/^\d+(\.\d{1,2})?$/.test(exit) || exitCents < 1 || exitCents > 100000000)) return setError("exit");
     setEdited(true);
-    quote.mutate({ mode: "target", cost_model: costModel, entry_cents: cents, budget: +budgetValue, target: +targetValue });
+    quote.mutate({ mode: "target", cost_model: costModel, entry_cents: cents, budget: +budgetValue,
+      target: +targetValue, ...(exit && { exit_cents: exitCents }) });
   };
   const unsupported = quote.error instanceof ApiError && [400, 404, 422].includes(quote.error.status);
   const heading = close == null
@@ -127,6 +185,9 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
           <label><span>{t("目标收益（%）", "Return goal (%)")}</span>
             <Input className="h-11 sm:h-9" name="target" inputMode="numeric"
               defaultValue={target} aria-invalid={error === "target"} /></label>
+          <label><span>{t("假设卖价（元，选填）", "Exit (CNY, optional)")}</span>
+            <Input className="h-11 sm:h-9" name="exit" inputMode="decimal"
+              aria-invalid={error === "exit"} placeholder={t("可留空", "Optional")} /></label>
           <Button type="submit" variant="outline" className="h-11 sm:h-9" disabled={quote.isPending}>
             {quote.isPending ? t("计算中…", "Calculating…") : t("计算卖价", "Calculate")}
           </Button>
@@ -137,9 +198,10 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
           setCash(value);
           if (current) quote.mutate({
             mode: "target", cost_model: costModel, entry_cents: current.entry_cents, target: current.target, budget: Number(value),
+            ...(current.exit_cents != null && { exit_cents: current.exit_cents }),
           });
         }} />
-        {error && <p role="alert" className="text-xs">{error === "entry"
+        {error && <p role="alert" className="text-xs">{error === "entry" || error === "exit"
           ? t("请输入 0.01 至 1,000,000 元的价格，最多两位小数。", "Enter ¥0.01 to ¥1,000,000, up to two decimals.")
           : error === "budget" ? t("预算须为 1 至 500,000 的整数。", "Enter a whole budget from 1 to 500,000.")
           : t("目标收益须为 1 至 30 的整数百分比。", "Enter a whole percentage from 1 to 30.")}</p>}
@@ -147,6 +209,7 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
       {quote.isError && <p role="alert">{unsupported
         ? t("当前服务不支持此试算，请核对版本与输入。", "Check the service version and inputs. This calculation is unavailable.")
         : t("无法核对试算结果，请重新计算。", "Could not verify the result. Recalculate to try again.")}</p>}
+      {current?.capital_options && <BudgetOutcomes quote={current} />}
       {current && <QuoteResult quote={current} close={close} />}
       <p className="text-xs leading-5 text-muted-foreground">{costModel === "single"
         ? t("单持仓费用。每边含 0.001% 过户费，单边费用按分结算。", "Single-account costs include 0.001% transfer per side, rounded to cents per side.")
@@ -156,8 +219,8 @@ export function TargetCalculator({ close, budget, target, costModel: initialMode
     </div>;
   return standalone ? <section className="space-y-3 py-2 text-sm">
     <h2 className="text-base font-semibold">{heading}</h2>
-    <p>{t("输入参考买入价，比较保本、股价涨幅、实际投入和全部本金四种卖价。结果只说明达到目标需要的价格，不预测股价能否达到。",
-      "Compare break-even, price gain, return on invested cash and return on the whole budget. Required prices are not forecasts.")}</p>
+    <p>{t("输入买入价，查看保本和净达标最低卖价。也可填入假设卖价，比较不同预算扣费后的盈亏。试算不预测股价。",
+      "Enter an entry price to calculate break-even and net targets. Add an exit price to compare profits or losses after costs across budgets. These are scenarios, not forecasts.")}</p>
     {fields}
   </section> : <details className="min-w-0 text-sm">
     <summary className="cursor-pointer py-2.5 font-medium text-primary">{heading}</summary>

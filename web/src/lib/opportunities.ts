@@ -1,5 +1,6 @@
 import { fetchJSON } from "./api";
 import { dataHref } from "./data-links";
+import { capitalLevels } from "./single-opportunity";
 
 export function coverageLink(study: "screen" | "carry", symbol?: string, day?: string | null) {
   return dataHref({ tab: "datasets", view: "instruments", lookup: symbol, lookupStart: day, lookupEnd: day, opportunity: study });
@@ -137,16 +138,19 @@ export function matchesBudgetCase(row: PairedOutcome, budget: number, target: nu
 
 export interface TargetRequest {
   mode: "target"; entry_cents: number; target: number; budget: number; cost_model: "screen" | "single";
+  exit_cents?: number;
 }
 interface TargetSale {
   price: number; sell_fees: number; profit: number; net: number; budget_return: number;
 }
-export type TargetQuote = TargetRequest & {
+export type TargetCase = TargetRequest & {
   filled: false; verified: false; shares: number; one_lot: number;
+  hypothetical?: TargetSale & { met: boolean; budget_met: boolean; vs_net_cents: number; vs_budget_cents: number };
 } & ({
   status: "illustration"; invested: number; buy_fees: number; cash_left: number;
   break_even: TargetSale; nominal: TargetSale; net_target: TargetSale; budget_target: TargetSale;
 } | { status: "budget_short" });
+export type TargetQuote = TargetCase & { capital_options?: TargetCase[] };
 export interface Plan { sessions: number; target: number; budget: number }
 export interface Study extends Plan {
   mode: "study" | "scan";
@@ -214,13 +218,34 @@ export function completedRanking(query: Study, pages: Observations[]) {
 export const review = <T,>(body: Study | TargetRequest | { mode: "evidence" }, signal?: AbortSignal) =>
   fetchJSON<T>("/research/opportunities", { method: "POST", body: JSON.stringify(body), signal });
 
+// For extreme entry/exit ratios one floating-point step may exceed 1e-9.
+// Reconcile in currency using the gross sale as scale. Target gaps stay integer cents.
+function matchesExitCash(sale: TargetSale, shares: number, invested: number, budget: number) {
+  const proceeds = sale.price * shares;
+  const tolerance = Math.max(1e-7, 8 * Number.EPSILON * Math.max(proceeds, invested));
+  return Number.isFinite(tolerance) &&
+    Math.abs(proceeds - sale.sell_fees - invested - sale.profit) <= tolerance &&
+    Math.abs(sale.net * invested - sale.profit) <= tolerance &&
+    Math.abs(sale.budget_return * budget - sale.profit) <= tolerance;
+}
+
 /** Reject an old service returning a different study, price or cost model. */
-export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
+function matchesCase(quote: TargetCase, body: TargetRequest) {
   if (quote?.mode !== "target" || quote.filled !== false || quote.verified !== false ||
       quote.entry_cents !== body.entry_cents || quote.budget !== body.budget ||
+      quote.exit_cents !== body.exit_cents ||
       quote.target !== body.target || quote.cost_model !== body.cost_model ||
       !Number.isFinite(quote.one_lot) || quote.one_lot <= 0) return false;
-  if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget;
+  if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget && !quote.hypothetical;
+  const sale = quote.hypothetical;
+  if (body.exit_cents != null) {
+    if (!sale || !quote.net_target || !quote.budget_target || sale.price !== body.exit_cents / 100 ||
+        !Number.isFinite(sale.sell_fees) || sale.sell_fees < 0 || !Number.isFinite(sale.profit) ||
+        !matchesExitCash(sale, quote.shares, quote.invested, body.budget) ||
+        sale.vs_net_cents !== body.exit_cents - Math.round(quote.net_target.price * 100) ||
+        sale.vs_budget_cents !== body.exit_cents - Math.round(quote.budget_target.price * 100) ||
+        sale.met !== (sale.vs_net_cents >= 0) || sale.budget_met !== (sale.vs_budget_cents >= 0)) return false;
+  } else if (sale) return false;
   return quote.status === "illustration" && quote.shares > 0 && quote.shares % 100 === 0 &&
     quote.invested > 0 && quote.invested <= body.budget && quote.cash_left >= 0 && quote.buy_fees >= 0 &&
     [quote.break_even, quote.nominal, quote.net_target, quote.budget_target].every(sale =>
@@ -228,6 +253,20 @@ export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
     quote.nominal.price === targetPrice(body.entry_cents / 100, body.target) &&
     quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100 &&
     quote.budget_target.price >= quote.net_target.price && quote.budget_target.budget_return >= body.target / 100;
+}
+
+export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
+  if (!matchesCase(quote, body)) return false;
+  const options = quote.capital_options;
+  if (options == null) return body.exit_cents == null;
+  if (!Array.isArray(options) || options.length !== capitalLevels.length) return false;
+  return options.every((o, i) => {
+    if (!matchesCase(o, { ...body, budget: capitalLevels[i] }) || o.one_lot !== quote.one_lot) return false;
+    if (o.budget !== quote.budget) return true;
+    if (o.shares !== quote.shares || o.hypothetical?.profit !== quote.hypothetical?.profit) return false;
+    return o.status === "budget_short" || (quote.status === "illustration" &&
+      o.net_target.price === quote.net_target.price && o.budget_target.price === quote.budget_target.price);
+  });
 }
 
 export async function quoteTarget(body: TargetRequest) {

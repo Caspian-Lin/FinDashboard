@@ -19,6 +19,32 @@ export const quote50k = {
   budget_target: { price: 10.55, sell_fees: 118.8985, profit: 2512.4015, net: 2512.4015 / 49063.7, budget_return: 2512.4015 / 50000 },
 } satisfies TargetQuote;
 
+export function quoteAtExit(budget = 5000, exit_cents = 1056): TargetQuote {
+  const rows = [
+    [5000, 400, 1006, 1056, 1069], [10000, 900, 1005, 1055, 1060],
+    [50000, 4900, 1004, 1054, 1055], [100000, 9900, 1004, 1054, 1055],
+    [200000, 19900, 1004, 1054, 1054],
+  ];
+  const capital_options = rows.map(([available, shares, min, net, whole]) => {
+    const gross = shares * 10;
+    const buy_fees = Math.max(5, gross * 0.0003) + gross * 0.001;
+    const invested = gross + buy_fees;
+    const sale = (cents: number) => {
+      const value = shares * cents / 100;
+      const sell_fees = Math.max(5, value * 0.0003) + value * 0.002;
+      const profit = value - sell_fees - invested;
+      return { price: cents / 100, sell_fees, profit, net: profit / invested, budget_return: profit / available };
+    };
+    return {
+      ...quote5k, budget: available, shares, exit_cents, buy_fees, invested, cash_left: available - invested,
+      break_even: sale(min), nominal: sale(1050), net_target: sale(net), budget_target: sale(whole),
+      hypothetical: { ...sale(exit_cents), met: exit_cents >= net, budget_met: exit_cents >= whole,
+        vs_net_cents: exit_cents - net, vs_budget_cents: exit_cents - whole },
+    };
+  });
+  return { ...capital_options.find(o => o.budget === budget)!, capital_options };
+}
+
 export const reviewFixture: TargetReview = {
   target: 5, basis: "signal_day",
   benchmark: "000300.SH", cash_version: "test", comparison_window: "entry_open_to_exit_open",

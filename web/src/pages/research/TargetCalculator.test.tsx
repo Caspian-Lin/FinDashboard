@@ -3,7 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { matchesTarget, type TargetQuote } from "@/lib/opportunities";
-import { quote5k, quote50k, reviewFixture } from "@/test/target-quote";
+import { quote5k, quote50k, quoteAtExit, reviewFixture } from "@/test/target-quote";
 import { TargetCalculator } from "./TargetCalculator";
 import { TargetHistory } from "./TargetHistory";
 
@@ -17,6 +17,76 @@ async function show(preview?: TargetQuote) {
   await user.click(screen.getByText(/调整入场价/));
   return { user, submit: screen.getByRole("button", { name: "计算卖价" }), price: screen.getByLabelText("参考入场价（元）") };
 }
+
+it("自定卖价同时比较五档本金，切换保留卖价，编辑时清除过期收益", async () => {
+  const requests = vi.fn(async (_url: string, options: RequestInit) => {
+    const q = JSON.parse(String(options.body));
+    return Response.json(quoteAtExit(q.budget, q.exit_cents));
+  });
+  vi.stubGlobal("fetch", requests);
+  const { user, submit } = await show();
+  const exit = screen.getByLabelText("假设卖价（元，选填）");
+  await user.type(exit, "10.56");
+  await user.click(submit);
+  expect(await screen.findByRole("status")).toHaveTextContent("按全部预算 4.03% · 未达，还差 ¥0.13/股");
+  expect(screen.getByRole("status")).toHaveTextContent("按投入 5.03% · 达到最低卖价");
+  await user.click(screen.getByText("按相同入场价比较五档预算"));
+  const table = await screen.findByRole("table", { name: "五档预算与净目标" });
+  expect(within(table).getAllByRole("row")).toHaveLength(6);
+  expect(within(table).getByRole("row", { name: /50,000/ })).toHaveTextContent("5.12%");
+  expect(requests).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "¥5万" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("达标，高出 ¥0.01/股");
+  expect(JSON.parse(String(requests.mock.calls[1][1].body))).toMatchObject({ exit_cents: 1056, budget: 50000 });
+  await user.clear(exit);
+  expect(screen.queryByRole("status")).toBeNull();
+  await user.type(exit, "9.501");
+  await user.click(submit);
+  expect(screen.getByRole("alert")).toHaveTextContent("最多两位小数");
+  expect(requests).toHaveBeenCalledTimes(2);
+  await user.clear(exit);
+  await user.type(exit, "9.50");
+  await user.click(submit);
+  expect(await screen.findByRole("status")).toHaveTextContent("¥-2,620.765");
+});
+
+it("拒收卖价、目标差额或档位混用", () => {
+  const quote = quoteAtExit();
+  const expected = { ...quote5k, exit_cents: 1056 };
+  expect(matchesTarget(quote, expected)).toBe(true);
+  expect(matchesTarget(quoteAtExit(5000, 1055), expected)).toBe(false);
+  expect(matchesTarget({ ...quote, hypothetical: { ...quote.hypothetical!, vs_budget_cents: 0 } }, expected)).toBe(false);
+  expect(matchesTarget({ ...quote, capital_options: quote.capital_options?.slice(1) }, expected)).toBe(false);
+  expect(matchesTarget({ ...quote, capital_options: quoteAtExit(5000, 1055).capital_options }, expected)).toBe(false);
+  expect(matchesTarget(quote, quote5k)).toBe(false);
+  const changed = { ...quote.hypothetical!, profit: quote.hypothetical!.profit + 1 };
+  expect(matchesTarget({ ...quote, hypothetical: changed }, expected)).toBe(false);
+});
+
+it("极端价格比按成交金额校验浮点精度，达标差值仍精确到分", () => {
+  const rows = [
+    [5000, 499000, 4999.99], [10000, 998500, 9999.985], [50000, 4993500, 49999.9155],
+    [100000, 9987000, 99999.831], [200000, 19974000, 199999.662],
+  ].map(([budget, shares, invested]) => {
+    const sale = (price: number) => {
+      const gross = price * shares;
+      const sell_fees = Math.max(5, gross * 0.0003) + gross * 0.002;
+      const profit = gross - sell_fees - invested;
+      return { price, sell_fees, profit, net: profit / invested, budget_return: profit / budget };
+    };
+    const nominal = sale(0.02);
+    const hypothetical = { ...sale(1000000), met: true, budget_met: true, vs_net_cents: 99999998, vs_budget_cents: 99999998 };
+    // The exact decimal return differs from division of rounded binary numbers by one ULP.
+    if (budget === 10000) hypothetical.net = 99620493.43074165;
+    return { ...quote5k, budget, shares, invested, entry_cents: 1, exit_cents: 100000000, one_lot: 6.001,
+      buy_fees: invested - shares / 100, cash_left: budget - invested,
+      nominal, break_even: nominal, net_target: nominal, budget_target: nominal, hypothetical };
+  });
+  const input = { ...rows[1], capital_options: rows };
+  expect(matchesTarget(input, input)).toBe(true);
+  const wrong = { ...input.hypothetical, vs_budget_cents: 99999997 };
+  expect(matchesTarget({ ...input, hypothetical: wrong }, input)).toBe(false);
+});
 
 it("沿用平开行，切换本金按新手数重算且不携带股票或日期", async () => {
   const requests = vi.fn(async () => Response.json(quote50k));

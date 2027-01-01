@@ -106,6 +106,8 @@ O 在 2024-01-02 至 2026-11-27 全期净亏 17.84%，同期沪深 300 涨 19.98
 
 最低卖价假设所有股份以该价一次卖出，测试同时核对低一分钱时无法达到相应门槛。结果不预测股价，不证明成交。预算连一手含费金额也不够时只展示资金缺口。分红或分次卖出应查看实际研究账本。
 
+填入假设卖价 10.56 元，可一次核对五档预算。按上表规则 C，5,000 元档扣费净赚 201.552 元，按投入为 +5.03%，按全部预算为 +4.03%，比全预算目标每股还差 0.13 元。5 万元档按全部预算为 +5.12%。卖价若改为 9.50 元，5,000 元档为 −221.60 元，按全部预算为 −4.43%。不填卖价时，五档对照采用名义涨幅对应的价格。假设卖价只进入本次试算，改动输入会让上一笔结果失效。
+
 以 `000001.SZ` 的 2022-01-28 观察记录核对功能。固定 10 个交易日、目标 5%。2022-02-07 参考入场 16.02 元，确认线 16.83 元。2 月 8 日触价并收盘确认，2 月 9 日的退出参考开盘价为 16.92 元。此时整段配对尚未完成。只有交易路径与持有到期的退出都可核对时，才记录配对净收益。将复核截止日延至 2026-11-27 得到下表。示例不用于选择参数。
 
 | 预算 | 股数 | 买入含费 | 扣费盈亏 | 按投入净收益 | 按预算净收益 | 按预算持有到期 |
@@ -162,7 +164,7 @@ uv run python -m scripts.check_opportunity_cash --public
 | `GET /api/research/opportunities/single/flat?budget=50000&interval=12m` | 指定本金与区间的空仓起步逐笔记录。按选股日倒序，保留未成交和持仓，另列连续账户、同等市值对照与摘要校验值。 |
 | `GET /api/research/opportunities/selective` | 25 份低频方案的连续和分段证据。 |
 | `POST /api/research/opportunities/carry-scan` | 四份发布、日期和预算固定的复排，首批之后原样带回发布身份和偏移量。 |
-| `POST /api/research/opportunities` | `mode=study` 逐股复核，`mode=target` 仅按 `entry_cents`、`target`、`budget`、`cost_model` 核算价格。 |
+| `POST /api/research/opportunities` | `mode=study` 逐股复核。`mode=target` 按 `entry_cents`、`target`、`budget`、`cost_model` 核算五档价格。可选 `exit_cents` 以整数分试算假设卖价的盈亏。 |
 | `GET /api/backtest/history/{run_id}?include_performance=true` | 先用完整曲线计算同期收益，再对传输图表降采样。缺失的基准留空。 |
 | `GET /api/research/diagnostics/{run_id}/interval?view=performance&start=YYYY-MM-DD&end=YYYY-MM-DD` | 已完成正式研究的同期对照，核对冻结清单和原基准收益，无法一致时保留原因。 |
 | `GET /api/research/diagnostics/{run_id}/interval?view=capital&start=YYYY-MM-DD&end=YYYY-MM-DD` | 已完成研究的三档可执行性。SQL 仅投影所需字段，按决策日统计至多 10,000 次，支持只查一天，不按年拆分。 |

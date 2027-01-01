@@ -9,6 +9,7 @@ from typing import Any, Literal
 import numpy as np
 
 from finboard_app.cash_reference import CASH_VERSION, cash_returns
+from finboard_app.opportunity_comparison import CAPITALS
 from finboard_backtest.opportunities import COST, Plan, buy_cost
 from finboard_backtest.opportunity_data import (
     CLOCK,
@@ -25,7 +26,14 @@ type CostModel = Literal["screen", "single"]
 type Row = dict[str, Any]
 
 
-def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: CostModel) -> Row:
+def target_quote(
+    *,
+    entry_cents: int,
+    budget: int,
+    target: int,
+    cost_model: CostModel,
+    exit_cents: int | None = None,
+) -> Row:
     """Assume one full fill per side. Never change a study's actual exit policy.
 
     A lot of 100 shares at a price in cents costs exactly that many whole yuan.
@@ -68,6 +76,8 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
         "shares": lots * 100,
         "one_lot": float(paid(1)),
     }
+    if exit_cents is not None:
+        base["exit_cents"] = exit_cents
     if not lots:
         return {**base, "status": "budget_short"}
     invested = paid(lots)
@@ -98,6 +108,17 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
                 lo = mid
         return sale(hi)
 
+    net_target = minimum_sale(invested * target / 100)
+    budget_target = minimum_sale(Decimal(budget) * target / 100)
+    if exit_cents is not None:
+        value = sale(exit_cents)
+        base["hypothetical"] = {
+            **value,
+            "met": profit(exit_cents) * 100 >= invested * target,
+            "budget_met": profit(exit_cents) * 100 >= Decimal(budget) * target,
+            "vs_net_cents": exit_cents - round(net_target["price"] * 100),
+            "vs_budget_cents": exit_cents - round(budget_target["price"] * 100),
+        }
     return {
         **base,
         "status": "illustration",
@@ -106,10 +127,34 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
         "cash_left": float(budget - invested),
         "break_even": minimum_sale(Decimal(0)),
         "nominal": sale((entry_cents * (100 + target) + 99) // 100),
-        "net_target": minimum_sale(invested * target / 100),
+        "net_target": net_target,
         # This is one hypothetical trade. Unspent cash earns no interest.
-        "budget_target": minimum_sale(Decimal(budget) * target / 100),
+        "budget_target": budget_target,
     }
+
+
+def compare_target_budgets(
+    *,
+    entry_cents: int,
+    budget: int,
+    target: int,
+    cost_model: CostModel,
+    exit_cents: int | None,
+) -> Row:
+    """One explicit calculator request. Historical previews stay byte-compatible."""
+
+    def calculate(amount: int) -> Row:
+        return target_quote(
+            entry_cents=entry_cents,
+            budget=amount,
+            target=target,
+            cost_model=cost_model,
+            exit_cents=exit_cents,
+        )
+
+    options = [calculate(amount) for amount in CAPITALS]
+    current = options[CAPITALS.index(budget)] if budget in CAPITALS else calculate(budget)
+    return {**current, "capital_options": options}
 
 
 def observed_progress(t: Tape, events: dict[str, Vector], index: int, plan: Plan) -> Row:

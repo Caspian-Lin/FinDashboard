@@ -142,6 +142,7 @@ def register(mcp: MCPServer) -> None:
             "mode=target 独立试算保本、名义及扣费净达标卖价。必传 entry_cents 正整数分、"
             "cost_model=screen(规则 C) 或 single(单持仓),可传 target=1-30 整数百分比、"
             "budget=1-500000 整元。不传标的、日期、发布或观察期。"
+            "可选 exit_cents 以整数分试算自定卖价的净盈亏与达标差额。capital_options 是同一组价格下五档本金的结果。"
             "net_target 按含费投入,budget_target 按全部单笔本金,闲置现金不计息。"
             "未验证,不推断未来概率,不代客下单。"
         ),
@@ -158,6 +159,7 @@ def register(mcp: MCPServer) -> None:
         target: int = 5,
         offset: int = 0,
         entry_cents: int | None = None,
+        exit_cents: int | None = None,
         cost_model: str | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
@@ -175,6 +177,7 @@ def register(mcp: MCPServer) -> None:
                 "target": target,
                 "offset": offset,
                 "entry_cents": entry_cents,
+                "exit_cents": exit_cents,
                 "cost_model": cost_model,
             },
         )

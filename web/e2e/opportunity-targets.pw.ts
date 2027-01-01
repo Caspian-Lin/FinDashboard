@@ -1,8 +1,36 @@
 import { expect, test } from "@playwright/test";
-import { quote5k, quote50k, reviewFixture } from "../src/test/target-quote";
+import { quote5k, quote50k, quoteAtExit, reviewFixture } from "../src/test/target-quote";
 import { mockApi, preferences } from "./fixtures";
 
 const endpoint = "/api/research/opportunities";
+
+test("卖价和预算不写进地址，五档对照只取一次且保留分母差异", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");
+  await page.setViewportSize({ width: 360, height: 820 });
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname === endpoint && body?.mode === "target") {
+      return { json: quoteAtExit(Number(body.budget), Number(body.exit_cents)) };
+    }
+  });
+  await page.goto("/research/opportunities?mode=target");
+  await page.getByLabel("费用口径").selectOption("screen");
+  await page.getByLabel("参考入场价（元）").fill("10.00");
+  await page.getByLabel("假设卖价（元，选填）").fill("10.56");
+  await page.getByRole("button", { name: "¥5,000" }).click();
+  await page.getByRole("button", { name: "计算卖价" }).click();
+  await expect(page.getByText(/按全部预算 4.03%/)).toContainText("还差 ¥0.13/股");
+  await page.getByText("按相同入场价比较五档预算").click();
+  await expect(page.getByRole("table", { name: "五档预算与净目标" })).toContainText("5.12%");
+  expect(wire.writes()).toHaveLength(1);
+  expect(wire.writes()[0].body).toEqual({
+    mode: "target", cost_model: "screen", entry_cents: 1000, exit_cents: 1056, target: 5, budget: 5000,
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "¥5万" }).click();
+  await expect(page.getByText(/按全部预算 5.12%/)).toContainText("高出 ¥0.01/股");
+  expect(wire.writes()[1].body.exit_cents).toBe(1056);
+  expect(page.url()).not.toMatch(/budget|5000|1056|10\.56|exit_cents/);
+});
 
 test("个股对比近期、较早与净达标，快捷改本金只重算费用，不刷新筛查", async ({ page }, info) => {
   await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");

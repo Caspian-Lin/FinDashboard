@@ -19,6 +19,7 @@ from finboard_app.opportunity_study import OpportunityRequest, _follow, _review
 from finboard_app.opportunity_targets import (
     CostModel,
     budget_case,
+    compare_target_budgets,
     observed_progress,
     target_quote,
     target_review,
@@ -465,6 +466,68 @@ def test_touch_without_confirmation_uses_only_the_open_after_expiry() -> None:
         assert visible["reference_day"] == (None if length == 26 else str(later.days[26]))
 
 
+@pytest.mark.parametrize("model", ["single", "screen"])
+@pytest.mark.parametrize("exit_cents", [950, 1056, 1069])
+def test_hypothetical_sale_uses_the_same_lots_and_strict_price_boundaries(
+    model: CostModel,
+    exit_cents: int,
+) -> None:
+    data = compare_target_budgets(
+        entry_cents=1000,
+        exit_cents=exit_cents,
+        budget=12345,
+        target=5,
+        cost_model=model,
+    )
+    assert [o["budget"] for o in data["capital_options"]] == [5000, 10000, 50000, 100000, 200000]
+    for r in [data, *data["capital_options"]]:
+        original = target_quote(entry_cents=1000, budget=r["budget"], target=5, cost_model=model)
+        assert all(r[k] == v for k, v in original.items())
+        sale = r["hypothetical"]
+        assert sale["profit"] == pytest.approx(
+            r["shares"] * exit_cents / 100 - sale["sell_fees"] - r["invested"]
+        )
+        assert sale["met"] == (sale["vs_net_cents"] >= 0)
+        assert sale["budget_met"] == (sale["vs_budget_cents"] >= 0)
+        assert sale["net"] == pytest.approx(sale["profit"] / r["invested"])
+        assert sale["budget_return"] == pytest.approx(sale["profit"] / r["budget"])
+        assert (sale["profit"] < 0) == (exit_cents == 950)
+    if exit_cents == 1056:
+        small, _, medium, *_ = data["capital_options"]
+        assert small["hypothetical"]["met"] is True
+        assert small["hypothetical"]["budget_met"] is False
+        assert small["hypothetical"]["vs_net_cents"] == 0
+        assert small["hypothetical"]["vs_budget_cents"] == -13
+        assert medium["hypothetical"]["budget_met"] is True
+
+
+def test_short_lot_may_compare_other_budgets_but_cannot_quote_a_sale() -> None:
+    data = compare_target_budgets(
+        entry_cents=10000,
+        exit_cents=10500,
+        budget=5000,
+        target=5,
+        cost_model="screen",
+    )
+    assert data["status"] == "budget_short"
+    assert "hypothetical" not in data
+    assert data["exit_cents"] == 10500
+    assert "hypothetical" not in data["capital_options"][1]
+    assert data["capital_options"][2]["hypothetical"]["profit"] > 0
+    with pytest.raises(ValidationError):
+        OpportunityRequest(mode="study", symbols=("000001.SZ",), exit_cents=990)
+    for invalid in (0, -1, 100000001, True, 1000.1):
+        with pytest.raises(ValidationError):
+            OpportunityRequest.model_validate(
+                {
+                    "mode": "target",
+                    "entry_cents": 1000,
+                    "exit_cents": invalid,
+                    "cost_model": "screen",
+                }
+            )
+
+
 def test_read_only_http_quote_requires_no_data() -> None:
     app = FastAPI()
     app.include_router(router)
@@ -478,15 +541,27 @@ def test_read_only_http_quote_requires_no_data() -> None:
         assert result["net_target"]["price"] == 10.56
         assert result["net_target"]["budget_return"] < 0.05
         assert result["budget_target"]["price"] == 10.69
+        assert len(result["capital_options"]) == 5
+        assert "hypothetical" not in result
+        sold = client.post("/api/research/opportunities", json={**params, "exit_cents": 1056})
+        assert sold.json()["hypothetical"]["profit"] == 201.552
+        assert sold.json()["capital_options"][2]["hypothetical"]["profit"] == 2561.2888
 
 
 async def test_target_tool_uses_read_scope_and_redacts_budget_and_price() -> None:
-    params = {"mode": "target", "cost_model": "single", "entry_cents": 995, "budget": 5000}
+    params = {
+        "mode": "target",
+        "cost_model": "single",
+        "entry_cents": 995,
+        "budget": 5000,
+        "exit_cents": 1050,
+    }
     audit = AuditRecorder()
     app = cast(McpAppContext, SimpleNamespace(audit=audit, session_maker=MagicMock()))
     await call(app, params)
     assert "budget" not in audit.records[0].arguments_summary
     assert "entry_cents" not in audit.records[0].arguments_summary
+    assert "exit_cents" not in audit.records[0].arguments_summary
     async with Client(build_mcp_server()) as client:
         set_default_identity(
             McpClientIdentity(
@@ -499,3 +574,5 @@ async def test_target_tool_uses_read_scope_and_redacts_budget_and_price() -> Non
         assert content["status"] == "ok"
         assert content["data"]["nominal"]["price"] == 10.45
         assert content["data"]["net_target"]["price"] == 10.5
+        assert content["data"]["hypothetical"]["vs_net_cents"] == 0
+        assert len(content["data"]["capital_options"]) == 5
