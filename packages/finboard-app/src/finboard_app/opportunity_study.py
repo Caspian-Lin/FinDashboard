@@ -21,8 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_app.opportunity_comparison import capital_ledger, comparison
 from finboard_app.opportunity_ranking import SCAN_RANKS
-from finboard_app.single_account_metrics import enrich_single
+from finboard_app.single_account_metrics import attach_terms, enrich_single
 from finboard_backtest.opportunities import (
     COST,
     POLICY,
@@ -96,8 +97,15 @@ class OpportunityRequest(BaseModel):
         return self
 
 
-def single_report(study: str = "original") -> Row:
+def single_report(study: str = "original", *, budget: int = 5000) -> Row:
     """Frozen read model. No mutable cache or work dispatched by a page view."""
+    if budget != 5000:
+        if study != "carry":
+            raise ValueError("opportunity_unsupported_capital")
+        account = capital_ledger(budget)
+        attach_terms(account, account.pop("first_name"))
+        account["comparison"] = comparison(str(budget))
+        return account
     if study == "carry":
         filename, version = "single_carry_evidence.json", "single_carry_647_v1"
     elif study == "original":
@@ -109,6 +117,9 @@ def single_report(study: str = "original") -> Row:
     if report["version"] != version or report["verified"] is not False:
         raise ValueError("opportunity_unexpected_single_report")
     enrich_single(report, raw, study)
+    report["comparison"] = comparison(
+        str(budget) if study == "carry" else "original", source=(filename, raw)
+    )
     return report
 
 
@@ -171,6 +182,10 @@ def _selective_page(offset: int, limit: int) -> Row:
     data: Row = json.loads(raw)
     records = data.pop("records")
     stop = offset + limit
+    for row in records[offset:stop]:
+        row["comparison"] = comparison(
+            "selective_" + row["id"], source=("selective_evidence.json", raw)
+        )
     return {
         **data,
         "records": records[offset:stop],
@@ -185,11 +200,33 @@ def _selective_page(offset: int, limit: int) -> Row:
     }
 
 
+def selective_report() -> Row:
+    """Public projection of the same bounded, immutable research records used by MCP."""
+    data = _selective_page(0, 30)
+    if data["next_offset"] is not None:
+        raise ValueError("opportunity_selective_limit")
+    records = []
+    for row in data["records"]:
+        summary = {k: row[k] for k in ("id", "name", "sessions", "comparison", "ledger_sha256")}
+        for key in ("account", "early", "recent", "double_cost"):
+            summary[key] = {
+                k: row[key][k] for k in (
+                    "start", "end", "signals", "completed", "profitable", "touched", "confirmed",
+                    "net_20", "net_20_wilson", "total_return", "max_drawdown", "skipped", "open",
+                )
+            }
+        records.append(summary)
+    return {**data, "records": records}
+
+
 def single_page(
-    day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original"
+    day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original",
+    budget: int | None = None,
 ) -> Row:
     if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
         raise ValueError("opportunity_single_page")
+    if budget is not None and study not in ("carry", "original"):
+        raise ValueError("opportunity_unsupported_capital")
     if study == "selective":
         if day is not None:
             raise ValueError("opportunity_selective_frozen")
@@ -198,7 +235,7 @@ def single_page(
         if day is not None:
             raise ValueError("opportunity_large_move_frozen")
         return _large_move_page(offset, limit)
-    data = single_report(study)
+    data = single_report(study, budget=5000 if budget is None else budget)
     rows = data.pop("trades")
     curve = data.pop("equity")
     data.pop("validation")
@@ -215,6 +252,8 @@ def single_page(
         "extended": sum(bool(t.get("extensions")) for t in closed),
     }
     params = {"mode": "single", "study": study}
+    if budget is not None and budget != 5000:
+        params["capital"] = str(budget)
     if day is not None:
         value = next((q["value"] for q in curve if q["day"] == day), None)
         if value is None:

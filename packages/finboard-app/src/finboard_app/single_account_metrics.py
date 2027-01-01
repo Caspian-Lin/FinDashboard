@@ -43,6 +43,10 @@ def enrich_single(report: Row, raw: str, study: str) -> None:
     if "early" in report:
         report["early"].update(metrics["early"])
 
+    attach_terms(report, metrics.get("first_name"))
+
+
+def attach_terms(report: Row, first_name: str | None) -> None:
     # The fee assumptions belong to #647. Live account settings must not change them.
     report["fee_model"] = {
         "basis": "fixed_research",
@@ -57,7 +61,7 @@ def enrich_single(report: Row, raw: str, study: str) -> None:
     watch = report.get("watch")
     if watch and watch["top"]:
         watch["reference"] = entry_reference(
-            watch["top"][0], report["budget"], report["target_pct"], name=metrics.get("first_name")
+            watch["top"][0], report["budget"], report["target_pct"], name=first_name
         )
     last = report["latest"]
     if last["holding"]:

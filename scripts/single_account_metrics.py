@@ -37,9 +37,9 @@ class OriginalTableLedger(Ledger):
         return int(idx[j]), len(idx), []
 
 
-def measures(equity: list[Row]) -> Row:
+def measures(equity: list[Row], *, initial: float = INITIAL) -> Row:
     pts = [(date.fromisoformat(t["day"]), Decimal(str(t["value"]))) for t in equity]
-    stats = interval_metrics(pts, pts[0][0], pts[-1][0], Decimal(str(INITIAL)))
+    stats = interval_metrics(pts, pts[0][0], pts[-1][0], Decimal(str(initial)))
     return {
         key: stats[key]
         for key in (

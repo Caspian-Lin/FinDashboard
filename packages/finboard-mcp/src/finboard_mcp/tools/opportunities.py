@@ -51,7 +51,8 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_opportunity_carry_scan",
         description=(
-            "D 连续分红。用本机已登记数据按空仓 5000 元复排,每页 80 只。"
+            "D 连续分红。用本机已登记数据按空仓复排,每页 80 只。"
+            "budget 为 5000(默认)、10000、50000、100000、200000 元之一,分页必须同档。"
             "续页原样传 as_of、4 个 releases,offset 取 next_offset。只在末页 ranking.complete 时展示前三。"
             "ranking.reference 按次日平开假设试算首选股数和目标。仅研究,无独立验证,没有下单能力。"
         ),
@@ -60,16 +61,21 @@ def register(mcp: MCPServer) -> None:
         as_of: str | None = None,
         releases: list[str] | None = None,
         offset: int = 0,
+        budget: int = 5000,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await call(
-            app_context(ctx), {"as_of": as_of, "releases": releases, "offset": offset}, carry=True
+            app_context(ctx),
+            {"as_of": as_of, "releases": releases, "offset": offset, "budget": budget},
+            carry=True,
         )
 
     @mcp.tool(
         name="finboard_opportunity_single",
         description=(
-            "单持仓历史复核。5000 元两组按多因子排名首选,附对照、限制和前 3 名贡献。"
+            "单持仓历史复核。按多因子排名首选,附对照、限制和前 3 名贡献。"
+            "D 的 budget 可选 5000(默认)、10000、50000、100000、200000,其余方案不传。"
+            "comparison 比较分年及近期净收益、价格指数、活期与短期国债利率估算。"
             "study=carry 查看连续分红的历史探索、到期续持与冻结日空仓排名,original 查看原留段。"
             "含扣费年化、夏普、费用假设与双倍成本。区分持仓目标和假设次日平开的参考价。"
             "上述两组按决定日倒序,day 可选 YYYY-MM-DD。study=large_move 查 60 日 20% 探索,"
@@ -83,6 +89,7 @@ def register(mcp: MCPServer) -> None:
         day: str | None = None,
         offset: int = 0,
         limit: int = 3,
+        budget: int | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         app = app_context(ctx)
@@ -90,7 +97,11 @@ def register(mcp: MCPServer) -> None:
         async def perform() -> dict[str, Any]:
             try:
                 return single_page(
-                    day=sanitize(day), offset=offset, limit=limit, study=sanitize(study) or ""
+                    day=sanitize(day),
+                    offset=offset,
+                    limit=limit,
+                    study=sanitize(study) or "",
+                    budget=budget,
                 )
             except ValueError as exc:
                 raise McpToolError("invalid_argument", "opportunity_single_invalid_query") from exc
