@@ -579,6 +579,9 @@ function JobDetail({ job }: { job: JobOut }) {
   // GET /api/jobs/{id} 透传(列表不 join),展开详情即实时可见 run/job 两表
   // 一致性与决策级进度;运行中随轮询刷新。
   const isResearchRun = job.kind === "research_run";
+  const backtestId = job.kind === "backtest_run" && job.status === "succeeded" &&
+    job.result_ref && /^[1-9]\d*$/.test(job.result_ref) && Number.isSafeInteger(Number(job.result_ref))
+    ? job.result_ref : null;
   const backfillId = job.kind === "data_backfill" && typeof job.payload.request_id === "string"
     ? job.payload.request_id : null;
   const { data: live } = useQuery({
@@ -619,6 +622,14 @@ function JobDetail({ job }: { job: JobOut }) {
     <div className="space-y-3">
       {leaseExpired && <Alert variant="destructive"><AlertDescription>{t("taskCenter.leaseExpired")}</AlertDescription></Alert>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        {backtestId && <Link className="text-primary underline" to={"/backtest?history=" + backtestId}>
+          {tl({ zh: "查看回测结果", en: "View backtest" })} #{backtestId}
+        </Link>}
+        {job.kind === "backtest_run" && (isJobRunning(job) || isJobRecovering(job)) && (
+          <Link className="text-primary underline" to={"/backtest?" + new URLSearchParams({ job: job.job_id })}>
+            {tl({ zh: "跟踪原回测任务", en: "Track this backtest" })}
+          </Link>
+        )}
         {evidence.data?.topic_ids.map((id) => <Link className="text-primary underline" key={id} to={`/research/topics?topic=${encodeURIComponent(id)}`}>{t("taskCenter.topic")} {id}</Link>)}
         {evidence.data?.run_ids.map((id) => <Link className="text-primary underline" key={id} to={`/research/runs?run=${encodeURIComponent(id)}`}>{t("taskCenter.run")} {id}</Link>)}
         {backfillId && <Link className="text-primary underline" to={dataHref({ tab: "sync", backfill: backfillId })}>

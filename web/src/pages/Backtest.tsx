@@ -452,6 +452,8 @@ export default function Backtest() {
 
   // 配置摘要(折叠态也可见):策略名 / 标的数 / 区间 / 资金
   const strategyName = strategyDefinition?.name ?? strategy;
+  const previewKind = backtestPreview.data?.request.strategy;
+  const previewName = backtestStrategies.find(item => item.kind === previewKind)?.name ?? previewKind;
   const capitalNum = Number(capital);
   const capitalDisplay = Number.isFinite(capitalNum) ? capitalNum.toLocaleString() : capital;
   const commissionFloor = Number(commissionMin);
@@ -509,6 +511,10 @@ export default function Backtest() {
               : tl({ zh: "预检探索回测", en: "Preview Exploratory Backtest" })}
         </Button>
       </div>
+      {incompleteHistory && <p className="px-4 pb-3 text-sm text-warning">{tl({
+        zh: "这条历史记录未完整保存基准或费用。缺项已用表单默认值填入，请先核对。",
+        en: "Archived benchmark or costs are incomplete. Review form defaults used for missing fields.",
+      })}</p>}
       {strategyQuery.isError && <ErrorState message={tl({ zh: "无法载入策略", en: "Could not load strategies" })}
         onRetry={() => void strategyQuery.refetch()} />}
       {presetQuery.isError && <ErrorState message={tl({ zh: "无法载入指定预设", en: "Could not load this preset" })}
@@ -625,10 +631,6 @@ export default function Backtest() {
             </div>
           </div>
 
-          {incompleteHistory && <p className="mt-3 text-sm text-warning">{tl({
-            zh: "这条历史记录未完整保存基准或费用。缺项已用表单默认值填入，请先核对。",
-            en: "Archived benchmark or costs are incomplete. Review form defaults used for missing fields.",
-          })}</p>}
           {requestedPreset && requestedPresetDefinition && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-sm text-primary">
               <span>
@@ -879,8 +881,10 @@ export default function Backtest() {
                   </span>
                 </div>
                 <div className="mt-4 max-h-56 divide-y divide-border overflow-y-auto">
-                  {result.selection_snapshots.map((snapshot) => (
-                    <div
+                  {result.selection_snapshots.map((snapshot) => {
+                    const count = "selected_symbol_count" in snapshot
+                      ? snapshot.selected_symbol_count : snapshot.selected_symbols.length;
+                    return <div
                       key={snapshot.checksum}
                       className="grid gap-1 py-2 text-sm sm:grid-cols-[7rem_7rem_1fr]"
                     >
@@ -899,13 +903,13 @@ export default function Backtest() {
                       <span className="text-foreground">
                         {snapshot.status === "published"
                           ? tl({
-                              zh: `${snapshot.selected_symbols.length} 个标的`,
-                              en: `${snapshot.selected_symbols.length} symbols`,
+                              zh: `${count} 个标的`,
+                              en: `${count} symbols`,
                             })
                           : snapshot.skip_reason}
                       </span>
-                    </div>
-                  ))}
+                    </div>;
+                  })}
                 </div>
               </div>
             )}
@@ -1046,7 +1050,7 @@ export default function Backtest() {
                     zh: "筛选最近 30 条成功记录，输入 #编号 可查更早的回测。",
                     en: "Filter the last 30 successful runs. Use #ID for older records. ",
                   })}
-                  <Link to="/jobs" className="text-primary underline">{tl({ zh: "查失败任务", en: "See failed jobs" })}</Link>
+                  <Link to="/jobs?kind=backtest_run&status=failed" className="text-primary underline">{tl({ zh: "查失败任务", en: "See failed jobs" })}</Link>
                 </p>
               </div>
             }
@@ -1147,7 +1151,7 @@ export default function Backtest() {
           {backtestPreview.data && (
             <dl className="space-y-2 text-sm">
               <div><dt className="text-muted-foreground">{tl({ zh: "策略与口径", en: "Strategy and rules" })}</dt>
-                <dd>{strategyName} · {backtestPreview.data.matching.matching_model_version} / {backtestPreview.data.matching.asset_rules_version}</dd></div>
+                <dd>{previewName} · {backtestPreview.data.matching.matching_model_version} / {backtestPreview.data.matching.asset_rules_version}</dd></div>
               <div><dt className="text-muted-foreground">{tl({ zh: "数据来源与窗口", en: "Source and window" })}</dt>
                 <dd>{backtestPreview.data.provider_name} · {backtestPreview.data.request.start} – {backtestPreview.data.request.end}</dd></div>
               {Object.keys(backtestPreview.data.request.selection.dataset_versions).length > 0 && (

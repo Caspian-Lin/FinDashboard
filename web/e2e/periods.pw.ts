@@ -26,7 +26,10 @@ const historical = {
   metrics: { final_equity: "5450", total_return: 0.09, annualized_return: 0.04, max_drawdown: -0.174,
     sharpe_ratio: 0.19, sharpe_rf0: 0.52, risk_free_annual: 0.03, win_rate: null, turnover: 0.98, trade_count: 14,
     benchmark_return: 0.11, excess_return: -0.02, benchmark_source: "explicit_symbol:000300.SH" },
-  selection_snapshots: [], fills: [], equity_curve: [
+  selection_snapshots: [{
+    decision_at: stamp, business_date: "2023-12-28", effective_date: "2023-12-29",
+    status: "published", skip_reason: null, checksum: "summary", selected_symbol_count: 17,
+  }], factor_version: "v1", fills: [], equity_curve: [
     { date: "2023-12-29", equity: 5000, benchmark: 5000 },
     { date: "2026-02-13", equity: 5450, benchmark: 5550 },
   ], performance: { ...comparison, run_id: 777 },
@@ -109,6 +112,7 @@ test("a backtest job reloads without submitting, preserves fees and uses the arc
     ] };
     if (url.pathname === "/api/backtest/history/777") {
       expect(url.searchParams.get("include_performance")).toBe("true");
+      expect(url.searchParams.get("selection_snapshots")).toBe("summary");
       return { json: historical };
     }
   });
@@ -117,6 +121,7 @@ test("a backtest job reloads without submitting, preserves fees and uses the arc
   await page.reload();
   const panel = page.getByRole("region", { name: "Period comparison" });
   await expect(panel.getByText("-10.00", { exact: true })).toBeVisible();
+  await expect(page.getByText("17 symbols", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review configuration" }).click();
   await expect(page.getByLabel("Benchmark symbol (optional)")).toHaveValue("000300.SH");
   await expect(page.getByText(/in commissions/)).toBeVisible();

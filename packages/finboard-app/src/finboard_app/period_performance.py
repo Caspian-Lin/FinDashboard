@@ -82,9 +82,10 @@ def _period(
         return {**requested, "status": "unsupported", "reason": "insufficient_observations"}
     if anchor != dates[0]:
         dates.insert(0, anchor)
-    # The research engine rejects market-calendar holes >14 days too. Never
-    # present a multi-month jump over a data gap as a normal single-year return.
-    if any((right - left).days > 14 for left, right in pairwise(dates)):
+    # A gap can also straddle the year-end. Check the tail up to the last
+    # archived valuation, preserving a legitimately partial final year.
+    tail = min(end, curve[-1][0])
+    if (tail - dates[-1]).days > 14 or any((b - a).days > 14 for a, b in pairwise(dates)):
         return {**requested, "status": "unsupported", "reason": "equity_calendar_gap"}
     try:
         row["cash_returns"] = cash_returns(anchor, dates[-1])
@@ -216,7 +217,8 @@ async def _frozen_benchmark(
     session: AsyncSession, run_id: str, frozen: Row, curve: Curve,
 ) -> Benchmark:
     """Resolve one registered bars release and one verified file. No network or fallback."""
-    symbol = frozen["manifest"].get("benchmark_config", {}).get("symbol")
+    configured = frozen["manifest"].get("benchmark_config")
+    symbol = configured.get("symbol") if isinstance(configured, dict) else None
     source = "frozen_symbol"
     if not isinstance(symbol, str) or not symbol:
         return Benchmark(None, {}, reason="benchmark_not_configured")
@@ -289,8 +291,16 @@ async def diagnostics_view(
         frozen = await frozen_input(session, run_id)
         if frozen["status"] != "completed":
             raise ValueError("performance_requires_completed_run")
-        curve = await equity_points(session, run_id)
-        initial = Decimal(str(frozen["manifest"]["initial_capital"]))
+        try:
+            initial = Decimal(str(frozen["manifest"]["initial_capital"]))
+        except (ArithmeticError, KeyError, TypeError) as exc:
+            raise ValueError("invalid_initial_capital") from exc
+        if not initial.is_finite() or initial <= 0:
+            raise ValueError("invalid_initial_capital")
+        try:
+            curve = await equity_points(session, run_id)
+        except (ArithmeticError, TypeError) as exc:
+            raise ValueError("invalid_equity") from exc
         benchmark = await _frozen_benchmark(session, run_id, frozen, curve) if curve else (
             Benchmark(None, {}, reason="empty_equity_window")
         )

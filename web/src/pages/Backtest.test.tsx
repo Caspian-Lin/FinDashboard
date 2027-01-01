@@ -122,6 +122,20 @@ describe("历史定位和回测输入", () => {
     expect(api.runBacktest).not.toHaveBeenCalled();
   });
 
+  it("历史费用缺项在折叠状态也明确标识，切换记录不继承上一次的费用", async () => {
+    vi.mocked(api.getBacktestHistoryDetail).mockImplementation(async id => id === 1
+      ? { ...archived(1), fee_assumptions: { commission_rate: "0.0001" } } : archived(id));
+    renderWithProviders(<Backtest />, "/backtest?history=2");
+    await screen.findByText("探索回测结果 · #2");
+    await userEvent.click(screen.getByText("09-17 10:05"));
+    expect(await screen.findByText(/缺项已用表单默认值填入/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "预检探索回测" }));
+    expect(api.previewBacktest).toHaveBeenCalledWith(expect.objectContaining({
+      commission_rate: "0.0001", commission_min: "1", stamp_tax_rate: "0.0005", slippage_bps: "0",
+    }));
+    expect(api.runBacktest).not.toHaveBeenCalled();
+  });
+
   it("刷新时只续查原来的回测任务并打开同一条结果", async () => {
     vi.mocked(api.getJob).mockResolvedValue({
       job_id: "BJ-resume", status: "succeeded", kind: "backtest_run", result_ref: "87",

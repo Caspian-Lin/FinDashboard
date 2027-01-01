@@ -49,6 +49,26 @@ def test_recent_windows_are_adjacent_even_on_leap_day_and_stop_at_last_valuation
     assert cropped["trailing_12m"]["reason"] == "short_history"
 
 
+def test_year_end_hole_is_not_a_completed_year_or_previous_twelve_months():
+    start, end = date(2023, 1, 1), date(2025, 12, 31)
+    curve = [
+        (start + timedelta(days=i), Decimal(1000 + i))
+        for i in range((end - start).days + 1)
+        if not date(2024, 10, 1) <= start + timedelta(days=i) <= date(2025, 1, 31)
+    ]
+    report = period_performance(curve, Decimal(1000), start, end, Benchmark(None, {}))
+    assert report["years"][0]["status"] == "completed"
+    for row in [report["years"][1], report["previous_12m"], report["trailing_12m"]]:
+        assert row["status"] == "unsupported"
+        assert row["reason"] == "equity_calendar_gap"
+    # A truncated archive has no evidence of a later recovery. The last
+    # partial year remains a valid comparison through its actual endpoint.
+    partial = [item for item in curve if item[0] < date(2025, 1, 1)]
+    last = period_performance(partial, Decimal(1000), start, date(2024, 12, 31), Benchmark(None, {}))
+    assert last["years"][-1]["status"] == "completed"
+    assert last["years"][-1]["observed_end"] == "2024-09-30"
+
+
 def test_backtest_references_actual_curve_and_retains_complete_years_despite_holes():
     history = BacktestRunModel(
         id=92, strategy="ma_cross", symbols=["X"], start="2023-12-27", end="2024-01-03",

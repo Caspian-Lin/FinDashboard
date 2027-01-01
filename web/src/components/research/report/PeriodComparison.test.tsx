@@ -44,6 +44,18 @@ describe("同期对照的缺失与身份", () => {
     expect(within(recent).getAllByText("—")).toHaveLength(2);
   });
 
+  it("近期跑赢市场但未覆盖所选现金机会成本时，切换参照同步更新提醒", async () => {
+    const recent = { ...period, net_return: 0.01, benchmark_return: -0.04, excess_return: 0.05 };
+    render(<MemoryRouter initialEntries={["/research/runs?run=RR-review&cash_basis=treasury"]}>
+      <PeriodComparison data={{ ...sample, trailing_12m: recent, period: recent,
+        benchmark: { ...sample.benchmark, status: "available", reason: null } }} />
+    </MemoryRouter>);
+    expect(screen.getByText("近 12 个月净收益低于现金参照（3 个月国债）0.50 个百分点。")).toBeVisible();
+    expect(screen.queryByText(/落后基准/)).toBeNull();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "现金参照" }), "zero");
+    expect(screen.queryByText(/低于现金参照/)).toBeNull();
+  });
+
   it("拒绝区间、运行或校验和错位的响应", async () => {
     const response = vi.fn();
     vi.stubGlobal("fetch", response);

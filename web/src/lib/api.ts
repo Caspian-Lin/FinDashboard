@@ -344,8 +344,11 @@ export const api = {
     ),
   getBacktestHistory: (limit = 50) =>
     fetchJSON<BacktestHistoryItem[]>(`/backtest/history?limit=${limit}`),
+  // The audit panel needs counts and dates, not per-day lists of every symbol.
   getBacktestHistoryDetail: (id: number, signal?: AbortSignal) =>
-    fetchJSON<BacktestHistoryDetail>(`/backtest/history/${id}?include_performance=true`, { signal }),
+    fetchJSON<BacktestHistoryDetail>(
+      `/backtest/history/${id}?include_performance=true&selection_snapshots=summary`, { signal },
+    ),
   deleteBacktestHistory: (id: number) =>
     fetch(`${BASE}/backtest/history/${id}`, { method: "DELETE" }),
 
@@ -804,6 +807,10 @@ export interface FactorSnapshot {
   checksum: string;
 }
 
+type FactorSnapshotSummary = Pick<FactorSnapshot,
+  "decision_at" | "business_date" | "effective_date" | "status" | "skip_reason" | "checksum"
+> & { selected_symbol_count: number };
+
 export interface BacktestHistoryItem {
   id: number;
   strategy: string;
@@ -835,7 +842,7 @@ export interface BacktestHistoryDetail {
   equity_curve: EquityPoint[];
   fills: BacktestFill[];
   summary: string;
-  selection_snapshots: FactorSnapshot[];
+  selection_snapshots: (FactorSnapshot | FactorSnapshotSummary)[];
   dataset_versions: Record<string, string[]>;
   factor_version: string | null;
   created_at: string;

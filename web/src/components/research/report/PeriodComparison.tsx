@@ -141,6 +141,9 @@ export function PeriodComparison({ data, pickDay, custom = false }: {
   }
   const { benchmark, trailing_12m: recent, previous_12m: prior, period } = data;
   const first = recent.status === "completed" ? recent : period;
+  const recentCash = recent.status !== "completed" ? null :
+    basis === "zero" ? 0 : recent.cash_returns[basis];
+  const shortfall = recent.status === "completed" && recentCash != null ? recentCash - recent.net_return : null;
   const lostLead = prior.status === "completed" && recent.status === "completed" &&
     prior.excess_return != null && prior.excess_return > 0.00005 &&
     recent.excess_return != null && recent.excess_return < -0.00005;
@@ -182,6 +185,10 @@ export function PeriodComparison({ data, pickDay, custom = false }: {
           zh: `近 12 个月落后基准 ${(-recent.excess_return * 100).toFixed(2)} 个百分点。`,
           en: `The strategy trailed its benchmark by ${(-recent.excess_return * 100).toFixed(2)} percentage points in the last 12 months.`,
         })}</p>}
+      {shortfall != null && shortfall >= 0.00005 && <p className="font-medium">{tl({
+        zh: `近 12 个月净收益低于现金参照（${tl(CASH[basis])}）${(shortfall * 100).toFixed(2)} 个百分点。`,
+        en: `Net return trailed the cash reference (${tl(CASH[basis])}) by ${(shortfall * 100).toFixed(2)} percentage points in the last 12 months.`,
+      })}</p>}
       {recent.status === "completed" && basis !== "zero" && recent.cash_returns[basis] == null &&
         <p className="text-muted-foreground">{tl({
           zh: "近 12 个月缺少完整利率记录。可以改用零息现金试算。",

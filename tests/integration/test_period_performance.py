@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from finboard_api.routes.backtest import get_history
@@ -18,7 +18,11 @@ from finboard_data import DatasetReleaseSpec
 from finboard_mcp.tools.backtest import backtest_history_get
 from finboard_mcp.tools.diagnostics import call as mcp_call
 from finboard_persistence import ResearchDatasetReleaseService
-from finboard_persistence.models import BacktestRunModel, ResearchRunModel
+from finboard_persistence.models import (
+    BacktestRunModel,
+    ResearchDatasetReleaseInstrumentModel,
+    ResearchRunModel,
+)
 from tests.integration.test_dataset_releases import _seed_bars
 from tests.unit.test_background_jobs_research_run_executor import _make_manifest
 from tests.unit.test_mcp_tools_reports import _make_app
@@ -104,6 +108,18 @@ async def test_frozen_comparison_reproduces_verified_bars_and_rejects_drift(
     assert damaged["benchmark"]["reason"] == "benchmark_unreadable"
     assert damaged["period"]["benchmark_return"] is None
     assert damaged["period"]["net_return"] == pytest.approx(0.03)
+    # An incomplete derived index must not trigger a rebuild on a report read.
+    indexed = ResearchDatasetReleaseInstrumentModel
+    await db_session.execute(delete(indexed).where(indexed.release_id == release.release_id))
+    unindexed = await replace_result()
+    assert unindexed["benchmark"]["reason"] == "benchmark_not_indexed"
+    assert await db_session.scalar(select(indexed.id).where(indexed.release_id == release.release_id)) is None
+    await db_session.execute(update(ResearchRunModel).where(
+        ResearchRunModel.run_id == run_id,
+    ).values(manifest={}))
+    with pytest.raises(ValueError, match="invalid_initial_capital"):
+        await diagnostics_view(db_session, run_id=run_id, start=args["start"], end=args["end"],
+                               view="performance")
     await db_session.execute(update(ResearchRunModel).where(
         ResearchRunModel.run_id == run_id,
     ).values(status="running"))
@@ -141,3 +157,8 @@ async def test_exploratory_detail_uses_full_archive_before_downsampling(db_sessi
     assert mcp.data["equity_curve"] == []
     legacy = await backtest_history_get(app, row.id)
     assert "performance" not in legacy.data
+    default = await get_history(
+        row.id, equity_mode="full", max_points=200, fills_limit=None, fills_offset=0,
+        selection_snapshots="full", session=db_session,
+    )
+    assert "performance" not in default.model_dump()
