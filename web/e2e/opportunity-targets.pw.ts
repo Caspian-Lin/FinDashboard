@@ -25,6 +25,7 @@ test("个股对比近期、较早与净达标，快捷改本金只重算费用�
   const stock = page.getByRole("article");
   await expect(stock.getByText(/按此卖出净收益/)).toContainText("4.43%");
   await expect(stock.getByText(/按此卖出净收益/)).toContainText("10.56");
+  await expect(stock.getByText(/按此卖出净收益/)).toContainText("10.69");
   await expect(stock.getByText(/2 笔退出中有 0 笔达标/)).toBeVisible();
   await expect(stock.getByText(/平均净收益差/)).toContainText("-3.00 个百分点");
   await expect(stock.getByRole("row", { name: /净达标率/ })).toContainText("66.67%");
@@ -51,7 +52,9 @@ test("independent calculation works without stock data and clears old outputs on
   await page.getByLabel("Entry (CNY)").fill("10.00");
   expect(wire.writes()).toHaveLength(0);
   await page.getByRole("button", { name: "Calculate", exact: true }).click();
-  await expect(page.getByText("Minimum for 5% net")).toBeVisible();
+  await expect(page.getByText("Minimum for 5% net on invested")).toBeVisible();
+  await expect(page.getByText("Minimum for 5% net on budget")).toBeVisible();
+  await expect(page.getByText("¥10.69", { exact: true })).toBeVisible();
   await expect(page.getByText("¥10.56", { exact: true })).toBeVisible();
   await page.getByLabel("Entry (CNY)").fill("10.005");
   await expect(page.getByText("¥10.56", { exact: true })).toHaveCount(0);

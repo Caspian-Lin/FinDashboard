@@ -85,7 +85,7 @@ export type TargetQuote = TargetRequest & {
   filled: false; verified: false; shares: number; one_lot: number;
 } & ({
   status: "illustration"; invested: number; buy_fees: number; cash_left: number;
-  break_even: TargetSale; nominal: TargetSale; net_target: TargetSale;
+  break_even: TargetSale; nominal: TargetSale; net_target: TargetSale; budget_target: TargetSale;
 } | { status: "budget_short" });
 export interface Plan { sessions: number; target: number; budget: number }
 export interface Study extends Plan {
@@ -156,10 +156,11 @@ export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
   if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget;
   return quote.status === "illustration" && quote.shares > 0 && quote.shares % 100 === 0 &&
     quote.invested > 0 && quote.invested <= body.budget && quote.cash_left >= 0 && quote.buy_fees >= 0 &&
-    [quote.break_even, quote.nominal, quote.net_target].every(sale =>
+    [quote.break_even, quote.nominal, quote.net_target, quote.budget_target].every(sale =>
       sale?.price > 0 && sale.sell_fees >= 0 && [sale.price, sale.sell_fees, sale.net, sale.profit, sale.budget_return].every(Number.isFinite)) &&
     quote.nominal.price === targetPrice(body.entry_cents / 100, body.target) &&
-    quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100;
+    quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100 &&
+    quote.budget_target.price >= quote.net_target.price && quote.budget_target.budget_return >= body.target / 100;
 }
 
 export async function quoteTarget(body: TargetRequest) {

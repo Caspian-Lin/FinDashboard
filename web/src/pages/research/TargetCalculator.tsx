@@ -16,12 +16,13 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
   if (quote.status === "budget_short") return <p role="status" className="text-sm">
     {t("预算不足一手。含买入费用，100 股需", "Below one lot. Including costs, 100 shares need")} ¥{money.format(quote.one_lot)}
   </p>;
-  const { target, nominal, break_even, net_target } = quote;
+  const { target, nominal, break_even, net_target, budget_target } = quote;
   const gap = close != null && Math.abs(quote.entry_cents - Math.round(close * 100)) * 100 > Math.round(close * 100) * 3;
   const cases = [
     { label: t("保本最低卖价", "Break-even sale"), sale: break_even },
     { label: t("股价涨 " + target + "%", "Price up " + target + "%"), sale: nominal },
-    { label: t("净赚 " + target + "% 的最低卖价", "Minimum for " + target + "% net"), sale: net_target },
+    { label: t("实际投入净赚 " + target + "% 的最低卖价", "Minimum for " + target + "% net on invested"), sale: net_target },
+    { label: t("全部本金净赚 " + target + "% 的最低卖价", "Minimum for " + target + "% net on budget"), sale: budget_target },
   ];
   return <div className="space-y-2 tabular-nums" role="status">
     {gap && <p className="font-medium">{t(
@@ -45,8 +46,8 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
       </div>)}
     </dl>
     <p className="text-xs leading-5 text-muted-foreground">{t(
-      "投入净收益以含费买入金额为分母，预算收益还计入闲置现金。假设全部股份按所示价格一次卖出。触价或收盘确认后，实际退出价仍可能更低。",
-      "Net return uses the entry outlay including costs. Budget return includes idle cash. Each case assumes a single sale of all shares. A later exit can be lower than a touch or closing signal.",
+      "只算这一笔。投入净收益按含费买入金额计算，预算收益按全部本金计算，闲置现金不计息。假设全部股份按所示价格一次卖出。触价或收盘确认后，实际退出价仍可能更低。",
+      "One trade only. Net on invested uses the entry outlay including costs. Budget return includes idle cash earning no interest. Each case assumes one sale of all shares. A later exit can be lower than a touch or closing signal.",
     )}</p>
   </div>;
 }

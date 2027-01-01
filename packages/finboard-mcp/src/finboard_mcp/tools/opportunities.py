@@ -127,7 +127,8 @@ def register(mcp: MCPServer) -> None:
             "comparisons 用入场至退出开盘的沪深300、活期和3个月国债参照,缺配对不报超额。"
             "mode=target 独立试算保本、名义及扣费净达标卖价。必传 entry_cents 正整数分、"
             "cost_model=screen(规则 C) 或 single(单持仓),可传 target=1-30 整数百分比、"
-            "budget=1-500000 整元。不传标的、日期、发布或观察期。净收益以实际投入为分母。"
+            "budget=1-500000 整元。不传标的、日期、发布或观察期。"
+            "net_target 按含费投入,budget_target 按全部单笔本金,闲置现金不计息。"
             "未验证,不推断未来概率,不代客下单。"
         ),
     )

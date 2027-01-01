@@ -27,11 +27,13 @@ it("沿用平开行，切换本金按新手数重算且不携带股票或日期"
   expect(screen.getByRole("status")).toHaveTextContent("预算收益 4.03%");
   expect(screen.getByRole("status")).toHaveTextContent("投入净收益 5.03%");
   expect(screen.getByRole("status")).toHaveTextContent("¥10.56");
+  expect(screen.getByRole("status")).toHaveTextContent("全部本金净赚 5% 的最低卖价¥10.69");
   const presets = screen.getByRole("group", { name: "常用本金" });
   expect(within(presets).getAllByRole("button")).toHaveLength(5);
   await user.click(within(presets).getByRole("button", { name: "¥5万" }));
   expect((await screen.findByRole("status"))).toHaveTextContent("4,900 股");
   expect(screen.getByRole("status")).toHaveTextContent("¥10.54");
+  expect(screen.getByRole("status")).toHaveTextContent("全部本金净赚 5% 的最低卖价¥10.55");
   expect(screen.getByRole("status")).toHaveTextContent("剩余现金 ¥936.30");
   expect(requests).toHaveBeenCalledExactlyOnceWith("/api/research/opportunities", expect.objectContaining({
     method: "POST", body: JSON.stringify({ mode: "target", cost_model: "screen", entry_cents: 1000, target: 5, budget: 50000 }),
@@ -57,6 +59,7 @@ it("拒绝旧版本、费率错配、预算不符、收益不达标或人为缺�
   expect(matchesTarget({ ...quote5k, cost_model: "single" }, quote5k)).toBe(false);
   expect(matchesTarget(quote50k, quote5k)).toBe(false);
   expect(matchesTarget({ ...quote5k, net_target: quote5k.nominal }, quote5k)).toBe(false);
+  expect(matchesTarget({ ...quote5k, budget_target: quote5k.net_target }, quote5k)).toBe(false);
   expect(matchesTarget({ ...quote5k, break_even: undefined } as unknown as TargetQuote, quote5k)).toBe(false);
   const requests = vi.fn().mockResolvedValueOnce(Response.json({ mode: "evidence" }))
     .mockResolvedValueOnce(Response.json({ detail: "unsupported" }, { status: 422 }));

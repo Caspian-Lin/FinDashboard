@@ -53,8 +53,9 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
     {item.matched && !item.follow && item.price != null && <>
       <p>{t("若下一开盘价等于本日收盘，试算目标价", "If next open equals the close, hypothetical target")} ¥{price(targetPrice(item.price, plan.plan.target))}
         {preview?.status === "illustration" && <>
-          {" · "}{t("按此卖出净收益", "Net if sold there")} {pct(preview.nominal.net)}
-          {" · "}<strong>{t("净赚 ", "For a net gain of ")}{plan.plan.target}%{t(" 至少需卖到", ", minimum sale")} ¥{price(preview.net_target.price)}</strong>
+          {" · "}{t("按此卖出净收益", "Net on invested if sold there")} {pct(preview.nominal.net)}
+          {" · "}<strong>{t("实际投入净赚 ", "For a net gain on invested of ")}{plan.plan.target}%{t(" 至少需卖到", ", minimum sale")} ¥{price(preview.net_target.price)}</strong>
+          {" · "}{t("全部本金同样达标需", "For the same return on total cash")} ¥{price(preview.budget_target.price)}
         </>}
         {" · "}{t("实际按次日参考价重算", "Recalculate at the next open")}</p>
     </>}

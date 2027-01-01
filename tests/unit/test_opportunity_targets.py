@@ -97,6 +97,14 @@ def test_exit_boundaries_are_minimal_after_costs(
         assert realized(row["price"]) >= threshold - 1e-12
         assert realized(round(row["price"] - 0.01, 2)) < threshold
         assert row["profit"] / budget == pytest.approx(row["budget_return"])
+    full = result["budget_target"]
+    assert full["price"] >= result["net_target"]["price"]
+    assert full["budget_return"] >= target / 100
+    assert realized(full["price"]) * result["invested"] / budget == pytest.approx(
+        full["budget_return"]
+    )
+    below = realized(round(full["price"] - 0.01, 2))
+    assert below * result["invested"] / budget < target / 100
     assert realized(result["nominal"]["price"]) == pytest.approx(result["nominal"]["net"])
 
 
@@ -106,7 +114,7 @@ def test_screen_keeps_subcent_costs_and_short_budget_never_quotes_a_sale() -> No
     assert result["one_lot"] == 1007.001
     assert result["status"] == "budget_short"
     assert result["shares"] == 0
-    assert {"nominal", "break_even", "net_target"}.isdisjoint(result)
+    assert {"nominal", "break_even", "net_target", "budget_target"}.isdisjoint(result)
     assert target_quote(**query, cost_model="single")["one_lot"] == 1007.01
     assert (
         target_quote(entry_cents=1000, budget=1006, target=5, cost_model="screen")["shares"] == 100
@@ -245,6 +253,7 @@ def test_read_only_http_quote_requires_no_data() -> None:
         assert result["nominal"]["net"] < 0.05 <= result["net_target"]["net"]
         assert result["net_target"]["price"] == 10.56
         assert result["net_target"]["budget_return"] < 0.05
+        assert result["budget_target"]["price"] == 10.69
 
 
 async def test_target_tool_uses_read_scope_and_redacts_budget_and_price() -> None:

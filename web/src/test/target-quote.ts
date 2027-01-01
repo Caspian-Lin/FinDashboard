@@ -8,6 +8,7 @@ export const quote5k = {
   break_even: { price: 10.06, sell_fees: 13.048, profit: 1.952, net: 1.952 / 4009, budget_return: 1.952 / 5000 },
   nominal: { price: 10.5, sell_fees: 13.4, profit: 177.6, net: 177.6 / 4009, budget_return: 177.6 / 5000 },
   net_target: { price: 10.56, sell_fees: 13.448, profit: 201.552, net: 201.552 / 4009, budget_return: 201.552 / 5000 },
+  budget_target: { price: 10.69, sell_fees: 13.552, profit: 253.448, net: 253.448 / 4009, budget_return: 253.448 / 5000 },
 } satisfies TargetQuote;
 
 export const quote50k = {
@@ -15,6 +16,7 @@ export const quote50k = {
   break_even: { price: 10.04, sell_fees: 113.1508, profit: 19.1492, net: 19.1492 / 49063.7, budget_return: 19.1492 / 50000 },
   nominal: { price: 10.5, sell_fees: 118.335, profit: 2267.965, net: 2267.965 / 49063.7, budget_return: 2267.965 / 50000 },
   net_target: { price: 10.54, sell_fees: 118.7858, profit: 2463.5142, net: 2463.5142 / 49063.7, budget_return: 2463.5142 / 50000 },
+  budget_target: { price: 10.55, sell_fees: 118.8985, profit: 2512.4015, net: 2512.4015 / 49063.7, budget_return: 2512.4015 / 50000 },
 } satisfies TargetQuote;
 
 export const reviewFixture: TargetReview = {

@@ -78,8 +78,7 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
             "budget_return": float(pnl / budget),
         }
 
-    def minimum_sale(pct: int) -> Row:
-        required = invested * pct / 100
+    def minimum_sale(required: Decimal) -> Row:
         lo, hi = entry_cents, entry_cents * 2
         while profit(hi) < required:
             hi *= 2
@@ -97,9 +96,11 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
         "invested": float(invested),
         "buy_fees": float(invested - entry_cents * lots),
         "cash_left": float(budget - invested),
-        "break_even": minimum_sale(0),
+        "break_even": minimum_sale(Decimal(0)),
         "nominal": sale((entry_cents * (100 + target) + 99) // 100),
-        "net_target": minimum_sale(target),
+        "net_target": minimum_sale(invested * target / 100),
+        # This is one hypothetical trade. Unspent cash earns no interest.
+        "budget_target": minimum_sale(Decimal(budget) * target / 100),
     }
 
 
