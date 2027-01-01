@@ -4,6 +4,7 @@ import { dataHref } from "@/lib/data-links";
 import { pct, type Rate } from "@/lib/opportunities";
 import type { CapitalSummary, ComparisonReport, ReviewWindow, SingleTrade } from "@/lib/single-opportunity";
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
+import { useOpportunityReturn } from "@/lib/use-review-params";
 import { useText } from "./opportunity-labels";
 
 const selectStyle = "min-h-11 max-w-full rounded-md border bg-background px-2 text-sm sm:min-h-9";
@@ -173,6 +174,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
 }) {
   const t = useText();
   const [params] = useSearchParams();
+  const origin = useOpportunityReturn();
   const index = indexCodes.find(code => code === params.get("index")) ?? indexCodes[0];
   function change(name: "index" | "interval", value: string) {
     update({ [name]: value });
@@ -269,7 +271,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
         "The weighted index uses the prior close’s equity exposure and zero-interest cash, compounded daily. Dividends receivable are cash. The account trades at open while the reference uses closes and excludes rebalancing costs. Timing, dividends and sector mix also affect the difference.",
       )}</p>}
       <p className="break-all text-xs leading-5 text-muted-foreground">
-        <Link className="text-primary underline underline-offset-4" to={dataHref({ tab: "datasets", dataset: "bars", release: report.release })}>
+        <Link className="text-primary underline underline-offset-4" state={origin} to={dataHref({ tab: "datasets", dataset: "bars", release: report.release })}>
           {report.release}
         </Link> · {index} · {report.cash_version}
       </p>

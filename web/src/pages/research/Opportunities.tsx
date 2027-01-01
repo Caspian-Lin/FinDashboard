@@ -8,12 +8,13 @@ import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
-import { dataHref } from "@/lib/data-links";
 import { capitalLevels, openingCapital } from "@/lib/single-opportunity";
-import { completedRanking, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
+import { useOpportunityReturn } from "@/lib/use-review-params";
+import { completedRanking, coverageLink, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
 import { ObservedProgress, PairingNote } from "./ObservedProgress";
 import { OpportunityBudgets } from "./OpportunityBudgets";
+import { OpportunitySources } from "./OpportunitySources";
 import { TargetCalculator } from "./TargetCalculator";
 import { PairedReturns, TargetHistory } from "./TargetHistory";
 import { SingleOpportunity } from "./SingleOpportunity";
@@ -24,13 +25,9 @@ function validBudget(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 500000 ? value : undefined;
 }
 
-function coverageLink(symbol: string, day?: string | null) {
-  const lookup = dataHref({ tab: "datasets", view: "instruments", lookup: symbol });
-  return day ? lookup + "&" + new URLSearchParams({ lookupStart: day, lookupEnd: day }) : lookup;
-}
-
 function StockRow({ item, plan, drill }: { item: Observation; plan: Observations; drill?: () => void }) {
   const t = useText();
+  const origin = useOpportunityReturn(plan.link, plan.plan.budget);
   const label = useStateLabel();
   const reasons: Record<string, string> = {
     history: t("缺少连续行情或资格不符", "History or eligibility"),
@@ -49,7 +46,7 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
   const asOf = (day: string) => "/research/symbol?" + new URLSearchParams({ symbol: item.symbol, date: day, release: plan.releases[0] });
   return <article className="space-y-2 border-t py-4 text-sm tabular-nums">
     <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-      <Link to={item.link} state={{ opportunity: plan.link, budget: plan.plan.budget }}
+      <Link to={item.link} state={origin}
         className="inline-flex min-h-9 items-center gap-2 font-semibold text-primary underline underline-offset-4">
         {item.name} {item.symbol} · {t("日线与财务", "Chart & fundamentals")}
       </Link>
@@ -101,7 +98,7 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
         <PairingNote />
         <ol className="divide-y text-xs">
           {examples.map(e => <li key={e.day} className="grid grid-cols-1 gap-1 py-3 leading-5 sm:grid-cols-2 lg:grid-cols-4">
-            <div><Link to={asOf(e.day)} className="inline-block py-1 text-primary underline">{e.day}</Link><p>{t("配对", "Pair")} · {label(e.status)}</p></div>
+            <div><Link to={asOf(e.day)} state={origin} className="inline-block py-1 text-primary underline">{e.day}</Link><p>{t("配对", "Pair")} · {label(e.status)}</p></div>
             <div>{t("参考入场", "Reference entry")} {e.entry_day || "—"}<p>{e.entry !== null ? "¥" + price(e.entry) + " × " + e.shares : "—"}</p></div>
             <div>{t("目标", "Target")} {price(e.target)}
               {!e.observed && <> · {t("触价", "Touch")} {e.touch ?? "—"}<p>{t("收盘确认", "Confirmed")} {e.confirmation ?? "—"}</p></>}
@@ -126,6 +123,7 @@ function RankedScreen({ page, ranked, drill }: {
 }) {
   const t = useText();
   const first = ranked.top[0];
+  const origin = useOpportunityReturn(page.link, page.plan.budget);
   return <section className="grid gap-4 border-y py-4 tabular-nums lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
     <div className="space-y-3 lg:order-2">
       <h3 className="text-base font-semibold">{t("本次扫描首位", "Top of this scan")} · {first.symbol}</h3>
@@ -142,7 +140,7 @@ function RankedScreen({ page, ranked, drill }: {
       </Button>
     </div>
     <RankingTable ranking={{ day: page.as_of, pool: ranked.matched, top: ranked.top }} factors={ranked.factors}
-      origin={{ opportunity: page.link, budget: page.plan.budget }} />
+      origin={origin} />
   </section>;
 }
 
@@ -168,6 +166,7 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
   }, [auto, hasNextPage, isFetching, isError, fetchNextPage]);
   const pages = data.data?.pages ?? [];
   const first = pages[0];
+  const origin = useOpportunityReturn(first?.link, query.budget);
   const items = pages.flatMap(p => p.rows);
   const scanned = pages.reduce((n, p) => n + p.scanned, 0);
   const missing = pages.flatMap(p => p.missing);
@@ -192,7 +191,7 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
     {isFetching && <p role="status">{t("正在校验数据并读取历史行情，首次查询可能需要几秒…", "Checking releases and reading quotes…")}</p>}
     {isError && <div role="alert" className="flex flex-wrap items-center gap-3">
       {errorText}
-      <Link to={query.symbols.length === 1 ? coverageLink(query.symbols[0], query.as_of) : "/data?tab=datasets"}
+      <Link state={origin} to={coverageLink("screen", query.symbols.length === 1 ? query.symbols[0] : undefined, query.as_of)}
         className="text-primary underline">{t("查看数据", "Local data")}</Link>
       <Button variant="outline" onClick={() => first ? void fetchNextPage() : void data.refetch()}>{t("重试", "Retry")}</Button>
     </div>}
@@ -202,6 +201,8 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
         <p className="text-xs leading-5 text-muted-foreground">{t("历史起点", "Start")} {first.start} · {t("数据距今", "Data age")} {first.age_days} {t("天", "days")} · {first.quality.includes("warnings") && t("发布含质量警告 · ", "Data quality warnings · ")}{t("仅供试算，未验证个股胜率。", "Exploratory only. No verified odds.")}</p>
         <p className="text-xs leading-5 text-muted-foreground">{t("筛选只用观察日北京时间 17 时前可见的数据。查股页的图表和财报供进一步核对，具体时间以该页为准。", "Screen uses data available by 17:00 China time. Charts and financials show their own cutoff.")}</p>
       </div>
+      <OpportunitySources origin={origin} releases={first.releases} checksums={first.checksums}
+        follow={first.follow_releases} followChecksums={first.follow_checksums} />
       {query.mode === "study" && !query.follow_until && items.some(i => i.matched) &&
         <Button variant="outline" onClick={() => navigate({ mode: "study", symbols: query.symbols.join(","), date: first.as_of,
           releases: first.releases.join(","), sessions: String(query.sessions), target: String(query.target), through: "latest" },
@@ -218,11 +219,14 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
           "Open a symbol to check releases on the observation date. Coverage does not imply eligibility.",
         )}</p>
         <div className="flex flex-wrap gap-x-3">{missing.slice(0, 20).map(code => (
-          <Link key={code} to={coverageLink(code, first.as_of)} className="inline-flex min-h-11 items-center text-primary underline">{code}</Link>
+          <Link key={code} state={origin} to={coverageLink("screen", code, first.as_of)} className="inline-flex min-h-11 items-center text-primary underline">{code}</Link>
         ))}</div>
         {missing.length > 20 && <p className="break-words">{missing.slice(20).join(" / ")}</p>}
       </details>}
-      {!items.length && <p>{hasNextPage || query.offset > 0 ? t("已查范围内没有匹配，尚未覆盖全市场。", "No matches in this subset.") : t("本次未找到符合条件的股票。", "No matches in this request.")}</p>}
+      {!items.length && <p>{missing.length > 0
+        ? t("部分代码未能核对，无法判断这些股票是否符合条件。", "Some symbols could not be checked. Their eligibility is unknown.")
+        : hasNextPage || query.offset > 0 ? t("已查范围内没有匹配，尚未覆盖全市场。", "No matches in this subset.")
+        : t("本次未找到符合条件的股票。", "No matches in this request.")}</p>}
       {query.mode === "scan" && items.length > 0 && <>
         {ranked ? <RankedScreen page={first} ranked={ranked} drill={drill} />
           : <p className="text-muted-foreground">{hasNextPage

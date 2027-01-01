@@ -1,4 +1,10 @@
 import { fetchJSON } from "./api";
+import { dataHref } from "./data-links";
+
+export function coverageLink(study: "screen" | "carry", symbol?: string, day?: string | null) {
+  return dataHref({ tab: "datasets", view: "instruments", lookup: symbol, lookupStart: day, lookupEnd: day }) +
+    "&opportunity=" + study;
+}
 
 export type Rate = number | null;
 export interface Outcomes {
@@ -162,6 +168,9 @@ export interface Observations {
   link: string;
   follow_until: string | null;
   rows: Observation[];
+  checksums?: string[];
+  follow_releases?: string[];
+  follow_checksums?: string[];
   total: number;
   next_offset: number | null;
   missing: string[];
@@ -180,12 +189,16 @@ export function completedRanking(query: Study, pages: Observations[]) {
   const last = pages.at(-1);
   const ranked = last?.ranking;
   if (query.mode !== "scan" || query.offset !== 0 || !first || last?.next_offset !== null ||
+      (query.as_of && first.as_of !== query.as_of) ||
+      (query.releases && query.releases.join(",") !== first.releases.join(",")) ||
       !ranked?.complete || !ranked.matched || !ranked.top.length || !ranked.factors.length) return;
   let scanned = 0;
   const matched = new Set<string>();
   for (const page of pages) {
     scanned += page.scanned;
-    if (page.total !== first.total || page.as_of !== first.as_of ||
+    if (page.total !== first.total || page.as_of !== first.as_of || page.missing.length > 0 ||
+        page.checksums?.join(",") !== first.checksums?.join(",") ||
+        !Number.isInteger(page.scanned) || page.scanned <= 0 || page.scanned > 80 ||
         page.releases.join(",") !== first.releases.join(",") ||
         page.plan.sessions !== query.sessions || page.plan.target !== query.target || page.plan.budget !== query.budget ||
         (page !== last && page.next_offset !== scanned)) return;

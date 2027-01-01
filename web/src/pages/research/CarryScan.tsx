@@ -6,16 +6,19 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { ApiError } from "@/lib/api";
 import { scanCarry, type CarryPage, type CarryProgress } from "@/lib/carry-scan";
+import { coverageLink } from "@/lib/opportunities";
 import { studyLink } from "@/lib/single-opportunity";
+import { useOpportunityReturn } from "@/lib/use-review-params";
 import { formatCurrency } from "@/lib/utils";
 import { useText } from "./opportunity-labels";
 import { FlatOpenExample } from "./FlatOpenExample";
+import { OpportunitySources } from "./OpportunitySources";
 import { RankingTable } from "./SingleDecision";
 
 type State = { kind: "idle" | "cancelled" } | { kind: "running"; progress?: CarryProgress }
   | { kind: "failed"; error: unknown } | { kind: "done"; page: CarryPage };
 
-function ScanError({ error }: { error: unknown }) {
+function ScanError({ error, asOf, origin }: { error: unknown; asOf: string; origin: ReturnType<typeof useOpportunityReturn> }) {
   const t = useText();
   const status = error instanceof ApiError ? error.status : 0;
   const detail = error instanceof ApiError ? error.detail : undefined;
@@ -41,7 +44,7 @@ function ScanError({ error }: { error: unknown }) {
   return <>{t(
     "无法完成复排。请核对本地未复权日线、估值、交易限制和分红送转四份发布是否齐全且覆盖同一日期。",
     "Check that local unadjusted bars, valuations, execution rules and corporate actions cover a common date.",
-  )} <Link to="/data?tab=datasets" className="text-primary underline">{t("查看数据", "Local data")}</Link></>;
+  )} <Link state={origin} to={coverageLink("carry", undefined, asOf)} className="text-primary underline">{t("查看数据", "Local data")}</Link></>;
 }
 
 export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; budget?: number }) {
@@ -49,6 +52,7 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
   const [params] = useSearchParams();
   const [asOf, setAsOf] = useState(() => params.get("rankDate")?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] ?? "");
   const cacheKey = ["opportunities", "carry-scan", budget, asOf];
+  const origin = useOpportunityReturn(studyLink("carry", returnDay, true, budget, params, asOf), budget);
   const amount = formatCurrency(budget, 0);
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
@@ -121,7 +125,7 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
       <Progress aria-label={t("本地复排进度", "Local scan progress")}
         value={progress ? 100 * progress.completed / progress.total : null} />
     </div>}
-    {state.kind === "failed" && <p role="alert"><ScanError error={state.error} /></p>}
+    {state.kind === "failed" && <p role="alert"><ScanError error={state.error} asOf={asOf} origin={origin} /></p>}
     {state.kind === "cancelled" && <p role="status">{t(
       "已停止请求后续批次，未生成完整排名。", "Stopped requesting further batches. No complete ranking.",
     )}</p>}
@@ -134,12 +138,9 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
       <FlatOpenExample example={page.ranking.reference} first={page.ranking.top[0]?.symbol} budget={budget} />
       {page.ranking.top.length ? <RankingTable
         ranking={{ day: page.as_of, pool: page.ranking.matched, top: page.ranking.top, prior: page.ranking.prior }}
-        factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true, budget, params, asOf) }} />
+        factors={page.ranking.factors} origin={origin} />
         : <p>{t("当日没有足够候选可供排名。", "Not enough candidates to rank on this date.")}</p>}
-      <details className="text-xs">
-        <summary className="cursor-pointer py-2">{t("本次使用的数据发布", "Releases used in this scan")}</summary>
-        <ul className="space-y-1 break-all">{page.releases.map(id => <li key={id}>{id}</li>)}</ul>
-      </details>
+      <OpportunitySources origin={origin} releases={page.releases} checksums={page.checksums} />
     </div>}
   </section>;
 }

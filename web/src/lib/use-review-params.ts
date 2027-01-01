@@ -1,5 +1,15 @@
 import { useLayoutEffect, useRef } from "react";
-import { useNavigationType, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+
+/** Only the research route travels through data tools. Manual capital stays out of the URL. */
+export function useOpportunityReturn(pinned?: string, budget?: number) {
+  const location = useLocation();
+  return {
+    opportunity: pinned ?? "/research/opportunities?" + location.search.slice(1),
+    budget,
+    account: location.state?.account,
+  };
+}
 
 /** Merge rapid edits before BrowserRouter's pending transition reaches every control. */
 export function useReviewParams() {

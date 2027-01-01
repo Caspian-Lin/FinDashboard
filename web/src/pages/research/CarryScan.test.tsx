@@ -90,7 +90,7 @@ it("旧服务、缺少分红发布和有效空排名可分辨并允许手动重�
   expect(await screen.findByRole("alert")).toHaveTextContent("当前服务未提供本地复排");
   await user.click(button());
   expect(await screen.findByRole("alert")).toHaveTextContent("分红送转");
-  expect(screen.getByRole("link", { name: "查看数据" })).toHaveAttribute("href", "/data?tab=datasets");
+  expect(screen.getByRole("link", { name: "查看数据" })).toHaveAttribute("href", expect.stringContaining("opportunity=carry"));
   await user.click(button());
   expect(await screen.findByText(/没有足够候选/)).toBeVisible();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
