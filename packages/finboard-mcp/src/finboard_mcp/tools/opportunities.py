@@ -41,7 +41,7 @@ async def call(app: McpAppContext, args: dict[str, Any], *, carry: bool = False)
         # The common sensitive flag only truncates. Never pass the budget or watchlist.
         arguments={
             k: clean.get(k)
-            for k in ("mode", "as_of", "sessions", "target", "offset", "follow_until")
+            for k in ("mode", "as_of", "sessions", "target", "offset", "follow_until", "cost_model")
         },
         handler=perform,
     )
@@ -123,6 +123,11 @@ def register(mcp: MCPServer) -> None:
         description=(
             "手动做多研究。evidence 看历史,study 传 1-20 个沪深主板代码,scan 每页 80 只。"
             "保持 releases、as_of、参数和 next_offset。只在末页 ranking.complete 时引用 C 筛选 F 排名。"
+            "study 的 target_review 按观察日分全期、近 365 日和此前,净达标率只看完成退出。"
+            "comparisons 用入场至退出开盘的沪深300、活期和3个月国债参照,缺配对不报超额。"
+            "mode=target 独立试算保本、名义及扣费净达标卖价。必传 entry_cents 正整数分、"
+            "cost_model=screen(规则 C) 或 single(单持仓),可传 target=1-30 整数百分比、"
+            "budget=1-500000 整元。不传标的、日期、发布或观察期。净收益以实际投入为分母。"
             "未验证,不推断未来概率,不代客下单。"
         ),
     )
@@ -137,6 +142,8 @@ def register(mcp: MCPServer) -> None:
         sessions: int = 10,
         target: int = 5,
         offset: int = 0,
+        entry_cents: int | None = None,
+        cost_model: str | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await call(
@@ -152,5 +159,7 @@ def register(mcp: MCPServer) -> None:
                 "sessions": sessions,
                 "target": target,
                 "offset": offset,
+                "entry_cents": entry_cents,
+                "cost_model": cost_model,
             },
         )

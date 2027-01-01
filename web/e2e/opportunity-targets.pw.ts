@@ -1,0 +1,60 @@
+import { expect, test } from "@playwright/test";
+import { quote5k, quote50k, reviewFixture } from "../src/test/target-quote";
+import { mockApi, preferences } from "./fixtures";
+
+const endpoint = "/api/research/opportunities";
+
+test("个股对比近期、较早与净达标，快捷改本金只重算费用，不刷新筛查", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname !== endpoint) return;
+    if (body.mode === "target") return { json: quote50k };
+    return { json: {
+      as_of: "2024-02-05", start: "2020-01-02", total: 1, scanned: 1, next_offset: null,
+      plan: body, releases: ["bars", "metrics", "execution"], missing: [], quality: [], age_days: 120,
+      rows: [{
+        name: "样例", symbol: "000001.SZ", price: 10, matched: true, blocked_by: [], one_lot: 1006,
+        link: "/research/symbol?symbol=000001.SZ", history: { ...reviewFixture.all, states: {},
+          up_rate: 0.4, touch_rate: 7 / 9, close_rate: 6 / 9, win_rate: 5 / 8 },
+        target_review: reviewFixture, flat_open: quote5k, examples: [], adverse_paths: 9,
+        worst_excursion: -0.14, hold_win_rate: 0.5,
+      }],
+    } };
+  });
+  await page.goto("/research/opportunities?mode=study&symbols=000001&date=2024-02-05");
+  const stock = page.getByRole("article");
+  await expect(stock.getByText(/按此卖出净收益/)).toContainText("4.43%");
+  await expect(stock.getByText(/按此卖出净收益/)).toContainText("10.56");
+  await expect(stock.getByText(/2 笔退出中有 0 笔达标/)).toBeVisible();
+  await expect(stock.getByText(/平均净收益差/)).toContainText("-3.00 个百分点");
+  await expect(stock.getByRole("row", { name: /此前/ })).toContainText("66.67%");
+  await stock.getByText(/调整入场价/).click();
+  await expect(stock.getByRole("status")).toContainText("¥10.56");
+  await stock.getByRole("button", { name: "¥5万" }).click();
+  await expect(stock.getByRole("status")).toContainText("¥10.54");
+  await expect(stock.getByRole("status")).toContainText("4,900 股");
+  await expect(stock.getByRole("status")).toContainText("剩余现金 ¥936.30");
+  await expect(page.getByRole("heading", { name: /历史筛查/ })).toContainText("¥5000");
+  expect(page.url()).not.toContain("budget");
+  expect(wire.writes().map(request => request.body.mode)).toEqual(["study", "target"]);
+  expect(wire.writes()[1].body).toEqual({ mode: "target", cost_model: "screen", entry_cents: 1000, target: 5, budget: 50000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("independent calculation works without stock data and clears old outputs on edit", async ({ page }) => {
+  await preferences(page, "en", "light");
+  const wire = await mockApi(page, ({ url }) => url.pathname === endpoint ? { json: quote5k } : undefined);
+  await page.goto("/research/opportunities?mode=explore");
+  await page.getByText("Calculate break-even and net targets").click();
+  await page.getByLabel("Entry (CNY)").fill("10.00");
+  expect(wire.writes()).toHaveLength(0);
+  await page.getByRole("button", { name: "Calculate", exact: true }).click();
+  await expect(page.getByText("Minimum for 5% net")).toBeVisible();
+  await expect(page.getByText("¥10.56", { exact: true })).toBeVisible();
+  await page.getByLabel("Entry (CNY)").fill("10.005");
+  await expect(page.getByText("¥10.56", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Calculate", exact: true }).click();
+  await expect(page.getByText(/up to two decimals/)).toBeVisible();
+  expect(wire.writes().map(request => request.body.mode)).toEqual(["target"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

@@ -1,0 +1,210 @@
+"""Read-only exit-price arithmetic and dated evidence for manual stock observations."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any, Literal
+
+import numpy as np
+
+from finboard_app.cash_reference import CASH_VERSION, cash_returns
+from finboard_backtest.opportunities import COST
+from finboard_backtest.opportunity_data import CLOCK, Sample, Vector, _aligned, _instrument, _table
+from finboard_backtest.single_account import fees
+
+type CostModel = Literal["screen", "single"]
+type Row = dict[str, Any]
+
+
+def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: CostModel) -> Row:
+    """Assume one full fill per side. Never change a study's actual exit policy.
+
+    A lot of 100 shares at a price in cents costs exactly that many whole yuan.
+    The screen charges fractional cents, while the single-account archive rounds
+    the aggregate charge on each side. Preserve both when checking inequalities.
+    """
+    commission = Decimal(str(COST["commission"]))
+    slippage = Decimal(COST["slippage_bps"]) / 10_000
+    sell_tax = Decimal(str(COST["sell_tax"]))
+
+    def charge(gross: int, *, sell: bool) -> Decimal:
+        if cost_model == "single":
+            return Decimal(str(fees(gross, sell=sell, pressure=1)))
+        return max(Decimal(COST["minimum"]), gross * commission) + gross * (
+            slippage + (sell_tax if sell else 0)
+        )
+
+    def paid(n: int) -> Decimal:
+        gross = entry_cents * n
+        return gross + charge(gross, sell=False)
+
+    # Find the largest affordable lot count, including the minimum commission.
+    low, high = 0, budget // entry_cents + 1
+    while high - low > 1:
+        mid = (low + high) // 2
+        if paid(mid) <= budget:
+            low = mid
+        else:
+            high = mid
+    lots = low
+    base: Row = {
+        "mode": "target",
+        "verified": False,
+        "filled": False,
+        "entry_cents": entry_cents,
+        "budget": budget,
+        "target": target,
+        "cost_model": cost_model,
+        "cost": {**COST, "transfer_rate": 0.00001 if cost_model == "single" else 0},
+        "shares": lots * 100,
+        "one_lot": float(paid(1)),
+    }
+    if not lots:
+        return {**base, "status": "budget_short"}
+    invested = paid(lots)
+
+    def profit(cents: int) -> Decimal:
+        gross = cents * lots
+        return gross - charge(gross, sell=True) - invested
+
+    def sale(cents: int) -> Row:
+        pnl = profit(cents)
+        return {
+            "price": cents / 100,
+            "sell_fees": float(charge(cents * lots, sell=True)),
+            "profit": float(pnl),
+            "net": float(pnl / invested),
+            "budget_return": float(pnl / budget),
+        }
+
+    def minimum_sale(pct: int) -> Row:
+        required = invested * pct / 100
+        lo, hi = entry_cents, entry_cents * 2
+        while profit(hi) < required:
+            hi *= 2
+        while hi - lo > 1:
+            mid = (hi + lo) // 2
+            if profit(mid) >= required:
+                hi = mid
+            else:
+                lo = mid
+        return sale(hi)
+
+    return {
+        **base,
+        "status": "illustration",
+        "invested": float(invested),
+        "buy_fees": float(invested - entry_cents * lots),
+        "cash_left": float(budget - invested),
+        "break_even": minimum_sale(0),
+        "nominal": sale((entry_cents * (100 + target) + 99) // 100),
+        "net_target": minimum_sale(target),
+    }
+
+
+def benchmark_openings(sample: Sample) -> Vector | None:
+    """Use the checked calendar index in the same bars release as the stock."""
+    anchor = _instrument(sample.bars, CLOCK)
+    try:
+        table = _table(sample.root / sample.bars.release_id, anchor, ["timestamp", "open"])
+    except ValueError as exc:
+        if str(exc) == "opportunity_missing_field":
+            return None  # Older releases may only provide closing prices.
+        raise
+    (prices,) = _aligned(sample.days, table, "timestamp", ["open"])
+    return prices
+
+
+def _references(
+    days: Vector, events: dict[str, Vector], openings: Vector | None
+) -> dict[str, Vector]:
+    """Measure each reference over the actual paired entry and exit, never the signal day."""
+    references = {
+        key: np.full(len(events["day"]), np.nan) for key in ("market", "demand", "treasury")
+    }
+    for j in np.flatnonzero(events["status"] == "closed"):
+        entry, exit_day = int(events["day"][j]) + 1, int(events["exit"][j])
+        if openings is not None:
+            first, last = openings[entry], openings[exit_day]
+            if np.isfinite(first) and np.isfinite(last) and first > 0 and last > 0:
+                references["market"][j] = last / first - 1
+        # cash_returns uses (start, end] for closing accounts. Opening-to-opening
+        # accrual spans [entry, exit), so shift both boundaries by one calendar day.
+        rates = cash_returns(
+            date.fromisoformat(str(days[entry])) - timedelta(days=1),
+            date.fromisoformat(str(days[exit_day])) - timedelta(days=1),
+        )
+        for key, value in rates.items():
+            if value is not None:
+                references[key][j] = value
+    return references
+
+
+def _comparison(net: Vector, reference: Vector) -> Row:
+    paired = int(np.isfinite(reference).sum())
+    # No cherry-picking a smaller sample when a reference has a gap.
+    if not paired or paired != len(net):
+        return {"paired": paired, "mean": None, "excess": None, "beats": None}
+    return {
+        "paired": paired,
+        "mean": float(reference.mean()),
+        "excess": float((net - reference).mean()),
+        "beats": int((net > reference + 1e-12).sum()),
+    }
+
+
+def target_review(
+    days: Vector, events: dict[str, Vector], target: int, openings: Vector | None = None
+) -> Row:
+    """Split the same non-overlapping signals by observation day, never by exit.
+
+    The last 365 calendar days end at the pinned observation, even if newer data
+    was requested for a separate follow-up. The sample grid may start later.
+    """
+    first_recent = int(np.searchsorted(days, days[-1] - np.timedelta64(364, "D")))
+    references = _references(days, events, openings)
+
+    def segment(start: int, stop: int) -> Row:
+        signals = (events["day"] >= start) & (events["day"] < stop)
+        path = signals & events["path"]
+        confirmed = path & (events["confirm"] >= 0)
+        closed = signals & (events["status"] == "closed")
+        net = events["net"][closed]
+        hold = events["hold"][closed]
+        # _net computes a float ratio. Allow only machine noise at exact equality.
+        met = net >= target / 100 - 1e-12
+        return {
+            "start": str(days[start]),
+            "end": str(days[stop - 1]),
+            "last_signal": str(days[events["day"][signals][-1]]) if signals.any() else None,
+            "last_exit": str(days[events["exit"][closed][-1]]) if len(net) else None,
+            "total": int(signals.sum()),
+            "paths": int(path.sum()),
+            "touched": int((path & (events["touch"] >= 0)).sum()),
+            "confirmed": int(confirmed.sum()),
+            "closed": len(net),
+            "wins": int((net > 0).sum()),
+            "confirmed_closed": int(confirmed[closed].sum()),
+            "confirmed_met": int((confirmed[closed] & met).sum()),
+            "met": int(met.sum()),
+            "met_rate": float(met.mean()) if len(net) else None,
+            "mean_net": float(net.mean()) if len(net) else None,
+            "mean_hold": float(hold.mean()) if len(net) else None,
+            "mean_delta": float((net - hold).mean()) if len(net) else None,
+            "worst_net": float(net.min()) if len(net) else None,
+            "comparisons": {
+                key: _comparison(net, data[closed]) for key, data in references.items()
+            },
+        }
+
+    return {
+        "target": target,
+        "basis": "signal_day",
+        "benchmark": CLOCK,
+        "cash_version": CASH_VERSION,
+        "comparison_window": "entry_open_to_exit_open",
+        "all": segment(0, len(days)),
+        "recent": segment(first_recent, len(days)),
+        "earlier": segment(0, first_recent) if first_recent else None,
+    }

@@ -53,6 +53,8 @@ export interface Observation {
   pe: Rate; pb: Rate; risk: Rate; ret5: Rate; price: Rate; one_lot: Rate; turnover: Rate;
   link: string;
   history: Results;
+  target_review?: TargetReview;
+  flat_open?: TargetQuote;
   hold_win_rate: Rate;
   other_days?: Results;
   adverse_paths: number;
@@ -60,6 +62,31 @@ export interface Observation {
   examples: Example[];
   follow?: Pick<Example, "status" | "entry" | "target" | "exit_day" | "touch" | "confirmation" | "net" | "hold">;
 }
+export interface TargetPeriod {
+  start: string; end: string;
+  last_signal: string | null; last_exit: string | null;
+  total: number; paths: number; touched: number; confirmed: number;
+  closed: number; wins: number; confirmed_closed: number; confirmed_met: number;
+  met: number; met_rate: Rate; mean_net: Rate; mean_hold: Rate; mean_delta: Rate; worst_net: Rate;
+  comparisons: Record<"market" | "demand" | "treasury", { paired: number; mean: Rate; excess: Rate; beats: number | null }>;
+}
+export interface TargetReview {
+  target: number; basis: "signal_day";
+  benchmark: "000300.SH"; cash_version: string; comparison_window: "entry_open_to_exit_open";
+  all: TargetPeriod; recent: TargetPeriod; earlier: TargetPeriod | null;
+}
+export interface TargetRequest {
+  mode: "target"; entry_cents: number; target: number; budget: number; cost_model: "screen" | "single";
+}
+interface TargetSale {
+  price: number; sell_fees: number; profit: number; net: number; budget_return: number;
+}
+export type TargetQuote = TargetRequest & {
+  filled: false; verified: false; shares: number; one_lot: number;
+} & ({
+  status: "illustration"; invested: number; buy_fees: number; cash_left: number;
+  break_even: TargetSale; nominal: TargetSale; net_target: TargetSale;
+} | { status: "budget_short" });
 export interface Plan { sessions: number; target: number; budget: number }
 export interface Study extends Plan {
   mode: "study" | "scan";
@@ -117,8 +144,29 @@ export function completedRanking(query: Study, pages: Observations[]) {
   return ranked;
 }
 
-export const review = <T,>(body: Study | { mode: "evidence" }, signal?: AbortSignal) =>
+export const review = <T,>(body: Study | TargetRequest | { mode: "evidence" }, signal?: AbortSignal) =>
   fetchJSON<T>("/research/opportunities", { method: "POST", body: JSON.stringify(body), signal });
+
+/** Reject an old service returning a different study, price or cost model. */
+export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
+  if (quote?.mode !== "target" || quote.filled !== false || quote.verified !== false ||
+      quote.entry_cents !== body.entry_cents || quote.budget !== body.budget ||
+      quote.target !== body.target || quote.cost_model !== body.cost_model ||
+      !Number.isFinite(quote.one_lot) || quote.one_lot <= 0) return false;
+  if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget;
+  return quote.status === "illustration" && quote.shares > 0 && quote.shares % 100 === 0 &&
+    quote.invested > 0 && quote.invested <= body.budget && quote.cash_left >= 0 && quote.buy_fees >= 0 &&
+    [quote.break_even, quote.nominal, quote.net_target].every(sale =>
+      sale?.price > 0 && sale.sell_fees >= 0 && [sale.price, sale.sell_fees, sale.net, sale.profit, sale.budget_return].every(Number.isFinite)) &&
+    quote.nominal.price === targetPrice(body.entry_cents / 100, body.target) &&
+    quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100;
+}
+
+export async function quoteTarget(body: TargetRequest) {
+  const quote = await review<TargetQuote>(body);
+  if (!matchesTarget(quote, body)) throw new Error("opportunity_quote_mismatch");
+  return quote;
+}
 
 export function parseStocks(input: string): string[] {
   return [...new Set(input.toUpperCase().split(/[\s,，、;；]+/).filter(Boolean).map((code) =>

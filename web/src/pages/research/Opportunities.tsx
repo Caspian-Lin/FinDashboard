@@ -8,8 +8,11 @@ import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
-import { completedRanking, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
+import { completedRanking, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
+import { OpportunityBudgets } from "./OpportunityBudgets";
+import { TargetCalculator } from "./TargetCalculator";
+import { TargetHistory } from "./TargetHistory";
 import { SingleOpportunity } from "./SingleOpportunity";
 import { RankingTable } from "./SingleDecision";
 import { useStateLabel, useText } from "./opportunity-labels";
@@ -25,6 +28,12 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
     risk: t("波动", "Volatility"), overlap: t("与上次观察重叠", "Overlapping signal"),
   };
   const { history, examples } = item;
+  const preview = item.flat_open && item.price != null && matchesTarget(item.flat_open, {
+    mode: "target", cost_model: "screen", entry_cents: Math.round(item.price * 100),
+    target: plan.plan.target, budget: plan.plan.budget,
+  }) ? item.flat_open : undefined;
+  const netReview = item.target_review?.target === plan.plan.target && item.target_review.basis === "signal_day" &&
+    item.target_review.all.end === plan.as_of ? item.target_review : undefined;
   const asOf = (day: string) => "/research/symbol?" + new URLSearchParams({ symbol: item.symbol, date: day, release: plan.releases[0] });
   return <article className="space-y-2 border-t py-4 text-sm tabular-nums">
     <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -41,18 +50,35 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
       {t("五日", "5 sessions")} {pct(item.ret5)} · {t("20 日波动", "Volatility")} {pct(item.risk)} ·
       PE TTM {price(item.pe)} · PB {price(item.pb)} · {t("换手", "Turnover")} {pct(item.turnover)}
     </p>
-    {item.matched && !item.follow && item.price != null && <p>{t("若下一开盘价等于本日收盘，试算目标价", "If next open equals the close, hypothetical target")} ¥{price(targetPrice(item.price, plan.plan.target))} · {t("实际按次日参考价重算", "Recalculate at the next open")}</p>}
+    {item.matched && !item.follow && item.price != null && <>
+      <p>{t("若下一开盘价等于本日收盘，试算目标价", "If next open equals the close, hypothetical target")} ¥{price(targetPrice(item.price, plan.plan.target))}
+        {preview?.status === "illustration" && <>
+          {" · "}{t("按此卖出净收益", "Net if sold there")} {pct(preview.nominal.net)}
+          {" · "}<strong>{t("净赚 ", "For a net gain of ")}{plan.plan.target}%{t(" 至少需卖到", ", minimum sale")} ¥{price(preview.net_target.price)}</strong>
+        </>}
+        {" · "}{t("实际按次日参考价重算", "Recalculate at the next open")}</p>
+    </>}
+    {!drill && !item.follow && item.price != null && item.price > 0 &&
+      <TargetCalculator close={item.price} budget={plan.plan.budget} target={plan.plan.target} costModel="screen" preview={preview} />}
     {item.follow && <div className="space-y-1 bg-muted p-3 text-xs leading-relaxed">
       <strong>{t("查看后续", "Follow-up through")} {plan.follow_until} · {label(item.follow.status)}</strong>
       <p>{t("参考开盘", "Entry")} {price(item.follow.entry)} · {t("目标价", "Target")} {price(item.follow.target)} · {t("触价", "Touch")} {item.follow.touch ?? "—"} · {t("收盘确认", "Confirmation")} {item.follow.confirmation ?? "—"}</p>
       <p>{t("退出日", "Exited")} {item.follow.exit_day ?? "—"} · {t("净收益", "Net")} {pct(item.follow.net)} · {t("持有到期", "Hold")} {pct(item.follow.hold)}</p>
+      {item.follow.status === "closed" && item.follow.net != null && <p className="font-semibold">
+        {item.follow.net >= plan.plan.target / 100 - 1e-12
+          ? t("扣费后达到目标", "Met net target") : t("扣费后未达目标", "Missed net target")} · {plan.plan.target}%
+      </p>}
     </div>}
     {drill ? <Button variant="outline" size="sm" onClick={drill}>{t("查看这只股票的历史", "Study this stock")}</Button> : <>
-      <Rates data={history} />
-      <p className="text-xs leading-6 text-muted-foreground">{t("观察", "Signals")} {history.total} · {t("路径完整", "Paths")} {history.paths} · {t("完成退出", "Closed")} {history.closed} · {t("平均净收益", "Avg. net")} {pct(history.mean_net)} · {t("持有到期", "Hold")} {pct(history.mean_hold)}</p>
+      {netReview ? <TargetHistory report={netReview} /> : <Rates data={history} />}
+      <p className="text-xs leading-6 text-muted-foreground">{t("全期观察", "All signals")} {history.total} · {t("路径完整", "Paths")} {history.paths} · {t("完成退出", "Closed")} {history.closed} · {t("平均净收益", "Avg. net")} {pct(history.mean_net)} · {t("持有到期", "Hold")} {pct(history.mean_hold)}</p>
+      {netReview && <p className="text-xs leading-6 text-muted-foreground">
+        {t("全期收盘上涨", "Up at horizon, all")} {pct(history.up_rate)} · {t("触价", "Touch")} {pct(history.touch_rate)}
+        {" · "}{t("收盘确认", "Confirmed")} {pct(history.close_rate)} · {t("扣费盈利", "Net win")} {pct(history.win_rate)}
+      </p>}
       <p className="text-xs leading-6">{t("持有到期扣费盈利率", "Hold win rate")} {pct(item.hold_win_rate)} · {t("观察期最低价相对入场最大跌幅", "Worst low vs entry over full window")} {pct(item.worst_excursion)} ({item.adverse_paths})</p>
       {item.other_days && <p className="text-xs leading-6 text-muted-foreground">{t("同股合格但未触发的其他日期", "Other eligible dates for this stock")} · {item.other_days.closed} {t("笔完成", "completed")} · {t("盈利率", "Win rate")} {pct(item.other_days.win_rate)} · {t("平均净收益", "Avg. net")} {pct(item.other_days.mean_net)}</p>}
-      {history.closed < 30 && <p>{t("完整记录少于 30 笔，个股比例容易受单次涨跌影响。", "Fewer than 30 complete cases. One move can materially change the rate.")}</p>}
+      {!netReview && history.closed < 30 && <p>{t("完整记录少于 30 笔，个股比例容易受单次涨跌影响。", "Fewer than 30 complete cases. One move can materially change the rate.")}</p>}
       {examples.length > 0 && <details>
         <summary className="cursor-pointer py-2 font-medium">{t("最近的观察记录", "Recent cases")} ({examples.length})</summary>
         <ol className="divide-y text-xs">
@@ -85,6 +111,7 @@ function RankedScreen({ page, ranked, drill }: {
       <p className="leading-6">{t("若下一开盘价等于收盘价", "If next open equals the close")} ¥{price(first.close)}{t("，", ", ")}
         {t("试算目标价", "hypothetical target")} <strong>¥{price(targetPrice(first.close, page.plan.target))}</strong>
         {" · "}{t("按实际参考开盘价重算", "Recalculate at the next open")}</p>
+      <TargetCalculator close={first.close} budget={page.plan.budget} target={page.plan.target} costModel="screen" />
       <Button className="min-h-11 sm:min-h-9" variant="outline" onClick={() => drill(first.symbol, page)}>
         {t("复盘首位股票", "Study the top stock")}
       </Button>
@@ -177,6 +204,7 @@ function StockLookup() {
   const [params, navigate] = useSearchParams();
   const location = useLocation();
   const request = requestFrom(params, location.state?.budget ?? 5000);
+  const [budget, setBudget] = useState(String(request?.budget ?? 5000));
   const [invalid, setInvalid] = useState(false);
   // Individual screens keep their own parameters and do not change the fixed account study.
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -199,6 +227,7 @@ function StockLookup() {
   };
   return <div className="space-y-4">
     <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与 D、O 两个单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from studies D and O.")}</p>
+    <TargetCalculator budget={request?.budget ?? 5000} target={request?.target ?? 5} costModel="screen" />
     <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit}>
       <div className="grid min-w-0 grid-cols-3 gap-2 text-xs sm:gap-3 sm:text-sm md:grid-cols-6 xl:grid-cols-[2fr_1.2fr_1fr_1fr_1fr] [&_label]:min-w-0 [&_label]:space-y-1.5">
         <label className="col-span-3 xl:col-span-1"><span>{t("股票代码，最多 20 只", "Stock codes, up to 20")}</span>
@@ -206,7 +235,7 @@ function StockLookup() {
         <label className="col-span-3 xl:col-span-1"><span>{t("截至日，默认最新共同日期", "As of, latest shared date")}</span>
           <Input type="date" name="date" defaultValue={request?.as_of ?? ""} /></label>
         <label className="md:col-span-2 xl:col-span-1"><span>{t("单笔预算（元）", "Budget (CNY)")}</span>
-          <Input type="number" name="budget" required min={1} max={500000} defaultValue={request?.budget ?? 5000} /></label>
+          <Input type="number" name="budget" required min={1} max={500000} value={budget} onChange={event => setBudget(event.target.value)} /></label>
         <label className="md:col-span-2 xl:col-span-1"><span>{t("交易日", "Sessions")}</span>
           <select name="sessions" className="block h-9 w-full rounded-md border border-input bg-background px-2" defaultValue={request?.sessions ?? 10}>
             {[5, 10, 20].map(n => <option key={n}>{n}</option>)}
@@ -214,6 +243,10 @@ function StockLookup() {
         <label className="md:col-span-2 xl:col-span-1"><span>{t("止盈试算（%）", "Target (%)")}</span>
           <Input type="number" name="target" required min={1} max={30} defaultValue={request?.target ?? 5} /></label>
       </div>
+      <OpportunityBudgets value={budget} choose={setBudget} />
+      {request && Number(budget) !== request.budget && <p role="status" className="text-xs">
+        {t("下方仍是上次预算的结果。请重新复盘或扫描以更新手数、筛选和收益。", "Results still use the previous budget. Review or scan again to update lots, eligibility and returns.")}
+      </p>}
       {invalid && <p role="alert">{t("请输入 1–20 个主板股票代码，用逗号或空格分开。", "Enter 1–20 main-board codes separated by commas or spaces.")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" value="study" className="min-h-11 sm:min-h-9"><Search className="mr-2 size-4" aria-hidden />{t("复盘这些股票", "Review stocks")}</Button>
@@ -252,6 +285,7 @@ function HistoricalEvents() {
 
 export default function Opportunities() {
   const t = useText();
+  const location = useLocation();
   const [params, navigate] = useSearchParams();
   const mode = params.get("mode");
   const tab = mode === "evidence" ? mode : mode === "explore" || mode === "scan" || mode === "study" ? "explore" : "single";
@@ -266,7 +300,7 @@ export default function Opportunities() {
         <TabsTrigger value="evidence">{t("历史信号统计", "Signal history")}</TabsTrigger>
       </TabsList>
       <TabsContent className="mt-4" value="single"><SingleOpportunity /></TabsContent>
-      <TabsContent className="mt-4" value="explore"><StockLookup /></TabsContent>
+      <TabsContent className="mt-4" value="explore"><StockLookup key={location.key} /></TabsContent>
       <TabsContent className="mt-4" value="evidence"><HistoricalEvents /></TabsContent>
     </Tabs>
   </PageContainer>;

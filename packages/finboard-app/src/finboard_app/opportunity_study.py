@@ -23,6 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_app.opportunity_comparison import capital_ledger, comparison
 from finboard_app.opportunity_ranking import SCAN_RANKS
+from finboard_app.opportunity_targets import (
+    CostModel,
+    benchmark_openings,
+    target_quote,
+    target_review,
+)
 from finboard_app.single_account_metrics import attach_terms, enrich_single
 from finboard_backtest.opportunities import (
     COST,
@@ -34,7 +40,7 @@ from finboard_backtest.opportunities import (
     independent,
     summary,
 )
-from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, eligible_stock
+from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, Vector, eligible_stock
 from finboard_backtest.single_rank import RankSignal
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import (
@@ -60,7 +66,7 @@ ROUTE = "/research/opportunities"
 
 class OpportunityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["evidence", "study", "scan"] = "evidence"
+    mode: Literal["evidence", "study", "scan", "target"] = "evidence"
     symbols: tuple[Stock, ...] = Field(default=(), max_length=20)
     as_of: date | None = None
     follow_until: date | Literal["latest"] | None = None
@@ -70,9 +76,22 @@ class OpportunityRequest(BaseModel):
     sessions: Literal[5, 10, 20] = 10
     target: int = Field(5, ge=1, le=30, strict=True)
     offset: int = Field(0, ge=0, le=100000, strict=True)
+    entry_cents: int | None = Field(None, ge=1, le=100000000, strict=True)
+    cost_model: CostModel | None = None
 
     @model_validator(mode="after")
     def scope(self) -> OpportunityRequest:
+        if self.mode == "target":
+            if (
+                self.entry_cents is None
+                or self.cost_model is None
+                or self.as_of
+                or self.releases
+                or self.sessions != 10
+            ):
+                raise ValueError("opportunity_target_scope")
+        elif self.entry_cents is not None or self.cost_model is not None:
+            raise ValueError("opportunity_target_scope")
         if (self.mode == "study") != bool(self.symbols) or len(set(self.symbols)) != len(
             self.symbols
         ):
@@ -370,7 +389,9 @@ def number(value: float) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
+def _review(
+    t: Tape, p: Plan, rule: str, *, scan: bool, openings: Vector | None = None
+) -> Row | None:
     f = features(t, p)
     flags = f.mask(rule)
     if scan and not flags[-1]:
@@ -409,6 +430,15 @@ def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
     }
     if scan:
         return result
+
+    result["target_review"] = target_review(t.days, scored, p.target, openings)
+    if hit:
+        result["flat_open"] = target_quote(
+            entry_cents=round(float(price) * 100),
+            budget=p.budget,
+            target=p.target,
+            cost_model="screen",
+        )
 
     # Paired counterfactuals for this stock, never substituted for the market-wide evidence.
     closed = scored["status"] == "closed"
@@ -502,6 +532,7 @@ def inspect_sample(
     rows: list[Row] = []
     missing: list[str] = []
     rid = sample.bars.release_id
+    openings = None if scan else benchmark_openings(sample)
 
     def review(code: str) -> tuple[Tape | None, Row | None]:
         try:
@@ -510,7 +541,7 @@ def inspect_sample(
             if str(exc) == "opportunity_main_board_only" or isinstance(exc, ReleaseCapabilityError):
                 return None, None
             raise
-        row = _review(tape, plan, rule, scan=scan)
+        row = _review(tape, plan, rule, scan=scan, openings=openings)
         return tape, row
 
     # Map preserves page order. Thread count and input batch are both capped.
@@ -550,6 +581,7 @@ def inspect_sample(
                     )
             if future is not None and row["matched"]:
                 row["follow"] = _follow(tape, future.read(code), plan)
+                row.pop("flat_open", None)
             rows.append(row)
     releases = [sample.bars, sample.metrics, sample.execution]
     keys = [r.release_id for r in releases]
@@ -659,6 +691,12 @@ def study(
 
 
 async def opportunities(session: AsyncSession, q: OpportunityRequest) -> Row:
+    if q.mode == "target":
+        if q.entry_cents is None or q.cost_model is None:
+            raise ValueError("opportunity_target_scope")
+        return target_quote(
+            entry_cents=q.entry_cents, budget=q.budget, target=q.target, cost_model=q.cost_model
+        )
     if q.mode == "evidence":
         return evidence()
     anchors = await resolve(session, q)

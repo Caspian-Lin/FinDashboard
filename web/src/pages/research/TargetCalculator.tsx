@@ -1,0 +1,141 @@
+import { useState, type FormEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ApiError } from "@/lib/api";
+import { matchesTarget, pct, price, quoteTarget, type TargetQuote, type TargetRequest } from "@/lib/opportunities";
+import { useText } from "./opportunity-labels";
+import { OpportunityBudgets } from "./OpportunityBudgets";
+
+// The event study applies charges smaller than a cent. Rounding an unaffordable
+// lot down to the nearest cent would make the budget warning self-contradictory.
+const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
+  const t = useText();
+  if (quote.status === "budget_short") return <p role="status" className="text-sm">
+    {t("预算不足一手。含买入费用，100 股需", "Below one lot. Including costs, 100 shares need")} ¥{money.format(quote.one_lot)}
+  </p>;
+  const { target, nominal, break_even, net_target } = quote;
+  const gap = close != null && Math.abs(quote.entry_cents - Math.round(close * 100)) * 100 > Math.round(close * 100) * 3;
+  const cases = [
+    { label: t("保本最低卖价", "Break-even sale"), sale: break_even },
+    { label: t("股价涨 " + target + "%", "Price up " + target + "%"), sale: nominal },
+    { label: t("净赚 " + target + "% 的最低卖价", "Minimum for " + target + "% net"), sale: net_target },
+  ];
+  return <div className="space-y-2 tabular-nums" role="status">
+    {gap && <p className="font-medium">{t(
+      "与观察日收盘价相差超过 3%，按原规则不会入场。下方仅展示成本影响。",
+      "Gap above 3% from the observed close. The study would skip entry. Costs shown for illustration.",
+    )}</p>}
+    <p className="text-xs leading-5">{quote.shares.toLocaleString("en-US")} {t("股", "shares")}
+      {" · "}{t("含费投入", "Invested")} ¥{money.format(quote.invested)}
+      {" · "}{t("买入费用", "Entry costs")} ¥{money.format(quote.buy_fees)}
+      {" · "}{t("剩余现金", "Cash left")} ¥{money.format(quote.cash_left)} ({pct(quote.cash_left / quote.budget)})</p>
+    <dl className="divide-y border-y">
+      {cases.map(({ label, sale }) => <div key={label} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 py-2">
+        <dt className="font-medium">{label}</dt>
+        <dd className="text-base font-semibold">¥{price(sale.price)}</dd>
+        <dd className="col-span-2 flex flex-wrap gap-x-3 text-xs leading-5">
+          <strong>{t("投入净收益", "Net on invested")} {pct(sale.net)}</strong>
+          <span>{t("预算收益", "On budget")} {pct(sale.budget_return)}</span>
+          <span>{t("净盈亏", "Net P/L")} ¥{money.format(sale.profit)}</span>
+          <span>{t("卖出费用", "Exit costs")} ¥{money.format(sale.sell_fees)}</span>
+        </dd>
+      </div>)}
+    </dl>
+    <p className="text-xs leading-5 text-muted-foreground">{t(
+      "投入净收益以含费买入金额为分母，预算收益还计入闲置现金。假设全部股份按所示价格一次卖出。触价或收盘确认后，实际退出价仍可能更低。",
+      "Net return uses the entry outlay including costs. Budget return includes idle cash. Each case assumes a single sale of all shares. A later exit can be lower than a touch or closing signal.",
+    )}</p>
+  </div>;
+}
+
+interface Props {
+  close?: number;
+  budget: number;
+  target: number;
+  costModel: TargetRequest["cost_model"];
+  preview?: TargetQuote;
+}
+
+export function TargetCalculator({ close, budget, target, costModel, preview }: Props) {
+  const t = useText();
+  const quote = useMutation({ mutationFn: quoteTarget, retry: false, gcTime: 0 });
+  const [edited, setEdited] = useState(false);
+  const [cash, setCash] = useState(String(budget));
+  const [error, setError] = useState<"entry" | "budget" | "target" | null>(null);
+  const initial = !edited && close != null && preview && matchesTarget(preview, {
+    mode: "target", cost_model: costModel, entry_cents: Math.round(close * 100), budget, target,
+  }) ? preview : undefined;
+  const current = quote.data ?? initial;
+  const update = () => {
+    // Detach from an in-flight request too. Its result belongs to the old inputs.
+    quote.reset();
+    setError(null);
+    setEdited(true);
+  };
+  const calculate = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const entry = String(values.get("entry")).trim();
+    const budgetValue = cash.trim();
+    const targetValue = String(values.get("target")).trim();
+    const cents = Math.round(Number(entry) * 100);
+    if (!/^\d+(\.\d{1,2})?$/.test(entry) || cents < 1 || cents > 100000000) return setError("entry");
+    if (!/^\d+$/.test(budgetValue) || +budgetValue < 1 || +budgetValue > 500000) return setError("budget");
+    if (!/^\d+$/.test(targetValue) || +targetValue < 1 || +targetValue > 30) return setError("target");
+    setEdited(true);
+    quote.mutate({ mode: "target", cost_model: costModel, entry_cents: cents, budget: +budgetValue, target: +targetValue });
+  };
+  const unsupported = quote.error instanceof ApiError && [400, 404, 422].includes(quote.error.status);
+  const heading = close == null
+    ? t("按入场价试算保本和净收益目标", "Calculate break-even and net targets")
+    : t("调整入场价，查看保本和净收益目标", "Change entry price and check net targets");
+  return <details className="min-w-0 text-sm">
+    <summary className="cursor-pointer py-2.5 font-medium text-primary">{heading}</summary>
+    <div className="max-w-3xl space-y-3 pb-3">
+      <p className="text-xs leading-5 text-muted-foreground">{t(
+        "按 100 股整手试算。调整参数只影响下方结果，不改变历史筛查或持仓。",
+        "Uses 100-share lots. Changing these values leaves the historical screen and holdings untouched.",
+      )}</p>
+      <form className="space-y-2" autoComplete="off" onChange={update} onSubmit={calculate} noValidate>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] items-end gap-2 text-xs [&_label]:min-w-0 [&_label]:space-y-1">
+          <label><span>{t("参考入场价（元）", "Entry (CNY)")}</span>
+            <Input className="h-11 sm:h-9" name="entry" inputMode="decimal"
+              defaultValue={close?.toFixed(2)} aria-invalid={error === "entry"} placeholder={t("输入价格", "Enter price")} /></label>
+          <label><span>{t("可用预算（元）", "Budget (CNY)")}</span>
+            <Input className="h-11 sm:h-9" name="budget" inputMode="numeric"
+              value={cash} onChange={event => setCash(event.target.value)} aria-invalid={error === "budget"} /></label>
+          <label><span>{t("目标收益（%）", "Return goal (%)")}</span>
+            <Input className="h-11 sm:h-9" name="target" inputMode="numeric"
+              defaultValue={target} aria-invalid={error === "target"} /></label>
+          <Button type="submit" variant="outline" className="h-11 sm:h-9" disabled={quote.isPending}>
+            {quote.isPending ? t("计算中…", "Calculating…") : t("计算卖价", "Calculate")}
+          </Button>
+        </div>
+        <OpportunityBudgets value={cash} choose={value => {
+          if (value === cash) return;
+          update();
+          setCash(value);
+          if (current) quote.mutate({
+            mode: "target", cost_model: costModel, entry_cents: current.entry_cents, target: current.target, budget: Number(value),
+          });
+        }} />
+        {error && <p role="alert" className="text-xs">{error === "entry"
+          ? t("请输入 0.01 至 1,000,000 元的价格，最多两位小数。", "Enter ¥0.01 to ¥1,000,000, up to two decimals.")
+          : error === "budget" ? t("预算须为 1 至 500,000 的整数。", "Enter a whole budget from 1 to 500,000.")
+          : t("目标收益须为 1 至 30 的整数百分比。", "Enter a whole percentage from 1 to 30.")}</p>}
+      </form>
+      {quote.isError && <p role="alert">{unsupported
+        ? t("当前服务不支持此试算，请核对版本与输入。", "Check the service version and inputs. This calculation is unavailable.")
+        : t("无法核对试算结果，请重新计算。", "Could not verify the result. Recalculate to try again.")}</p>}
+      {current && <QuoteResult quote={current} close={close} />}
+      <p className="text-xs leading-5 text-muted-foreground">{costModel === "single"
+        ? t("单持仓费用。每边含 0.001% 过户费，单边费用按分结算。", "Single-account costs include 0.001% transfer per side, rounded to cents per side.")
+        : t("规则 C 费用。不计过户费，计算保留分以下费用。", "Rule C excludes transfer fees and keeps sub-cent charges.")}
+        {" "}{t("佣金双边 0.03%，每边最低 5 元。滑点每边 0.1%，卖出税 0.1%。未计分红送转、排队与冲击。",
+          "Commission 0.03% (¥5 minimum) and slippage 0.1% each way, plus 0.1% sell tax. Excludes distributions, queueing and market impact.")}</p>
+    </div>
+  </details>;
+}
