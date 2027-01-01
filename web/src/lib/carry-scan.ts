@@ -28,21 +28,21 @@ function fourStrings(values: string[]) {
 }
 
 /** Only a final, contiguous scan of one frozen set can yield an account D ranking. */
-export async function scanCarry(signal: AbortSignal, progress: (state: CarryProgress) => void, budget = 5000) {
+export async function scanCarry(signal: AbortSignal, progress: (state: CarryProgress) => void, budget = 5000, asOf = "") {
   let first: CarryPage | undefined;
   let offset = 0;
   while (!signal.aborted) {
     const page = await fetchJSON<CarryPage>("/research/opportunities/carry-scan", {
       method: "POST",
       body: JSON.stringify({
-        ...(first ? { offset, as_of: first.as_of, releases: first.releases } : {}),
+        ...(first ? { offset, as_of: first.as_of, releases: first.releases } : asOf ? { as_of: asOf } : {}),
         ...(budget === 5000 ? {} : { budget }),
       }),
       signal,
     });
     signal.throwIfAborted();
     first ??= page;
-    if (!page?.as_of || (page.budget ?? 5000) !== budget || page.receipt !== first.receipt ||
+    if (!page?.as_of || (asOf && page.as_of !== asOf) || (page.budget ?? 5000) !== budget || page.receipt !== first.receipt ||
         page.verified !== false || page.total !== first.total || page.as_of !== first.as_of ||
         !fourStrings(page.releases) || !fourStrings(page.checksums) ||
         page.releases.some((id, i) => first!.releases[i] !== id || first!.checksums[i] !== page.checksums[i])) {

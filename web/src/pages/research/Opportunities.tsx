@@ -8,6 +8,7 @@ import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
+import { dataHref } from "@/lib/data-links";
 import { completedRanking, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
 import { ObservedProgress, PairingNote } from "./ObservedProgress";
@@ -17,6 +18,11 @@ import { TargetHistory } from "./TargetHistory";
 import { SingleOpportunity } from "./SingleOpportunity";
 import { RankingTable } from "./SingleDecision";
 import { useStateLabel, useText } from "./opportunity-labels";
+
+function coverageLink(symbol: string, day?: string | null) {
+  const lookup = dataHref({ tab: "datasets", view: "instruments", lookup: symbol });
+  return day ? lookup + "&" + new URLSearchParams({ lookupStart: day, lookupEnd: day }) : lookup;
+}
 
 function StockRow({ item, plan, drill }: { item: Observation; plan: Observations; drill?: () => void }) {
   const t = useText();
@@ -180,7 +186,8 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
     {isFetching && <p role="status">{t("正在校验数据并读取历史行情，首次查询可能需要几秒…", "Checking releases and reading quotes…")}</p>}
     {isError && <div role="alert" className="flex flex-wrap items-center gap-3">
       {errorText}
-      <Link to="/data?tab=datasets" className="text-primary underline">{t("查看数据", "Local data")}</Link>
+      <Link to={query.symbols.length === 1 ? coverageLink(query.symbols[0], query.as_of) : "/data?tab=datasets"}
+        className="text-primary underline">{t("查看数据", "Local data")}</Link>
       <Button variant="outline" onClick={() => first ? void fetchNextPage() : void data.refetch()}>{t("重试", "Retry")}</Button>
     </div>}
     {first && <>
@@ -198,7 +205,17 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
         {hasNextPage && !auto && <Button disabled={isFetching} variant="outline" onClick={() => void fetchNextPage()}>{t("下一批", "Next batch")}</Button>}
         {hasNextPage && <Button variant="outline" onClick={() => setAuto(!auto)}>{auto ? t("本批后暂停", "Pause after batch") : t("继续扫描余下股票", "Scan remaining stocks")}</Button>}
       </div>}
-      {missing.length > 0 && <details><summary className="cursor-pointer py-2">{t("不在主板或缺少发布记录", "Unavailable or outside universe")} ({missing.length})</summary><p className="break-words">{missing.join(" / ")}</p></details>}
+      {missing.length > 0 && <details>
+        <summary className="cursor-pointer py-2">{t("不在主板或缺少发布记录", "Unavailable or outside universe")} ({missing.length})</summary>
+        <p className="text-xs leading-5 text-muted-foreground">{t(
+          "点代码核对观察日有哪些数据发布。数据覆盖不代表符合筛选资格。",
+          "Open a symbol to check releases on the observation date. Coverage does not imply eligibility.",
+        )}</p>
+        <div className="flex flex-wrap gap-x-3">{missing.slice(0, 20).map(code => (
+          <Link key={code} to={coverageLink(code, first.as_of)} className="inline-flex min-h-11 items-center text-primary underline">{code}</Link>
+        ))}</div>
+        {missing.length > 20 && <p className="break-words">{missing.slice(20).join(" / ")}</p>}
+      </details>}
       {!items.length && <p>{hasNextPage || query.offset > 0 ? t("已查范围内没有匹配，尚未覆盖全市场。", "No matches in this subset.") : t("本次未找到符合条件的股票。", "No matches in this request.")}</p>}
       {query.mode === "scan" && items.length > 0 && <>
         {ranked ? <RankedScreen page={first} ranked={ranked} drill={drill} />

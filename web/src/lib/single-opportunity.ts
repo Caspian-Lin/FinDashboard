@@ -16,10 +16,15 @@ export function studyFrom(params: URLSearchParams): SingleStudy {
   return study === "original" || (!study && params.has("date")) ? "original" : "carry";
 }
 
-export function studyLink(study: SingleStudy, date: string, watch = false, budget = 5000) {
+export function studyLink(study: SingleStudy, date: string, watch = false, budget = 5000, review?: URLSearchParams, rankDate = "") {
   const params = new URLSearchParams({ mode: "single", study, date });
   if (watch) params.set("watch", "1");
   if (budget !== 5000) params.set("capital", String(budget));
+  for (const key of ["interval", "index"]) {
+    const value = review?.get(key);
+    if (value && value.length <= 24) params.set(key, value);
+  }
+  if (watch && rankDate) params.set("rankDate", rankDate);
   return "/research/opportunities?" + params;
 }
 
@@ -27,15 +32,16 @@ export interface ReviewWindow {
   anchor: string; end: string; net: number; drawdown: number;
   indices: Record<string, Rate>;
   cash: { demand: Rate; treasury: Rate };
-  closed: number; won: number; confirmed: number; met: number;
+  closed: number; won: number; confirmed: number; met: number; met_on_cash?: number;
 }
 
 export interface CapitalSummary {
   budget: number; net: number; recent: number; drawdown: number; stress: number;
-  signals: number; fees: number; closed: number; met: number; issues: number;
+  signals: number; fees: number; closed: number; met: number; met_on_cash?: number; issues: number;
   execution: {
     bought: number; below_min_commission: number; mean_unspent: Rate; fee_per_turnover: Rate;
     days_with_lot_exclusions: number; excluded_stock_days: number; budget_skips: number;
+    fills?: number; minimum_charged?: number; minimum_premium?: number;
   };
 }
 

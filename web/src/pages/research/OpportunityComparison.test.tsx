@@ -4,30 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { scanCarry } from "@/lib/carry-scan";
-import { openingCapital, singleReport, type ComparisonReport, type ReviewWindow } from "@/lib/single-opportunity";
+import { openingCapital, singleReport } from "@/lib/single-opportunity";
+import { comparison } from "@/test/opportunity-comparison";
 import { carryBatch, carryFixture } from "@/test/single-report";
 import { quote50k } from "@/test/target-quote";
 import Opportunities from "./Opportunities";
 
 afterEach(() => vi.unstubAllGlobals());
-
-const period: ReviewWindow = {
-  anchor: "2023-01-02", end: "2024-01-10", net: -0.0391, drawdown: 0.055,
-  indices: { "000300.SH": -0.1002, "000905.SH": 0.011, "000852.SH": 0, "000001.SH": null },
-  cash: { demand: 0.0005, treasury: 0.012 }, closed: 1, won: 1, confirmed: 0, met: 1,
-};
-const comparison: ComparisonReport = {
-  release: "frozen-bars", version: "opportunity_comparison_v1", checksum: "frozen", cash_version: "cn_cash_v1",
-  windows: {
-    all: period, "12m": period, "2024": { ...period, anchor: "2023-12-29", net: 0.04 },
-    prior_12m: { ...period, net: 0.05, closed: 0, met: 0, won: 0, anchor: "2022-01-01", end: period.anchor },
-  },
-  capital_options: [5000, 10000, 50000, 100000, 200000].map(budget => ({
-    budget, net: -0.0391, recent: -0.0391, drawdown: 0.055, stress: -0.08, signals: 2, fees: 40,
-    closed: 1, met: 1, issues: 0, execution: { bought: 2, below_min_commission: 0, mean_unspent: 0.05,
-      fee_per_turnover: 0.0019, days_with_lot_exclusions: 1, excluded_stock_days: 2, budget_skips: 0 },
-  })),
-};
 
 function Route() {
   return <output data-testid="location">{useLocation().search}</output>;
@@ -63,7 +46,7 @@ it("区间以冻结截止日为准，切换指数、本金、逐笔记录后保�
   show();
   const panel = within(await screen.findByRole("region", { name: "同期有效性复核" }));
   expect(panel.getByText(/虽跑赢指数，账户仍亏损/)).toBeVisible();
-  expect(panel.getByText("+6.11")).toBeVisible();
+  expect(panel.getByText("+6.11", { selector: "span.font-medium" })).toBeVisible();
   expect(panel.getByText("+1.20%", { selector: "span" })).toBeVisible();
   await user.selectOptions(screen.getByLabelText("对照指数"), "000905.SH");
   expect(panel.getByText(/低于短期国债/)).toBeVisible();
@@ -82,6 +65,23 @@ it("区间以冻结截止日为准，切换指数、本金、逐笔记录后保�
   expect(screen.getByTestId("location")).toHaveTextContent("capital=10000");
   expect(screen.getByTestId("location")).toHaveTextContent("interval=2024");
   expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("滚动年度可核对负差值和全额现金达标，不将重叠窗口描述为胜率", async () => {
+  const user = userEvent.setup();
+  const requests = vi.fn(async () => Response.json({ ...carryFixture, comparison }));
+  vi.stubGlobal("fetch", requests);
+  show("?mode=single&study=carry");
+  await user.click(await screen.findByText(/比较五档本金的成本/));
+  expect(screen.getByText(/3 次买卖中/)).toHaveTextContent("¥7.39");
+  const panel = within(screen.getByRole("region", { name: "同期有效性复核" }));
+  expect(panel.getByText(/按买前全部现金/)).toHaveTextContent("全部现金 0 / 1");
+  await user.click(panel.getByText(/2 个窗口中，1 个跑赢/));
+  expect(panel.getByText(/相邻窗口重叠/)).toBeVisible();
+  await user.click(panel.getByRole("button", { name: /2023-12 · -3.98/ }));
+  expect(panel.getByLabelText("比较区间")).toHaveValue("rolling_2023-12");
+  expect(panel.getByText("2022-12-30 – 2023-12-29")).toBeVisible();
+  expect(requests).toHaveBeenCalledTimes(1);
 });
 
 it("低频方案区分连续资金、近期重算、零达标与未完成", async () => {

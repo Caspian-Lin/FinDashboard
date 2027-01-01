@@ -16,8 +16,9 @@ function difference(net: number, other?: Rate) {
   return (delta > 0 ? "+" : "") + delta.toFixed(2);
 }
 
-function outcome(row: ReviewWindow) {
-  return row.closed ? row.met + " / " + row.closed : "—";
+function outcome(row: ReviewWindow, cash = false) {
+  const count = cash ? row.met_on_cash : row.met;
+  return row.closed && count != null ? count + " / " + row.closed : "—";
 }
 
 export function CapitalComparison({ options, current, choose }: {
@@ -42,32 +43,41 @@ export function CapitalComparison({ options, current, choose }: {
       <summary className="cursor-pointer py-1 text-sm font-medium text-primary">
         {t("比较五档本金的成本和表现", "Compare costs and returns at five starting balances")}
       </summary>
+      {e.minimum_premium != null && <p className="mb-2 text-xs leading-5">{t(
+        `本档 ${e.fills} 次买卖中，${e.minimum_charged} 次按最低 5 元计佣金。按相同成交额、未取整费用估算，比单纯按万三多付 ¥${formatCurrency(e.minimum_premium)}。这是费用差额，未计入复利影响。`,
+        `The ¥5 minimum applied to ${e.minimum_charged} of ${e.fills} fills. Before rounding, this added ¥${formatCurrency(e.minimum_premium)} over 0.03% of the same trades. Compounding effects are excluded.`,
+      )}</p>}
       <Table className={tableStyle} aria-label={t("五档起始资金比较", "Five starting balances")}>
         <thead className="bg-muted"><tr>
           <th scope="col" className="text-left">{t("初始资金", "Start")}</th>
           <th scope="col">{t("近 12 个月", "Last 12m")}</th>
           <th scope="col">{t("累计净收益", "Net return")}</th>
           <th scope="col">{t("最大回撤", "Drawdown")}</th>
+          <th scope="col">{t("按投入达标", "Met on invested")}</th>
+          <th scope="col">{t("按全部现金达标", "Met on cash")}</th>
           <th scope="col">{t("双倍成本收益", "2× cost return")}</th>
           <th scope="col">{t("最低佣金 / 买入", "Min. fee / buys")}</th>
           <th scope="col">{t("平均现金余量", "Cash left")}</th>
           <th scope="col">{t("成本 / 成交额", "Cost / turnover")}</th>
           <th scope="col">{t("一手受限日", "Lot exclusions")}</th>
         </tr></thead>
-        <tbody>{options.map(({ budget, net, recent, stress, drawdown, signals, issues, execution: x }) =>
+        <tbody>{options.map(({ budget, net, recent, stress, drawdown, met, closed, met_on_cash, signals, issues, execution: x }) =>
           <tr key={budget} className={cn(budget === current && "bg-accent font-semibold")}>
             <th scope="row" className="text-left"><button className="min-h-9 text-primary underline underline-offset-4"
               type="button" aria-pressed={budget === current} onClick={() => choose(budget)}>¥{formatCurrency(budget, 0)}</button>
               {issues > 0 && t(" 有缺口", " Gaps")}</th>
-            <td>{formatPercent(recent)}</td><td>{formatPercent(net)}</td><td>{pct(drawdown)}</td><td>{formatPercent(stress)}</td>
+            <td>{formatPercent(recent)}</td><td>{formatPercent(net)}</td><td>{pct(drawdown)}</td>
+            <td>{closed ? met + " / " + closed : "—"}</td>
+            <td>{closed && met_on_cash != null ? met_on_cash + " / " + closed : "—"}</td>
+            <td>{formatPercent(stress)}</td>
             <td>{x.below_min_commission} / {x.bought}</td><td>{pct(x.mean_unspent)}</td>
             <td>{x.fee_per_turnover == null ? "—" : (x.fee_per_turnover * 100).toFixed(3) + "%"}</td>
             <td>{x.days_with_lot_exclusions} / {signals}</td>
           </tr>)}</tbody>
       </Table>
       <p className="py-2 text-xs leading-5 text-muted-foreground">{t(
-        `本档有 ${e.excluded_stock_days} 个股票日因买不起一手被排除，次日开盘资金不足 ${e.budget_skips} 次。各档独立筛选、买整手、滚动可用现金。余量按每次买入后剩余现金占买入前现金的比例平均。成交额含买卖两边，成本含滑点。除近 12 个月外均为全期。未模拟大额成交冲击。`,
-        `${e.excluded_stock_days} stock-days excluded by the lot minimum, ${e.budget_skips} skips for insufficient cash at the open. Each balance reruns selection, lots and cash. Cash left is the mean fraction of pre-entry cash unspent. Turnover covers both sides. Costs include slippage. Full history except the 12m column. Market impact is not modeled.`,
+        `在本档 ${selected.signals} 个选股日中，${e.excluded_stock_days} 个股票日因买不起一手被排除，次日开盘资金不足 ${e.budget_skips} 次。各档独立筛选、买整手、滚动可用现金。两列达标数均以平仓笔数为分母，分别按含费投入和买入前全部现金计算单笔净收益。余量取每次买入后剩余现金占买入前现金的平均比例。成交额含买卖两边，成本含滑点。除近 12 个月外均为全期。未模拟大额成交冲击。`,
+        `On ${selected.signals} selection days, ${e.excluded_stock_days} stock-days were excluded by the lot minimum. ${e.budget_skips} skips for insufficient cash at the open. Each balance reruns selection, lots and cash. Targets count closed trades using either entry outlay with fees or all cash before each buy. Cash left is the mean fraction of pre-entry cash unspent. Turnover covers both sides. Costs include slippage. Full history except the 12m column. Market impact is not modeled.`,
       )}</p>
     </details>
   </section>;
@@ -106,6 +116,56 @@ function ReferenceBars({ row, index, label }: { row: ReviewWindow; index: string
   </div>;
 }
 
+function RollingYear({ rows, index, label, selected, choose }: {
+  rows: [string, ReviewWindow][]; index: string; label: string; selected: string; choose: (id: string) => void;
+}) {
+  const t = useText();
+  const comparable = rows.filter(([, w]) => w.indices[index] != null);
+  if (!comparable.length) return null;
+  const deltas = rows.map(([, w]) => {
+    const market = w.indices[index];
+    return market == null ? null : w.net - market;
+  });
+  const magnitude = Math.max(0.0001, ...deltas.map(d => Math.abs(d ?? 0)));
+  const ahead = deltas.filter(d => d != null && d > 0).length;
+  const bonds = rows.filter(([, w]) => w.cash.treasury != null);
+  const aboveBonds = bonds.filter(([, w]) => w.net > (w.cash.treasury ?? Infinity)).length;
+  return <details className="group" open={selected.startsWith("rolling_") || undefined}>
+    <summary className="cursor-pointer py-1 text-primary">{t(
+      `逐月看过去一年 · ${comparable.length} 个窗口中，${ahead} 个跑赢${label}`,
+      `Trailing year by month · ahead of ${label} in ${ahead} of ${comparable.length} windows`,
+    )}</summary>
+    <div className="space-y-2 pt-1">
+      <p className="text-xs leading-5">{t(
+        `每月最后一个可见收盘日回看 12 个月。柱高表示账户净收益减${label}（百分点），点击月份核对该区间。相邻窗口重叠，不能当作胜率。`,
+        `At each month's last available close, compare the prior 12 months. Bars show account return minus ${label} in percentage points. Choose a month to inspect it. Overlapping windows do not estimate win probability.`,
+      )}</p>
+      <div className="flex gap-px" role="group" aria-label={t("滚动年度收益差", "Rolling 12-month return gaps")}>
+        {rows.map(([id, w], i) => {
+          const delta = deltas[i];
+          const gap = difference(w.net, w.indices[index]);
+          const month = w.end.slice(0, 7);
+          const info = month + " · " + gap + t(" 个百分点", " pp");
+          return <button type="button" key={id} title={info} aria-label={info}
+            aria-pressed={id === selected || (selected === "12m" && i === rows.length - 1)}
+            className="min-w-0 flex-1 rounded-sm py-1 text-[11px] hover:bg-muted aria-pressed:bg-accent aria-pressed:font-semibold sm:text-xs"
+            onClick={() => choose(id)}>
+            <span className="hidden md:block">{gap}</span>
+            <span aria-hidden className="relative block h-24">
+              <span className="absolute inset-x-0 top-1/2 h-px bg-muted-foreground/50" />
+              {delta != null && <span className={cn("absolute inset-x-[20%]", delta >= 0 ? "bottom-1/2 bg-chart-1" : "top-1/2 bg-chart-4")}
+                style={{ height: Math.abs(delta) / magnitude * 48 + "%" }} />}
+            </span>
+            <span className="hidden sm:inline">{month.slice(2, 5)}</span>{month.slice(5)}
+          </button>;
+        })}
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">{rows[0][1].end} – {rows[rows.length - 1][1].end}
+        {bonds.length > 0 && t(` · 其中 ${aboveBonds} / ${bonds.length} 个窗口高于同期短期国债估算。`, ` · Above the short-term government proxy in ${aboveBonds} / ${bonds.length} windows.`)}</p>
+    </div>
+  </details>;
+}
+
 export function OpportunityComparison({ report, target, trades, review, update }: {
   report: ComparisonReport; target: number; trades?: SingleTrade[]; review?: (day: string) => void;
   update: (changes: Record<string, string>) => void;
@@ -120,10 +180,13 @@ export function OpportunityComparison({ report, target, trades, review, update }
   const labels = [t("沪深 300", "CSI 300"), t("中证 500", "CSI 500"), t("中证 1000", "CSI 1000"), t("上证指数", "SSE Composite")];
   const label = labels[indexCodes.indexOf(index)];
   const years = Object.keys(windows).filter(k => /^\d{4}$/.test(k)).sort().reverse();
+  const rolling = Object.entries(windows).filter(([k]) => /^rolling_\d{4}-\d{2}$/.test(k))
+    .sort(([a], [b]) => a.localeCompare(b));
   const intervals = [
     ["12m", t("近 12 个月", "Last 12 months")], ["prior_12m", t("此前 12 个月", "Prior 12 months")],
     ["6m", t("近 6 个月", "Last 6 months")], ["3m", t("近 3 个月", "Last 3 months")],
     ["all", t("全部样本", "Full period")], ...years.map(year => [year, year]),
+    ...rolling.map(([k, w]) => [k, w.end.slice(0, 7) + t(" 往前一年", " trailing year")]),
   ];
   const key = intervals.find(([id]) => id === params.get("interval"))?.[0] ?? "12m";
   const row = windows[key];
@@ -155,7 +218,8 @@ export function OpportunityComparison({ report, target, trades, review, update }
           <span>{t("最大回撤", "Max drawdown")} {pct(row.drawdown)}</span>
         </div>
         <p>{t(`平仓 ${row.closed} 笔，盈利 ${row.won} 笔，收盘确认 ${row.confirmed} 笔。`, `${row.closed} closed, ${row.won} profitable, ${row.confirmed} confirmed at close. `)}
-          <strong>{t(`净赚 ≥${target}%`, `Net ≥${target}%`)} {outcome(row)}</strong></p>
+          <strong>{t(`投入净赚 ≥${target}%`, `Net ≥${target}% on invested`)} {outcome(row)}</strong>
+          {row.met_on_cash != null && <> · {t("按买前全部现金", "On pre-entry cash")} {outcome(row, true)}</>}</p>
         {key === "12m" && previous && <p>{t("此前 12 个月", "Prior 12 months")} · {t("净收益", "Net")} {formatPercent(previous.net)}
           {" · "}{label} {formatPercent(previous.indices[index])} · {t("达标", "Met")} {outcome(previous)}</p>}
         {note && <p className="font-medium text-warning">{note}</p>}
@@ -164,6 +228,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
           : t("没有平仓，无法估计达标率。", "No closed trades to estimate a rate.")}</p>}
       </div>
     </div>
+    <RollingYear rows={rolling} index={index} label={label} selected={key} choose={id => change("interval", id)} />
     <details>
       <summary className="cursor-pointer py-1 text-primary">{t("逐年对照与计算口径", "Year-by-year returns and method")}</summary>
       <Table className={tableStyle} aria-label={t("逐年市场与现金对照", "Yearly market and cash comparison")}>
@@ -172,7 +237,8 @@ export function OpportunityComparison({ report, target, trades, review, update }
           <th scope="col">{t("净收益", "Net")}</th><th scope="col">{label}</th>
           <th scope="col">{t("相差 (百分点)", "Gap (pp)")}</th>
           <th scope="col">{t("国债估算", "Govt. proxy")}</th><th scope="col">{t("活期估算", "Demand proxy")}</th>
-          <th scope="col">{t("最大回撤", "Max DD")}</th><th scope="col">{t("净达标 / 平仓", "Met / closed")}</th>
+          <th scope="col">{t("最大回撤", "Max DD")}</th><th scope="col">{t("按投入达标", "Met on invested")}</th>
+          <th scope="col">{t("按全部现金达标", "Met on cash")}</th>
         </tr></thead>
         <tbody>{years.map(year => {
           const w = windows[year];
@@ -184,7 +250,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
             </th>
             <td>{formatPercent(w.net)}</td><td>{formatPercent(w.indices[index])}</td>
             <td>{difference(w.net, w.indices[index])}</td><td>{formatPercent(w.cash.treasury)}</td>
-            <td>{formatPercent(w.cash.demand)}</td><td>{pct(w.drawdown)}</td><td>{outcome(w)}</td>
+            <td>{formatPercent(w.cash.demand)}</td><td>{pct(w.drawdown)}</td><td>{outcome(w)}</td><td>{outcome(w, true)}</td>
           </tr>;
         })}</tbody>
       </Table>
@@ -204,13 +270,17 @@ export function OpportunityComparison({ report, target, trades, review, update }
         <thead className="bg-muted"><tr>
           <th scope="col" className="text-left">{t("选股日", "Selection")}</th>
           <th scope="col">{t("股票", "Stock")}</th><th scope="col">{t("收盘确认日", "Confirmed")}</th>
-          <th scope="col">{t("退出日", "Exit")}</th><th scope="col">{t("净收益", "Net")}</th>
+          <th scope="col">{t("退出日", "Exit")}</th><th scope="col">{t("投入净收益", "Net on invested")}</th>
+          <th scope="col">{t("全部现金净收益", "Net on cash")}</th>
           <th scope="col">{t("净达标", "Met net target")}</th>
         </tr></thead>
         <tbody>{closed.map(r => <tr key={r.day}>
           <th scope="row" className="text-left"><button type="button" className="min-h-9 text-primary underline underline-offset-4" onClick={() => review(r.day)}>{r.day}</button></th>
           <td>{r.top[0]?.symbol}</td><td>{r.confirmed ?? "—"}</td><td>{r.exit_day}</td><td>{formatPercent(r.net)}</td>
-          <td>{r.net == null ? "—" : r.net >= target / 100 ? t("达到", "Yes") : t("未达", "No")}</td>
+          <td>{formatPercent(r.profit != null && r.cash_before > 0 ? r.profit / r.cash_before : null)}</td>
+          <td>{r.net == null ? "—" : r.net < target / 100 ? t("未达", "No") :
+            r.profit != null && r.cash_before > 0 && r.profit / r.cash_before < target / 100
+              ? t("仅投入", "Invested only") : t("达到", "Yes")}</td>
         </tr>)}</tbody>
       </Table>
     </details>}

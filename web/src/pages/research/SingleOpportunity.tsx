@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { ArrowDown, ChevronLeft, ChevronRight, Info } from "lucide-react";
@@ -177,22 +177,26 @@ function Ledger({ rows, day, choose }: { rows: SingleTrade[]; day: string; choos
   </details>;
 }
 
-function FrozenRanking({ data, day, restored }: { data: SingleReport; day: string; restored: boolean }) {
+function FrozenRanking({ data, day, element }: {
+  data: SingleReport; day: string; element: RefObject<HTMLDetailsElement | null>;
+}) {
   const t = useText();
-  const [open, setOpen] = useState(restored);
+  const [params] = useSearchParams();
+  const [open, setOpen] = useState(params.get("watch") === "1");
   const { watch } = data;
   const position = data.latest.position;
   if (!watch) return null;
   const first = watch.top[0];
   const label = watch.reference?.symbol === first?.symbol ? watch.reference?.name : undefined;
-  return <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="border-b pb-2">
+  return <details ref={element} open={open} onToggle={e => setOpen(e.currentTarget.open)} className="scroll-mt-3 border-b pb-2">
     <summary className="cursor-pointer py-2 font-medium">
       {t("冻结日空仓排名", "Frozen ranking assuming cash only")} · {watch.day}
       {first && <span className="ml-2 inline-block text-sm text-primary">
         {t("第一名", "Top")} {label && t(label + " ", "")}{first.symbol} · {first.score.toFixed(2)} {t("分", "pts")}
       </span>}
     </summary>
-    {open && <div className="grid gap-4 py-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+    {open && <CarryScan returnDay={day} budget={watch.budget} />}
+    {open && <div className="mt-3 grid gap-4 border-t py-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="space-y-2 leading-6 lg:order-2">
         <h3 className="font-medium">{t("独立观察，未验证后续走势", "Separate snapshot, no follow-up")}</h3>
         <p>{t(
@@ -211,9 +215,8 @@ function FrozenRanking({ data, day, restored }: { data: SingleReport; day: strin
         <p className="text-xs text-warning">{t("仅供核对历史数据，不提供买入建议。", "Historical data only. No buy recommendation.")}</p>
       </div>
       {watch.top.length > 0 ? <RankingTable ranking={watch} factors={data.factors}
-        origin={{ opportunity: studyLink("carry", day, true, data.budget) }} /> : <p>{t("当日没有符合条件的股票。", "No matches that day.")}</p>}
+        origin={{ opportunity: studyLink("carry", day, true, data.budget, params) }} /> : <p>{t("当日没有符合条件的股票。", "No matches that day.")}</p>}
     </div>}
-    {open && <CarryScan returnDay={day} budget={watch.budget} />}
   </details>;
 }
 
@@ -266,6 +269,7 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
   const gap = useGapLabels();
   const { params, update } = useReviewParams();
   const decision = useRef<HTMLElement>(null);
+  const local = useRef<HTMLDetailsElement>(null);
   const { latest, selected, trades } = data;
   const carry = study === "carry";
   const renewal = trades.find(row => row.extensions?.length)?.extensions?.[0];
@@ -293,9 +297,20 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
         <h2 className="text-base font-semibold">
           {t(`¥${formatCurrency(data.budget, 0)} 起步，一次只持有一只`, `Start with ¥${formatCurrency(data.budget, 0)}, hold one stock at a time`)}
         </h2>
-        {ranking?.top[0] && <Button variant="link" className="min-h-11 px-0 text-xs sm:min-h-8 sm:text-sm" onClick={showDecision}>
-          {day} · {t("查看首选", "Review top pick")} {ranking.top[0].symbol}<ArrowDown aria-hidden />
-        </Button>}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {ranking?.top[0] && <Button variant="link" className="min-h-11 px-0 text-xs sm:min-h-8 sm:text-sm" onClick={showDecision}>
+            {day} · {t("查看首选", "Review top pick")} {ranking.top[0].symbol}<ArrowDown aria-hidden />
+          </Button>}
+          {carry && data.watch && <Button variant="outline" className="min-h-11 text-xs sm:min-h-9 sm:text-sm" onClick={() => {
+            const section = local.current;
+            if (!section) return;
+            section.open = true;
+            section.querySelector("summary")?.focus({ preventScroll: true });
+            section.scrollIntoView({ block: "start" });
+          }}>
+            {t("本地复排与空仓候选", "Local scan and cash-only picks")}<ArrowDown aria-hidden />
+          </Button>}
+        </div>
       </div>
       <p className="text-muted-foreground">{selected.start} – {selected.end} · {selected.id} · {t(
         `${data.sessions} 个交易日，目标 +${data.target_pct}%`, `${data.sessions} sessions, target +${data.target_pct}%`,
@@ -339,7 +354,7 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
       </button>
     </div>
     {carry && <CarrySummary data={data} />}
-    {carry && <FrozenRanking data={data} day={day} restored={params.get("watch") === "1"} />}
+    {carry && <FrozenRanking data={data} day={day} element={local} />}
     <section ref={decision} tabIndex={-1} aria-label={t("逐日复盘", "Daily review")} className="scroll-mt-4 space-y-3 focus:outline-none">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">

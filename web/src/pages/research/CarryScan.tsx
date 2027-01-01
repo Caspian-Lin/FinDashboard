@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { ApiError } from "@/lib/api";
 import { scanCarry, type CarryPage, type CarryProgress } from "@/lib/carry-scan";
@@ -22,6 +23,18 @@ function ScanError({ error }: { error: unknown }) {
     return <>{t("当前服务未提供本地复排，冻结报告仍可查看。", "Local ranking is unavailable on this server. The frozen report is still available.")}</>;
   }
   if (status === 429) return <>{t("已有查询在运行，请稍后再试。", "Another query is running. Try again later.")}</>;
+  if (detail === "opportunity_session_unavailable") return <>{t(
+    "请选择有足够历史记录的交易日，也可以清除日期，使用本机最新共同交易日。",
+    "Select a covered trading day with enough history or clear the date to use the latest shared session.",
+  )}</>;
+  if (detail === "opportunity_not_available") return <>{t(
+    "仅可按已结束的交易日复排，当日数据需等到北京时间 17 时后。",
+    "Use a past session or wait until 17:00 China time for today's close.",
+  )}</>;
+  if (error instanceof Error && error.message === "carry_data_changed") return <>{t(
+    "复排日期、预算或数据发布不一致，已停止合并。请核对后重新复排。",
+    "Dates, budgets or data releases differ. Check the inputs and start a fresh scan.",
+  )}</>;
   if (error instanceof Error && error.message === "carry_incomplete") {
     return <>{t("扫描未覆盖全部标的或缺少完整评分，请重新复排。", "Scan or ranking incomplete. Run the scan again.")}</>;
   }
@@ -33,7 +46,9 @@ function ScanError({ error }: { error: unknown }) {
 
 export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; budget?: number }) {
   const t = useText();
-  const cacheKey = ["opportunities", "carry-scan", budget];
+  const [params] = useSearchParams();
+  const [asOf, setAsOf] = useState(() => params.get("rankDate")?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] ?? "");
+  const cacheKey = ["opportunities", "carry-scan", budget, asOf];
   const amount = formatCurrency(budget, 0);
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
@@ -51,7 +66,7 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
     client.removeQueries({ queryKey: cacheKey, exact: true });
     setState({ kind: "running" });
     try {
-      const page = await scanCarry(controller.signal, progress => setState({ kind: "running", progress }), budget);
+      const page = await scanCarry(controller.signal, progress => setState({ kind: "running", progress }), budget, asOf);
       if (controller.signal.aborted) return;
       client.setQueryData(cacheKey, page);
       setState({ kind: "done", page });
@@ -68,17 +83,32 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
     setState({ kind: "cancelled" });
   }
 
+  function setDate(value: string) {
+    if (active.current || value === asOf) return;
+    setState({ kind: "idle" });
+    setAsOf(value);
+  }
+
   const page = state.kind === "done" ? state.page : null;
   const progress = state.kind === "running" ? state.progress : undefined;
   return <section className="mt-3 space-y-2 border-t pt-3 text-sm" aria-label={t("D 本地复排", "Local D ranking")}>
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-      <h3 className="font-medium">{t("本地数据 · 方案 D", "Local data · Study D")}</h3>
+    <h3 className="font-medium">{t("本地数据 · 方案 D", "Local data · Study D")}</h3>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); void run(); }}>
+      <label className="flex flex-wrap items-center gap-2">
+        {t("复排日期", "Scan date")}
+        <Input className="h-11 w-40 max-w-full sm:h-9" type="date" value={asOf} disabled={state.kind === "running"}
+          onChange={event => setDate(event.target.value)} />
+      </label>
+      <Button variant="link" className="min-h-11 px-1 sm:min-h-9" type="button" disabled={state.kind === "running"}
+        onClick={() => setDate(asOf ? "" : returnDay)}>
+        {asOf ? t("清除日期", "Clear date") : t("带入复盘日", "Use review date")}
+      </Button>
       {state.kind === "running"
-        ? <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={cancel}>{t("取消复排", "Cancel scan")}</Button>
-        : <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={() => void run()}>
-          {t("用本地最新数据复排", "Rank latest local data")}
+        ? <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={cancel}>{t("取消复排", "Cancel scan")}</Button>
+        : <Button type="submit" variant="outline" className="min-h-11 sm:min-h-9">
+          {asOf ? t("按指定日复排", "Rank on date") : t("用本地最新数据复排", "Rank latest local data")}
         </Button>}
-    </div>
+    </form>
     <p className="text-xs leading-5 text-muted-foreground">{t(
       `假设空仓且有 ${amount} 元，用本地发布逐批核对，每批最多 80 只。与冻结报告分开，未验证后续走势。`,
       `Assume ¥${amount} in cash and no holdings. Scan up to 80 stocks per batch using local releases. Separate from the frozen report, with no follow-up validation.`,
@@ -104,7 +134,7 @@ export function CarryScan({ returnDay, budget = 5000 }: { returnDay: string; bud
       <FlatOpenExample example={page.ranking.reference} first={page.ranking.top[0]?.symbol} budget={budget} />
       {page.ranking.top.length ? <RankingTable
         ranking={{ day: page.as_of, pool: page.ranking.matched, top: page.ranking.top, prior: page.ranking.prior }}
-        factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true, budget) }} />
+        factors={page.ranking.factors} origin={{ opportunity: studyLink("carry", returnDay, true, budget, params, asOf) }} />
         : <p>{t("当日没有足够候选可供排名。", "Not enough candidates to rank on this date.")}</p>}
       <details className="text-xs">
         <summary className="cursor-pointer py-2">{t("本次使用的数据发布", "Releases used in this scan")}</summary>

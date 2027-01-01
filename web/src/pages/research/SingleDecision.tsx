@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Table } from "@/components/ui/table";
 import { price } from "@/lib/opportunities";
 import { decisionAt, largestLead, studyLink, type Ranking, type SingleReport, type SingleTrade } from "@/lib/single-opportunity";
@@ -145,8 +145,10 @@ function CashFlow({ trade }: { trade: SingleTrade }) {
         <div><dt>{t("扣费后盈亏", "Net profit / loss")}</dt>
           <dd className={cn("font-semibold", profit != null && (profit > 0 ? "text-up" : profit < 0 && "text-down"))}>
             {profit == null ? "—" : (profit > 0 ? "+" : "") + formatCurrency(profit) + t(" 元", " CNY")}
-            {trade.net != null && <> · {formatPercent(trade.net)}</>}
+            {trade.net != null && <> · {t("投入", "Invested")} {formatPercent(trade.net)}</>}
           </dd></div>
+        {trade.status === "closed" && profit != null && trade.cash_before > 0 &&
+          <div><dt>{t("按买前全部现金", "Return on pre-entry cash")}</dt><dd>{formatPercent(profit / trade.cash_before)}</dd></div>}
       </>}
       {trade.cash_after != null && <div><dt>{entered ? t("退出后现金", "Cash after sale") : t("保留现金", "Retained cash")}</dt>
         <dd>¥{formatCurrency(trade.cash_after)}</dd></div>}
@@ -159,6 +161,7 @@ function Renewals({ trade, report, day, choose }: {
   trade: SingleTrade; report: SingleReport; day: string; choose: (value: string) => void;
 }) {
   const t = useText();
+  const [params] = useSearchParams();
   return <>{trade.extensions?.map((check, i) => {
     if (trade.day !== day && check.day !== day) return null;
     return <details key={check.day} open={day === check.day} className="border-t text-sm">
@@ -181,7 +184,7 @@ function Renewals({ trade, report, day, choose }: {
         {check.day !== day && <button type="button" className="min-h-11 text-primary underline underline-offset-4 sm:min-h-8"
           onClick={() => choose(check.day)}>{t("查看续持日", "Review extension date")} · {check.day}</button>}
         {check.link && <Link className="inline-flex min-h-11 items-center text-primary underline underline-offset-4 sm:min-h-8"
-          to={check.link} state={{ opportunity: studyLink("carry", check.day, false, report.budget) }}>{t("续持日行情", "Extension day chart")}
+          to={check.link} state={{ opportunity: studyLink("carry", check.day, false, report.budget, params) }}>{t("续持日行情", "Extension day chart")}
           {check.close != null && " · ¥" + price(check.close)}</Link>}
       </div>
     </details>;
@@ -192,6 +195,7 @@ export function SingleDecision({ report, day, choose }: {
   report: SingleReport; day: string; choose: (value: string) => void;
 }) {
   const t = useText();
+  const [params] = useSearchParams();
   const { trade, ranking, equity, holding, previous } = decisionAt(report, day);
   return <div className="space-y-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" aria-live="polite">
@@ -203,7 +207,7 @@ export function SingleDecision({ report, day, choose }: {
     {ranking && ranking.top.length > 0 ? (
       <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <RankingTable ranking={ranking} factors={report.factors}
-          origin={{ opportunity: studyLink(report.selected.id === "D" ? "carry" : "original", day, false, report.budget) }} />
+          origin={{ opportunity: studyLink(report.selected.id === "D" ? "carry" : "original", day, false, report.budget, params) }} />
         {trade ? <div className="min-w-0">
           <CashFlow trade={trade} />
           <Renewals trade={trade} report={report} day={day} choose={choose} />
