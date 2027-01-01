@@ -19,6 +19,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from scripts import smoke_research_distribution as research
+from scripts.verify_research_upgrade import verify
 
 
 def _port() -> int:
@@ -302,6 +303,12 @@ def main() -> None:
             )
             probe.verify_restart_recovery(preview=manifest["channel"] == "preview")
         assert research.import_included_sample(probe.base) == release
+        report["desktop_reference_sha256"] = verify(probe.port, report["topic_id"], report["run_id"])
+        for document in ("starter-exercise.md", "study-questions.md"):
+            source = research.request(probe.base, f"/api/research/docs/{document}")
+            assert source["path"] == document
+            assert source["content"].strip()
+        report["study_sources_verified"] = True
         worker_build = json.dumps({"event": "native_worker_build", **runtime})
         assert worker_build in (evidence / "worker.log").read_text(encoding="utf-8").splitlines()
         report.update(

@@ -1,5 +1,7 @@
 # Windows 桌面研究版端到端验收
 
+已有数据的同渠道升级请先阅读[研究工作台全流程验收](research-workbench-acceptance.md)，在停机前记录代表性运行的摘要，保留完整备份，升级后从原课题回读。本文涉及故障注入、卸载和删除的步骤只用于可丢弃的测试环境。
+
 ## Windows 原生离线候选
 
 在干净的 Windows 11 x64 测试机或虚拟机上使用系统 WebView2。开始前确认系统没有研究版安装及实例状态。固定候选的 Git 提交、MSIX 包版本、字节数和 SHA-256。从 `windows-native-research-msix` 取候选时，使用同一执行的内部验收 ZIP。正式候选使用同一 `research-vX.Y.Z` Release 的 MSIX、`SHA256SUMS` 和 `desktop-local-candidate.json`。若单独下载了合成样例，也核对其文件校验和。
