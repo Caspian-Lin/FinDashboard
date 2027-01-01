@@ -60,7 +60,7 @@ const EXPLORE_TOOLS: { path: string; label: LocalizedText; description: Localize
     path: "/backtest",
     label: { zh: "回测", en: "Backtest" },
     description: {
-      zh: "快速探索:单次运行看结果,不入晋级链",
+      zh: "快速探索想法，不提供正式样本外结论。",
       en: "Quick exploration: one run for results, outside the promotion chain",
     },
   },
@@ -93,16 +93,16 @@ export const WORKFLOW_NEXT: Record<string, WorkflowNextStep> = {
     path: "/research/experiments",
     label: { zh: "实验与 OOS", en: "Experiments & OOS" },
     description: {
-      zh: "用样本外数据验证策略是否真的有效，排除过拟合",
-      en: "Validate whether the strategy truly works on out-of-sample data and rule out overfitting",
+      zh: "检查未用于开发的数据是否支持假设。最终窗口只能揭盲一次。",
+      en: "Check whether unseen data supports the hypothesis. The final window can be unsealed only once.",
     },
   },
   experiments: {
     path: "/research/runs",
     label: { zh: "研究运行", en: "Research runs" },
     description: {
-      zh: "对指定策略版本进行可复现回测，核对验证结果",
-      en: "Backtest a specified strategy version reproducibly and inspect validation evidence",
+      zh: "复核指定版本的一次冻结运行。正式结论请查对应实验。",
+      en: "Review one frozen run. Check its formal experiment for the conclusion.",
     },
   },
   runs: {
@@ -117,8 +117,8 @@ export const WORKFLOW_NEXT: Record<string, WorkflowNextStep> = {
     path: "/research/simulation",
     label: { zh: "模拟盘", en: "Paper Trading" },
     description: {
-      zh: "用纸面撮合验证策略在真实交易环境下的表现",
-      en: "Validate strategy performance in a realistic trading environment via paper matching.",
+      zh: "用独立模拟账本观察执行过程。模拟成交不代表真实成交。",
+      en: "Inspect execution in a separate paper ledger. Simulated fills do not establish live results.",
     },
   },
   simulation: {

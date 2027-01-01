@@ -41,6 +41,9 @@ test("navigate from a topic to a gap and a frozen report without starting work",
   await page.getByRole("link", { name: "定位缺失标的" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("checkbox", { name: "仅看缺口" })).toBeChecked();
+  await expect(dialog.getByRole("link", { name: "用这份行情准备策略" })).toHaveAttribute(
+    "href", "/research/strategy?" + new URLSearchParams({ topic: topicId, release: releaseId, checksum: release.release_checksum }),
+  );
   await expect(dialog.getByText(/样例股票/)).toBeInViewport();
   await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(dialog).not.toContainText("样例与字段字典");

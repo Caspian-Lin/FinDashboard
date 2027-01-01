@@ -465,6 +465,7 @@ describe("数据基座页面(#512)", () => {
   it("课题数据视图:无引用显示空状态与范围预检链接", async () => {
     catalogMock.topicCoverage.mockResolvedValue({
       ...topicCoverage,
+      topic_id: "RT-empty",
       releases: [],
       gaps: [],
       coverage: { ...topicCoverage.coverage, release_count: 0, dataset_count: 0, min_coverage_pct: null, missing_sessions: 0, symbols_with_gaps: 0, denominators: [] },
@@ -477,6 +478,13 @@ describe("数据基座页面(#512)", () => {
       "href",
       "/data?tab=sync&topic=RT-empty",
     );
+  });
+
+  it("不把其他课题或不完整的覆盖记录当成当前课题", async () => {
+    catalogMock.topicCoverage.mockResolvedValue(topicCoverage);
+    renderPage("/data?topic=RT-other");
+    expect(await screen.findByText("无法核对本课题的数据范围")).toBeInTheDocument();
+    expect(screen.queryByText("本课题还没有引用数据发布")).toBeNull();
   });
 
   it("课题数据视图:接口失败显示错误与重试", async () => {

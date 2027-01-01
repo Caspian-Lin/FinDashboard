@@ -28,6 +28,7 @@ test("English topic creation and topic handoff preserve authored text", async ({
       entity_type: "validation_experiment", entity_id: "VE-sealed-i18n", state: "pending", goal_version: "v1",
       status: "hypothesis", final_test_unsealed: false, evidence_gaps: [],
     }], total: 1 } };
+    if (url.pathname === "/api/research/docs/ROADMAP.md") return { json: { path: "ROADMAP.md", content: "研究路线" } };
     if (url.pathname === "/api/research/docs") return { json: { docs: [{ path: "ROADMAP.md", title: "研究路线" }] } };
     if (url.pathname === `/api/research/topics/${draftId}`) return { json: draft };
     if (url.pathname === `/api/research/topics/${draftId}/context` || url.pathname.endsWith("/coverage")) {

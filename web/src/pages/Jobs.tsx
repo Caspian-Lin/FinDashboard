@@ -45,6 +45,8 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { FlamegraphPanel } from "@/components/jobs/FlamegraphPanel";
+import { jobFacts } from "@/lib/research-progress";
+import { StudyProgress, ValidationJobHelp } from "@/components/jobs/StudyProgress";
 import { ProgressLine } from "@/components/jobs/ProgressLine";
 import { TimingLine } from "@/components/jobs/TimingLine";
 import InfoHint from "@/components/InfoHint";
@@ -367,8 +369,9 @@ export default function Jobs() {
             {directJob.data && <StatusBadge status={directJob.data.status} />}
           </div>
           {directJob.isLoading && <LoadingState rows={2} />}
-          {directJob.isError && <ErrorState message={directJob.error.message} onRetry={() => directJob.refetch()} />}
-          {directJob.data && <JobDetail job={directJob.data} />}
+          {directJob.isError && <StudyProgress facts={{ state: "", unavailable: true }} checked={directJob.dataUpdatedAt} refresh={() => void directJob.refetch()} />}
+          {directJob.isError && <p className="break-words text-xs text-muted-foreground">{directJob.error.message}</p>}
+          {directJob.data && <JobDetail job={directJob.data} stale={directJob.isError} />}
         </section>
       )}
       {isLoading ? (
@@ -573,7 +576,7 @@ function JobRow({
   );
 }
 
-function JobDetail({ job }: { job: JobOut }) {
+function JobDetail({ job, stale = false }: { job: JobOut; stale?: boolean }) {
   const { t, tl } = useT();
   // kind=research_run 时单查最新任务(issue #306/#308):run_status 只在
   // GET /api/jobs/{id} 透传(列表不 join),展开详情即实时可见 run/job 两表
@@ -584,7 +587,7 @@ function JobDetail({ job }: { job: JobOut }) {
     ? job.result_ref : null;
   const backfillId = job.kind === "data_backfill" && typeof job.payload.request_id === "string"
     ? job.payload.request_id : null;
-  const { data: live } = useQuery({
+  const { data: live, isError: disconnected, refetch: reconnect, dataUpdatedAt: checked } = useQuery({
     queryKey: ["job", job.job_id],
     queryFn: () => api.getJob(job.job_id),
     enabled: isResearchRun,
@@ -620,6 +623,8 @@ function JobDetail({ job }: { job: JobOut }) {
   ];
   return (
     <div className="space-y-3">
+      {!stale && (job.kind === "validation_experiment" ? <ValidationJobHelp job={job} />
+        : <StudyProgress facts={{ ...jobFacts(live ?? job), unavailable: disconnected }} checked={checked} refresh={() => void reconnect()} />)}
       {leaseExpired && <Alert variant="destructive"><AlertDescription>{t("taskCenter.leaseExpired")}</AlertDescription></Alert>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
         {backtestId && <Link className="text-primary underline" to={"/backtest?history=" + backtestId}>

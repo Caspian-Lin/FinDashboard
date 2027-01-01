@@ -10,6 +10,8 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 和原有预检，再经 `finboard_topic_run_start` 显式提交。个人研究不沿用练习的目标、
 基准、数据或策略。页面组合现有能力，没有新增执行工具或放宽授权。
 
+独立研究可查阅 `docs/research/study-questions.md` 的标准。请核实该来源适用于用户的问题。网页的目标、策略和预检步骤沿用已有接口。任务断线后先查原 BJ 和 RR，`retry_waiting` 仍在自动恢复。已揭盲的最终窗口不得重开。正式结论只采用对应实验的 `oos_outcome`，不要根据任务完成状态推断假设获得支持。
+
 本文件列出研究 Agent(外部 Harness)可用的全部 MCP 工具,**工具名一律写真实
 注册名 `finboard_<family>_<operation>`**;家族标题里的 `finboard_<family>_*`
 只是分组。审计文档里的 `finboard.research.*` 是审计事件名,与工具名不是一回事,

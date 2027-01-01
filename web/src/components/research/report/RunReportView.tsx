@@ -56,6 +56,7 @@ import {
   timeAgo,
 } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
+import { interpretReturn } from "@/lib/research-conclusions";
 import { runSchedule } from "@/lib/research-semantics";
 import { RunDayReview, type ReviewNavigation } from "./RunDayReview";
 import { RunPeriodComparison } from "./PeriodComparison";
@@ -572,6 +573,8 @@ export interface ReportContentProps {
   sourceId: string;
   meta?: ReactNode;
   summary?: ReactNode;
+  lead?: ReactNode;
+  embedded?: boolean;
   review?: ReviewNavigation;
   extra?: ReactNode;
   /** 报告导出下载基础路径(#157;仅 run/backtest 报告提供,模拟盘无导出)。 */
@@ -586,6 +589,8 @@ export function ReportContent({
   sourceLabel,
   sourceId,
   meta,
+  lead,
+  embedded,
   summary,
   review,
   extra,
@@ -614,17 +619,18 @@ export function ReportContent({
 
   return (
     <div className="space-y-4">
+      {lead}
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1.5">
-              <CardTitle className="flex items-center gap-2 text-base">
+              {!embedded && <CardTitle className="flex items-center gap-2 text-base">
                 <FileText className="h-4 w-4 text-primary" />
                 <span className="break-all font-mono text-sm">{sourceId}</span>
-              </CardTitle>
+              </CardTitle>}
               {meta}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               {exportBasePath && (
                 <>
                   <Button asChild variant="outline" size="sm">
@@ -750,12 +756,13 @@ function amount(value: unknown): string {
 }
 
 interface RunResultSummaryProps {
+  next?: ReactNode;
   detail: Pick<ResearchRunSummary, "status" | "manifest" | "result" | "error_summary"> & {
     error_code?: string | null;
   };
 }
 
-export function RunResultSummary({ detail }: RunResultSummaryProps) {
+export function RunResultSummary({ detail, next }: RunResultSummaryProps) {
   const { tl, lang } = useT();
   const result = detail.result ?? undefined;
   const schedule = runSchedule(detail, lang);
@@ -775,6 +782,10 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
   const benchmarkReturn = getMetric(result, "benchmark_return", null);
   const excessReturn = getMetric(result, "excess_return", null);
   const returnValue = getMetric(result, ["strategy_return", "total_return"], null);
+  const interpretation = interpretReturn(returnValue, benchmarkReturn, excessReturn, lang);
+  const drawdown = getMetric(result, "max_drawdown", null);
+  const releases = detail.manifest?.dataset_releases;
+  const sample = Array.isArray(releases) && releases.some((item) => item?.artifact_id === "synthetic-starter-v1");
   const window = field(detail.manifest?.parameters, "research_window");
   const specPlan = field(detail.manifest?.strategy_spec, "validation_plan");
   const start = field(window, "decision_start") ?? field(specPlan, "test_start");
@@ -788,13 +799,20 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
     <Card role="region" aria-label={tl({ zh: "结果概览", en: "Result overview" })}>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-base">{tl({ zh: "结果概览", en: "Result overview" })}</CardTitle>
-          <StatusBadge status={detail.status} />
+          <CardTitle className="text-base">{detail.status === "completed"
+            ? interpretation.title : tl({ zh: "结果概览", en: "Result overview" })}</CardTitle>
+          {detail.status !== "completed" && <StatusBadge status={detail.status} />}
         </div>
-        <p className="text-sm text-muted-foreground">
-          {tl({
-            zh: "运行提供冻结输入下的绩效证据。假设是否获支持请查正式 OOS 实验。",
-            en: "This run reports performance under frozen inputs. See the formal OOS experiment for hypothesis support.",
+        {detail.status === "completed" && (
+          <p className="text-sm leading-relaxed text-muted-foreground">{interpretation.reason}</p>
+        )}
+        <p className="text-sm leading-relaxed">
+          {sample ? tl({
+            zh: "本次使用合成行情，只适合练习读报告，不能推断真实市场表现。",
+            en: "Synthetic prices are for practice only. They provide no evidence of real market performance.",
+          }) : tl({
+            zh: "这是一次冻结输入的研究运行。判断假设是否获支持，请查看对应的正式样本外实验。",
+            en: "This study uses frozen inputs. Only the corresponding formal out-of-sample experiment can assess the hypothesis.",
           })}
         </p>
       </CardHeader>
@@ -812,6 +830,24 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
           </p>
         )}
         <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
+          <div><dt className="text-muted-foreground">{tl({ zh: "策略收益", en: "Strategy return" })}</dt><dd className="font-medium tabular-nums">{formatPercent(returnValue)}</dd></div>
+          <div><dt className="text-muted-foreground">{tl({ zh: "基准收益", en: "Benchmark return" })}</dt><dd className="break-all font-medium tabular-nums">{typeof benchmark === "string" ? benchmark : "—"} · {formatPercent(benchmarkReturn)}</dd></div>
+          <div><dt className="text-muted-foreground">{tl({ zh: "相对基准", en: "Benchmark comparison" })}</dt><dd className="font-medium tabular-nums">
+            {interpretation.comparable
+              ? formatPercent(excessReturn)
+              : benchmarkReturn === null
+                ? tl({ zh: "缺少基准证据，暂不可比", en: "Benchmark evidence missing" })
+                : tl({ zh: "证据不足，暂不可比", en: "Insufficient evidence" })}
+          </dd></div>
+          <div className="sm:col-span-2 xl:col-span-3">
+            <dt className="font-medium">{tl({ zh: "从之前的高点最多跌了多少？", en: "How far did the portfolio fall from a previous peak?" })}</dt>
+            <dd className="mt-1 text-muted-foreground">{drawdown === null
+              ? tl({ zh: "未记录最大回撤，无法判断。", en: "Maximum drawdown is missing." })
+              : tl({
+                zh: "这段时间最大回撤为 " + (Math.abs(drawdown) * 100).toFixed(2) + "%，未来可能出现更大跌幅。",
+                en: "Maximum drawdown was " + (Math.abs(drawdown) * 100).toFixed(2) + "% in this period. Larger declines are possible.",
+              })}</dd>
+          </div>
           <div><dt className="text-muted-foreground">{tl({ zh: "决策频率", en: "Decision schedule" })}</dt>
             <dd className="font-medium">{cadence}
               {typeof result?.decision_count === "number" && tl({ zh: ` · 实际 ${result.decision_count} 次`, en: ` · ${result.decision_count} decisions` })}
@@ -830,13 +866,6 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
                 : tl({ zh: "未归档每日估值", en: "No daily valuations" })}
             </dd>
           </div>
-          <div><dt className="text-muted-foreground">{tl({ zh: "策略收益", en: "Strategy return" })}</dt><dd className="font-medium tabular-nums">{formatPercent(returnValue)}</dd></div>
-          <div><dt className="text-muted-foreground">{tl({ zh: "基准收益", en: "Benchmark return" })}</dt><dd className="break-all font-medium tabular-nums">{typeof benchmark === "string" ? benchmark : "—"} · {formatPercent(benchmarkReturn)}</dd></div>
-          <div><dt className="text-muted-foreground">{tl({ zh: "相对基准", en: "Benchmark comparison" })}</dt><dd className="font-medium tabular-nums">
-            {benchmarkReturn !== null && excessReturn !== null
-              ? formatPercent(excessReturn)
-              : tl({ zh: "缺少基准证据，暂不可比", en: "Benchmark evidence missing" })}
-          </dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "决策窗口", en: "Decision window" })}</dt><dd className="font-medium tabular-nums">{typeof start === "string" && typeof end === "string" ? `${start} – ${end}` : "—"}</dd></div>
           <div><dt className="text-muted-foreground">{tl({ zh: "费用口径", en: "Fee policy" })}</dt><dd className="break-all font-medium">
             {feePolicy === "explicit_overrides_v2"
@@ -859,6 +888,7 @@ export function RunResultSummary({ detail }: RunResultSummaryProps) {
             en: "Check the frozen release, window, benchmark, and fee policy before comparing runs.",
           })}
         </p>
+        {next}
       </CardContent>
     </Card>
   );
@@ -906,7 +936,7 @@ export function RunReportView({ runId, detail: supplied }: { runId: string; deta
   );
 
   const metrics: ReportMetrics = {
-    total_return: getMetric(result, ["total_return", "strategy_return"], null),
+    total_return: getMetric(result, ["strategy_return", "total_return"], null),
     annual_return: getMetric(result, ["annual_return", "annualized_return"], null),
     sharpe_ratio: getMetric(result, "sharpe_ratio", null),
     max_drawdown: getMetric(result, "max_drawdown", null),
@@ -932,8 +962,20 @@ export function RunReportView({ runId, detail: supplied }: { runId: string; deta
       })}
       sourceLabel={tl({ zh: "研究运行", en: "research run" })}
       sourceId={detail.run_id}
+      embedded={!!supplied}
+      lead={<RunResultSummary detail={detail} next={
+        <nav className="flex flex-wrap gap-x-5 text-sm text-primary underline underline-offset-4" aria-label={tl({ zh: "复核这份报告", en: "Review this report" })}>
+          <Link className="inline-flex min-h-11 items-center sm:min-h-8" to={"/research/runs?" + new URLSearchParams({
+            run: detail.run_id, inspect: "inputs", ...(topic?.startsWith("RT-") ? { topic } : {}),
+          })}>{tl({ zh: "核对本次基准和输入", en: "Check benchmark and inputs" })}</Link>
+          {topic?.startsWith("RT-") && (
+            <Link className="inline-flex min-h-11 items-center sm:min-h-8" to={"/research/topics?" + new URLSearchParams({ topic, section: "timeline" })}>
+              {tl({ zh: "回到课题记录结论", en: "Record findings in the topic" })}
+            </Link>
+          )}
+        </nav>
+      } />}
       summary={<>
-        <RunResultSummary detail={detail} />
         <div id="run-periods" className="scroll-mt-3">
           <RunPeriodComparison key={detail.run_id} detail={detail} pickDay={pickDay} />
         </div>
@@ -946,7 +988,7 @@ export function RunReportView({ runId, detail: supplied }: { runId: string; deta
       exportBasePath={`/api/research/runs/${encodeURIComponent(detail.run_id)}/report/export`}
       meta={
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <StatusBadge status={detail.status} />
+          {!supplied && <StatusBadge status={detail.status} />}
           {usesSyntheticData && (
             <span className="rounded border border-warning px-2 py-1 font-semibold text-warning">
               {tl({ zh: "合成数据", en: "Synthetic data" })}

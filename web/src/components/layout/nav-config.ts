@@ -57,11 +57,11 @@ export const researchTools: ResearchTool[] = [
   },
   {
     to: "/research/experiments", label: { zh: "实验与 OOS", en: "Experiments & OOS" }, icon: TestTube,
-    description: { zh: "查看正式样本外验证与揭盲结果。", en: "Review formal out-of-sample validation and revealed results." },
+    description: { zh: "看新数据是否支持假设。流程完成和假设获支持分别显示。", en: "Read the out-of-sample conclusion separately from process status." },
   },
   {
     to: "/research/runs", label: { zh: "研究运行", en: "Research runs" }, icon: GitBranch,
-    description: { zh: "追踪运行、冻结输入与结果。", en: "Follow research runs, frozen inputs, and results." },
+    description: { zh: "核对这次使用的数据与规则，查看结果或恢复进度。", en: "Follow research runs, frozen inputs, and results." },
   },
   {
     to: "/research/portfolio", label: { zh: "组合与风险", en: "Portfolio & risk" }, icon: Scale,
@@ -73,7 +73,7 @@ export const researchTools: ResearchTool[] = [
   },
   {
     to: "/research/reports", label: { zh: "研究报告", en: "Research reports" }, icon: FileText,
-    description: { zh: "查看绩效、归因和报告导出。", en: "Inspect performance, attribution, and report exports." },
+    description: { zh: "比较策略与基准，查看回撤与费用，导出报告。", en: "Inspect performance, attribution, and report exports." },
   },
   {
     to: "/research/strategy-explanation", label: { zh: "策略说明书", en: "Strategy explanation" }, icon: ScrollText,

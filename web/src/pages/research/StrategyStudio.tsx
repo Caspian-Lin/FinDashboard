@@ -40,7 +40,10 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { catalogApi } from "@/lib/data-catalog";
+import { workspaceApi } from "@/lib/research-workspace";
+import { isPracticeStrategy, isStudyPrice, topicRunsUrl } from "@/lib/study-links";
 import { strategySpecApi, datasetApi, factorLabApi } from "@/lib/research";
 import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
@@ -312,10 +315,33 @@ function SpecChainPanel({
 }
 
 export default function StrategyStudio() {
+  const [params] = useSearchParams();
+  const topic = params.get("topic");
+  const origin = topic && /^RT-[\w-]{1,64}$/.test(topic) ? topic : "";
+  return <Studio key={JSON.stringify([origin, params.get("goal"), params.get("release")])} origin={origin} />;
+}
+
+function Studio({ origin }: { origin: string }) {
   const { tl } = useT();
+  const [params] = useSearchParams();
+  const target = useQuery({
+    queryKey: ["topic", origin], queryFn: () => workspaceApi.topic(origin),
+    enabled: !!origin, retry: false,
+  });
+  const goal = target.data?.goal?.version;
+  const ready = !!origin && target.isSuccess && target.data.topic_id === origin
+    && target.data.status === "active" && !!goal && (!params.has("goal") || goal === params.get("goal"));
+  const releaseId = params.get("release") ?? "";
+  const linkedRelease = useQuery({
+    queryKey: ["studio-linked-release", releaseId], queryFn: () => catalogApi.release(releaseId),
+    enabled: !!origin && !!releaseId && releaseId.length <= 256, retry: false,
+  });
+  const verified = linkedRelease.isSuccess && linkedRelease.data.release_id === releaseId
+    && linkedRelease.data.release_checksum === params.get("checksum") && isStudyPrice(linkedRelease.data)
+    ? linkedRelease.data : null;
   const qc = useQueryClient();
   const [selectedKind, setSelectedKind] = React.useState<string | null>(null);
-  const previousStrategy = React.useRef(readWorkbenchState("strategy-studio:selected"));
+  const previousStrategy = React.useRef(origin ? null : readWorkbenchState("strategy-studio:selected"));
   const [showSetup, setShowSetup] = React.useState(false);
   const [spec, setSpec] = React.useState<Record<string, unknown> | null>(null);
   const [editMode, setEditMode] = React.useState(false);
@@ -339,7 +365,8 @@ export default function StrategyStudio() {
     queryKey: ["spec-list"],
     queryFn: () => strategySpecApi.list(50),
   });
-  const strategies = strategiesQuery.data;
+  const strategies = React.useMemo(() => origin ? strategiesQuery.data?.filter((s) => !isPracticeStrategy(s)) : strategiesQuery.data,
+    [origin, strategiesQuery.data]);
   React.useEffect(() => {
     if (!strategies || !previousStrategy.current) return;
     const saved = strategies.find((item) => item.strategy_id === previousStrategy.current);
@@ -435,6 +462,9 @@ export default function StrategyStudio() {
   }, [editMode, specText]);
 
   const heading = {
+    actions: origin && <Button variant="outline" className="min-h-11 sm:min-h-9" asChild>
+      <Link to={topicRunsUrl(origin)}>{tl({ zh: "返回原课题", en: "Back to source topic" })}</Link>
+    </Button>,
     title: tl({ zh: "策略 Studio", en: "Strategy Studio" }),
     description: tl({
       zh: "无代码结构化策略配置 — 白名单组件、即时校验、版本管理",
@@ -535,6 +565,21 @@ export default function StrategyStudio() {
         }
       >
         <div className="min-w-0">
+          {origin && (
+            <section className="mb-4 space-y-2 border-b pb-3 text-sm" aria-label={tl({ zh: "课题与策略", en: "Topic strategy" })}>
+              <h3 className="break-words font-medium">{target.data?.title ?? origin}</h3>
+              {target.isLoading ? <p>{tl({ zh: "正在核对目标版本…", en: "Checking goal version…" })}</p>
+                : !ready ? <p role="alert" className="text-warning">{tl({ zh: "无法确认原课题仍可使用该目标。请返回原课题重新核对。", en: "The original goal is no longer confirmed. Review the source topic." })}</p>
+                : <p>{tl({ zh: "选择已发布版本带回课题预检。也可以从模板开始，先保存，再发布。发布不会执行研究。", en: "Return a published version for preflight, or choose a template, save, then publish. Publishing starts no run." })}</p>}
+              {releaseId && (linkedRelease.isFetching ? <p>{tl({ zh: "正在核对数据…", en: "Checking data…" })}</p>
+                : verified ? <p className="break-all">{tl({ zh: "已核对所选行情", en: "Verified prices" })} · {verified.dataset_name} · {verified.version}</p>
+                  : <p role="alert" className="text-warning">{tl({ zh: "所选行情缺失、校验和改变或不适用。不会预填，请重新核对。", en: "The selected release is missing, changed or unsuitable. Check it before continuing." })}</p>)}
+              {ready && publishMutation.data?.published &&
+                <Link className="inline-flex min-h-11 items-center text-primary underline" to={topicRunsUrl(origin, publishMutation.data, goal)}>
+                  {tl({ zh: "用刚发布的版本返回预检", en: "Review the newly published version" })} · {publishMutation.data.strategy_id} v{publishMutation.data.version}
+                </Link>}
+            </section>
+          )}
           {templateError && (
             <Alert variant="destructive" className="mb-4">
               <AlertTitle>{tl({ zh: "模板加载失败", en: "Failed to Load Template" })}</AlertTitle>
@@ -834,8 +879,9 @@ export default function StrategyStudio() {
                             </TableCell>
                             <TableCell className="py-1.5 text-xs text-muted-foreground">
                               {formatDateTime(v.created_at)}
-                              {v.published && (
-                                <Link className="mt-1 block text-primary underline" to={`/research/runs?configure=1&strategy=${encodeURIComponent(v.strategy_id)}&version=${v.version}`}>
+                              {v.published && (!origin || (ready && !isPracticeStrategy(v))) && (
+                                <Link className="mt-1 block text-primary underline" to={origin ? topicRunsUrl(origin, v, goal)
+                                  : `/research/runs?configure=1&strategy=${encodeURIComponent(v.strategy_id)}&version=${v.version}`}>
                                   {tl({ zh: "用此版本配置运行", en: "Configure a Run with This Version" })}
                                 </Link>
                               )}
@@ -879,7 +925,8 @@ export default function StrategyStudio() {
         open={showSetup}
         onOpenChange={setShowSetup}
         kind={selectedKind}
-        releases={releases ?? []}
+        releases={origin ? (releases ?? []).filter((item) => item.release_id !== "synthetic-starter-v1") : releases ?? []}
+        verifiedRelease={ready ? verified : null}
         onConfirm={(strategyId, releaseIds) => {
           setShowSetup(false);
           loadTemplate(strategyId, selectedKind!, releaseIds);
@@ -1220,8 +1267,10 @@ function SetupDialog({
   onOpenChange,
   kind,
   releases,
+  verifiedRelease,
   onConfirm,
 }: {
+  verifiedRelease?: { release_id: string; version: string; dataset_name: string; source: string; quality_status: string } | null;
   open: boolean;
   onOpenChange: (v: boolean) => void;
   kind: string | null;
@@ -1243,13 +1292,20 @@ function SetupDialog({
   const { tl } = useT();
   const [strategyId, setStrategyId] = React.useState("");
   const [selectedReleases, setSelectedReleases] = React.useState<Set<string>>(new Set());
+  const verifiedId = verifiedRelease?.release_id;
+  if (verifiedRelease && !releases.some((entry) => entry.release_id === verifiedId)) {
+    releases = [verifiedRelease, ...releases];
+  }
 
+  const initialized = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (open && kind) {
+    if (!open) initialized.current = null;
+    if (open && kind && initialized.current !== kind) {
+      initialized.current = kind;
       setStrategyId(kind);
-      setSelectedReleases(new Set());
+      setSelectedReleases(new Set(verifiedId ? [verifiedId] : []));
     }
-  }, [open, kind]);
+  }, [open, kind, verifiedId]);
 
   const toggleRelease = (id: string) => {
     setSelectedReleases((prev) => {

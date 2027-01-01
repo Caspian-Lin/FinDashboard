@@ -12,7 +12,7 @@ vi.mock("@/lib/research", async (importOriginal) => {
   return {
     ...original,
     researchRunApi: { ...original.researchRunApi, preview: vi.fn(), factorSeriesOptions: vi.fn() },
-    strategySpecApi: { ...original.strategySpecApi, list: vi.fn() },
+    strategySpecApi: { ...original.strategySpecApi, list: vi.fn(), version: vi.fn() },
   };
 });
 
@@ -42,12 +42,12 @@ const receipt = {
   },
 };
 
-function renderForm(start = vi.fn(), error?: Error) {
+function renderForm(start = vi.fn(), error?: Error, initialVersion?: { strategyId: string; version: number }) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <ResearchRunSetup onStart={start} onCancel={vi.fn()} pending={false} error={error} onRepreview={vi.fn()} />
+        <ResearchRunSetup initialVersion={initialVersion} onStart={start} onCancel={vi.fn()} pending={false} error={error} onRepreview={vi.fn()} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -83,6 +83,34 @@ describe("研究运行配置及预检", () => {
     await user.type(screen.getByLabelText("初始资金（元）"), "200000");
     expect(submit).toBeDisabled();
     expect(screen.queryByText("预检通过")).not.toBeInTheDocument();
+  });
+
+  it("旧链接版本失效时允许手动选定发布版本，不自动替换", async () => {
+    const user = userEvent.setup();
+    vi.mocked(strategySpecApi.list).mockResolvedValue([strategy]);
+    vi.mocked(strategySpecApi.version).mockRejectedValue(new Error("gone"));
+    const start = renderForm(vi.fn(), undefined, { strategyId: strategy.strategy_id, version: 1 });
+    await screen.findByText(/指定版本未发布/);
+    const preview = screen.getByRole("button", { name: "预览生效输入" });
+    expect(preview).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText("已发布策略版本"), "published_fixture@3");
+    expect(preview).toBeEnabled();
+    expect(screen.queryByText(/指定版本未发布/)).not.toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each([new ApiError(409, {}, "drift"), new TypeError("disconnected")])("提交未确认时旧预检不再可用 %s", async (error) => {
+    const user = userEvent.setup();
+    vi.mocked(strategySpecApi.list).mockResolvedValue([strategy]);
+    vi.mocked(researchRunApi.preview).mockResolvedValue(receipt);
+    const start = renderForm(vi.fn(), error);
+    await screen.findByRole("option", { name: "季度组合 · v3" });
+    await user.selectOptions(screen.getByLabelText("已发布策略版本"), "published_fixture@3");
+    await user.click(screen.getByRole("button", { name: "预览生效输入" }));
+    expect(researchRunApi.preview).toHaveBeenCalledOnce();
+    expect(screen.queryByText("预检通过")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "启动研究运行" })).toBeDisabled();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("命名的预检拒绝保留可重试入口并禁止启动", async () => {

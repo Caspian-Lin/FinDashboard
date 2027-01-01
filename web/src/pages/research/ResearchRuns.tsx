@@ -17,6 +17,8 @@ import {
   RefreshCw,
   XCircle,
 } from "lucide-react";
+import { jobFacts } from "@/lib/research-progress";
+import { StudyProgress } from "@/components/jobs/StudyProgress";
 import { ProgressLine } from "@/components/jobs/ProgressLine";
 import { useWorkbenchSelection, useWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
@@ -378,6 +380,17 @@ function CreateResearchRunDialog({
   );
 }
 
+// The overview panel can mount after the route change. Wait for the actual
+// fields instead of focusing an absent or still hidden tab panel.
+function revealInputs(node: HTMLDivElement | null) {
+  if (!node) return;
+  requestAnimationFrame(() => {
+    if (!node.isConnected || node.closest("[hidden]")) return;
+    node.focus({ preventScroll: true });
+    revealReportSection(node);
+  });
+}
+
 export default function ResearchRuns() {
   const { tl, lang } = useT();
   const queryClient = useQueryClient();
@@ -456,6 +469,7 @@ export default function ResearchRuns() {
   const handleTabChange = (value: string) => {
     const next = new URLSearchParams(searchParams);
     if (selectedId) next.set("run", selectedId);
+    next.delete("inspect");
     if (value === "report" || value === "explanation") {
       next.set("tab", value);
     } else {
@@ -463,6 +477,7 @@ export default function ResearchRuns() {
     }
     setSearchParams(next, { replace: true });
   };
+  const inspectInputs = searchParams.get("inspect") === "inputs";
   const requestedSection = useRef<"run-periods" | "run-day" | null>(null);
   useLayoutEffect(() => {
     if (activeTab !== "report" || !requestedSection.current) return;
@@ -716,8 +731,8 @@ export default function ResearchRuns() {
               <CardContent>
                 {detailQuery.isLoading ? (
                   <LoadingState rows={6} />
-                ) : detailQuery.isError ? (
-                  <ErrorState
+                ) : detailQuery.isError && !detail ? (
+                  <ErrorState title={tl({ zh: "暂时无法确认运行状态，请查询原记录", en: "Could not confirm run status. Check the original record." })}
                     message={errorMessage(
                       detailQuery.error,
                       tl({ zh: "无法加载运行详情", en: "Failed to load run details" }),
@@ -726,6 +741,8 @@ export default function ResearchRuns() {
                   />
                 ) : detail ? (
                   <Tabs value={activeTab} onValueChange={handleTabChange}>
+                    {detailQuery.isError && <StudyProgress facts={{ state: "", unavailable: true }}
+                      checked={detailQuery.dataUpdatedAt} refresh={() => void detailQuery.refetch()} />}
                     <div className="mb-3 flex flex-wrap items-center gap-3">
                       <TabsList className="max-w-full justify-start overflow-x-auto">
                         <TabsTrigger value="explanation">{tl({ zh: "策略说明书", en: "Strategy explanation" })}</TabsTrigger>
@@ -747,6 +764,22 @@ export default function ResearchRuns() {
                     </div>
                     <TabsContent value="explanation"><StrategyExplanation key={detail.run_id} runId={detail.run_id} /></TabsContent>
                     <TabsContent value="overview" className="space-y-5">
+                      {!reportAvailable && !detailQuery.isError && (
+                        <div className="space-y-2">
+                          <StudyProgress facts={{
+                            ...(jobQuery.data ? jobFacts(jobQuery.data) : { state: detail.status }),
+                            run: detail.status, code: detail.error_code ?? jobQuery.data?.error_code,
+                            unavailable: detailQuery.isError || (jobQuery.isEnabled && jobQuery.isError),
+                          }} checked={jobQuery.dataUpdatedAt || detailQuery.dataUpdatedAt} refresh={() => {
+                            void detailQuery.refetch();
+                            if (jobQuery.isEnabled) void jobQuery.refetch();
+                          }} />
+                          {detail.job_id && <Link className="inline-flex min-h-11 items-center text-sm text-primary underline sm:min-h-8"
+                            to={"/jobs?" + new URLSearchParams({ job: detail.job_id, ...(topic ? { topic } : {}) })}>
+                            {tl({ zh: "跟踪原任务", en: "Track original job" })}
+                          </Link>}
+                        </div>
+                      )}
                       <RunResultSummary detail={detail} />
                       {reportAvailable && <div className="flex flex-wrap gap-2">
                         {Array.isArray(detail.result?.equity_curve) && detail.result.equity_curve.length >= 2 &&
@@ -916,7 +949,10 @@ export default function ResearchRuns() {
                         </div>
                       )}
 
-                      {detail.manifest && <FrozenInputsCard manifest={detail.manifest} result={detail.result} runId={detail.run_id} topic={topic} />}
+                      <div id="run-inputs" ref={inspectInputs && activeTab === "overview" ? revealInputs : undefined} tabIndex={-1} className="scroll-mt-3 focus-visible:outline-primary">
+                        {detail.manifest ? <FrozenInputsCard manifest={detail.manifest} result={detail.result} runId={detail.run_id} topic={topic} />
+                          : inspectInputs && <p role="status">{tl({ zh: "本次运行缺少冻结输入，无法核对基准。", en: "Frozen inputs are missing for this run. The benchmark cannot be checked." })}</p>}
+                      </div>
 
                       <Separator />
 
@@ -1128,14 +1164,14 @@ export default function ResearchRuns() {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={cancelMutation.isPending}
+                            disabled={cancelMutation.isPending || detailQuery.isError || jobQuery.isError}
                             onClick={() => setCancelOpen(true)}
                           >
                             <XCircle className="h-4 w-4" />
                             {tl({ zh: "取消运行", en: "Cancel run" })}
                           </Button>
                         )}
-                        {detail.status === "completed" && (
+                        {detail.status === "completed" && !detailQuery.isError && (
                           <Button
                             variant="default"
                             size="sm"

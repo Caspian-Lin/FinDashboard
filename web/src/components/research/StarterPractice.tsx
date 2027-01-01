@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { LoadingState } from "@/components/ui/states";
 import { useT } from "@/i18n";
+import { guidance, jobFacts } from "@/lib/research-progress";
 import { ApiError } from "@/lib/api";
 import { previewStarterBundle, submitBundle, type BundlePreview } from "@/lib/release-bundle";
 import { strategySpecApi } from "@/lib/research";
@@ -163,7 +164,10 @@ export default function StarterPractice() {
             <h2 className="text-lg font-semibold">{current.step === "importing"
               ? t("正在导入，离开后可继续", "Import in progress. You can come back later.")
               : t("尚未核实导入结果", "Import not verified")}</h2>
-            <p className="break-all">{current.job.job_id} · {current.job.status} {current.job.error_summary}</p>
+            <p>{guidance(jobFacts(current.job), lang).hint}</p>
+            <details><summary className="cursor-pointer py-2">{t("任务详情", "Job details")}</summary>
+              <p className="break-all">{current.job.job_id} · {current.job.status} {current.job.error_summary}</p>
+            </details>
             <ActionLink to={"/jobs?job=" + encodeURIComponent(current.job.job_id)}>{t("查看原任务", "View original job")}</ActionLink>
             {current.step === "importStopped" && <div>{resetLink}</div>}
           </>
@@ -280,12 +284,16 @@ export default function StarterPractice() {
       case "receipt": {
         const { run } = current;
         const ready = run.run_status === "completed";
+        const status = guidance({ state: run.state, job: run.job_status, run: run.run_status, attempt: run.job_attempt, limit: run.job_max_attempts, code: run.error_code }, lang);
         return (
           <>
             <h2 className="text-lg font-semibold">{ready ? t("你的练习报告已生成", "Your exercise report is ready")
               : exerciseRunning(run) ? t("已接收研究任务，可以稍后回来", "Your run was accepted. You may return later.")
                 : t("研究未完成，请检查原任务", "Run incomplete. Review the original job.")}</h2>
-            <p className="break-words">{run.run_id} · {run.state} {run.error_summary}</p>
+            <p>{status.hint}</p>
+            <details><summary className="cursor-pointer py-2">{t("运行详情", "Run details")}</summary>
+              <p className="break-words">{run.run_id} · {run.state} {run.error_summary}</p>
+            </details>
             <div className="flex flex-wrap gap-4">
               <Button asChild className="min-h-11 sm:min-h-9">
                 <Link to={topicRunLink(run.topic_id, run.run_id, ready)}>{ready

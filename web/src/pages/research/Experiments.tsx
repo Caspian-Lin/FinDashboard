@@ -1,4 +1,5 @@
 import { Link, useSearchParams } from "react-router-dom";
+import { describeOutcome } from "@/lib/research-conclusions";
 import { oosLabel } from "@/lib/research-semantics";
 import FormalExperimentDialog from "@/components/research/FormalExperimentDialog";
 import { ValidationEvidence } from "@/components/research/ValidationEvidence";
@@ -279,10 +280,11 @@ function ExperimentOutcome({ detail }: { detail: ValidationExperimentDetail }) {
   return (
     <section className="space-y-3 rounded-md border bg-muted/20 p-3" aria-label={tl({ zh: "正式 OOS 结论", en: "Formal OOS outcome" })}>
       <div className="flex flex-wrap justify-between gap-2">
-        <h3 className="font-medium">{oosLabel(detail.oos_outcome, lang)}</h3>
+        <h3 className="font-semibold">{oosLabel(detail.oos_outcome, lang)}</h3>
         <StatusBadge status={detail.status}>{experimentStatusLabel(detail.status, lang)}</StatusBadge>
       </div>
       <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        <div className="sm:col-span-2"><dt className="sr-only">{tl({ zh: "如何解读", en: "Interpretation" })}</dt><dd>{describeOutcome(detail.oos_outcome, lang)}</dd></div>
         <div><dt className="text-muted-foreground">{tl({ zh: "最终测试窗口", en: "Final test window" })}</dt><dd>{holdout}</dd></div>
         <div><dt className="text-muted-foreground">{tl({ zh: "计划基准", en: "Planned benchmark" })}</dt><dd>{strField(detail.plan, "benchmark_symbol")}</dd></div>
       </dl>
@@ -292,12 +294,10 @@ function ExperimentOutcome({ detail }: { detail: ValidationExperimentDetail }) {
           {failureReasons.slice(0, 3).map((reason) => <li key={reason}>{reason}</li>)}
         </ul>
       )}
-      {(!detail.oos_outcome || detail.oos_outcome === "inconclusive") && (
-        <p className="text-sm text-muted-foreground">{tl({
-          zh: "核对试验记录和执行证据，确认缺失的验证阶段。",
-          en: "Check trial records and execution evidence for any missing validation stages.",
-        })}</p>
-      )}
+      {detail.final_test_unsealed && <p className="text-sm text-warning">{tl({
+        zh: "这个最终窗口已使用。即使任务中断也无法重新揭盲，请保留原实验和中断记录。",
+        en: "This final window is consumed, even after an interruption. Keep the original experiment and any interruption records.",
+      })}</p>}
     </section>
   );
 }
