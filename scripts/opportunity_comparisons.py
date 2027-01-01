@@ -177,7 +177,13 @@ def weighted_reference(dates: list[date], market: Prices, weights: dict[date, fl
 
 
 def compare(
-    account: Row, market: Prices, *, budget: float, target: int, marks: Marks | None = None
+    account: Row,
+    market: Prices,
+    *,
+    budget: float,
+    target: int,
+    marks: Marks | None = None,
+    whole_only: bool = False,
 ) -> dict[str, Row]:
     points = [(date.fromisoformat(p["day"]), Decimal(str(p["value"]))) for p in account["equity"]]
     days = [p[0] for p in points]
@@ -198,7 +204,8 @@ def compare(
         raise ValueError("comparison_trade_denominator")
     weights = stock_weights(points, account["trades"], marks)
     result = {}
-    for key, (first, last) in windows(days).items():
+    periods = {"all": (days[0], days[-1])} if whole_only else windows(days)
+    for key, (first, last) in periods.items():
         metrics = interval_metrics(points, first, last, Decimal(str(budget)))
         start = date.fromisoformat(metrics["anchor_date"])
         end = date.fromisoformat(metrics["observed_end"])

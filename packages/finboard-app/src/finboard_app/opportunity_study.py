@@ -21,7 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from finboard_app.opportunity_comparison import attach_prior, capital_ledger, comparison
+from finboard_app.opportunity_comparison import (
+    attach_prior,
+    capital_ledger,
+    comparison,
+    flat_period,
+)
 from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_app.opportunity_targets import (
     CostModel,
@@ -244,10 +249,16 @@ def selective_report() -> Row:
 
 def single_page(
     day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original",
-    budget: int | None = None,
+    budget: int | None = None, flat_interval: str | None = None,
 ) -> Row:
     if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
         raise ValueError("opportunity_single_page")
+    if flat_interval is not None:
+        if study != "carry" or day is not None:
+            raise ValueError("opportunity_start_interval")
+        return flat_period(
+            5000 if budget is None else budget, flat_interval, offset=offset, limit=limit
+        )
     if budget is not None and study not in ("carry", "original"):
         raise ValueError("opportunity_unsupported_capital")
     if study == "selective":

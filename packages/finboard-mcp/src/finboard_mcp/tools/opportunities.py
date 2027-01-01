@@ -76,6 +76,8 @@ def register(mcp: MCPServer) -> None:
         description=(
             "单持仓历史复核。按多因子排名首选,附对照、限制和前 3 名贡献。"
             "D 的 budget 可选 5000(默认)、10000、50000、100000、200000,其余方案不传。"
+            "D 可用 flat_interval=12m、prior_12m、3m、6m、all、年份或 rolling_YYYY-MM,"
+            "单独读取区间首日空仓重算的决定行,不可同时传 day。flat.equal_opening 为等额市值空仓对照。"
             "comparison 比较分年、近期及滚动年度的净收益、价格指数、活期与短期国债估算。"
             "met 按含费投入,met_on_cash 按每笔买入前全部现金计。滚动窗口重叠。"
             "exposure.indices 另按上个收盘的股票占比计算指数收益,其余现金零息。"
@@ -94,6 +96,7 @@ def register(mcp: MCPServer) -> None:
         offset: int = 0,
         limit: int = 3,
         budget: int | None = None,
+        flat_interval: str | None = None,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         app = app_context(ctx)
@@ -106,6 +109,7 @@ def register(mcp: MCPServer) -> None:
                     limit=limit,
                     study=sanitize(study) or "",
                     budget=budget,
+                    flat_interval=sanitize(flat_interval),
                 )
             except ValueError as exc:
                 raise McpToolError("invalid_argument", "opportunity_single_invalid_query") from exc
@@ -116,6 +120,7 @@ def register(mcp: MCPServer) -> None:
             arguments={
                 "study": sanitize(study),
                 "day": sanitize(day),
+                "flat_interval": sanitize(flat_interval),
                 "offset": offset,
                 "limit": limit,
             },

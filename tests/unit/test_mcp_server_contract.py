@@ -416,6 +416,25 @@ class TestCallToolContract:
             assert content["data"]["selected"]["sharpe_rf0_ddof1"] > 0
             assert content["data"]["baseline"]["annualized_return"] < 0
             assert content["data"]["fee_model"]["buy_lot"] == 100
+            fresh = await client.call_tool(
+                "finboard_opportunity_single",
+                {"flat_interval": "12m", "budget": 50000, "limit": 2},
+            )
+            assert fresh.structured_content is not None
+            start = fresh.structured_content["data"]
+            assert start["basis"] == "flat"
+            assert start["flat"]["ending_equity"] == 50373.4
+            assert start["flat"]["continuous_opening"] == 125472.67
+            assert start["total"] == 9
+            assert len(start["trades"]) == 2
+            assert start["next_offset"] == 2
+            assert "watch" not in start
+            invalid = await client.call_tool(
+                "finboard_opportunity_single",
+                {"flat_interval": "12m", "day": "2026-11-18"},
+            )
+            assert invalid.structured_content is not None
+            assert invalid.structured_content["error"]["kind"] == "invalid_argument"
             original = await client.call_tool(
                 "finboard_opportunity_single", {"study": "original", "day": "2024-09-24"}
             )

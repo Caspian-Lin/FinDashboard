@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlencode
 
 from finboard_app.cash_reference import CASH_SHA256, CASH_VERSION
 from finboard_backtest.single_account import Row
@@ -15,6 +16,7 @@ from finboard_backtest.single_market import ANCHORS, BARS
 
 CAPITALS = (5000, 10000, 50000, 100000, 200000)
 COMPARISON_SHA256 = "21bdd72d315c7654636e89684a24569849e3421371c2d7b39115709dea97a854"
+STARTS_SHA256 = "e7af62edf812b10779aad300a841895e2d2a10535f80924f684436c0036ecb8d"
 
 
 def _verified(name: str, digest: str) -> Row:
@@ -60,6 +62,86 @@ def capital_ledger(budget: int) -> Row:
     return report
 
 
+@lru_cache(maxsize=1)
+def _starts() -> Row:
+    data = _verified("single_starts_v1.json", STARTS_SHA256)
+    if (
+        data["version"] != "opportunity_starts_v1"
+        or data["comparisons_sha256"] != COMPARISON_SHA256
+        or set(data["windows"]) != {str(n) for n in CAPITALS}
+    ):
+        raise ValueError("opportunity_start_source")
+    existing = _comparisons()["windows"]
+    for key, windows in data["windows"].items():
+        if set(windows) != set(existing[key]) or any(
+            w[field] != existing[key][name][field]
+            for name, w in windows.items()
+            for field in ("anchor", "end")
+        ):
+            raise ValueError("opportunity_start_dates")
+    return data
+
+
+def _start_summary(key: str, interval: str) -> Row:
+    starts = _starts()["windows"]
+    item = starts[key][interval]
+    result = {k: v for k, v in item.items() if k != "trades"}
+    result["capital_options"] = [
+        {
+            "budget": cash,
+            **{
+                k: starts[str(cash)][interval][k]
+                for k in (
+                    "net",
+                    "drawdown",
+                    "closed",
+                    "met",
+                    "met_on_cash",
+                    "fees",
+                )
+            },
+        }
+        for cash in CAPITALS
+    ]
+    return deepcopy(result)
+
+
+def flat_period(budget: int, interval: str, *, offset: int = 0, limit: int = 100) -> Row:
+    """Never join a fresh slot's fills to the continuous account's decisions."""
+    if budget not in CAPITALS:
+        raise ValueError("opportunity_unsupported_capital")
+    key = str(budget)
+    if interval not in _starts()["windows"][key] or offset < 0 or not 1 <= limit <= 100:
+        raise ValueError("opportunity_start_interval")
+    detail = _starts()["windows"][key][interval]
+    trades = detail["trades"][::-1]
+    stop = offset + limit
+    params = {
+        "mode": "single",
+        "study": "carry",
+        "capital": str(budget),
+        "interval": interval,
+        "basis": "flat",
+    }
+    return {
+        "version": _starts()["version"],
+        "verified": False,
+        "budget": budget,
+        "interval": interval,
+        "basis": "flat",
+        "target_pct": 5,
+        "release": BARS,
+        "checksum": ANCHORS[BARS],
+        "starts_sha256": STARTS_SHA256,
+        "continuous": deepcopy(_comparisons()["windows"][key][interval]),
+        "flat": _start_summary(key, interval),
+        "trades": deepcopy(trades[offset:stop]),
+        "total": len(trades),
+        "next_offset": stop if stop < len(trades) else None,
+        "link": "/research/opportunities?" + urlencode(params),
+    }
+
+
 def comparison(key: str, *, source: tuple[str, str] | None = None) -> Row:
     data = _comparisons()
     if source and hashlib.sha256(source[1].encode()).hexdigest() != data["sources"][source[0]]:
@@ -68,6 +150,12 @@ def comparison(key: str, *, source: tuple[str, str] | None = None) -> Row:
     result["windows"] = deepcopy(data["windows"][key])
     if key.isdigit():
         result["capital_options"] = deepcopy(data["capital_options"])
+        result["flat_start"] = {
+            "version": _starts()["version"],
+            "starts_sha256": STARTS_SHA256,
+            "budget": int(key),
+            "windows": {name: _start_summary(key, name) for name in result["windows"]},
+        }
     return result
 
 

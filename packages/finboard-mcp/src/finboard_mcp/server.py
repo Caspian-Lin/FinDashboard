@@ -318,6 +318,9 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
 - 单持仓研究(#647/#657) 先读 finboard_opportunity_single。默认 study=carry 是 D 连续分红历史探索,
   D 的 budget 限 5000(接口默认)、10000、50000、100000、200000 元。新网页以 50000 元起步。其他方案省略。
   comparison.windows 的 12m、prior_12m、3m、6m、all 和逐年按收盘对齐。先报起止、净收益、最大回撤和净达标/平仓。
+  D 还要对比 comparison.flat_start.windows 的区间首日空仓结果。continuous_opening 是老账户起点市值,
+  equal_opening 是同等市值按纯现金另起。传 flat_interval=12m 等区间键分页查空仓起步记录,不与 day 并用。
+  连续账户带入旧持仓,新起账户各段独立,不可拼接。两种结果都不代表独立样本外。
   met 按含费投入,met_on_cash 按买入前全部现金。rolling_YYYY-MM 为各月末可见的近12个月,相邻窗口高度重叠。
   day 只筛选决定行,comparison、outcomes 和执行结果是事后证据。
   indices 是价格指数。cash 为中行活期与上月末三个月国债收益率的日复利估算。与账户之差用百分点。
