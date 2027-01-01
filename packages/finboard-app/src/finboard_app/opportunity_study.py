@@ -29,6 +29,7 @@ from finboard_app.opportunity_comparison import (
 )
 from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_app.opportunity_targets import (
+    TARGET_BUDGET_LIMIT,
     CostModel,
     benchmark_openings,
     budget_case,
@@ -80,7 +81,7 @@ class OpportunityRequest(BaseModel):
     follow_until: date | Literal["latest"] | None = None
     follow_releases: tuple[Key, Key, Key] | None = None
     releases: tuple[Key, Key, Key] | None = None
-    budget: int = Field(5000, ge=1, le=500000, strict=True)
+    budget: int = Field(5000, ge=1, le=TARGET_BUDGET_LIMIT, strict=True)
     sessions: Literal[5, 10, 20] = 10
     target: int = Field(5, ge=1, le=30, strict=True)
     offset: int = Field(0, ge=0, le=100000, strict=True)

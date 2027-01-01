@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CapitalTable } from "@/components/research/report/CapitalTable";
 import { ApiError } from "@/lib/api";
-import { matchesTarget, pct, price, quoteTarget, type TargetQuote, type TargetRequest } from "@/lib/opportunities";
+import { matchesTarget, pct, price, quoteTarget, type TargetCase, type TargetQuote, type TargetRequest } from "@/lib/opportunities";
 import { useText } from "./opportunity-labels";
 import { OpportunityBudgets } from "./OpportunityBudgets";
 
@@ -43,6 +43,49 @@ function BudgetOutcomes({ quote, choose }: { quote: TargetQuote; choose: (value:
               "¥" + price(o.net_target.price), "¥" + price(o.budget_target.price), pct(o.cash_left / o.budget)],
         }))} />
     </>}
+  </details>;
+}
+
+function LotComparison({ quote }: { quote: Extract<TargetCase, { status: "illustration" }> }) {
+  const t = useText();
+  const [open, setOpen] = useState(false);
+  const window = quote.lot_window;
+  if (!window) return null;
+  const { lower_budget: low, upper_budget: high, next } = window;
+  const whole = (n: number) => n.toLocaleString("en-US");
+  const sale = quote.hypothetical ?? quote.nominal;
+  const row = (label: string, budget: number, shares: number, profit: number, rate: number) => ({
+    budget, heading: <>{label} · ¥{whole(budget)}</>,
+    values: [whole(shares), "¥" + money.format(profit), pct(rate)],
+  });
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer py-2 font-medium text-primary">
+      {t("整手预算区间", "Budget range for this lot count")} · {next
+        ? t(`多买 100 股的预算差额 ¥${whole(next.budget - quote.budget)}`,
+          `Another 100 shares would require ¥${whole(next.budget - quote.budget)} more`)
+        : t("下一手超出 50 万元试算上限", "Next lot exceeds the ¥500,000 limit")}
+    </summary>
+    {open && <div className="space-y-1.5 text-xs leading-5 [overflow-wrap:anywhere]">
+      <p>{t(
+        `整元预算在 ¥${whole(low)} 至 ¥${whole(high)} 时，可买 ${whole(quote.shares)} 股。假设均按 ¥${price(sale.price)} 卖出。`,
+        `Whole budgets from ¥${whole(low)} through ¥${whole(high)} buy ${whole(quote.shares)} shares. All rows assume an exit at ¥${price(sale.price)}.`,
+      )}</p>
+      <CapitalTable label={t("整手边界与预算收益", "Lot boundaries and return on budget")} current={quote.budget}
+        columns={[t("预算", "Budget"), t("股数", "Shares"), t("净盈亏", "Net P/L"), t("预算收益", "On budget")]}
+        rows={[
+          ...(low < quote.budget ? [row(t("本档下限", "Minimum"), low, quote.shares, sale.profit, window.lower_budget_return)] : []),
+          row(t("当前", "Current"), quote.budget, quote.shares, sale.profit, sale.budget_return),
+          ...(next ? [row(t("下一手起点", "Next lot"), next.budget, next.shares, next.profit, next.budget_return)] : []),
+        ]} />
+      <p>{t(
+        `当前买卖两边有 ${window.minimum_sides} 边按最低 5 元计佣金。取整前比单按万三多 ¥${money.format(window.minimum_premium)}。`,
+        `The ¥5 minimum applies to ${window.minimum_sides} of the two sides. Before rounding it adds ¥${money.format(window.minimum_premium)} over 0.03%.`,
+      )}</p>
+      <p className="text-muted-foreground">{t(
+        "股数相同时净盈亏相同，预算收益率会随余款变化。多一手也可能扩大亏损。试算不会改动预算。",
+        "At the same share count, cash left changes the return on budget while net P/L stays fixed. Another lot can increase losses. Your input stays unchanged.",
+      )}</p>
+    </div>}
   </details>;
 }
 
@@ -98,6 +141,7 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
         </dd>
       </div>)}
     </dl>
+    <LotComparison quote={quote} />
     <p className="text-xs leading-5 text-muted-foreground">{t(
       "只算这一笔。投入净收益按含费买入金额计算，预算收益按全部本金计算，闲置现金不计息。假设全部股份按所示价格一次卖出。触价或收盘确认后，实际退出价仍可能更低。",
       "One trade only. Net on invested uses the entry outlay including costs. Budget return includes idle cash earning no interest. Each case assumes one sale of all shares. A later exit can be lower than a touch or closing signal.",

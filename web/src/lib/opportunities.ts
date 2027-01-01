@@ -143,8 +143,14 @@ export interface TargetRequest {
 interface TargetSale {
   price: number; sell_fees: number; profit: number; net: number; budget_return: number;
 }
+interface LotWindow {
+  lower_budget: number; upper_budget: number; exit_cents: number; lower_budget_return: number;
+  minimum_sides: number; minimum_premium: number; next_cost: number;
+  next: (TargetSale & { budget: number; shares: number }) | null;
+}
 export type TargetCase = TargetRequest & {
   filled: false; verified: false; shares: number; one_lot: number;
+  lot_window?: LotWindow;
   hypothetical?: TargetSale & { met: boolean; budget_met: boolean; vs_net_cents: number; vs_budget_cents: number };
 } & ({
   status: "illustration"; invested: number; buy_fees: number; cash_left: number;
@@ -229,6 +235,40 @@ function matchesExitCash(sale: TargetSale, shares: number, invested: number, bud
     Math.abs(sale.budget_return * budget - sale.profit) <= tolerance;
 }
 
+// A step compares one more lot at the same exit, without changing the user's budget.
+// The archive rounds the total charge on each side, so accept either cent at a half-cent tie.
+function matchesLotWindow(q: Extract<TargetCase, { status: "illustration" }>) {
+  const w = q.lot_window;
+  if (w === undefined) return true; // An old quote or an observation-day preview.
+  const sale = q.hypothetical ?? q.nominal;
+  const scale = q.cost_model === "single" ? 100 : 10000;
+  if (!w || !Number.isFinite(w.next_cost) || !Number.isFinite(w.minimum_premium) ||
+      w.next_cost !== Math.round(w.next_cost * scale) / scale ||
+      !Number.isFinite(w.lower_budget_return) || w.exit_cents !== Math.round(sale.price * 100) ||
+      w.lower_budget !== Math.ceil(q.invested) || w.upper_budget !== Math.min(500000, Math.ceil(w.next_cost) - 1) ||
+      q.budget < w.lower_budget || q.budget > w.upper_budget ||
+      !matchesExitCash({ ...sale, budget_return: w.lower_budget_return }, q.shares, q.invested, w.lower_budget)) return false;
+  const n = q.shares / 100;
+  const premiums = [n * q.entry_cents, n * w.exit_cents].map(gross => Math.max(0, 50000 - 3 * gross));
+  if (w.minimum_sides !== premiums.filter(x => x > 0).length ||
+      w.minimum_premium !== (premiums[0] + premiums[1]) / 10000) return false;
+  const checkCharge = (gross: number, sell: boolean, paid: number) => {
+    const archive = q.cost_model === "single";
+    const expected = Math.max(5, gross * 0.0003) + gross * (0.001 + (sell ? 0.001 : 0) + (archive ? 0.00001 : 0));
+    const tolerance = Math.max(1e-7, 8 * Number.EPSILON * expected);
+    return (!archive || Math.abs(paid - Math.round(paid * 100) / 100) <= tolerance) &&
+      Math.abs(paid - expected) <= tolerance + (archive ? 0.005 : 0);
+  };
+  const nextGross = (n + 1) * q.entry_cents;
+  if (!checkCharge(nextGross, false, w.next_cost - nextGross)) return false;
+  if (w.next_cost > 500000) return w.next === null;
+  const next = w.next;
+  return !!next && next.budget === w.upper_budget + 1 && next.shares === q.shares + 100 &&
+    next.price === sale.price && [next.sell_fees, next.net, next.profit, next.budget_return].every(Number.isFinite) &&
+    checkCharge((n + 1) * w.exit_cents, true, next.sell_fees) &&
+    matchesExitCash(next, next.shares, w.next_cost, next.budget);
+}
+
 /** Reject an old service returning a different study, price or cost model. */
 function matchesCase(quote: TargetCase, body: TargetRequest) {
   if (quote?.mode !== "target" || quote.filled !== false || quote.verified !== false ||
@@ -236,7 +276,8 @@ function matchesCase(quote: TargetCase, body: TargetRequest) {
       quote.exit_cents !== body.exit_cents ||
       quote.target !== body.target || quote.cost_model !== body.cost_model ||
       !Number.isFinite(quote.one_lot) || quote.one_lot <= 0) return false;
-  if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget && !quote.hypothetical;
+  if (quote.status === "budget_short") return quote.shares === 0 && quote.one_lot > body.budget &&
+    !quote.hypothetical && quote.lot_window === undefined;
   if (!Number.isSafeInteger(quote.shares) || quote.shares <= 0 || quote.shares % 100 !== 0 ||
       ![quote.invested, quote.cash_left, quote.buy_fees].every(Number.isFinite) ||
       quote.invested < quote.one_lot || quote.invested > body.budget || quote.cash_left < 0 || quote.buy_fees < 0 ||
@@ -258,14 +299,17 @@ function matchesCase(quote: TargetCase, body: TargetRequest) {
       matchesExitCash(sale, quote.shares, quote.invested, body.budget)) &&
     quote.nominal.price === targetPrice(body.entry_cents / 100, body.target) &&
     quote.break_even.net >= 0 && quote.net_target.net >= body.target / 100 &&
-    quote.budget_target.price >= quote.net_target.price && quote.budget_target.budget_return >= body.target / 100;
+    quote.budget_target.price >= quote.net_target.price && quote.budget_target.budget_return >= body.target / 100 &&
+    matchesLotWindow(quote);
 }
 
 export function matchesTarget(quote: TargetQuote, body: TargetRequest) {
   if (!matchesCase(quote, body)) return false;
   const options = quote.capital_options;
-  if (options == null) return body.exit_cents == null;
+  if (options == null) return body.exit_cents == null && quote.lot_window === undefined;
   if (!Array.isArray(options) || options.length !== capitalLevels.length) return false;
+  const hasWindows = [quote, ...options].some(o => o?.lot_window !== undefined);
+  if (hasWindows && [quote, ...options].some(o => o?.status === "illustration" && !o.lot_window)) return false;
   return options.every((o, i) => {
     if (!matchesCase(o, { ...body, budget: capitalLevels[i] }) || o.one_lot !== quote.one_lot) return false;
     if (o.budget !== quote.budget) return true;

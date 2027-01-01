@@ -3,7 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { matchesTarget, type TargetQuote } from "@/lib/opportunities";
-import { quote5k, quote50k, quoteAtExit, reviewFixture } from "@/test/target-quote";
+import { quote5k, quote50k, quoteAtExit, quoteWithLots, reviewFixture } from "@/test/target-quote";
 import { TargetCalculator } from "./TargetCalculator";
 import { TargetHistory } from "./TargetHistory";
 
@@ -54,6 +54,46 @@ it("自定卖价同时比较五档本金，切换保留卖价，编辑时清除�
   await user.click(submit);
   expect(await screen.findByRole("status")).toHaveTextContent("¥-2,620.765");
   expect(JSON.parse(String(requests.mock.calls[1][1].body))).toMatchObject({ exit_cents: 950, budget: 50000 });
+});
+
+it("将整手预算边界与当前预算并列，固定卖价也会扩大亏损", async () => {
+  const requests = vi.fn(async () => Response.json(quoteWithLots(5000, 950)));
+  vi.stubGlobal("fetch", requests);
+  const { user, submit } = await show();
+  await user.type(screen.getByLabelText("假设卖价（元，选填）"), "9.50");
+  await user.click(submit);
+  await user.click(await screen.findByText(/多买 100 股的预算差额 ¥10$/));
+  const table = await screen.findByRole("table", { name: "整手边界与预算收益" });
+  expect(within(table).getByRole("row", { name: /本档下限/ })).toHaveTextContent("¥4,009股数400净盈亏¥-221.60预算收益-5.53%");
+  expect(within(table).getByRole("row", { name: /当前/ })).toHaveTextContent("¥5,000股数400净盈亏¥-221.60预算收益-4.43%");
+  expect(within(table).getByRole("row", { name: /下一手起点/ })).toHaveTextContent("¥5,010股数500净盈亏¥-274.50预算收益-5.48%");
+  expect(screen.getByRole("status")).toHaveTextContent("取整前比单按万三多 ¥7.66");
+  expect(screen.getByLabelText("可用预算（元）")).toHaveValue("5000");
+  await user.click(screen.getByRole("button", { name: "¥5万" }));
+  expect(table).toHaveTextContent("下一手起点 · ¥50,065");
+  expect(screen.getByRole("status")).toHaveTextContent("取整前比单按万三多 ¥0.00");
+  expect(requests).toHaveBeenCalledTimes(1);
+});
+
+it("所有预算均校验整手区间和下一手成交，兼容全部无区间的旧响应", () => {
+  const quote = quoteWithLots();
+  const expected = { ...quote5k, exit_cents: 1056 };
+  expect(matchesTarget(quoteAtExit(), expected)).toBe(true);
+  expect(matchesTarget(quote, expected)).toBe(true);
+  const rows = quote.capital_options!;
+  const last = rows[4];
+  const w = last.lot_window!;
+  for (const changed of [
+    undefined, { ...w, lower_budget: w.lower_budget - 1 }, { ...w, upper_budget: w.upper_budget + 1 },
+    { ...w, minimum_sides: 2 }, { ...w, minimum_premium: 5 }, { ...w, lower_budget_return: 0 },
+    { ...w, next: null }, { ...w, next_cost: w.next_cost + 0.01 },
+    { ...w, next: { ...w.next!, profit: w.next!.profit + 0.01 } },
+    { ...w, next: { ...w.next!, shares: w.next!.shares - 100 } },
+    { ...w, next: { ...w.next!, price: 10.01 } },
+  ]) {
+    const options = [...rows.slice(0, 4), { ...last, lot_window: changed }];
+    expect(matchesTarget({ ...quote, capital_options: options }, expected)).toBe(false);
+  }
 });
 
 it("拒收卖价、目标差额或档位混用", () => {

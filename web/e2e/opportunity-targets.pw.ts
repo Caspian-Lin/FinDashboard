@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { quote5k, quote50k, quoteAtExit, reviewFixture } from "../src/test/target-quote";
+import { quote5k, quote50k, quoteWithLots, reviewFixture } from "../src/test/target-quote";
 import { mockApi, preferences } from "./fixtures";
 
 const endpoint = "/api/research/opportunities";
@@ -9,7 +9,7 @@ test("卖价和预算不写进地址，五档对照只取一次且保留分母�
   await page.setViewportSize({ width: 360, height: 820 });
   const wire = await mockApi(page, ({ url, body }) => {
     if (url.pathname === endpoint && body?.mode === "target") {
-      return { json: quoteAtExit(Number(body.budget), Number(body.exit_cents)) };
+      return { json: quoteWithLots(Number(body.budget), Number(body.exit_cents)) };
     }
   });
   await page.goto("/research/opportunities?mode=target");
@@ -19,11 +19,18 @@ test("卖价和预算不写进地址，五档对照只取一次且保留分母�
   await page.getByRole("button", { name: "¥5,000" }).click();
   await page.getByRole("button", { name: "计算卖价" }).click();
   await expect(page.getByText(/按全部预算 4.03%/)).toContainText("还差 ¥0.13/股");
+  await page.getByText(/整手预算区间/).click();
+  const steps = page.getByRole("table", { name: "整手边界与预算收益" });
+  await expect(steps).toContainText("¥5,010");
+  await expect(steps).toContainText("5.08%");
+  await expect(page.getByLabel("可用预算（元）")).toHaveValue("5000");
   await page.getByText("按相同入场价比较五档预算").click();
   const matrix = page.getByRole("table", { name: "五档预算与净目标" });
   await expect(matrix).toContainText("5.12%");
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 820 });
+    expect(await steps.evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth &&
+      [...el.querySelectorAll("tbody td")].every(c => c.scrollWidth <= c.clientWidth + 1))).toBe(true);
     expect(await matrix.evaluate(el => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth &&
       [...el.querySelectorAll("tbody td")].every(c => c.scrollWidth <= c.clientWidth + 1))).toBe(true);
   }
@@ -35,6 +42,7 @@ test("卖价和预算不写进地址，五档对照只取一次且保留分母�
   await page.context().setOffline(true);
   try {
     await matrix.getByRole("button", { name: "查看 50000 元预算" }).click();
+    await expect(steps).toContainText("¥50,065");
     await expect(page.getByText(/按全部预算 5.12%/)).toContainText("高出 ¥0.01/股");
     await expect(page.getByLabel("可用预算（元）")).toHaveValue("50000");
     await expect(page.getByRole("button", { name: "¥5万" })).toHaveAttribute("aria-pressed", "true");
@@ -49,6 +57,29 @@ test("卖价和预算不写进地址，五档对照只取一次且保留分母�
     await page.context().setOffline(false);
   }
   expect(page.url()).not.toMatch(/budget|5000|1056|10\.56|exit_cents/);
+});
+
+test("a loss at the next lot is visible without changing the budget", async ({ page }) => {
+  await preferences(page, "en", "dark");
+  await page.setViewportSize({ width: 320, height: 800 });
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname === endpoint && body?.mode === "target") {
+      return { json: quoteWithLots(Number(body.budget), Number(body.exit_cents)) };
+    }
+  });
+  await page.goto("/research/opportunities?mode=target");
+  await page.getByLabel("Cost model").selectOption("screen");
+  await page.getByLabel("Entry (CNY)").fill("10");
+  await page.getByLabel("Exit (CNY, optional)").fill("9.50");
+  await page.getByLabel("Budget (CNY)", { exact: true }).fill("5000");
+  await page.getByRole("button", { name: "Calculate", exact: true }).click();
+  await page.getByText(/Budget range for this lot count/).click();
+  const table = page.getByRole("table", { name: "Lot boundaries and return on budget" });
+  await expect(table.getByRole("row", { name: /Current/ })).toContainText("¥-221.60");
+  await expect(table.getByRole("row", { name: /Next lot/ })).toContainText("¥-274.50");
+  await expect(page.getByLabel("Budget (CNY)", { exact: true })).toHaveValue("5000");
+  expect(wire.writes()).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test("个股对比近期、较早与净达标，快捷改本金只重算费用，不刷新筛查", async ({ page }, info) => {

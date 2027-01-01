@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from decimal import Decimal
+from math import ceil
 from typing import Any, Literal
 
 import numpy as np
@@ -24,6 +25,7 @@ from finboard_backtest.single_account import fees
 
 type CostModel = Literal["screen", "single"]
 type Row = dict[str, Any]
+TARGET_BUDGET_LIMIT = 500_000
 
 
 def target_quote(
@@ -33,6 +35,7 @@ def target_quote(
     target: int,
     cost_model: CostModel,
     exit_cents: int | None = None,
+    include_lot_window: bool = False,
 ) -> Row:
     """Assume one full fill per side. Never change a study's actual exit policy.
 
@@ -86,14 +89,18 @@ def target_quote(
         gross = cents * lots
         return gross - charge(gross, sell=True) - invested
 
-    def sale(cents: int) -> Row:
-        pnl = profit(cents)
+    def sale(
+        cents: int, *, count: int = lots, outlay: Decimal = invested, cash: int = budget
+    ) -> Row:
+        proceeds = cents * count
+        sell_fees = charge(proceeds, sell=True)
+        pnl = proceeds - sell_fees - outlay
         return {
             "price": cents / 100,
-            "sell_fees": float(charge(cents * lots, sell=True)),
+            "sell_fees": float(sell_fees),
             "profit": float(pnl),
-            "net": float(pnl / invested),
-            "budget_return": float(pnl / budget),
+            "net": float(pnl / outlay),
+            "budget_return": float(pnl / cash),
         }
 
     def minimum_sale(required: Decimal) -> Row:
@@ -110,6 +117,35 @@ def target_quote(
 
     net_target = minimum_sale(invested * target / 100)
     budget_target = minimum_sale(Decimal(budget) * target / 100)
+    nominal_cents = (entry_cents * (100 + target) + 99) // 100
+    if include_lot_window:
+        # The form accepts whole yuan. Round the total outlay UP only after
+        # applying the selected fee policy, including sub-cent screen charges.
+        lower = ceil(invested)
+        next_cost = paid(lots + 1)
+        next_budget = ceil(next_cost)
+        assumed = exit_cents if exit_cents is not None else nominal_cents
+        premiums = [
+            max(Decimal(0), Decimal(COST["minimum"]) - cents * lots * commission)
+            for cents in (entry_cents, assumed)
+        ]
+        step = None
+        if next_budget <= TARGET_BUDGET_LIMIT:
+            step = {
+                "budget": next_budget,
+                "shares": (lots + 1) * 100,
+                **sale(assumed, count=lots + 1, outlay=next_cost, cash=next_budget),
+            }
+        base["lot_window"] = {
+            "lower_budget": lower,
+            "upper_budget": min(next_budget - 1, TARGET_BUDGET_LIMIT),
+            "lower_budget_return": float(profit(assumed) / lower),
+            "exit_cents": assumed,
+            "minimum_sides": sum(p > 0 for p in premiums),
+            "minimum_premium": float(sum(premiums)),
+            "next_cost": float(next_cost),
+            "next": step,
+        }
     if exit_cents is not None:
         value = sale(exit_cents)
         base["hypothetical"] = {
@@ -126,7 +162,7 @@ def target_quote(
         "buy_fees": float(invested - entry_cents * lots),
         "cash_left": float(budget - invested),
         "break_even": minimum_sale(Decimal(0)),
-        "nominal": sale((entry_cents * (100 + target) + 99) // 100),
+        "nominal": sale(nominal_cents),
         "net_target": net_target,
         # This is one hypothetical trade. Unspent cash earns no interest.
         "budget_target": budget_target,
@@ -150,6 +186,7 @@ def compare_target_budgets(
             target=target,
             cost_model=cost_model,
             exit_cents=exit_cents,
+            include_lot_window=True,
         )
 
     options = [calculate(amount) for amount in CAPITALS]

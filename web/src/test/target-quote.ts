@@ -45,6 +45,29 @@ export function quoteAtExit(budget = 5000, exit_cents = 1056): TargetQuote {
   return { ...capital_options.find(o => o.budget === budget)!, capital_options };
 }
 
+export function quoteWithLots(budget = 5000, exit_cents = 1056): TargetQuote {
+  const capital_options = quoteAtExit(budget, exit_cents).capital_options!.map(item => {
+    if (item.status !== "illustration" || !item.hypothetical) throw new Error("requires a sale");
+    const shares = item.shares + 100;
+    const buy = shares * 10;
+    const gross = shares / 100 * exit_cents;
+    const next_cost = buy + Math.max(5, buy * 0.0003) + buy * 0.001;
+    const nextBudget = Math.ceil(next_cost);
+    const lower_budget = Math.ceil(item.invested);
+    const sell_fees = Math.max(5, gross * 0.0003) + gross * 0.002;
+    const profit = gross - next_cost - sell_fees;
+    const premiums = [1000, exit_cents].map(price => Math.max(0, 50000 - price * (item.shares / 100) * 3));
+    return { ...item, lot_window: {
+      lower_budget, upper_budget: nextBudget - 1, next_cost, exit_cents,
+      minimum_sides: premiums.filter(x => x > 0).length, minimum_premium: (premiums[0] + premiums[1]) / 10000,
+      lower_budget_return: item.hypothetical.profit / lower_budget,
+      next: { shares, budget: nextBudget, price: exit_cents / 100, sell_fees, profit,
+        net: profit / next_cost, budget_return: profit / nextBudget },
+    } };
+  });
+  return { ...capital_options.find(o => o.budget === budget)!, capital_options };
+}
+
 export const reviewFixture: TargetReview = {
   target: 5, basis: "signal_day",
   benchmark: "000300.SH", cash_version: "test", comparison_window: "entry_open_to_exit_open",

@@ -116,13 +116,13 @@ def test_exit_boundaries_are_minimal_after_costs(
 
 
 def test_screen_keeps_subcent_costs_and_short_budget_never_quotes_a_sale() -> None:
-    query = {"entry_cents": 1001, "budget": 1007, "target": 5}
-    result = target_quote(**query, cost_model="screen")
+    result = target_quote(entry_cents=1001, budget=1007, target=5, cost_model="screen")
     assert result["one_lot"] == 1007.001
     assert result["status"] == "budget_short"
     assert result["shares"] == 0
     assert {"nominal", "break_even", "net_target", "budget_target"}.isdisjoint(result)
-    assert target_quote(**query, cost_model="single")["one_lot"] == 1007.01
+    single = target_quote(entry_cents=1001, budget=1007, target=5, cost_model="single")
+    assert single["one_lot"] == 1007.01
     assert (
         target_quote(entry_cents=1000, budget=1006, target=5, cost_model="screen")["shares"] == 100
     )
@@ -501,6 +501,77 @@ def test_hypothetical_sale_uses_the_same_lots_and_strict_price_boundaries(
         assert medium["hypothetical"]["budget_met"] is True
 
 
+@pytest.mark.parametrize("model", ["screen", "single"])
+@pytest.mark.parametrize(
+    ("entry", "cash", "exit_price"),
+    [
+        (1000, 5000, 1056),
+        (1000, 5000, 950),
+        (1001, 10000, None),
+        (1, 500000, 1),
+        (500, 18200, 1),
+        (9875, 20000, 11555),
+        (270350, 300000, 1),
+        (1, 22000, 100000000),
+    ],
+)
+def test_lot_window_matches_independent_quotes_at_both_sides_of_each_boundary(
+    model: CostModel, entry: int, cash: int, exit_price: int | None
+) -> None:
+    def quote(amount: int) -> dict[str, Any]:
+        return target_quote(
+            entry_cents=entry, budget=amount, target=5, cost_model=model, exit_cents=exit_price
+        )
+
+    result = compare_target_budgets(
+        entry_cents=entry, budget=cash, target=5, cost_model=model, exit_cents=exit_price
+    )
+    for case in [result, *result["capital_options"]]:
+        assert "lot_window" not in quote(case["budget"])
+        if case["status"] == "budget_short":
+            assert "lot_window" not in case
+            continue
+        band = case["lot_window"]
+        low, high = band["lower_budget"], band["upper_budget"]
+        assert 1 <= low <= case["budget"] <= high <= 500000
+        assert quote(low - 1)["shares"] == case["shares"] - 100
+        assert quote(low)["shares"] == quote(high)["shares"] == case["shares"]
+        kind = "hypothetical" if exit_price is not None else "nominal"
+        assert band["exit_cents"] == round(case[kind]["price"] * 100)
+        assert band["lower_budget_return"] == quote(low)[kind]["budget_return"]
+        assert quote(low)[kind]["profit"] == case[kind]["profit"]
+        if high == 500000:
+            assert band["next"] is None
+            assert band["next_cost"] > high
+            continue
+        step = quote(high + 1)
+        assert step["shares"] == case["shares"] + 100
+        assert step["invested"] == band["next_cost"]
+        assert band["next"]["shares"] == step["shares"]
+        assert band["next"]["budget"] == high + 1
+        for metric in ("price", "sell_fees", "profit", "net", "budget_return"):
+            assert band["next"][metric] == step[kind][metric]
+
+
+def test_budget_rounding_and_two_sided_minimum_premium() -> None:
+    def window(model: CostModel, exit_cents: int) -> dict[str, Any]:
+        data = compare_target_budgets(
+            entry_cents=1000, budget=5000, target=5, cost_model=model, exit_cents=exit_cents
+        )
+        return cast(dict[str, Any], data["lot_window"])
+
+    band = window("screen", 1056)
+    assert (band["lower_budget"], band["upper_budget"]) == (4009, 5009)
+    assert (band["minimum_sides"], band["minimum_premium"]) == (2, 7.5328)
+    assert band["next"]["profit"] == 254.44
+    assert window("screen", 950)["next"]["profit"] == -274.5
+    assert window("screen", 4200)["minimum_sides"] == 1
+    single = window("single", 1056)
+    assert (single["lower_budget"], single["upper_budget"]) == (4010, 5010)
+    assert single["next_cost"] == 5010.05
+    assert single["next"]["budget"] == 5011
+
+
 def test_short_lot_may_compare_other_budgets_but_cannot_quote_a_sale() -> None:
     data = compare_target_budgets(
         entry_cents=10000,
@@ -510,6 +581,7 @@ def test_short_lot_may_compare_other_budgets_but_cannot_quote_a_sale() -> None:
         cost_model="screen",
     )
     assert data["status"] == "budget_short"
+    assert "lot_window" not in data
     assert "hypothetical" not in data
     assert data["exit_cents"] == 10500
     assert "hypothetical" not in data["capital_options"][1]
@@ -547,6 +619,7 @@ def test_read_only_http_quote_requires_no_data() -> None:
         assert "hypothetical" not in result
         sold = client.post("/api/research/opportunities", json={**params, "exit_cents": 1056})
         assert sold.json()["hypothetical"]["profit"] == 201.552
+        assert sold.json()["lot_window"]["next"]["budget"] == 5010
         assert sold.json()["capital_options"][2]["hypothetical"]["profit"] == 2561.2888
 
 
@@ -577,4 +650,5 @@ async def test_target_tool_uses_read_scope_and_redacts_budget_and_price() -> Non
         assert content["data"]["nominal"]["price"] == 10.45
         assert content["data"]["net_target"]["price"] == 10.5
         assert content["data"]["hypothetical"]["vs_net_cents"] == 0
+        assert content["data"]["lot_window"]["next"]["shares"] == content["data"]["shares"] + 100
         assert len(content["data"]["capital_options"]) == 5

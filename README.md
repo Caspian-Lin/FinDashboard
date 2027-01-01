@@ -42,6 +42,8 @@ The media is captured from the real English UI and local research database. Empt
 
 Open **Stock & exit review** to compare a fixed single-holding study at five starting balances. A fresh visit uses ¥50,000 as an example. Switch between the continuous account and a cash start at the first close of each period. Inspect fills, drawdowns and net returns alongside price indices and historical cash rates. The calculator separates price changes, net returns on invested funds and returns on the full budget. [See the calculation and evidence limits](docs/research/rounds/2027-01-01-opportunity-review/report.md).
 
+Enter a buy price and a hypothetical exit in the calculator. Expand **Budget range for this lot count** to see which budgets buy the same number of shares, the outlay for another lot and how that changes net profit or loss. The comparison leaves your budget unchanged.
+
 The topic page links to the original data, runs, validation and rounds. Look up releases by symbol and date before requesting more data. Previewing gaps requires no submission. Backtests and research reports use their own archived benchmarks.
 
 ## Architecture

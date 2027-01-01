@@ -72,6 +72,8 @@ D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`exte
 
 **自填卖价**。在同一请求中可选 `exit_cents`，与 `entry_cents` 一样须为 1 至 100000000 的整数分。独立试算的 `capital_options` 返回同一入场、费用、目标和假设卖价下的五档预算。逐档读 `status`，可买入时 `hypothetical` 给出净盈亏、`met`（按含费投入）和 `budget_met`（按全部预算）。`vs_net_cents` 和 `vs_budget_cents` 分别为假设卖价减对应最低净达标价，单位为分/股，负值表示不足。未给卖价或该档不足一手时无 `hypothetical`。不向历史筛查传卖价。
 
+显式试算且整手可买时，`lot_window.lower_budget` 至 `upper_budget` 为同股数的整元预算闭区间，最高 50 万元。按 `lot_window.exit_cents` 的同一卖价（未自填时用名义涨幅价），`lower_budget_return` 为下限预算的净收益率，`minimum_sides` 与 `minimum_premium` 为当前买卖两边最低佣金生效次数和按万三计算的取整前额外费用。`next_cost` 为加一手后的全部含费买入金额，`next.budget` 为对应的最小整元预算。`next` 为空表示超过试算上限。预算不足一手或历史平开预览不含 `lot_window`。只解释整手和余款影响，不据此推荐补资。
+
 **个股证据**。`study` 的 `rows[].target_review` 按观察日分 `all`、`recent`（截至样本末日 365 天）、`earlier`。触价和确认看路径数，净达标看已完成配对退出数。按参考入场开盘到实际退出开盘比较 `comparisons.market`（同一发布沪深 300）、`demand`、`treasury`。覆盖不足时不报均值和超额。区分零达标与零退出。跟踪 `follow.observed` 及样例的 `observed` 是日线事后核对，含触价、收盘确认、退出参考和受阻原因。配对结果等待整段路径，空值不能推断此前没有触价。后续信息不回填原观察时点。
 
 **逐笔预算**。核对 `target_review.budget` 与请求一致。每段的 `met`、`mean_net`、`comparisons` 使用含费投入。另读同段 `on_budget` 和其中的 `mean_unspent`，全预算净收益按原成交股数、原含费投入和零息余额逐笔计算，参照采用全额。自选每次使用同一预算，不串成连续账户。`examples[]` 与 `follow` 的 `invested`、`budget_return`、`budget_hold`、`budget_met` 在完整配对后可读。旧服务缺这些字段时不沿用投入收益充当预算收益。

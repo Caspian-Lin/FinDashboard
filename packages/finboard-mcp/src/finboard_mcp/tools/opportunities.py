@@ -143,6 +143,7 @@ def register(mcp: MCPServer) -> None:
             "cost_model=screen(规则 C) 或 single(单持仓),可传 target=1-30 整数百分比、"
             "budget=1-500000 整元。不传标的、日期、发布或观察期。"
             "可选 exit_cents 以整数分试算自定卖价的净盈亏与达标差额。capital_options 是同一组价格下五档本金的结果。"
+            "lot_window 给出同手数的整元预算范围、最低佣金差额及相同卖价下多一手的试算。"
             "net_target 按含费投入,budget_target 按全部单笔本金,闲置现金不计息。"
             "未验证,不推断未来概率,不代客下单。"
         ),

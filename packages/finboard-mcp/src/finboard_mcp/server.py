@@ -350,6 +350,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   mode=target 传 entry_cents 整数分、budget 整元、target 整数百分比和 cost_model=single 或 screen。
   可选 exit_cents 整数分核对假设卖价。hypothetical 按含费投入和全部预算分列达标与每股价差,价差单位为分。
   capital_options 对同样价格试算五档预算,逐档检查 budget_short。不足一手时不提供该档卖价或盈亏。
+  lot_window 对照同一手数的整元预算范围、最低佣金及下一手。next 为空表示超出试算上限。仅说明成本,不建议追加资金。
   区分保本 break_even、名义涨幅 nominal、含费投入净达标 net_target 与全部本金净达标 budget_target。仅算价,不预测。
   study 查看 rows[].target_review 全期/近365天/此前的触价、收盘确认、退出及净达标,按实际持有期对照沪深300开盘和现金。
   逐段的 on_budget 用原成交股数折算全部预算净收益和配对超额,空闲现金零息。核对预算后再与含费投入比较。
