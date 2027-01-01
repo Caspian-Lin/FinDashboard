@@ -514,10 +514,12 @@ def test_short_lot_may_compare_other_budgets_but_cannot_quote_a_sale() -> None:
     assert data["exit_cents"] == 10500
     assert "hypothetical" not in data["capital_options"][1]
     assert data["capital_options"][2]["hypothetical"]["profit"] > 0
-    with pytest.raises(ValidationError):
-        OpportunityRequest(mode="study", symbols=("000001.SZ",), exit_cents=990)
+    with pytest.raises(ValidationError, match="opportunity_target_scope"):
+        OpportunityRequest.model_validate(
+            {"mode": "study", "symbols": ["000001.SZ"], "exit_cents": 990}
+        )
     for invalid in (0, -1, 100000001, True, 1000.1):
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="exit_cents"):
             OpportunityRequest.model_validate(
                 {
                     "mode": "target",
