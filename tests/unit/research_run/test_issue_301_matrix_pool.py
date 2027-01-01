@@ -40,6 +40,7 @@ from finboard_backtest.research_run.frozen_loader import (
 from finboard_backtest.research_run.signal_engine import (
     DecisionLoadContext,
     build_decision_load_contexts,
+    iter_decision_load_contexts,
 )
 from finboard_backtest.strategy_spec import build_strategy_template
 from finboard_data.cache import ParquetCache
@@ -362,6 +363,33 @@ async def _noop_snapshot_provider(snapshot_id: str) -> None:
 @pytest.mark.asyncio
 class TestBuildContextsPooledEquivalence:
     """AC:端到端 pw=2(矩阵 + 逐期特征共用池)与 pw=0 上下文逐字段相等。"""
+
+    async def test_pool_threshold_counts_the_release_and_includes_the_boundary(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        provider = await _build_release(tmp_path)
+        manifest = _manifest(frequency="monthly")
+        start = AsyncMock(return_value=None)
+        monkeypatch.setattr(
+            "finboard_backtest.research_run.signal_engine._start_period_feature_pool", start
+        )
+        size = len(provider.release.instruments)
+        for floor, expected in ((32, 0), (size + 1, 0), (size, 1), (0, 1)):
+            start.reset_mock()
+            contexts = [
+                item
+                async for item in iter_decision_load_contexts(
+                    manifest,
+                    release_provider_factory=lambda _: provider,
+                    snapshot_provider=_noop_snapshot_provider,
+                    process_workers=4,
+                    process_min_symbols=floor,
+                )
+            ]
+            assert contexts
+            assert start.await_count == expected
 
     async def test_pooled_contexts_equal_serial(self, tmp_path: Path) -> None:
         provider = await _build_release(tmp_path)

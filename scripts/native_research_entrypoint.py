@@ -178,6 +178,10 @@ def main() -> None:
                 stage = "gateway"
                 _gateway(identity)
             case "worker" | "operator":
+                if args.role == "worker":
+                    # Match the research Compose threshold. Spawning a feature pool
+                    # costs more than loading a small release, including the starter.
+                    os.environ.setdefault("FINBOARD_RESEARCH_PRICE_FEATURE_PROCESS_MIN_SYMBOLS", "32")
                 from finboard_app import research_distribution
 
                 if args.role == "worker":
