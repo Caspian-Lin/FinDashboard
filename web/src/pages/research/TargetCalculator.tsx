@@ -54,6 +54,7 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
 
 interface Props {
   standalone?: boolean;
+  onBudgetChange?: (value: string) => void;
   close?: number;
   budget: number;
   target: number;
@@ -61,12 +62,16 @@ interface Props {
   preview?: TargetQuote;
 }
 
-export function TargetCalculator({ close, budget, target, costModel: initialModel, preview, standalone }: Props) {
+export function TargetCalculator({ close, budget, target, costModel: initialModel, preview, standalone, onBudgetChange }: Props) {
   const t = useText();
   const [costModel, setCostModel] = useState(initialModel);
   const quote = useMutation({ mutationFn: quoteTarget, retry: false, gcTime: 0 });
   const [edited, setEdited] = useState(false);
-  const [cash, setCash] = useState(String(budget));
+  const [cash, setValue] = useState(String(budget));
+  const setCash = (value: string) => {
+    setValue(value);
+    onBudgetChange?.(value);
+  };
   const [error, setError] = useState<"entry" | "budget" | "target" | null>(null);
   const initial = !edited && close != null && preview && matchesTarget(preview, {
     mode: "target", cost_model: costModel, entry_cents: Math.round(close * 100), budget, target,

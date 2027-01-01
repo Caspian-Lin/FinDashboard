@@ -14,7 +14,7 @@ from finboard_backtest.single_account import Row
 from finboard_backtest.single_market import ANCHORS, BARS
 
 CAPITALS = (5000, 10000, 50000, 100000, 200000)
-COMPARISON_SHA256 = "882e66c0f2882e678f131aa457520aee409740f1df3fb1cad0b583d520a9a04b"
+COMPARISON_SHA256 = "21bdd72d315c7654636e89684a24569849e3421371c2d7b39115709dea97a854"
 
 
 def _verified(name: str, digest: str) -> Row:

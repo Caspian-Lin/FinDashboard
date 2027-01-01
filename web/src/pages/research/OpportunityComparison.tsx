@@ -88,6 +88,7 @@ function ReferenceBars({ row, index, label }: { row: ReviewWindow; index: string
   const rows: [string, Rate, string][] = [
     [t("账户净收益", "Account net"), row.net, "bg-chart-1"],
     [label, row.indices[index], "bg-chart-4"],
+    [t("同仓位指数", "At stock weight"), row.exposure?.indices[index] ?? null, "bg-chart-2"],
     [t("3 月期国债估算", "3m govt. proxy"), row.cash.treasury, "bg-chart-3"],
     [t("活期估算", "Demand proxy"), row.cash.demand, "bg-muted-foreground"],
   ];
@@ -218,8 +219,11 @@ export function OpportunityComparison({ report, target, trades, review, update }
           <span>{t("最大回撤", "Max drawdown")} {pct(row.drawdown)}</span>
         </div>
         <p>{t(`平仓 ${row.closed} 笔，盈利 ${row.won} 笔，收盘确认 ${row.confirmed} 笔。`, `${row.closed} closed, ${row.won} profitable, ${row.confirmed} confirmed at close. `)}
+          {row.exposure && <span className="inline-block">{t("平均股票仓位", "Avg. stock weight")} {pct(row.exposure.mean_weight)}</span>}</p>
+        <p className="flex flex-wrap gap-x-2">
           <strong>{t(`投入净赚 ≥${target}%`, `Net ≥${target}% on invested`)} {outcome(row)}</strong>
-          {row.met_on_cash != null && <> · {t("按买前全部现金", "On pre-entry cash")} {outcome(row, true)}</>}</p>
+          {row.met_on_cash != null && <span>{t("按买前全部现金", "On pre-entry cash")} {outcome(row, true)}</span>}
+        </p>
         {key === "12m" && previous && <p>{t("此前 12 个月", "Prior 12 months")} · {t("净收益", "Net")} {formatPercent(previous.net)}
           {" · "}{label} {formatPercent(previous.indices[index])} · {t("达标", "Met")} {outcome(previous)}</p>}
         {note && <p className="font-medium text-warning">{note}</p>}
@@ -236,6 +240,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
           <th scope="col" className="text-left">{t("计价起止日", "Valuation dates")}</th>
           <th scope="col">{t("净收益", "Net")}</th><th scope="col">{label}</th>
           <th scope="col">{t("相差 (百分点)", "Gap (pp)")}</th>
+          <th scope="col">{t("平均仓位", "Avg. weight")}</th><th scope="col">{t("同仓位指数", "At stock weight")}</th>
           <th scope="col">{t("国债估算", "Govt. proxy")}</th><th scope="col">{t("活期估算", "Demand proxy")}</th>
           <th scope="col">{t("最大回撤", "Max DD")}</th><th scope="col">{t("按投入达标", "Met on invested")}</th>
           <th scope="col">{t("按全部现金达标", "Met on cash")}</th>
@@ -249,7 +254,8 @@ export function OpportunityComparison({ report, target, trades, review, update }
               </button>
             </th>
             <td>{formatPercent(w.net)}</td><td>{formatPercent(w.indices[index])}</td>
-            <td>{difference(w.net, w.indices[index])}</td><td>{formatPercent(w.cash.treasury)}</td>
+            <td>{difference(w.net, w.indices[index])}</td><td>{pct(w.exposure?.mean_weight)}</td>
+            <td>{formatPercent(w.exposure?.indices[index])}</td><td>{formatPercent(w.cash.treasury)}</td>
             <td>{formatPercent(w.cash.demand)}</td><td>{pct(w.drawdown)}</td><td>{outcome(w)}</td><td>{outcome(w, true)}</td>
           </tr>;
         })}</tbody>
@@ -258,6 +264,10 @@ export function OpportunityComparison({ report, target, trades, review, update }
         "区间按收盘权益计算，首尾年仅覆盖样本。跨年沿用上年末余额与持仓，净达标按退出日归年。价格指数未计现金红利再投资，账户含分红与费用。差值为账户收益减参照。现金不计息时收益为零。活期取中国银行当日挂牌年利率，3 月期国债取财政部上月末最后报价，均按实际天数除以 365 逐日复利。仅估算机会成本，未计入账户或夏普。",
         "Close to close, with partial first and last years. Positions carry over. Net targets count at exit. Price indices omit dividend reinvestment. Accounts include dividends and fees. The gap subtracts the reference from account return. Idle cash earns zero. Proxies compound daily on ACT/365 using Bank of China demand rates or the prior month’s last 3-month Ministry of Finance yield. They do not change the account or Sharpe.",
       )}</p>
+      {row.exposure && <p className="text-xs leading-5 text-muted-foreground">{t(
+        "同仓位指数按账户上个收盘日的股票市值占比持有上方所选指数，余额零息，每日复合。应收现金红利不算股票。账户在开盘交易，指数按收盘计价，未扣指数换仓费。差值还会受时点、红利和行业分布影响。",
+        "The weighted index uses the prior close’s equity exposure and zero-interest cash, compounded daily. Dividends receivable are cash. The account trades at open while the reference uses closes and excludes rebalancing costs. Timing, dividends and sector mix also affect the difference.",
+      )}</p>}
       <p className="break-all text-xs leading-5 text-muted-foreground">
         <Link className="text-primary underline underline-offset-4" to={dataHref({ tab: "datasets", dataset: "bars", release: report.release })}>
           {report.release}

@@ -321,6 +321,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   met 按含费投入,met_on_cash 按买入前全部现金。rolling_YYYY-MM 为各月末可见的近12个月,相邻窗口高度重叠。
   day 只筛选决定行,comparison、outcomes 和执行结果是事后证据。
   indices 是价格指数。cash 为中行活期与上月末三个月国债收益率的日复利估算。与账户之差用百分点。
+  exposure.indices 另按上日收盘股票占比逐日复合,余额零息。与全额指数并列,差额不能作为选股归因。
   capital_options 按实际可用资金重新核算,列手数限制、买入最低佣金和平均未投入比例。不得事后择优或推断未来。
   trades[].prior 和 watch.prior 仅含选股收盘前已退出的交易。recent 近365天,same_symbol 是同股已平仓历史。
   extensions 表示原股延长,latest 是账本末日状态,watch 是假设空仓的独立排名。原留段用 study=original。

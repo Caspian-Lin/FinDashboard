@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
 import { dataHref } from "@/lib/data-links";
+import { capitalLevels, openingCapital } from "@/lib/single-opportunity";
 import { completedRanking, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
 import { ObservedProgress, PairingNote } from "./ObservedProgress";
@@ -18,6 +19,10 @@ import { TargetHistory } from "./TargetHistory";
 import { SingleOpportunity } from "./SingleOpportunity";
 import { RankingTable } from "./SingleDecision";
 import { useStateLabel, useText } from "./opportunity-labels";
+
+function validBudget(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 500000 ? value : undefined;
+}
 
 function coverageLink(symbol: string, day?: string | null) {
   const lookup = dataHref({ tab: "datasets", view: "instruments", lookup: symbol });
@@ -143,6 +148,7 @@ function RankedScreen({ page, ranked, drill }: {
 
 function StudyResults({ query, drill }: { query: Study; drill: (code: string, data: Observations) => void }) {
   const client = useQueryClient();
+  const location = useLocation();
   const t = useText();
   const [auto, setAuto] = useState(false);
   const [, navigate] = useSearchParams();
@@ -199,7 +205,7 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
       {query.mode === "study" && !query.follow_until && items.some(i => i.matched) &&
         <Button variant="outline" onClick={() => navigate({ mode: "study", symbols: query.symbols.join(","), date: first.as_of,
           releases: first.releases.join(","), sessions: String(query.sessions), target: String(query.target), through: "latest" },
-          { state: { budget: query.budget } })}>{t("用后续行情复核命中记录", "Follow matches through latest data")}</Button>}
+          { state: { budget: query.budget, account: location.state?.account } })}>{t("用后续行情复核命中记录", "Follow matches through latest data")}</Button>}
       {query.mode === "scan" && <div className="flex flex-wrap items-center gap-3">
         <span aria-live="polite">{t("本次扫描", "Scanned")} {scanned} / {first.total} · {t("符合", "Matched")} {items.length}</span>
         {hasNextPage && !auto && <Button disabled={isFetching} variant="outline" onClick={() => void fetchNextPage()}>{t("下一批", "Next batch")}</Button>}
@@ -230,12 +236,16 @@ function StudyResults({ query, drill }: { query: Study; drill: (code: string, da
   </section>;
 }
 
-function StockLookup() {
+function StockLookup({ initialBudget, onBudgetChange }: { initialBudget: number; onBudgetChange: (value: string) => void }) {
   const t = useText();
   const [params, navigate] = useSearchParams();
   const location = useLocation();
-  const request = requestFrom(params, location.state?.budget ?? 5000);
-  const [budget, setBudget] = useState(String(request?.budget ?? 5000));
+  const request = requestFrom(params, initialBudget);
+  const [budget, setValue] = useState(String(initialBudget));
+  const setBudget = (value: string) => {
+    setValue(value);
+    onBudgetChange(value);
+  };
   const [invalid, setInvalid] = useState(false);
   const [criteriaEdited, setCriteriaEdited] = useState(false);
   const changed = request && (criteriaEdited || Number(budget) !== request.budget);
@@ -262,15 +272,15 @@ function StockLookup() {
     setInvalid(false);
     navigate({ mode, symbols: symbols.join(","), date: String(form.get("date")),
       sessions: String(form.get("sessions")), target: String(form.get("target")) },
-      { state: { budget: Number(form.get("budget")) } });
+      { state: { budget: Number(form.get("budget")), account: location.state?.account } });
   };
   const drill = (code: string, page: Observations) => {
     navigate({ mode: "study", symbols: code, date: page.as_of, releases: page.releases.join(","),
-      sessions: String(page.plan.sessions), target: String(page.plan.target) }, { state: { budget: page.plan.budget } });
+      sessions: String(page.plan.sessions), target: String(page.plan.target) }, { state: { budget: page.plan.budget, account: location.state?.account } });
   };
   return <div className="space-y-4">
     <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与 D、O 两个单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from studies D and O.")}</p>
-    <TargetCalculator budget={request?.budget ?? 5000} target={request?.target ?? 5} costModel="screen" />
+    <TargetCalculator budget={initialBudget} target={request?.target ?? 5} costModel="screen" />
     <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit} onChange={checkInputs}>
       <div className="grid min-w-0 grid-cols-3 gap-2 text-xs sm:gap-3 sm:text-sm md:grid-cols-6 xl:grid-cols-[2fr_1.2fr_1fr_1fr_1fr] [&_label]:min-w-0 [&_label]:space-y-1.5">
         <label className="col-span-3 xl:col-span-1"><span>{t("股票代码，最多 20 只", "Stock codes, up to 20")}</span>
@@ -294,8 +304,8 @@ function StockLookup() {
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" value="study" className="min-h-11 sm:min-h-9"><Search className="mr-2 size-4" aria-hidden />{t("复盘这些股票", "Review stocks")}</Button>
         <Button type="submit" value="scan" variant="outline" className="min-h-11 sm:min-h-9">{t("分批扫描主板", "Screen main boards")}</Button>
-        {request && <Button variant="ghost" type="button" onClick={() => { setInvalid(false); navigate({ mode: "explore" }); }}>{t("清除试算", "Clear results")}</Button>}
-        <span className="text-xs text-muted-foreground">{t("分享链接不含预算，打开后默认 5,000 元。", "Shared links omit budget and open at ¥5,000.")}</span>
+        {request && <Button variant="ghost" type="button" onClick={() => { setInvalid(false); navigate({ mode: "explore" }, { state: { budget: initialBudget, account: location.state?.account } }); }}>{t("清除试算", "Clear results")}</Button>}
+        <span className="text-xs text-muted-foreground">{t("自选和扫描的结果链接不含预算，单独打开按 5,000 元复盘。", "Watchlist and scan result links omit budget and reopen at ¥5,000 when shared.")}</span>
       </div>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="cursor-pointer py-1 text-foreground">{t("什么条件会入选？如何计算目标价？", "How are stocks and targets selected?")}</summary>
@@ -333,10 +343,33 @@ export default function Opportunities() {
   const mode = params.get("mode");
   const tab = mode === "evidence" || mode === "target" ? mode
     : mode === "explore" || mode === "scan" || mode === "study" ? "explore" : "single";
+  // Keep manual amounts in this navigation entry. Older shared stock links
+  // must still reproduce the original ¥5,000 screen when opened separately.
+  const selected = params.get("study") === "selective" ? 50000 : openingCapital(params);
+  const initialBudget = tab === "single"
+    ? (capitalLevels.includes(selected) ? selected : 50000)
+    : validBudget(location.state?.budget) ?? (mode === "scan" || mode === "study" ? 5000 : 50000);
+  const edited = useRef<{ key: string; value: string } | null>(null);
+  const remember = (value: string) => { edited.current = { key: location.key, value }; };
+  const switchTab = (next: string) => {
+    const amount = edited.current?.key === location.key ? validBudget(Number(edited.current.value)) : undefined;
+    const budget = amount ?? initialBudget;
+    if (next === "single") {
+      const old = new URLSearchParams(typeof location.state?.account === "string" ? location.state.account : "");
+      const restore = new URLSearchParams({ mode: "single" });
+      for (const key of ["study", "capital", "variant", "interval", "index", "date", "watch", "rankDate"]) {
+        const value = old.get(key);
+        if (value && value.length < 32) restore.set(key, value);
+      }
+      navigate(restore);
+    } else {
+      navigate({ mode: next }, { state: { budget, account: tab === "single" ? params.toString() : location.state?.account } });
+    }
+  };
   return <PageContainer className="min-w-0 space-y-4">
     <PageHeader title={t("选股与止盈复盘", "Stock & exit review")} className="mb-0"
       description={t("沪深主板 · 手动做多 · 暂无通过独立验证的买入提示。", "Shanghai and Shenzhen main boards · Long only · No independently verified buy signals.")} />
-    <Tabs value={tab} onValueChange={value => navigate({ mode: value })} activationMode="manual">
+    <Tabs value={tab} onValueChange={switchTab} activationMode="manual">
       <TabsList className="grid h-auto grid-cols-2 min-[500px]:grid-cols-4 md:inline-flex [&_button]:min-h-11 [&_button]:whitespace-normal [&_button]:px-1 [&_button]:text-xs md:[&_button]:min-h-8 md:[&_button]:px-4 md:[&_button]:text-sm"
         aria-label={t("选择复盘方式", "Review type")}>
         <TabsTrigger value="single">{t("单只滚动回测", "One at a time")}</TabsTrigger>
@@ -345,9 +378,9 @@ export default function Opportunities() {
         <TabsTrigger value="evidence">{t("历史信号统计", "Signal history")}</TabsTrigger>
       </TabsList>
       <TabsContent className="mt-4" value="single"><SingleOpportunity /></TabsContent>
-      <TabsContent className="mt-4" value="explore"><StockLookup key={location.key} /></TabsContent>
+      <TabsContent className="mt-4" value="explore"><StockLookup key={location.key} initialBudget={initialBudget} onBudgetChange={remember} /></TabsContent>
       <TabsContent className="mt-4" value="target">
-        <TargetCalculator budget={50000} target={5} costModel="single" standalone />
+        <TargetCalculator budget={initialBudget} target={5} costModel="single" standalone onBudgetChange={remember} />
       </TabsContent>
       <TabsContent className="mt-4" value="evidence"><HistoricalEvents /></TabsContent>
     </Tabs>

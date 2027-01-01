@@ -168,6 +168,10 @@ test("单只复盘从资金曲线定位持仓、比较评分并返回原日，�
   await expect(page.getByRole("button", { name: "复盘这些股票" })).toBeVisible();
   await page.getByRole("tab", { name: "单只滚动回测" }).click();
   await expect(page.getByText(/一次只持有一只/)).toBeVisible();
+  await expect(page).toHaveURL(/mode=single&study=original&date=2024-01-02/);
+  await expect(page.getByRole("button", { name: /O · 市场转强/ })).toHaveAttribute("aria-pressed", "true");
+  expect(wire.requests.filter(r => r.url.pathname === endpoint)).toHaveLength(1);
+  await page.getByRole("button", { name: /D · 连续分红/ }).click();
   await expect(page.getByText(/当前服务未提供 D/)).toBeVisible();
   expect(wire.requests.filter(r => r.url.pathname === endpoint).map(r => r.url.search)).toEqual(["", "?study=carry&budget=50000"]);
   expect(wire.writes()).toEqual([]);

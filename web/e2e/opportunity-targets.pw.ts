@@ -49,6 +49,8 @@ test("independent calculation works without stock data and clears old outputs on
   const wire = await mockApi(page, ({ url }) => url.pathname === endpoint ? { json: quote5k } : undefined);
   await page.goto("/research/opportunities?mode=explore");
   await page.getByText("Calculate break-even and net targets").click();
+  await expect(page.getByLabel("Budget (CNY)", { exact: true }).first()).toHaveValue("50000");
+  await page.getByRole("group", { name: "Budget presets" }).first().getByRole("button", { name: "¥5,000" }).click();
   await page.getByLabel("Entry (CNY)").fill("10.00");
   expect(wire.writes()).toHaveLength(0);
   await page.getByRole("button", { name: "Calculate", exact: true }).click();

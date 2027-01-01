@@ -3,6 +3,7 @@ import type { ComparisonReport, ReviewWindow } from "@/lib/single-opportunity";
 const period: ReviewWindow = {
   anchor: "2023-01-02", end: "2024-01-10", net: -0.0391, drawdown: 0.055,
   indices: { "000300.SH": -0.1002, "000905.SH": 0.011, "000852.SH": 0, "000001.SH": null },
+  exposure: { mean_weight: 0.2534, indices: { "000300.SH": -0.0385, "000905.SH": 0.009, "000852.SH": 0, "000001.SH": null } },
   cash: { demand: 0.0005, treasury: 0.012 }, closed: 1, won: 1, confirmed: 0, met: 1, met_on_cash: 0,
 };
 export const comparison: ComparisonReport = {

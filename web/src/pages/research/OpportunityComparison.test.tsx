@@ -46,9 +46,12 @@ it("区间以冻结截止日为准，切换指数、本金、逐笔记录后保�
   show();
   const panel = within(await screen.findByRole("region", { name: "同期有效性复核" }));
   expect(panel.getByText(/虽跑赢指数，账户仍亏损/)).toBeVisible();
+  expect(panel.getByText(/平均股票仓位/)).toHaveTextContent("25.34%");
+  expect(panel.getByText("-3.85%", { selector: "span" })).toBeVisible();
   expect(panel.getByText("+6.11", { selector: "span.font-medium" })).toBeVisible();
   expect(panel.getByText("+1.20%", { selector: "span" })).toBeVisible();
   await user.selectOptions(screen.getByLabelText("对照指数"), "000905.SH");
+  expect(panel.getByText("+0.90%", { selector: "span" })).toBeVisible();
   expect(panel.getByText(/低于短期国债/)).toBeVisible();
   await user.selectOptions(screen.getByLabelText("比较区间"), "prior_12m");
   expect(panel.getByText(/没有平仓/)).toBeVisible();
@@ -113,6 +116,27 @@ it("复排每批传同档预算，拒绝跨资金档或回执变化", async () =
     await expect(scanCarry(new AbortController().signal, () => {}, 50000)).rejects.toThrow("carry_data_changed");
     expect(requests.mock.calls.map(([, init]) => JSON.parse(init.body).budget)).toEqual([50000, 50000]);
   }
+});
+
+it("自选与独立试算带入已选本金，输入不写到地址，返回账本保留原档和年份", async () => {
+  const requests = vi.fn(async () => Response.json({ ...carryFixture, comparison, budget: 10000 }));
+  vi.stubGlobal("fetch", requests);
+  const user = userEvent.setup();
+  show("?mode=single&study=carry&capital=10000&interval=2024&index=000905.SH");
+  expect(await screen.findByLabelText("初始资金")).toHaveValue("10000");
+  await user.click(screen.getByRole("tab", { name: "目标价试算" }));
+  const entry = screen.getByLabelText("可用预算（元）");
+  expect(entry).toHaveValue("10000");
+  await user.clear(entry);
+  await user.type(entry, "42500");
+  await user.click(screen.getByRole("tab", { name: "自选与扫描" }));
+  expect(screen.getByLabelText("单笔预算（元）")).toHaveValue(42500);
+  expect(screen.getByTestId("location")).not.toHaveTextContent("42500");
+  await user.click(screen.getByRole("tab", { name: "单只滚动回测" }));
+  expect(await screen.findByLabelText("初始资金")).toHaveValue("10000");
+  expect(screen.getByLabelText("比较区间")).toHaveValue("2024");
+  expect(screen.getByLabelText("对照指数")).toHaveValue("000905.SH");
+  expect(requests).toHaveBeenCalledTimes(1);
 });
 
 it("目标价单独打开不请求行情或回测，费用切换清除旧结果", async () => {

@@ -31,6 +31,7 @@ export function studyLink(study: SingleStudy, date: string, watch = false, budge
 export interface ReviewWindow {
   anchor: string; end: string; net: number; drawdown: number;
   indices: Record<string, Rate>;
+  exposure?: { mean_weight: number; indices: Record<string, Rate> };
   cash: { demand: Rate; treasury: Rate };
   closed: number; won: number; confirmed: number; met: number; met_on_cash?: number;
 }

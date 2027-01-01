@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,8 @@ from scripts.opportunity_comparisons import (
     compare,
     minimum_charges,
     months_before,
+    stock_weights,
+    weighted_reference,
     windows,
 )
 
@@ -94,6 +97,11 @@ def test_windows_match_frozen_account_and_reference_dates(study: str, budget: in
     assert actual["12m"]["end"] == report["latest"]["day"]
     assert actual["rolling_2026-11"] == actual["12m"]
     assert actual["rolling_2025-12"] == actual["2025"]
+    for w in actual.values():
+        assert 0 <= w["exposure"]["mean_weight"] <= 1
+        assert tuple(w["exposure"]["indices"]) == INDICES
+    if budget == 50000:
+        assert actual["12m"]["exposure"]["indices"]["000300.SH"] == pytest.approx(-0.1368, abs=5e-5)
     assert sum(k.startswith("rolling_") for k in actual) == 12
     for k, window in actual.items():
         if k.startswith("rolling_"):
@@ -137,6 +145,39 @@ def test_price_gaps_and_tampered_sources_cannot_generate_comparisons() -> None:
     assert months_before(date(2024, 2, 29), 12) == date(2023, 2, 28)
     short = windows([date(2024, 12, 31), date(2025, 1, 2)])
     assert "3m" not in short
+
+
+def test_stock_weights_reconcile_distributions_and_partial_exits_before_index_returns() -> None:
+    days = [date(2025, 1, n) for n in range(6, 11)]
+    trades = [
+        {
+            "entry_day": str(days[1]),
+            "qty": 100,
+            "invested": 1005,
+            "entry": 10,
+            "top": [{"symbol": "600000.SH"}],
+            "distributions": [{"day": str(days[2]), "cash": 5, "shares": 10}],
+            "sales": [
+                {"day": str(days[3]), "shares": 100, "price": 12, "charge": 5},
+                {"day": str(days[4]), "shares": 10, "price": 13, "charge": 5},
+            ],
+        }
+    ]
+    points = list(zip(days, map(Decimal, [2000, 1995, 2210, 2315, 2320]), strict=True))
+    closes = {days[1]: 10.0, days[2]: 11.0, days[3]: 12.0}
+    calculated = stock_weights(points, trades, lambda _: closes)
+    assert list(calculated.values()) == pytest.approx([0, 1000 / 1995, 1210 / 2210, 120 / 2315, 0])
+    market = {"index": dict(zip(days, (100.0, 200.0, 220.0, 220.0, 110.0), strict=True))}
+    reference = weighted_reference(days, market, calculated)
+    assert reference["mean_weight"] == pytest.approx((1000 / 1995 + 1210 / 2210 + 120 / 2315) / 4)
+    # The buy day doubled before the first held close, so it gets zero weight.
+    assert reference["indices"]["index"] == pytest.approx(
+        (1 + 0.1 * 1000 / 1995) * (1 - 0.5 * 120 / 2315) - 1
+    )
+    with pytest.raises(ValueError, match="comparison_stock_value_mismatch"):
+        stock_weights(points, trades, lambda _: {**closes, days[1]: 10.01})
+    with pytest.raises(ValueError, match="comparison_exposure_mismatch"):
+        stock_weights([*points[:-1], (days[-1], Decimal("2320.01"))], trades)
 
 
 def test_minimum_compares_only_filled_buys_and_individual_sales() -> None:
