@@ -26,6 +26,7 @@ import { CATALOG_STATUS_META } from "@/lib/data-labels";
 import { pageOffset } from "@/lib/data-links";
 import { formatDateTime, timeAgo } from "@/lib/utils";
 import { InstrumentLookup } from "./InstrumentLookup";
+import { OpportunityInputs } from "./OpportunityInputs";
 import type { DataTabProps } from "./DataBase";
 
 const PAGE_SIZE = 20;
@@ -48,7 +49,7 @@ const ResearchDataOps = React.lazy(() => import("@/components/data/ResearchDataO
  * 面板(`ResearchDataOps`)原样挂载,行情拉取 / 财务 / 三表 / 分红 / 转债 /
  * 标的与发布向导保持可达。
  */
-export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataTabProps) {
+export function DatasetsTab({ params, setParams, entries, entriesLoading, entriesError, reload, onOpenRelease }: DataTabProps) {
   const { tl, lang } = useT();
   const [detailKey, setDetailKey] = React.useState<string | null>(null);
   const [keyword, setKeyword] = React.useState(() => params.get("q") ?? "");
@@ -119,7 +120,11 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
       </Tabs>
 
       {view === "instruments" ? (
-        <InstrumentLookup params={params} setParams={setParams} />
+        <>
+          <OpportunityInputs params={params} entries={entries} entriesLoading={entriesLoading} entriesError={entriesError}
+            reload={reload} onDataset={setDetailKey} />
+          <InstrumentLookup params={params} setParams={setParams} />
+        </>
       ) : view === "ops" ? (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">

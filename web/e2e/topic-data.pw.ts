@@ -66,6 +66,79 @@ test("navigate from a topic to a gap and a frozen report without starting work",
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("screen and carry require distinct releases, and backfill only previews their stock subset", async ({ page }, info) => {
+  const carry = info.project.name === "research";
+  if (carry) await page.setViewportSize({ width: 360, height: 780 });
+  const opportunity = carry ? "carry" : "screen";
+  const original = carry ? "/research/opportunities?mode=single&study=carry&capital=50000&watch=1"
+    : "/research/opportunities?mode=study&symbols=" + symbol + "&sessions=20&target=8&date=2026-09-30";
+  await preferences(page, "zh", carry ? "light" : "dark");
+  await page.addInitScript((origin) => {
+    if (location.pathname === "/data") history.replaceState({ usr: origin, key: "origin", idx: 0 }, "");
+  }, { opportunity: original, budget: 50000, account: "carry" });
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === "/api/data/catalog/releases/" + releaseId) return { json: release };
+    if (url.pathname.endsWith("/coverage")) return { json: release };
+    if (url.pathname.endsWith("/references")) return { json: { items: [] } };
+    if (url.pathname.endsWith("/" + releaseId + "/instruments")) return { json: { items: [], total: 0 } };
+    if (url.pathname === "/api/data/catalog/instruments/" + symbol) return { json: {
+      code: symbol, total: 0, items: [], warnings: [],
+    } };
+    if (url.pathname === "/api/data/instruments") return { json: { items: [
+      { code: symbol, name: "示例股票", market: "a_share", instrument_type: "stock" },
+    ] } };
+    if (url.pathname === "/api/data/backfills/preview") return { json: {
+      plan_checksum: "a".repeat(64), warnings: [], blockers: [], quota: { estimated_total: 2 },
+      overlaps: [], publish_impact: { new_releases: 0 }, items: [],
+    } };
+  });
+  await page.goto(`/data?tab=datasets&view=instruments&opportunity=${opportunity}&lookup=${symbol}&lookupStart=2026-09-30&lookupEnd=2026-09-30`);
+  await expect(page.getByRole("button", { name: "股票日频执行约束" })).toBeVisible();
+  await expect(page.getByText(carry ? /2023–2025 年.*121/ : /至少要有 21 个交易日/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "股票公司行动" })).toHaveCount(carry ? 1 : 0);
+  await expect(page.getByRole("link", { name: "返回原复盘" })).toHaveAttribute("href", original);
+  await expect(page.getByText("没有匹配的发布")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("link", { name: "查看部分补数选项" }).click();
+  const panel = page.getByRole("region", { name: "共享数据补数" });
+  await expect(panel.getByLabel("日线价格口径")).toHaveValue("none");
+  await expect(panel.getByLabel("补数决策开始")).toHaveValue(carry ? "2023-01-01" : "2026-09-30");
+  await expect(panel.getByLabel("补数决策结束")).toHaveValue("2026-09-30");
+  await expect(panel.getByText(/当前仅同步/)).toBeVisible();
+  const metrics = panel.getByRole("checkbox", { name: "同时补每日指标（全市场）" });
+  await expect(metrics).not.toBeChecked();
+  if (!carry) await metrics.check();
+  const preview = panel.getByRole("button", { name: "范围预检", exact: true });
+  await expect(preview).toBeDisabled();
+  await panel.getByRole("button", { name: "选择标的 示例股票" }).click();
+  expect(wire.writes()).toEqual([]);
+  await preview.click();
+  await expect(panel.getByText("预检结果")).toBeVisible();
+  expect(wire.writes()[0].body.spec).toMatchObject({
+    scope: { bars_adjustment: "none", warmup_sessions: carry ? 0 : 20, tail_sessions: 0, universe: { explicit_symbols: [symbol] } },
+    datasets: [
+      { dataset: "bars", source: "tushare", adjustment: "none", publish: false },
+      ...(!carry ? [{ dataset: "daily_metrics", source: "tushare", adjustment: "none", publish: false }] : []),
+    ],
+  });
+  await panel.getByRole("link", { name: "返回核对所需发布" }).click();
+  await expect(page.getByRole("link", { name: "返回原复盘" })).toHaveAttribute("href", original);
+  await expect(page.getByLabel("完整标的代码")).toHaveValue(symbol);
+  expect(await page.evaluate(() => history.state.usr)).toEqual({ opportunity: original, budget: 50000, account: "carry" });
+  expect(page.url()).not.toContain("50000");
+  await page.getByRole("link", { name: "核对并导入发布包" }).click();
+  await expect(page.getByRole("heading", { name: "冻结发布包" })).toBeInViewport();
+  expect(wire.writes().map(({ url }) => url.pathname)).toEqual(["/api/data/backfills/preview"]);
+  // A report may go directly to the modal and start without a catalog tab.
+  await page.goto(`/data?release=${releaseId}&releaseQ=${symbol}`);
+  await expect(page).toHaveURL(/tab=datasets/);
+  const back = page.getByRole("dialog").getByRole("link", { name: "返回原复盘" });
+  await expect(back).toHaveAttribute("href", original);
+  await back.click();
+  await expect(page).toHaveURL(original);
+  expect(await page.evaluate(() => history.state.usr)).toEqual({ budget: 50000, account: "carry" });
+});
+
 test("search exact symbol with dates, inspect one release, recover filters and return", async ({ page }, info) => {
   await preferences(page, "en", info.project.name === "full" ? "light" : "dark");
   const wire = await mockApi(page, ({ url }) => {

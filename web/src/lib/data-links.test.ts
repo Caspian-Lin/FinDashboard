@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { formatCoverage } from "./data-labels";
+import { reviewState } from "./data-navigation";
 import {
   dataHref,
   normalizeLookupCode,
+  opportunityCutoff,
+  opportunityWindow,
   parseDataTab,
   RELEASE_KIND_DATASET,
   validLookupCode,
@@ -35,6 +38,35 @@ describe("查标的与补数共用的输入口径", () => {
 });
 
 describe("dataHref", () => {
+  it("选股入口保留代码和共同观察日，不推断未提供或不合法的日期", () => {
+    const href = dataHref({
+      tab: "datasets", view: "instruments", opportunity: "screen",
+      lookup: "600000.SH", lookupStart: "2026-09-30", lookupEnd: "2026-09-30",
+    });
+    expect(href).toBe("/data?tab=datasets&view=instruments&opportunity=screen&lookup=600000.SH&lookupStart=2026-09-30&lookupEnd=2026-09-30");
+    const params = new URL(href, "https://local.invalid").searchParams;
+    expect(opportunityWindow(params)).toEqual({ mode: "screen", day: "2026-09-30", historyYear: null });
+    expect(opportunityCutoff(params)).toBe("2026-09-30T17:00:00+08:00");
+    params.set("opportunity", "carry");
+    expect(opportunityWindow(params)?.historyYear).toBe(2023);
+    params.set("lookupEnd", "2026-09-31");
+    expect(opportunityWindow(params)).toEqual({ mode: "carry", day: "", historyYear: null });
+    expect(opportunityCutoff(params)).toBeUndefined();
+    params.delete("lookupEnd");
+    expect(opportunityWindow(params)?.day).toBe("");
+    params.set("opportunity", "invalid");
+    expect(opportunityWindow(params)).toBeNull();
+  });
+
+  it("复盘返回只允许本站选股路径和有限字段", () => {
+    const opportunity = "/research/opportunities?";
+    expect(reviewState({ opportunity, account: "D", budget: 50000, unwanted: 5 })).toEqual({ opportunity, account: "D", budget: 50000 });
+    expect(reviewState({ opportunity, budget: 500001 })).toBeNull();
+    for (const unsafe of ["//other.invalid", "/research/opportunities/../orders", "/research/opportunities?x=1#bad", "/data"]) {
+      expect(reviewState({ opportunity: unsafe })).toBeNull();
+    }
+  });
+
   it("默认概览省略 tab 参数", () => {
     expect(dataHref({})).toBe("/data");
     expect(dataHref({ tab: "overview" })).toBe("/data");

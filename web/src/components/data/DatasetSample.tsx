@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { useT } from "@/i18n";
+import { useReviewState } from "@/lib/data-navigation";
 import { shanghaiTime, symbolApi, symbolUrl } from "@/lib/symbol-review";
 
 interface Props {
@@ -19,6 +20,7 @@ interface Props {
 /** 按字段纵排，把真实值和口径摆在一起。样例仅在可见的抽屉按需读取。 */
 export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease }: Props) {
   const { tl, lang } = useT();
+  const review = useReviewState();
   const [filter, setFilter] = useState("");
   const [ordinal, setOrdinal] = useState(0);
   const query = useQuery({
@@ -83,7 +85,7 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
               </Button>
             ) : source.kind === "bars" && (
               <Button variant="outline" size="sm" asChild>
-                <Link to={symbolUrl(source.symbol, { release, date: asOf ? shanghaiTime(asOf).slice(0, 10) : undefined })}>
+                <Link state={review} to={symbolUrl(source.symbol, { release, date: asOf ? shanghaiTime(asOf).slice(0, 10) : undefined })}>
                   {tl({ zh: "查看日线与财务", en: "Chart and financials" })}<ArrowUpRight className="ml-1 size-4" />
                 </Link>
               </Button>

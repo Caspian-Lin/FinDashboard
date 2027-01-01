@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
 import type { ReactNode } from "react";
 import { FolderClock, HardDriveDownload, ListTodo, Settings2, UploadCloud } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,7 +34,7 @@ export function SyncPublishTab({
   const { tl, lang } = useT();
   const topicId = params.get("topic");
   const origin = dataOrigin(params);
-  const showRequestFirst = Boolean(topicId || origin.fromRun || params.get("backfill") || params.get("lookup"));
+  const showRequestFirst = Boolean(topicId || origin.fromRun || origin.opportunity || params.get("backfill") || params.get("lookup"));
 
   // 目录未就绪时不能渲染「全部数据集均处于可研究状态」这类健康文案:
   // 首加载(entries=[]+loading)与 500(entries=[])都会走到 pending.length===0。
@@ -120,7 +120,9 @@ export function SyncPublishTab({
               </p>
             ) : pending.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                {tl({ zh: "全部数据集均处于可研究状态。", en: "Every dataset is currently usable." })}
+                {origin.opportunity
+                  ? tl({ zh: "目录状态可用，仍需核对实际发布、交易日和标的覆盖。", en: "Check the exact releases, trading calendar and symbol coverage before screening." })
+                  : tl({ zh: "全部数据集均处于可研究状态。", en: "Every dataset is currently usable." })}
               </p>
             ) : (
               <ul className="divide-y divide-border">

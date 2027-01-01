@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
 import { ArrowRight, Search } from "lucide-react";
 import { Pager } from "@/components/data/Pager";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,8 @@ import { useT } from "@/i18n";
 import { CATALOG_DATASET_LABELS, catalogApi, type PresencePage } from "@/lib/data-catalog";
 import { formatCoverage } from "@/lib/data-labels";
 import {
-  clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, pageOffset, RELEASE_KIND_DATASET, validLookupCode, validLookupDate,
+  clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, opportunityCutoff, opportunityMode,
+  pageOffset, RELEASE_KIND_DATASET, validLookupCode, validLookupDate,
 } from "@/lib/data-links";
 import type { DataTabProps } from "./DataBase";
 
@@ -33,7 +34,7 @@ function SymbolForm({ initial, setParams }: { initial: WindowQuery } & Pick<Prop
   const { tl } = useT();
   const [error, setError] = useState(initial.code ? problem(initial) : null);
   return (
-    <form className="space-y-3 rounded-lg border bg-card p-4" aria-labelledby="symbol-lookup-title"
+    <form id="symbol-lookup" className="space-y-3 rounded-lg border bg-card p-4" aria-labelledby="symbol-lookup-title"
       onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
@@ -85,10 +86,11 @@ function ReleaseRow({ row, params, request }: {
   next.set("releaseQ", request.code);
   if (row.ready) {
     next.set("symbol", request.code);
-    // A bare date is timezone-naive and rejected by the sample API. Current/future
-    // searches use the server's default cutoff (now).
-    const cutoff = request.end + "T23:59:59.999+08:00";
-    if (request.end && Date.parse(cutoff) < Date.now()) next.set("as_of", cutoff);
+    // Ordinary lookups use the end of the day capped at now. A screening cutoff is fixed.
+    const cutoff = opportunityCutoff(params);
+    const endOfDay = request.end + "T23:59:59.999+08:00";
+    if (cutoff) next.set("as_of", cutoff);
+    else if (request.end && Date.parse(endOfDay) < Date.now()) next.set("as_of", endOfDay);
   }
   return (
     <li className="grid min-w-0 items-center gap-2 border-t py-3 text-sm lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_auto] lg:gap-4">
@@ -172,10 +174,15 @@ export function InstrumentLookup({ params, setParams }: Props) {
                 : { lookupStart: null, lookupEnd: null, lookupOffset: null })}>
                 {offset ? tl({ zh: "回到首页", en: "First page" }) : tl({ zh: "不限日期重查", en: "Search all dates" })}
               </Button>}
-              {!offset && <Button variant="outline" asChild>
+              {!offset && !opportunityMode(params) && <Button variant="outline" asChild>
                 <Link to={dataHref({ tab: "sync", ...dataOrigin(params), lookup: code, lookupStart: start, lookupEnd: end })}>
                   {tl({ zh: "带入补数搜索", en: "Find symbol for backfill" })}
                 </Link>
+              </Button>}
+              {!offset && opportunityMode(params) && <Button variant="outline" onClick={() => {
+                document.getElementById("opportunity-inputs-title")?.focus();
+              }}>
+                {tl({ zh: "核对所需发布与补数范围", en: "Check required releases and backfill limits" })}
               </Button>}
             </div>}
           /> : <>

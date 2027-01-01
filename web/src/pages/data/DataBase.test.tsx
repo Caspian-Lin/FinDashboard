@@ -203,13 +203,13 @@ const topicCoverage: TopicCoverage = {
   next_step: "fix_gaps",
 };
 
-function renderPage(path: string) {
+function renderPage(path: string, state?: Record<string, unknown>) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter initialEntries={[state ? { pathname: "/data", search: new URL(path, "https://local.invalid").search, state } : path]}>
         <TooltipProvider>
           <DataBase />
         </TooltipProvider>
@@ -577,6 +577,50 @@ describe("数据基座页面(#512)", () => {
     expect(params.has("symbol")).toBe(false);
     expect(params.has("lookupStart")).toBe(false);
     expect(catalogMock.presence).toHaveBeenCalledTimes(3);
+  });
+
+  it("选股查询区分通用目录和规则 C，查同一行情发布内的基准后保留复盘来源", async () => {
+    const user = userEvent.setup();
+    catalogMock.presence.mockResolvedValue({ code: "600000.SH", warnings: [], total: 1, items: [
+      { ...makeRelease({ release_id: "DR-other", end_date: "2026-09-30" }), ready: true },
+    ] });
+    catalogMock.release.mockResolvedValue(entries[0].release);
+    const opportunity = "/research/opportunities?mode=study&symbols=600000.SH&date=2026-09-30&sessions=20";
+    renderPage("/data?tab=datasets&view=instruments&opportunity=screen&lookup=600000.SH&lookupStart=2026-09-30&lookupEnd=2026-09-30",
+      { opportunity, budget: 10000, account: "D" });
+    expect(await screen.findByText("不含观察日")).toBeInTheDocument();
+    expect(screen.getByText(/至少要有 21 个交易日/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "股票日频执行约束" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "股票公司行动" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "带入补数搜索" })).toBeNull();
+    const sample = await screen.findByRole("link", { name: /核对样例/ });
+    const target = new URL(sample.getAttribute("href")!, "https://local.invalid");
+    expect(target.searchParams.get("as_of")).toBe("2026-09-30T17:00:00+08:00");
+    expect(target.searchParams.get("symbol")).toBe("600000.SH");
+    await user.click(screen.getByRole("link", { name: "在此发布查 000300.SH" }));
+    await waitFor(() => expect(catalogMock.releaseInstruments).toHaveBeenCalledWith("DR-BARS",
+      expect.objectContaining({ q: "000300.SH" })));
+    expect(within(screen.getByRole("dialog")).getByRole("link", { name: "返回原复盘" })).toHaveAttribute("href", opportunity);
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("link", { name: "返回原复盘" })).toHaveAttribute("href", opportunity);
+    expect(screen.getByLabelText("完整标的代码")).toHaveValue("600000.SH");
+  });
+
+  it("方案 D 无输入代码仍提示三年历史、121 日和来源问题，查询链接不能伪造返回路径", async () => {
+    catalogMock.list.mockResolvedValue({ items: [
+      { ...entries[0], release: makeRelease({ dataset_kind: "bars", adjustment: "qfq" }) },
+      { key: "corporate_actions", release: makeRelease({ dataset_kind: "corporate_actions", source: "mixed" }) },
+    ], total: 2 });
+    renderPage("/data?tab=datasets&view=instruments&opportunity=carry&lookupEnd=2024-02-27&returnTo=https://other.invalid",
+      { opportunity: "//other.invalid" });
+    expect(await screen.findByText(/复权口径不符/)).toBeInTheDocument();
+    expect(screen.getByText(/2021–2023 年.*121/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "股票公司行动" })).toBeInTheDocument();
+    expect(screen.getByText("历史起点过晚")).toBeInTheDocument();
+    expect(screen.queryByText(/来源不符/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "返回原复盘" })).toBeNull();
+    expect(screen.getByRole("link", { name: "核对并导入发布包" })).toHaveAttribute("href", expect.stringMatching(/opportunity=carry.*#release-bundles/));
+    expect(catalogMock.presence).not.toHaveBeenCalled();
   });
 
   it("没有数据集时明确说明不可判定，避免误报全部可研究", async () => {

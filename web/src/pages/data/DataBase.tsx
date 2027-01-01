@@ -7,6 +7,8 @@ import { PageContainer } from "@/components/ui/page-container";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ReleaseDetailSheet } from "@/components/data/ReleaseDetailSheet";
+import { ReviewLink } from "@/components/data/DataLink";
+import { useReviewState } from "@/lib/data-navigation";
 import { useT } from "@/i18n";
 import { catalogApi, type CatalogEntry } from "@/lib/data-catalog";
 import {
@@ -46,6 +48,7 @@ export default function DataBase() {
   const { tl } = useT();
   const queryClient = useQueryClient();
   const [params, setSearchParams] = useSearchParams();
+  const review = useReviewState();
   const releaseId = params.get("release");
   const { topic, fromRun } = dataOrigin(params);
   const lookup = clearReleaseView(params);
@@ -66,9 +69,9 @@ export default function DataBase() {
       const search = new URLSearchParams(params);
       if (next === "overview") search.delete("tab");
       else search.set("tab", next);
-      setSearchParams(search, { replace: false });
+      setSearchParams(search, { replace: false, state: review });
     },
-    [params, setSearchParams],
+    [params, setSearchParams, review],
   );
 
   const setParams = React.useCallback(
@@ -78,9 +81,9 @@ export default function DataBase() {
         if (value === undefined || value === null || value === "") search.delete(key);
         else search.set(key, String(value));
       }
-      setSearchParams(search, { replace: true });
+      setSearchParams(search, { replace: true, state: review });
     },
-    [params, setSearchParams],
+    [params, setSearchParams, review],
   );
 
   const onOpenRelease = React.useCallback(
@@ -88,14 +91,14 @@ export default function DataBase() {
       const search = clearReleaseView(params);
       search.set("release", id);
       if (!search.get("tab")) search.set("tab", "datasets");
-      setSearchParams(search, { replace: true });
+      setSearchParams(search, { replace: true, state: review });
     },
-    [params, setSearchParams],
+    [params, setSearchParams, review],
   );
 
   const closeRelease = React.useCallback(() => {
-    setSearchParams(clearReleaseView(params), { replace: true });
-  }, [params, setSearchParams]);
+    setSearchParams(clearReleaseView(params), { replace: true, state: review });
+  }, [params, setSearchParams, review]);
 
   // 刷新必须覆盖当前 tab 的独立查询(数据集列表/技术详情/发布头),不能只刷概览的
   // `["data-catalog","all"]`;统一按前缀失效,active 查询立即重取。
@@ -118,8 +121,8 @@ export default function DataBase() {
     const search = new URLSearchParams(params);
     if (!search.get("tab")) search.set("tab", "datasets");
     if (datasetKey && !search.get("dataset") && search.get("view") !== "instruments") search.set("dataset", datasetKey);
-    if (search.toString() !== params.toString()) setSearchParams(search, { replace: true });
-  }, [releaseId, releaseHeader.data, params, setSearchParams]);
+    if (search.toString() !== params.toString()) setSearchParams(search, { replace: true, state: review });
+  }, [releaseId, releaseHeader.data, params, setSearchParams, review]);
 
   const tabProps: DataTabProps = {
     params,
@@ -144,7 +147,7 @@ export default function DataBase() {
         actions={
           <>
             <Button variant="outline" size="sm" asChild>
-              <Link to={{ search: lookup.toString() }}>
+              <Link to={{ search: lookup.toString() }} state={review}>
                 {tl({ zh: "按代码查数据", en: "Find symbol data" })}
               </Link>
             </Button>
@@ -164,9 +167,10 @@ export default function DataBase() {
         }
       />
 
-      {(topic || fromRun) && (
+      {(topic || fromRun || review) && (
         <nav aria-label={tl({ zh: "返回研究", en: "Return to research" })}
           className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-b pb-2 text-sm">
+          <ReviewLink />
           {topic && <Link className="inline-flex min-h-10 min-w-0 items-center gap-2 text-primary underline underline-offset-4"
             to={`/research/topics?topic=${encodeURIComponent(topic)}&section=data`}>
             <span className="shrink-0">{tl({ zh: "返回课题", en: "Back to topic" })}</span>

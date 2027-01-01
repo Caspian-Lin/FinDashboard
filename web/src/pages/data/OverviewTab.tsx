@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
 import { ArrowRight, Database, FolderClock, Gauge, ListTodo, Settings2, Wrench } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

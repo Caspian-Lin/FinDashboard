@@ -17,8 +17,9 @@ import { DatasetSample } from "@/components/data/DatasetSample";
 import { StatusPill } from "@/components/data/StatusPill";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
+import { useReviewState } from "@/lib/data-navigation";
 import { statusHint } from "@/lib/data-labels";
-import { dataHref, dataOrigin } from "@/lib/data-links";
+import { dataHref, dataOrigin, normalizeLookupCode, opportunityCutoff, validLookupCode } from "@/lib/data-links";
 import { formatDateTime, timeAgo } from "@/lib/utils";
 
 interface DatasetDetailSheetProps {
@@ -37,6 +38,9 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
   const { tl, lang } = useT();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const review = useReviewState();
+  const lookup = normalizeLookupCode(dataOrigin(params).lookup ?? "");
+  const asOf = opportunityCutoff(params);
   function openRelease(id: string) {
     onClose();
     onOpenRelease(id);
@@ -100,7 +104,8 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
             </section>
 
             {entry.release ? (
-              <DatasetSample key={entry.release.release_id} release={entry.release.release_id} onOpenRelease={openRelease} />
+              <DatasetSample key={entry.release.release_id} release={entry.release.release_id} onOpenRelease={openRelease}
+                symbol={validLookupCode(lookup) ? lookup : undefined} asOf={asOf} />
             ) : (
               <p className="rounded-md border p-3 text-sm text-muted-foreground">
                 {tl({ zh: "暂无冻结发布可供抽样，可在下方核对字段和单位。", en: "No frozen sample available. See fields and units below." })}
@@ -195,7 +200,7 @@ export function DatasetDetailSheet({ datasetKey, onClose, onOpenRelease }: Datas
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => navigate(dataHref({ ...dataOrigin(params), tab: "tech", dataset: datasetKey }))}
+                  onClick={() => navigate(dataHref({ ...dataOrigin(params), tab: "tech", dataset: datasetKey }), { state: review })}
                 >
                   {tl({ zh: "技术详情", en: "Tech detail" })}
                 </Button>

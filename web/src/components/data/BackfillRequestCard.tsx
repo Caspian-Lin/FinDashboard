@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
+import { useReviewState } from "@/lib/data-navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,7 +14,9 @@ import { ApiError, api, type InstrumentItem } from "@/lib/api";
 import { backfillApi, type BackfillCoverage, type BackfillReceipt, type BackfillSpec } from "@/lib/data-backfill";
 import { researchRunApi } from "@/lib/research";
 import { topicRunApi } from "@/lib/research-workspace";
-import { clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, validLookupCode, validLookupDate } from "@/lib/data-links";
+import {
+  clearReleaseView, dataHref, dataOrigin, normalizeLookupCode, opportunityWindow, validLookupCode, validLookupDate,
+} from "@/lib/data-links";
 
 const datasetLabels: Record<string, LocalizedText> = {
   bars: { zh: "日线行情", en: "Daily bars" },
@@ -116,24 +120,29 @@ async function findTopicScope({ topicId, fromRun }: { topicId: string | null; fr
 export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
   const { tl } = useT();
   const [params, setParams] = useSearchParams();
+  const review = useReviewState();
   const requestId = params.get("backfill");
   const fromRun = params.get("fromRun");
   const lookup = normalizeLookupCode(params.get("lookup") ?? "");
   const suggestedCode = validLookupCode(lookup) ? lookup : "";
   const lookupStart = params.get("lookupStart") ?? "";
   const lookupEnd = params.get("lookupEnd") ?? "";
+  const opportunity = opportunityWindow(params);
+  // This stock-only request cannot produce the full input set or replace a mixed bars release.
+  // Leave publication off and require explicit instrument selection and preview.
+  const presetStart = opportunity?.historyYear ? `${String(opportunity.historyYear).padStart(4, "0")}-01-01` : opportunity?.day;
   const [search, setSearch] = useState(suggestedCode);
   const [selected, setSelected] = useState<SelectedInstrument[]>([]);
   const [benchmark, setBenchmark] = useState<SelectedInstrument | null>(null);
-  const [start, setStart] = useState(suggestedCode && validLookupDate(lookupStart) ? lookupStart : "");
-  const [end, setEnd] = useState(suggestedCode && validLookupDate(lookupEnd) ? lookupEnd : "");
-  const [warmup, setWarmup] = useState(0);
-  const [tail, setTail] = useState(1);
+  const [start, setStart] = useState(presetStart ?? (suggestedCode && validLookupDate(lookupStart) ? lookupStart : ""));
+  const [end, setEnd] = useState(opportunity?.day ?? (suggestedCode && validLookupDate(lookupEnd) ? lookupEnd : ""));
+  const [warmup, setWarmup] = useState(opportunity?.mode === "screen" ? 20 : 0);
+  const [tail, setTail] = useState(opportunity ? 0 : 1);
   const [source, setSource] = useState("");
-  const [adjustment, setAdjustment] = useState<BackfillSpec["scope"]["bars_adjustment"]>("qfq");
+  const [adjustment, setAdjustment] = useState<BackfillSpec["scope"]["bars_adjustment"]>(opportunity ? "none" : "qfq");
   const raw = adjustment === "none";
   const [datasets, setDatasets] = useState(["bars"]);
-  const [publish, setPublish] = useState(true);
+  const [publish, setPublish] = useState(!opportunity);
   const [strict, setStrict] = useState(false);
   const reuseScope = useMutation({
     mutationFn: findTopicScope,
@@ -164,7 +173,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
     setReceipt(nextReceipt);
     const next = new URLSearchParams(params);
     next.set("backfill", nextReceipt.request_id);
-    setParams(next);
+    setParams(next, { state: review });
   }
   const startRequest = useMutation({
     mutationFn: ({ spec, checksum, key }: { spec: BackfillSpec; checksum: string; key: string }) =>
@@ -223,6 +232,54 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
       </CardHeader>
       <CardContent>
         <form className="space-y-4" onSubmit={(event) => event.preventDefault()}>
+          {opportunity && (
+            <section className="space-y-2 border-l-2 border-warning pl-3 text-sm leading-6">
+              <h3 className="font-medium">{opportunity.mode === "carry"
+                ? tl({ zh: "方案 D 只能补齐部分输入", en: "Partial backfill for D" })
+                : tl({ zh: "规则 C 只能补齐部分输入", en: "Partial backfill for C" })}</h3>
+              <p>{tl({
+                zh: "默认只补个股未复权日线。含 000300.SH 的行情主发布和执行输入仍需单独核对或导入。",
+                en: "Raw stock bars only by default. Check or import bars with 000300.SH and the execution inputs separately.",
+              })}</p>
+              <p>{opportunity.mode === "carry" ? tl({
+                zh: "复排需前三个完整年度的股息记录。请核对长区间的预计请求数和可用配额。",
+                en: "Ranking requires three previous years of dividend history. Check the request estimate and quota for long windows.",
+              }) : tl({
+                zh: "默认在观察日前预热 20 个交易日。请先检查区间和配额。",
+                en: "The default adds 20 trading sessions before the observation date. Check the range and quota.",
+              })}{" "}{publish ? tl({
+                zh: "已启用新发布，个股发布不能替代含指数的原价行情。",
+                en: "Publication enabled. Stock-only releases cannot replace raw bars containing the index.",
+              }) : tl({
+                zh: "当前仅同步，不生成新发布。",
+                en: "Sync only. No new release will be created.",
+              })}</p>
+              {!raw && <p className="font-medium text-warning">{tl({
+                zh: "前复权日线无法用于本次复盘。",
+                en: "Forward-adjusted bars cannot be used in this review.",
+              })}</p>}
+              <label className="flex min-h-10 items-center gap-2 font-medium">
+                <input type="checkbox" checked={datasets.includes("daily_metrics")}
+                  disabled={reuseScope.isPending || startRequest.isPending}
+                  onChange={(event) => setDatasets(event.target.checked
+                    ? [...datasets, "daily_metrics"] : datasets.filter((item) => item !== "daily_metrics"))} />
+                {tl({ zh: "同时补每日指标（全市场）", en: "Include market-wide daily metrics" })}
+              </label>
+              <p className="text-xs leading-5 text-muted-foreground">{tl({
+                zh: "即使只选一只股票，每日指标也按日期请求全市场数据。请先核对已有发布和预估用量。",
+                en: "Daily metrics fetch the whole market by date even for a single stock. Check existing releases and estimated usage first.",
+              })}</p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                <Link className="inline-flex min-h-10 items-center text-primary underline"
+                  to={dataHref({ ...dataOrigin(params), tab: "datasets", view: "instruments" })}>
+                  {tl({ zh: "返回核对所需发布", en: "Back to required releases" })}
+                </Link>
+                <a className="inline-flex min-h-10 items-center text-primary underline" href="#release-bundles">
+                  {tl({ zh: "前往冻结发布包", en: "Go to frozen release bundles" })}
+                </a>
+              </div>
+            </section>
+          )}
           {(topicId || fromRun) && (
             <div className="space-y-2">
               <Button type="button" variant="outline" disabled={reuseScope.isPending || startRequest.isPending}
@@ -315,7 +372,7 @@ export function BackfillRequestCard({ topicId }: { topicId: string | null }) {
               <label className="grid gap-1">{tl({ zh: "估值尾部交易日数", en: "Valuation tail sessions" })}<Input type="number" min={0} max={250} value={tail} onChange={(event) => setTail(Number(event.target.value))} /></label>
             </div>
             <div className="flex flex-wrap gap-4">
-              {Object.entries(datasetLabels).map(([name, label]) => (
+              {Object.entries(datasetLabels).filter(([name]) => !opportunity || name !== "daily_metrics").map(([name, label]) => (
                 <label key={name} className="flex items-center gap-1.5">
                   <input type="checkbox" disabled={name === "bars"} checked={datasets.includes(name)}
                     onChange={(event) => setDatasets(event.target.checked ? [...datasets, name] : datasets.filter((item) => item !== name))} />

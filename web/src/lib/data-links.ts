@@ -1,5 +1,6 @@
 export const DATA_TABS = ["overview", "datasets", "sync", "tech"] as const;
 export type DataTab = (typeof DATA_TABS)[number];
+export type OpportunityMode = "screen" | "carry";
 
 export const DEFAULT_DATA_TAB: DataTab = "overview";
 
@@ -34,6 +35,7 @@ export interface DataHrefParts {
   sub?: string | null;
   topic?: string | null;
   fromRun?: string | null;
+  opportunity?: OpportunityMode | null;
   missing?: "1" | null;
   lookup?: string | null;
   lookupStart?: string | null;
@@ -59,6 +61,7 @@ export function dataHref(parts: DataHrefParts): string {
     "sub",
     "topic",
     "fromRun",
+    "opportunity",
     "missing",
     "lookup",
     "lookupStart",
@@ -80,9 +83,39 @@ export function dataHref(parts: DataHrefParts): string {
   return qs ? `/data?${qs}` : "/data";
 }
 
-/** Carry only research IDs between data tools, never a user-controlled redirect. */
+/** Keep known research context only. Never accept a redirect from the URL. */
 export function dataOrigin(params: URLSearchParams) {
-  return { topic: params.get("topic"), fromRun: params.get("fromRun") };
+  const opportunity = opportunityMode(params);
+  return {
+    topic: params.get("topic"), fromRun: params.get("fromRun"),
+    ...(opportunity ? {
+      opportunity, lookup: params.get("lookup"),
+      lookupStart: params.get("lookupStart"), lookupEnd: params.get("lookupEnd"),
+    } : {}),
+  };
+}
+
+export function opportunityMode(params: URLSearchParams): OpportunityMode | null {
+  const mode = params.get("opportunity");
+  return mode === "screen" || mode === "carry" ? mode : null;
+}
+
+/** Use the last day as the requested observation. Never substitute today's date for a missing one. */
+export function opportunityWindow(params: URLSearchParams) {
+  const mode = opportunityMode(params);
+  if (!mode) return null;
+  const start = params.get("lookupStart") || "";
+  const end = params.get("lookupEnd") || "";
+  const day = validLookupDate(end) && (!start || (validLookupDate(start) && start <= end)) ? end : "";
+  const year = Number(day.slice(0, 4));
+  const historyYear = mode === "carry" && year > 3 ? year - 3 : null;
+  return { mode, day, historyYear };
+}
+
+/** Both screens use the 17:00 Asia/Shanghai cut. A future cutoff is refused by the sample API. */
+export function opportunityCutoff(params: URLSearchParams) {
+  const day = opportunityWindow(params)?.day;
+  return day ? day + "T17:00:00+08:00" : undefined;
 }
 
 /** Changes local to a release must not affect the catalog or another release. */

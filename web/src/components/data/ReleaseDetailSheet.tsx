@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { DatasetSample } from "@/components/data/DatasetSample";
+import { ReviewLink } from "@/components/data/DataLink";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -21,8 +22,9 @@ import { Pager } from "@/components/data/Pager";
 import { ReleaseReferencesPanel } from "@/components/data/ReleaseReferences";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
+import { useReviewState } from "@/lib/data-navigation";
 import { symbolUrl } from "@/lib/symbol-review";
-import { RELEASE_KIND_DATASET, dataHref, dataOrigin, pageOffset } from "@/lib/data-links";
+import { RELEASE_KIND_DATASET, dataHref, dataOrigin, opportunityCutoff, pageOffset } from "@/lib/data-links";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 
 const INSTRUMENT_PAGE = 20;
@@ -37,11 +39,12 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
   const { tl, lang } = useT();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const review = useReviewState();
   const topic = params.get("topic");
   const filter = params.get("releaseQ")?.trim().slice(0, 64) ?? "";
   const sample = React.useRef<HTMLDivElement>(null);
   const symbol = params.get("symbol") || undefined;
-  const asOf = params.get("as_of") || undefined;
+  const asOf = params.get("as_of") || opportunityCutoff(params);
   const reviewUrl = symbol && params.has("review_date")
     ? symbolUrl(symbol, { run: params.get("review_run"), date: params.get("review_date"), release: params.get("review_release") })
     : undefined;
@@ -66,7 +69,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
     else next.delete("missing");
     if (page) next.set("releaseOffset", String(page));
     else next.delete("releaseOffset");
-    setParams(next, { replace: true });
+    setParams(next, { replace: true, state: review });
   }
 
   const release = useQuery({
@@ -105,6 +108,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
               en: "Examples come from this frozen release. Switch symbols to inspect fields, values and visibility times.",
             })}
           </SheetDescription>
+          <ReviewLink />
         </SheetHeader>
 
         {release.isLoading ? (
@@ -191,7 +195,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                     // 跳到技术详情:URL 里去掉 release 后抽屉自然关闭。
                     // 不要在这里再调 onClose():它用当前(旧)render 的 params
                     // 重建 URL,会把刚写进去的 tab=tech 覆盖掉。
-                    navigate(dataHref({ tab: "tech", dataset: datasetKey, ...dataOrigin(params) }));
+                    navigate(dataHref({ tab: "tech", dataset: datasetKey, ...dataOrigin(params) }), { state: review });
                   }}
                   disabled={!datasetKey}
                 >
@@ -311,7 +315,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                               sample.current?.scrollIntoView?.({ block: "start" });
                             } else {
                               showSample.current = true;
-                              setParams(next, { replace: true });
+                              setParams(next, { replace: true, state: review });
                             }
                           }}>
                           <span className="font-mono">{item.code}</span>{" "}{item.name} · {item.ready && item.row_count
