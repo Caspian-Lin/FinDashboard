@@ -398,6 +398,7 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
 export function SingleOpportunity() {
   const t = useText();
   const [params, navigate] = useSearchParams();
+  const lastCarryBudget = useRef(50000);
   const requested = studyFrom(params);
   const selective = params.get("study") === "selective";
   const budget = openingCapital(params);
@@ -425,8 +426,16 @@ export function SingleOpportunity() {
         active === key && "border-primary bg-accent",
       )} aria-label={name + " · " + status} aria-pressed={active === key} onClick={() => {
         if (fallback && key === "carry") void query.refetch();
-        else if (key !== active || fallback || query.isError) navigate(key === "carry"
-          ? { mode: "single", study: key, capital: "50000" } : { mode: "single", study: key });
+        else if (key !== active || fallback || query.isError) {
+          if (active === "carry" && query.data?.budget === budget) lastCarryBudget.current = budget;
+          const target = new URLSearchParams({ mode: "single", study: key });
+          if (key === "carry") target.set("capital", String(lastCarryBudget.current));
+          for (const field of ["interval", "index"]) {
+            const value = params.get(field);
+            if (value) target.set(field, value);
+          }
+          navigate(target);
+        }
       }}>
         <span className="hidden font-medium sm:block">{name}</span>
         <span className="block font-medium sm:hidden">{key === "carry" ? t("D · 连续分红", "D · Dividends")

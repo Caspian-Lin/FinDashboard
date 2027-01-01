@@ -194,6 +194,9 @@ export function OpportunityComparison({ report, target, trades, review, update }
   const key = intervals.find(([id]) => id === params.get("interval"))?.[0] ?? "12m";
   const row = windows[key];
   if (!row) return <p role="status">{t("区间数据缺失，无法比较。", "Period unavailable for comparison.")}</p>;
+  const adjusted = row.exposure?.indices[index];
+  const indexReturn = row.indices[index];
+  const reverses = adjusted != null && indexReturn != null && row.net > indexReturn && row.net < adjusted;
   const closed = trades?.filter(r => r.status === "closed" && r.exit_day && r.exit_day > row.anchor && r.exit_day <= row.end).reverse();
   const previous = windows.prior_12m;
   const note = row.net < 0 && row.indices[index] != null && row.net > row.indices[index]
@@ -203,7 +206,12 @@ export function OpportunityComparison({ report, target, trades, review, update }
     : null;
   return <section className="min-w-0 space-y-3 border-b pb-3 text-sm tabular-nums" aria-label={t("同期有效性复核", "Same-period review")}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">{t("同期表现", "Same-period returns")}</h3>
+      <div>
+        <h3 className="font-semibold">{t("同期表现", "Same-period returns")}</h3>
+        <p className="text-xs leading-5 text-muted-foreground">
+          {t("近期以冻结末日为准", "Recent periods end at the frozen cutoff")} · {windows.all?.end ?? row.end}
+        </p>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label={t("比较区间", "Comparison period")} className={selectStyle} value={key} onChange={e => change("interval", e.target.value)}>
           {intervals.map(([id, text]) => windows[id] && <option key={id} value={id}>{text}</option>)}
@@ -213,6 +221,9 @@ export function OpportunityComparison({ report, target, trades, review, update }
         </select>
       </div>
     </div>
+    {params.has("interval") && params.get("interval") !== key && <p role="status" className="text-xs text-warning">
+      {t("该方案没有所选区间的记录，当前显示近 12 个月。", "This study lacks the selected period. Showing the last 12 months.")}
+    </p>}
     <div className="grid min-w-0 gap-x-8 gap-y-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <ReferenceBars row={row} index={index} label={label} />
       <div className="space-y-1 border-l-2 pl-3 text-xs leading-5" aria-live="polite">
@@ -229,6 +240,10 @@ export function OpportunityComparison({ report, target, trades, review, update }
         {key === "12m" && previous && <p>{t("此前 12 个月", "Prior 12 months")} · {t("净收益", "Net")} {formatPercent(previous.net)}
           {" · "}{label} {formatPercent(previous.indices[index])} · {t("达标", "Met")} {outcome(previous)}</p>}
         {note && <p className="font-medium text-warning">{note}</p>}
+        {reverses && <p className="font-medium text-warning">{t(
+          "按同样的股票仓位折算，账户落后于指数。",
+          "The account trails the index at the same stock exposure.",
+        )}</p>}
         {row.closed < 30 && <p className="text-muted-foreground">{row.closed
           ? t("样本少，单笔结果对达标比例影响较大。", "Small sample. Individual trades can shift the rate.")
           : t("没有平仓，无法估计达标率。", "No closed trades to estimate a rate.")}</p>}

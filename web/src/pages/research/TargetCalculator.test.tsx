@@ -84,6 +84,7 @@ it("不足一手时保留分以下费用，不提供目标价", async () => {
   await user.type(cash, "1007");
   await user.click(submit);
   expect(await screen.findByRole("status")).toHaveTextContent("100 股需 ¥1,007.001");
+  expect(screen.getByRole("status")).toHaveTextContent("还差 ¥0.001 · 按整元试算最低需 ¥1,008");
   expect(screen.queryByText("保本最低卖价")).not.toBeInTheDocument();
 });
 

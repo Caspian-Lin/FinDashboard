@@ -15,6 +15,8 @@ function QuoteResult({ quote, close }: { quote: TargetQuote; close?: number }) {
   const t = useText();
   if (quote.status === "budget_short") return <p role="status" className="text-sm">
     {t("预算不足一手。含买入费用，100 股需", "Below one lot. Including costs, 100 shares need")} ¥{money.format(quote.one_lot)}
+    {t("，还差", ", short by")} ¥{money.format(quote.one_lot - quote.budget)}
+    {quote.one_lot <= 500000 && <> · {t("按整元试算最低需", "Minimum whole-yuan budget")} ¥{Math.ceil(quote.one_lot).toLocaleString("en-US")}</>}
   </p>;
   const { target, nominal, break_even, net_target, budget_target } = quote;
   const gap = close != null && Math.abs(quote.entry_cents - Math.round(close * 100)) * 100 > Math.round(close * 100) * 3;

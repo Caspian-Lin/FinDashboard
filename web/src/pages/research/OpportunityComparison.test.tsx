@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { scanCarry } from "@/lib/carry-scan";
 import { openingCapital, singleReport } from "@/lib/single-opportunity";
 import { comparison } from "@/test/opportunity-comparison";
-import { carryBatch, carryFixture } from "@/test/single-report";
+import { carryBatch, carryFixture, singleFixture } from "@/test/single-report";
 import { quote50k } from "@/test/target-quote";
 import Opportunities from "./Opportunities";
 
@@ -67,6 +67,27 @@ it("区间以冻结截止日为准，切换指数、本金、逐笔记录后保�
   await user.click(within(cases).getAllByRole("button")[0]);
   expect(screen.getByTestId("location")).toHaveTextContent("capital=10000");
   expect(screen.getByTestId("location")).toHaveTextContent("interval=2024");
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("跨方案保留指数和指定年份，旧账本缺该年时提示，返回后仍是原本金", async () => {
+  const user = userEvent.setup();
+  const requests = vi.fn(async (path: string) => {
+    if (path.includes("study=carry")) return Response.json({
+      ...carryFixture, budget: 100000, comparison: { ...comparison, windows: { ...comparison.windows, "2020": comparison.windows.all } },
+    });
+    return Response.json({ ...singleFixture, comparison });
+  });
+  vi.stubGlobal("fetch", requests);
+  show("?mode=single&study=carry&capital=100000&interval=2020&index=000905.SH");
+  expect(await screen.findByLabelText("比较区间")).toHaveValue("2020");
+  await user.click(screen.getByRole("button", { name: /O · 市场转强/ }));
+  expect(await screen.findByText(/没有所选区间/)).toBeVisible();
+  expect(screen.getByLabelText("比较区间")).toHaveValue("12m");
+  expect(screen.getByLabelText("对照指数")).toHaveValue("000905.SH");
+  await user.click(screen.getByRole("button", { name: /D · 连续分红/ }));
+  expect(await screen.findByLabelText("初始资金")).toHaveValue("100000");
+  expect(screen.getByLabelText("比较区间")).toHaveValue("2020");
   expect(requests).toHaveBeenCalledTimes(2);
 });
 
