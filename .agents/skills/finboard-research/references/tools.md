@@ -1,4 +1,4 @@
-# FinBoard MCP 工具契约(详细)
+# FinDashboard MCP 工具契约(详细)
 
 Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`，需要写课题或启动研究时明确选择
 `topic-writer`。`synthetic-starter-v1` 是离线合成行情发布，引用其运行结果时须标注合成来源。
@@ -9,6 +9,8 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 不要因连接中断重启研究。仅在明确准备新研究时按下文执行 `finboard_data_scope_preview`
 和原有预检，再经 `finboard_topic_run_start` 显式提交。个人研究不沿用练习的目标、
 基准、数据或策略。页面组合现有能力，没有新增执行工具或放宽授权。
+
+复盘指定的两份历史报告时，分别用 `finboard_topic_run_get` 确认同一课题中的原运行、目标版本与完成状态，再用 `finboard_run_get` 读取各自归档并核对校验和。缺失或版本不符须说明限制。不要替换为最新运行，不因对照自动启动、重放或追加轮次。
 
 独立研究可查阅 `docs/research/study-questions.md` 的标准。请核实该来源适用于用户的问题。网页的目标、策略和预检步骤沿用已有接口。任务断线后先查原 BJ 和 RR，`retry_waiting` 仍在自动恢复。已揭盲的最终窗口不得重开。正式结论只采用对应实验的 `oos_outcome`，不要根据任务完成状态推断假设获得支持。
 

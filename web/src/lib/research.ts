@@ -32,6 +32,7 @@ export interface ResearchRunSummary {
   manifest?: Record<string, unknown>;
   result?: Record<string, unknown> | null;
   result_checksum?: string | null;
+  manifest_checksum?: string | null;
   error_code?: string | null;
   error_summary?: string | null;
   /** 统一后台任务队列 job(background_jobs,BJ- ID);queued/running 时轮询 /api/jobs/{job_id} 看进度。 */

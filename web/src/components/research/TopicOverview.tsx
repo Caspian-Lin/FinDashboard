@@ -5,7 +5,9 @@ import { useT } from "@/i18n";
 import type { Topic } from "@/lib/research-workspace";
 
 export default function TopicOverview({ topics }: { topics: Topic[] }) {
-  const { tl } = useT();
+  const { tl, lang } = useT();
+  const states: Record<string, string> = lang === "zh"
+    ? { draft: "草稿", active: "研究中", paused: "已暂停", closed: "已收束" } : {};
 
   return (
     <section aria-labelledby="recent-topics" className="space-y-3">
@@ -26,7 +28,11 @@ export default function TopicOverview({ topics }: { topics: Topic[] }) {
                 >
                   {topic.title}
                 </Link>
-                <StatusBadge status={topic.status} />
+                <StatusBadge status={topic.status} className="font-sans normal-case">{states[topic.status] ?? topic.status}</StatusBadge>
+                {topic.updated_at && Number.isFinite(Date.parse(topic.updated_at)) &&
+                  <time dateTime={topic.updated_at} className="text-xs text-muted-foreground">
+                    {tl({ zh: "更新于 ", en: "Updated " })}{new Date(topic.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US")}
+                  </time>}
               </div>
               <p className="max-w-prose break-words text-sm text-muted-foreground">{topic.question}</p>
               {topic.next_step && (

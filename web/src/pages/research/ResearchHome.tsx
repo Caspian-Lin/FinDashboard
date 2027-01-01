@@ -1,6 +1,9 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CandlestickChart, Target, Database, ListTodo, Wrench } from "lucide-react";
+import ResumeTopic from "@/components/research/ResumeTopic";
+import { useGuidePreference } from "@/lib/study-preferences";
 import FirstResearch from "@/components/research/FirstResearch";
 import { STARTER_ID } from "@/lib/release-bundle";
 import { workspaceApi } from "@/lib/research-workspace";
@@ -27,6 +30,8 @@ const shortcuts = [
 export default function ResearchHome({ workspace = false }: { workspace?: boolean }) {
   const { tl } = useT();
   const { lang } = useLanguage();
+  const guide = useGuidePreference();
+  const [featured, mark] = useState<string | null>(null);
   const topics = useQuery({ queryKey: ["topics", "overview"], queryFn: () => workspaceApi.topics() });
   const runs = useQuery({
     queryKey: ["research-runs", "home"],
@@ -40,6 +45,9 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
   const ready = topics.isSuccess && runs.isSuccess && releases.isSuccess;
   const newWorkspace = ready && topics.data.items.length === 0 && !topics.data.has_more && !runs.data.length;
   const hasData = releases.data?.some(isStudyPrice) ?? false;
+  const otherTopics = topics.data?.items.filter((item) => item.topic_id !== featured) ?? [];
+  const quality: Record<string, string> = lang === "zh"
+    ? { passed: "已通过", warnings: "有提示", failed: "未通过", rejected: "已拒绝" } : {};
 
   return (
     <PageContainer>
@@ -47,21 +55,37 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
         ? tl({ zh: "工作总览", en: "Workspace overview" })
         : tl({ zh: "研究总览", en: "Research overview" })}
       />
-      {newWorkspace ? <FirstResearch hasData={hasData} /> : (
+      <ResumeTopic mark={mark} />
+      {newWorkspace ? (guide.hidden ? (
+        <Button asChild className="min-h-11 sm:min-h-9"><Link to="/research/topics?new=1">
+          {tl({ zh: "研究自己的问题", en: "Use my own question" })}
+        </Link></Button>
+      ) : <FirstResearch hasData={hasData} />) : (
         <>
           {topics.isPending && <LoadingState rows={2} />}
           {topics.isError && <ErrorState title={tl({ zh: "暂时无法确认课题，请重新检查", en: "Could not check your topics" })} onRetry={() => void topics.refetch()} />}
-          {topics.isSuccess && <TopicOverview topics={topics.data.items} />}
-          <Link className="inline-flex min-h-11 items-center text-sm text-primary hover:underline sm:min-h-8" to="/research/starter">
-            {tl({ zh: "入门练习与离线样例", en: "Getting started and offline example" })}
-          </Link>
+          {topics.isSuccess && (!featured || otherTopics.length > 0) && <TopicOverview topics={otherTopics} />}
         </>
       )}
-      {releases.data?.some((r) => r.release_id === STARTER_ID) && (
-        <Link className="inline-flex min-h-11 items-center text-sm text-primary underline sm:min-h-8" to="/research/starter?practice=1">
-          {tl({ zh: "继续入门练习", en: "Continue exercise" })}
-        </Link>
-      )}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+        {featured && !otherTopics.length && <Link className="inline-flex min-h-11 items-center text-primary underline sm:min-h-8" to="/research/topics">
+          {tl({ zh: "打开课题", en: "Open topics" })}
+        </Link>}
+        {!guide.hidden && !newWorkspace && <Link className="inline-flex min-h-11 items-center text-primary underline sm:min-h-8" to="/research/starter">
+          {tl({ zh: "入门练习与离线样例", en: "Getting started and offline example" })}
+        </Link>}
+        {!guide.hidden && releases.data?.some((r) => r.release_id === STARTER_ID) && (
+          <Link className="inline-flex min-h-11 items-center text-primary underline sm:min-h-8" to="/research/starter?practice=1">
+            {tl({ zh: "继续入门练习", en: "Continue exercise" })}
+          </Link>
+        )}
+        <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-8" onClick={() => guide.change(!guide.hidden)}>
+          {guide.hidden ? tl({ zh: "恢复入门引导", en: "Show getting started" }) : tl({ zh: "收起入门引导", en: "Hide getting started" })}
+        </Button>
+        {!guide.saved && <span role="status" className="text-xs text-muted-foreground">
+          {tl({ zh: "偏好仅在当前页面生效。", en: "This preference only applies on this page." })}
+        </span>}
+      </div>
       <nav aria-label={tl({ zh: "常用入口", en: "Frequently used tools" })} className="flex flex-wrap gap-2">
         {shortcuts.map(({ to, label, icon: Icon }) => (
           <Button key={to} variant="outline" className="min-h-11 px-3 sm:min-h-9" asChild>
@@ -83,9 +107,11 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
                     to={"/research/runs?" + new URLSearchParams({ run: run.run_id, ...(run.status === "completed" ? { tab: "report" } : {}) })}
                     className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
-                    <StatusBadge status={run.status} />
+                    <StatusBadge status={run.status} className="max-w-full whitespace-normal font-sans normal-case">
+                      {guidance({ state: run.status, run: run.status, code: run.error_code }, lang).title}
+                    </StatusBadge>
                     <span className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
-                      <span className="block font-medium">{run.strategy_id} · {guidance({ state: run.status, run: run.status, code: run.error_code }, lang).title}</span>
+                      <span className="block font-medium">{run.strategy_id}</span>
                       <span className="block font-mono text-xs text-muted-foreground">{run.run_id}</span>
                     </span>
                     <span className="text-xs text-muted-foreground">{timeAgo(run.created_at, lang)}</span>
@@ -108,8 +134,10 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
                     to={`/data?tab=datasets&release=${encodeURIComponent(release.release_id)}`}
                     className="flex min-h-11 items-center gap-2 px-3 py-2 text-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
-                    <StatusBadge status={release.quality_status} />
-                    <span className="min-w-0 flex-1 break-words">{release.dataset_name} v{release.version}</span>
+                    <StatusBadge status={release.quality_status} className="font-sans normal-case">
+                      {quality[release.quality_status] ?? release.quality_status}
+                    </StatusBadge>
+                    <span className="min-w-0 flex-1 break-words">{release.dataset_name} · {/^v/i.test(String(release.version)) ? release.version : "v" + release.version}</span>
                     <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </Link>
                 </li>

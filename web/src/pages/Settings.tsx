@@ -10,6 +10,7 @@ import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { Button } from "../components/ui/button";
 import { useT, useLanguage, type Language } from "@/i18n";
+import { GuideSettings } from "@/components/research/StudyPreferences";
 import { useTheme } from "@/components/ui/theme-provider";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { catalogApi } from "@/lib/data-catalog";
@@ -44,6 +45,7 @@ function Preferences() {
           </select>
         </label>
       </div>
+      <GuideSettings />
     </section>
   );
 }

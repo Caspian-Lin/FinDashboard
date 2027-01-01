@@ -4,6 +4,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/ui/page-header";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import { Button } from "@/components/ui/button";
+import TopicComparison from "@/components/research/report/TopicComparison";
+import { HandoffHelp, TopicPin } from "@/components/research/StudyPreferences";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1107,6 +1109,7 @@ function TopicRunsCard({ topic, visible, onRecord }: {
           onCancel={() => closeSetup()}
         />
       )}
+      {visible && <TopicComparison topic={topic.topic_id} rows={runItems} />}
       {runsQuery.isLoading ? (
         <LoadingState />
       ) : runsQuery.isError && !runItems.length ? (
@@ -1850,7 +1853,8 @@ export default function ResearchTopics() {
               <>
                 <header className="space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                    <h2 className="min-w-0 text-xl font-semibold">{topic.data.title}</h2>
+                    <h2 className="min-w-0 text-xl font-semibold [overflow-wrap:anywhere]">{topic.data.title}</h2>
+                    {topic.isSuccess && topic.data.topic_id === topicId && <TopicPin key={topicId} id={topicId} />}
                     {!pendingInterview && (
                       <CopyButton
                         className="min-h-10 sm:min-h-8"
@@ -1859,6 +1863,7 @@ export default function ResearchTopics() {
                       />
                     )}
                   </div>
+                  {!pendingInterview && <HandoffHelp />}
                   {!showAll && (
                     <p className="text-xs text-muted-foreground">
                       {STATES[topic.data.status]?.[lang] ?? topic.data.status}
