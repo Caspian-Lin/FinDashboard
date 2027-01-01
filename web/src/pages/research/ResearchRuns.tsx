@@ -1,10 +1,11 @@
 import ResearchRunSetup from "@/components/research/ResearchRunSetup";
 import StrategyExplanation from "@/components/research/StrategyExplanation";
 import { runSchedule } from "@/lib/research-semantics";
+import { revealReportSection, runReleaseLink } from "@/lib/period-performance";
 import { ResearchHint } from "@/components/research/ResearchHint";
 import { RESEARCH_HINTS } from "@/lib/research-hints";
 import { RunReportView, RunResultSummary } from "@/components/research/report/RunReportView";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -178,7 +179,10 @@ function frozenRefs(value: unknown): FrozenRef[] {
  * 冻结输入结构化视图:把 manifest 里埋着的数据发布 / 因子快照 / 执行模式
  * 提升为可读卡片,dataset_release_ids 可跳数据页详情、快照可跳因子实验室。
  */
-function FrozenInputsCard({ manifest, result }: { manifest: Record<string, unknown>; result?: Record<string, unknown> | null }) {
+function FrozenInputsCard({ manifest, result, runId, topic }: {
+  manifest: Record<string, unknown>; result?: Record<string, unknown> | null;
+  runId: string; topic: string | null;
+}) {
   const { lang, tl } = useT();
   const releases = frozenRefs(manifest.dataset_releases);
   const snapshots = frozenRefs(manifest.factor_snapshots);
@@ -258,8 +262,8 @@ function FrozenInputsCard({ manifest, result }: { manifest: Record<string, unkno
               <Tooltip key={ref.id}>
                 <TooltipTrigger asChild>
                   <Link
-                    to={`/data?release=${encodeURIComponent(ref.id)}`}
-                    className="inline-flex items-center rounded-md border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground transition-colors hover:bg-accent"
+                    to={runReleaseLink(ref.id, runId, topic)}
+                    className="inline-flex max-w-full items-center break-all rounded-md border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground transition-colors hover:bg-accent"
                   >
                     {ref.id}
                     {ref.version && <span className="ml-1 text-muted-foreground">@{ref.version}</span>}
@@ -380,6 +384,7 @@ export default function ResearchRuns() {
   const [statusFilter, setStatusFilter] = useWorkbenchState("runs:status", "all");
   // 选中运行进 URL(?run=RR-xxx):刷新/分享/返回不再丢详情。
   const [searchParams, setSearchParams] = useSearchParams();
+  const topic = searchParams.get("topic");
   const [selectedId, rememberSelection] = useWorkbenchSelection("runs:selected", searchParams.get("run"));
   const setSelectedId = (runId: string | null) => {
     rememberSelection(runId);
@@ -458,6 +463,12 @@ export default function ResearchRuns() {
     }
     setSearchParams(next, { replace: true });
   };
+  const requestedSection = useRef<"run-periods" | "run-day" | null>(null);
+  useLayoutEffect(() => {
+    if (activeTab !== "report" || !requestedSection.current) return;
+    revealReportSection(document.getElementById(requestedSection.current));
+    requestedSection.current = null;
+  }, [activeTab]);
 
   // 统一任务队列 job 状态(#157):queued/running 运行轮询 /api/jobs/{job_id},
   // 展示 phase / progress / worker / 失败原因 / result_ref;job 终态后刷新运行。
@@ -664,6 +675,12 @@ export default function ResearchRuns() {
         }
       >
         <div className="min-w-0">
+          {topic?.startsWith("RT-") && <Link
+            to={"/research/topics?" + new URLSearchParams({ topic, section: "runs" })}
+            className="mb-2 inline-flex min-h-11 items-center gap-2 break-all text-sm text-primary underline sm:min-h-8">
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            {tl({ zh: "返回课题", en: "Back to topic" })} · {topic}
+          </Link>}
           {selectedId ? (
             <Card>
               <CardHeader className="pb-3">
@@ -731,14 +748,21 @@ export default function ResearchRuns() {
                     <TabsContent value="explanation"><StrategyExplanation key={detail.run_id} runId={detail.run_id} /></TabsContent>
                     <TabsContent value="overview" className="space-y-5">
                       <RunResultSummary detail={detail} />
-                      {reportAvailable && (
-                        <Button variant="outline" onClick={() => {
+                      {reportAvailable && <div className="flex flex-wrap gap-2">
+                        {Array.isArray(detail.result?.equity_curve) && detail.result.equity_curve.length >= 2 &&
+                          <Button variant="outline" className="min-h-11 whitespace-normal sm:min-h-9" onClick={() => {
+                          requestedSection.current = "run-periods";
                           handleTabChange("report");
-                          requestAnimationFrame(() => document.getElementById("run-day")?.scrollIntoView?.());
+                        }}>
+                          {tl({ zh: "按年对照基准与现金", en: "Compare benchmark and cash by year" })}
+                        </Button>}
+                        <Button variant="outline" className="min-h-11 whitespace-normal sm:min-h-9" onClick={() => {
+                          requestedSection.current = "run-day";
+                          handleTabChange("report");
                         }}>
                           {tl({ zh: "按日复盘决策与成交", en: "Review decisions and fills by date" })}
                         </Button>
-                      )}
+                      </div>}
                       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
                         <InfoItem label={tl({ zh: "运行 ID", en: "Run ID" })}>
                           <span className="break-all font-mono text-xs">
@@ -892,7 +916,7 @@ export default function ResearchRuns() {
                         </div>
                       )}
 
-                      {detail.manifest && <FrozenInputsCard manifest={detail.manifest} result={detail.result} />}
+                      {detail.manifest && <FrozenInputsCard manifest={detail.manifest} result={detail.result} runId={detail.run_id} topic={topic} />}
 
                       <Separator />
 

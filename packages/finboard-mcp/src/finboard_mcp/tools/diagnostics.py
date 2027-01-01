@@ -5,12 +5,12 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
+from finboard_app.period_performance import IntervalView, diagnostics_view
 from finboard_app.research_diagnostics import (
     ComparisonDimension,
     compare_runs,
     daily_ledger,
     decision_projection,
-    interval_report,
     run_day,
 )
 from finboard_app.research_stress import stress_matrix
@@ -29,7 +29,7 @@ async def call(app: McpAppContext, operation: str, args: dict[str, Any]) -> Tool
                 if operation == "stress":
                     return await stress_matrix(session, actor="agent:mcp", **args)
                 if operation == "interval":
-                    return await interval_report(session, **args)
+                    return await diagnostics_view(session, **args)
                 if operation == "compare":
                     return await compare_runs(session, **args)
                 if operation == "daily_ledger":
@@ -65,16 +65,21 @@ def register(mcp: MCPServer) -> None:
             "capitals": capitals, "execution_delay_bars": execution_delay_bars})
     @mcp.tool(
         name="finboard_run_diagnostics",
-        description="显式日期闭区间/逐年确定性指标与Markdown同源;rf=0/ddof=1;标明观测/决策/预热证据。",
+        description=(
+            "显式日期闭区间/逐年确定性指标。full 默认含成交和 Markdown。rf=0/ddof=1。"
+            "view=performance 仅限已完成运行。按估值日核对冻结基准、现金代理与最近两段 12 个月。"
+            "不加载决策产物。缺失项不作零收益。事后分段不能替代新样本外验证。"
+        ),
     )
     async def interval(
         run_id: str, start: str, end: str, yearly: bool = True,
+        view: IntervalView = "full",
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await call(
             app_context(ctx),
             "interval",
-            {"run_id": run_id, "start": start, "end": end, "yearly": yearly},
+            {"run_id": run_id, "start": start, "end": end, "yearly": yearly, "view": view},
         )
 
     @mcp.tool(

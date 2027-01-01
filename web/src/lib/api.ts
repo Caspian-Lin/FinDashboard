@@ -1,3 +1,5 @@
+import type { PerformanceResult } from "./period-performance";
+
 const BASE = "/api";
 
 // ---- 统一后台任务队列(background_jobs, BJ- ID) ----
@@ -342,8 +344,8 @@ export const api = {
     ),
   getBacktestHistory: (limit = 50) =>
     fetchJSON<BacktestHistoryItem[]>(`/backtest/history?limit=${limit}`),
-  getBacktestHistoryDetail: (id: number) =>
-    fetchJSON<BacktestHistoryDetail>(`/backtest/history/${id}`),
+  getBacktestHistoryDetail: (id: number, signal?: AbortSignal) =>
+    fetchJSON<BacktestHistoryDetail>(`/backtest/history/${id}?include_performance=true`, { signal }),
   deleteBacktestHistory: (id: number) =>
     fetch(`${BASE}/backtest/history/${id}`, { method: "DELETE" }),
 
@@ -728,6 +730,7 @@ export interface BacktestRunRequest {
   commission_min?: string;
   stamp_tax_rate?: string;
   slippage_bps?: string;
+  benchmark?: { symbol: string | null; equal_weight_universe: boolean };
 }
 
 export interface BacktestPreview {
@@ -739,6 +742,9 @@ export interface BacktestPreview {
 }
 
 export interface BacktestMetrics {
+  benchmark_source?: string | null;
+  risk_free_annual?: number;
+  sharpe_rf0?: number;
   total_return: number;
   annualized_return: number;
   sharpe_ratio: number;
@@ -812,6 +818,10 @@ export interface BacktestHistoryItem {
 }
 
 export interface BacktestHistoryDetail {
+  performance?: PerformanceResult;
+  benchmark_config?: { symbol?: string | null; equal_weight_universe?: boolean };
+  fee_assumptions?: Partial<Record<"commission_rate" | "commission_min" | "stamp_tax_rate" | "slippage_bps", string | null>>;
+  asset_rules?: { rules?: { market: string; instrument_type: string; lot_size: string }[] } | null;
   id: number;
   strategy: string;
   symbols: string[];

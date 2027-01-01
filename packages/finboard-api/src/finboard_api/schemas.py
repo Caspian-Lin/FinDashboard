@@ -524,6 +524,7 @@ class BacktestHistoryItemOut(BaseSchema):
 
 
 class BacktestHistoryDetailOut(BaseSchema):
+    performance: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     id: int
     strategy: str
     symbols: list[str]

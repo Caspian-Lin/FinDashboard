@@ -7,11 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.deps import get_db_session
+from finboard_app.period_performance import IntervalView, diagnostics_view
 from finboard_app.research_diagnostics import (
     ComparisonDimension,
     compare_runs,
     decision_projection,
-    interval_report,
     run_day,
 )
 from finboard_app.research_stress import stress_matrix
@@ -24,7 +24,7 @@ async def call(session: AsyncSession, operation: str, arguments: dict[str, Any])
         if operation == "stress":
             return await stress_matrix(session, **arguments)
         if operation == "interval":
-            return await interval_report(session, **arguments)
+            return await diagnostics_view(session, **arguments)
         if operation == "compare":
             return await compare_runs(session, **arguments)
         if operation == "day":
@@ -42,10 +42,11 @@ async def interval(
     start: str,
     end: str,
     yearly: bool = True,
+    view: IntervalView = "full",
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     return await call(
-        session, "interval", {"run_id": run_id, "start": start, "end": end, "yearly": yearly}
+        session, "interval", {"run_id": run_id, "start": start, "end": end, "yearly": yearly, "view": view}
     )
 
 

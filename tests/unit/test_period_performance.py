@@ -1,0 +1,95 @@
+"""Fixed account histories, calendar edges and missing benchmark evidence."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+from finboard_app.cash_reference import cash_returns
+from finboard_app.period_performance import Benchmark, backtest_performance, period_performance
+from finboard_persistence.models import BacktestRunModel
+
+
+def test_continuous_account_uses_previous_year_end_and_real_opportunity_cost():
+    days = [date.fromisoformat(day) for day in ("2023-12-28", "2023-12-29", "2024-01-02", "2024-01-03")]
+    curve = list(zip(days, map(Decimal, (100, 140, 133, 126)), strict=True))
+    prices = dict(zip(days, map(Decimal, (100, 125, 130, 150)), strict=True))
+    report = period_performance(curve, Decimal(100), days[0], days[-1], Benchmark("test", prices))
+    first, second = report["years"]
+    assert first["net_return"] == pytest.approx(0.4)
+    assert second["anchor_date"] == "2023-12-29"
+    assert second["observed_start"] == "2024-01-02"
+    assert second["net_return"] == pytest.approx(-0.10)
+    assert second["benchmark_return"] == pytest.approx(0.20)
+    assert second["excess_return"] == pytest.approx(-0.30)
+    assert second["max_drawdown"] == pytest.approx(0.10)
+    assert second["cash_returns"] == cash_returns(days[1], days[-1])
+    assert report["period"]["net_return"] == pytest.approx(0.26)
+    assert report["trailing_12m"]["reason"] == "short_history"
+    assert report["previous_12m"]["reason"] == "short_history"
+
+
+def test_recent_windows_are_adjacent_even_on_leap_day_and_stop_at_last_valuation():
+    start, end = date(2022, 2, 27), date(2024, 2, 29)
+    curve = [(start + timedelta(days=i), Decimal(5000 + i)) for i in range((end - start).days + 1)]
+    data = period_performance(
+        curve, Decimal(5000), start, date(2024, 3, 31), Benchmark(None, {}), yearly=False,
+    )
+    assert data["period"]["observed_end"] == "2024-02-29"
+    previous, recent = data["previous_12m"], data["trailing_12m"]
+    assert recent["observed_end"] == "2024-02-29"
+    assert recent["anchor_date"] == previous["observed_end"] == "2023-02-28"
+    assert previous["anchor_date"] == "2022-02-28"
+    assert previous["observations"] == 365
+    assert recent["observations"] == 366
+    assert recent["benchmark_return"] is None
+    assert recent["excess_return"] is None
+    assert data["years"] == []
+    cropped = period_performance(curve, Decimal(5000), date(2023, 4, 1), end, Benchmark(None, {}))
+    assert cropped["trailing_12m"]["reason"] == "short_history"
+
+
+def test_backtest_references_actual_curve_and_retains_complete_years_despite_holes():
+    history = BacktestRunModel(
+        id=92, strategy="ma_cross", symbols=["X"], start="2023-12-27", end="2024-01-03",
+        capital=Decimal(100), params={}, metrics={"benchmark_source": "equal_weight_selection_pool"},
+        equity_curve=[
+            {"date": "2023-12-28", "equity": 125, "benchmark": 100},
+            {"date": "2023-12-29", "equity": 150, "benchmark": 100},
+            {"date": "2024-01-02", "equity": 155, "benchmark": None},
+            {"date": "2024-01-03", "equity": 165, "benchmark": 130},
+        ],
+    )
+    report = backtest_performance(history)
+    assert report["run_id"] == 92
+    assert report["period"]["net_return"] == pytest.approx(0.32)
+    assert report["benchmark"]["source"] == "equal_weight_selection_pool"
+    assert report["benchmark"]["status"] == "partial"
+    assert report["period"]["benchmark_return"] is None
+    assert report["years"][0]["benchmark_return"] == 0
+    assert report["years"][1]["benchmark_return"] is None
+    assert report["years"][1]["excess_return"] is None
+    assert report["years"][1]["net_return"] == pytest.approx(0.10)
+    history.equity_curve[2]["benchmark"] = 0
+    assert backtest_performance(history)["period"]["excess_return"] is None
+    history.equity_curve.append(history.equity_curve[-1])
+    assert backtest_performance(history)["status"] == "unsupported"
+
+
+def test_sparse_or_missing_history_never_becomes_zero_or_invented_cash():
+    start, end = date(2014, 12, 30), date(2015, 1, 5)
+    benchmark = Benchmark(None, {})
+    short = [(start, Decimal(100))]
+    first = period_performance(short, Decimal(100), start, end, benchmark)
+    assert first["period"]["reason"] == "insufficient_observations"
+    assert first["years"][1]["reason"] == "empty_equity_window"
+    curve = [*short, (end, Decimal(110))]
+    data = period_performance(curve, Decimal(100), start, end, benchmark)
+    assert data["period"]["cash_returns"] == {"demand": None, "treasury": None}
+    last = date(2015, 5, 4)
+    missing = period_performance([*curve, (last, Decimal(120))], Decimal(100), start, last, benchmark)
+    assert missing["period"]["reason"] == "equity_calendar_gap"
+    with pytest.raises(ValueError, match="invalid_equity_calendar"):
+        period_performance(curve[::-1], Decimal(100), start, end, benchmark)
+    with pytest.raises(ValueError, match="invalid_performance_window"):
+        period_performance(curve, Decimal(100), end, start, benchmark)

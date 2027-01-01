@@ -58,6 +58,7 @@ import {
 import { useT, type LocalizedText } from "@/i18n";
 import { runSchedule } from "@/lib/research-semantics";
 import { RunDayReview, type ReviewNavigation } from "./RunDayReview";
+import { RunPeriodComparison } from "./PeriodComparison";
 
 export interface EquityPoint {
   timestamp: string;
@@ -888,6 +889,16 @@ export function RunReportView({ runId, detail: supplied }: { runId: string; deta
   }
 
   if (!detail) return null;
+  const topic = params.get("topic");
+  const pickDay = (date: string) => {
+    const next = new URLSearchParams(params);
+    if (date) next.set("date", date);
+    else next.delete("date");
+    next.delete("offset");
+    next.delete("symbol");
+    setParams(next, { replace: true });
+    document.getElementById("run-day")?.scrollIntoView?.({ block: "start" });
+  };
   const result = detail.result ?? undefined;
   const releases = detail.manifest?.dataset_releases;
   const usesSyntheticData = Array.isArray(releases) && releases.some(
@@ -916,22 +927,21 @@ export function RunReportView({ runId, detail: supplied }: { runId: string; deta
       metrics={metrics}
       equityCurve={equityCurve}
       extras={extras}
-      sourceHref={`/research/runs?run=${encodeURIComponent(detail.run_id)}`}
+      sourceHref={"/research/runs?" + new URLSearchParams({
+        run: detail.run_id, ...(topic?.startsWith("RT-") ? { topic } : {}),
+      })}
       sourceLabel={tl({ zh: "研究运行", en: "research run" })}
       sourceId={detail.run_id}
-      summary={<RunResultSummary detail={detail} />}
+      summary={<>
+        <RunResultSummary detail={detail} />
+        <div id="run-periods" className="scroll-mt-3">
+          <RunPeriodComparison key={detail.run_id} detail={detail} pickDay={pickDay} />
+        </div>
+      </>}
       review={{
         runId,
         date: params.get("date") ?? "",
-        pickDay: (date) => {
-          const next = new URLSearchParams(params);
-          if (date) next.set("date", date);
-          else next.delete("date");
-          next.delete("offset");
-          next.delete("symbol");
-          setParams(next, { replace: true });
-          document.getElementById("run-day")?.scrollIntoView?.({ block: "start" });
-        },
+        pickDay,
       }}
       exportBasePath={`/api/research/runs/${encodeURIComponent(detail.run_id)}/report/export`}
       meta={
