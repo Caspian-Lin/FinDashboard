@@ -361,7 +361,7 @@ export default function Opportunities() {
     if (next === "single") {
       const old = new URLSearchParams(typeof location.state?.account === "string" ? location.state.account : "");
       const restore = new URLSearchParams({ mode: "single" });
-      for (const key of ["study", "capital", "variant", "interval", "index", "date", "watch", "rankDate"]) {
+      for (const key of ["study", "capital", "variant", "interval", "index", "basis", "date", "watch", "rankDate"]) {
         const value = old.get(key);
         if (value && value.length < 32) restore.set(key, value);
       }

@@ -40,7 +40,7 @@ The media is captured from the real English UI and local research database. Empt
 
 ## Check recent performance
 
-Open **Stock & exit review** to compare a fixed single-holding study at five starting balances. A fresh visit uses ¥50,000 as an example. Review the last 12 months through the frozen cutoff, switch years or rolling windows, and inspect the exits. Compare returns after costs with price indices and historical cash rates. The calculator separates price changes, net returns on invested funds and returns on the full budget. [See the calculation and evidence limits](docs/research/rounds/2027-01-01-opportunity-review/report.md).
+Open **Stock & exit review** to compare a fixed single-holding study at five starting balances. A fresh visit uses ¥50,000 as an example. Switch between the continuous account and a cash start at the first close of each period. Inspect fills, drawdowns and net returns alongside price indices and historical cash rates. The calculator separates price changes, net returns on invested funds and returns on the full budget. [See the calculation and evidence limits](docs/research/rounds/2027-01-01-opportunity-review/report.md).
 
 The topic page links to the original data, runs, validation and rounds. Look up releases by symbol and date before requesting more data. Previewing gaps requires no submission. Backtests and research reports use their own archived benchmarks.
 

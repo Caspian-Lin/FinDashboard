@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { scanCarry } from "@/lib/carry-scan";
-import { openingCapital, singleReport } from "@/lib/single-opportunity";
-import { comparison } from "@/test/opportunity-comparison";
+import { flatTrades, openingCapital, singleReport } from "@/lib/single-opportunity";
+import { comparison, startFixture, startPage } from "@/test/opportunity-comparison";
 import { carryBatch, carryFixture, singleFixture } from "@/test/single-report";
 import { quote50k } from "@/test/target-quote";
 import Opportunities from "./Opportunities";
@@ -35,6 +35,53 @@ it("首次用五万元，与旧版有日期或固定方案的链接分开", asyn
   await expect(singleReport("carry", 30000)).rejects.toThrow("unsupported_capital");
   await expect(singleReport("original", 50000)).rejects.toThrow("unsupported_capital");
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("空仓起步和连续账户用相同区间，切换逐年对照时不混入旧持仓", async () => {
+  const user = userEvent.setup();
+  const requests = vi.fn(async (path: string) => {
+    if (path.includes("/flat?")) return Response.json(startPage(new URL(path, "http://test").searchParams.get("interval")!));
+    return Response.json({ ...carryFixture, budget: 50000, comparison: startFixture() });
+  });
+  vi.stubGlobal("fetch", requests);
+  show();
+  const panel = within(await screen.findByRole("region", { name: "同期有效性复核" }));
+  const flat = panel.getByRole("button", { name: /区间初空仓/ });
+  expect(flat).toHaveTextContent("+0.75%");
+  expect(flat).toHaveTextContent("低于同期国债估算");
+  expect(panel.getByRole("button", { name: /连续账户/ })).toHaveTextContent("81,234.56");
+  await user.click(flat);
+  expect(flat).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("location")).toHaveTextContent("basis=flat");
+  expect(panel.getByText(/平均股票仓位/)).toHaveTextContent("11.50%");
+  expect(panel.queryByText(/核对区间内平仓/)).toBeNull();
+  await user.click(panel.getByText(/五档本金与同等市值对照/));
+  expect(panel.getByText("+0.76%")).toBeVisible();
+  expect(panel.getByRole("table", { name: "区间首日五档现金起步" })).toHaveTextContent("-1.93%");
+  expect(requests).toHaveBeenCalledTimes(1);
+  await user.click(panel.getByText(/核对空仓起步/));
+  expect(await panel.findByRole("table", { name: "空仓起步交易记录" })).toHaveTextContent("2024-01-04 / 10.20");
+  await user.selectOptions(panel.getByLabelText("比较区间"), "2024");
+  expect(flat).toHaveTextContent("-2.10%");
+  expect(await panel.findByRole("table", { name: "空仓起步交易记录" })).toBeVisible();
+  expect(requests.mock.calls[2][0]).toContain("budget=50000&interval=2024");
+  await user.click(panel.getByRole("button", { name: /连续账户/ }));
+  expect(panel.queryByRole("table", { name: "空仓起步交易记录" })).toBeNull();
+  expect(panel.getByText(/核对区间内平仓/)).toBeVisible();
+  expect(panel.getByLabelText("比较区间")).toHaveValue("2024");
+});
+
+it("跨本金、区间、版本或缺交易的结果不用于空仓复盘", async () => {
+  const expected = startFixture().flat_start;
+  for (const diff of [{ budget: 10000 }, { interval: "3m" }, { starts_sha256: "mixed" }, { total: 2 },
+    { next_offset: 2 }, { trades: [] }, { flat: { ...expected.windows["12m"], net: 0.5 } }]) {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...startPage(), ...diff })));
+    await expect(flatTrades(expected, "12m", new AbortController().signal)).rejects.toThrow("flat_period_mismatch");
+  }
+  const malformed = startFixture();
+  malformed.flat_start.windows["12m"].anchor = "2020-01-01";
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...carryFixture, comparison: malformed, budget: 50000 })));
+  await expect(singleReport("carry", 50000)).rejects.toThrow("flat_period_mismatch");
 });
 
 it("区间以冻结截止日为准，切换指数、本金、逐笔记录后保留比较项", async () => {

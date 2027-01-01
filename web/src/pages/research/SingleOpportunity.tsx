@@ -340,6 +340,9 @@ function Review({ data, study }: { data: SingleReport; study: SingleStudy }) {
       choose(date);
       showDecision();
     }} />}
+    {data.comparison?.flat_start && params.get("basis") === "flat" && <h3 className="pt-1 text-sm font-semibold">
+      {t("以下为 2018 年起的连续账户与原选股记录", "Continuous account since 2018 and its original selections")}
+    </h3>}
     <div className="grid items-center gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-6">
       <div className="min-w-0 lg:order-2"><Comparison selected={selected} baseline={data.baseline} /></div>
       <SingleEquityChart points={data.equity} budget={data.budget} day={day} choose={choose} />
@@ -430,7 +433,7 @@ export function SingleOpportunity() {
           if (active === "carry" && query.data?.budget === budget) lastCarryBudget.current = budget;
           const target = new URLSearchParams({ mode: "single", study: key });
           if (key === "carry") target.set("capital", String(lastCarryBudget.current));
-          for (const field of ["interval", "index"]) {
+          for (const field of ["interval", "index", "basis"]) {
             const value = params.get(field);
             if (value) target.set(field, value);
           }

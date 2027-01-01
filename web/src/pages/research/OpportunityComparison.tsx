@@ -5,6 +5,7 @@ import { pct, type Rate } from "@/lib/opportunities";
 import type { CapitalSummary, ComparisonReport, ReviewWindow, SingleTrade } from "@/lib/single-opportunity";
 import { cn, formatCurrency, formatPercent } from "@/lib/utils";
 import { useOpportunityReturn } from "@/lib/use-review-params";
+import { FlatTradeList, StartChoice, StartCosts } from "./FlatStartReview";
 import { useText } from "./opportunity-labels";
 
 const selectStyle = "min-h-11 max-w-full rounded-md border bg-background px-2 text-sm sm:min-h-9";
@@ -179,7 +180,11 @@ export function OpportunityComparison({ report, target, trades, review, update }
   function change(name: "index" | "interval", value: string) {
     update({ [name]: value });
   }
-  const { windows } = report;
+  const starts = report.flat_start;
+  const flat = starts != null && params.get("basis") === "flat";
+  const windows: Record<string, ReviewWindow> = flat
+    ? Object.fromEntries(Object.entries(report.windows).map(([key, w]) => [key, { ...w, ...starts.windows[key] }]))
+    : report.windows;
   const labels = [t("沪深 300", "CSI 300"), t("中证 500", "CSI 500"), t("中证 1000", "CSI 1000"), t("上证指数", "SSE Composite")];
   const label = labels[indexCodes.indexOf(index)];
   const years = Object.keys(windows).filter(k => /^\d{4}$/.test(k)).sort().reverse();
@@ -194,10 +199,11 @@ export function OpportunityComparison({ report, target, trades, review, update }
   const key = intervals.find(([id]) => id === params.get("interval"))?.[0] ?? "12m";
   const row = windows[key];
   if (!row) return <p role="status">{t("区间数据缺失，无法比较。", "Period unavailable for comparison.")}</p>;
+  const fresh = starts?.windows[key];
   const adjusted = row.exposure?.indices[index];
   const indexReturn = row.indices[index];
   const reverses = adjusted != null && indexReturn != null && row.net > indexReturn && row.net < adjusted;
-  const closed = trades?.filter(r => r.status === "closed" && r.exit_day && r.exit_day > row.anchor && r.exit_day <= row.end).reverse();
+  const closed = flat ? undefined : trades?.filter(r => r.status === "closed" && r.exit_day && r.exit_day > row.anchor && r.exit_day <= row.end).reverse();
   const previous = windows.prior_12m;
   const note = row.net < 0 && row.indices[index] != null && row.net > row.indices[index]
     ? t("虽跑赢指数，账户仍亏损。", "Ahead of the index, but the account lost money.")
@@ -224,6 +230,13 @@ export function OpportunityComparison({ report, target, trades, review, update }
     {params.has("interval") && params.get("interval") !== key && <p role="status" className="text-xs text-warning">
       {t("该方案没有所选区间的记录，当前显示近 12 个月。", "This study lacks the selected period. Showing the last 12 months.")}
     </p>}
+    {starts && fresh && <StartChoice budget={starts.budget} continuous={report.windows[key]}
+      fresh={fresh} flat={flat} select={value => update({ basis: value ? "flat" : "continuous" })} />}
+    {flat && fresh && <p className="text-xs leading-5">
+      {t("每段独立投入，不继承此前的持仓或盈利，各段收益不能串联。", "Each period starts independently with cash and no prior gains or positions. Do not chain the returns.")}
+      {fresh.first_entry && <span className="inline-block"> {t("首次买入", "First buy")} {fresh.first_entry} · {fresh.first_symbol}</span>}
+      {fresh.open && <span className="inline-block"> · {t("期末持股计入资产，未计入平仓", "Open holding in equity, excluded from closed trades")}</span>}
+    </p>}
     <div className="grid min-w-0 gap-x-8 gap-y-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <ReferenceBars row={row} index={index} label={label} />
       <div className="space-y-1 border-l-2 pl-3 text-xs leading-5" aria-live="polite">
@@ -249,6 +262,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
           : t("没有平仓，无法估计达标率。", "No closed trades to estimate a rate.")}</p>}
       </div>
     </div>
+    {starts && fresh && <StartCosts budget={starts.budget} fresh={fresh} />}
     <RollingYear rows={rolling} index={index} label={label} selected={key} choose={id => change("interval", id)} />
     <details>
       <summary className="cursor-pointer py-1 text-primary">{t("逐年对照与计算口径", "Year-by-year returns and method")}</summary>
@@ -277,10 +291,14 @@ export function OpportunityComparison({ report, target, trades, review, update }
           </tr>;
         })}</tbody>
       </Table>
-      <p className="pt-2 text-xs leading-5 text-muted-foreground">{t(
-        "区间按收盘权益计算，首尾年仅覆盖样本。跨年沿用上年末余额与持仓，净达标按退出日归年。价格指数未计现金红利再投资，账户含分红与费用。差值为账户收益减参照。现金不计息时收益为零。活期取中国银行当日挂牌年利率，3 月期国债取财政部上月末最后报价，均按实际天数除以 365 逐日复利。仅估算机会成本，未计入账户或夏普。",
-        "Close to close, with partial first and last years. Positions carry over. Net targets count at exit. Price indices omit dividend reinvestment. Accounts include dividends and fees. The gap subtracts the reference from account return. Idle cash earns zero. Proxies compound daily on ACT/365 using Bank of China demand rates or the prior month’s last 3-month Ministry of Finance yield. They do not change the account or Sharpe.",
-      )}</p>
+      <p className="pt-2 text-xs leading-5 text-muted-foreground">
+        {flat ? t("每年在所列起始收盘日以初始本金空仓重算。", "Restart in cash at the listed opening close for each year. ")
+          : t("跨年沿用上年末余额与持仓。", "Positions and balances carry over. ")}
+        {t(
+          "按收盘权益计算，首尾年仅覆盖样本。净达标按退出日归年。价格指数未计现金红利再投资，账户含分红与费用。差值为账户收益减参照。现金不计息时收益为零。活期取中国银行当日挂牌年利率，3 月期国债取财政部上月末最后报价，均按实际天数除以 365 逐日复利。仅估算机会成本，未计入账户或夏普。",
+          "Close to close, with partial first and last years. Net targets count at exit. Price indices omit dividend reinvestment. Accounts include dividends and fees. The gap subtracts the reference from account return. Idle cash earns zero. Proxies compound daily on ACT/365 using Bank of China demand rates or the prior month’s last 3-month Ministry of Finance yield. They do not change the account or Sharpe.",
+        )}
+      </p>
       {row.exposure && <p className="text-xs leading-5 text-muted-foreground">{t(
         "同仓位指数按账户上个收盘日的股票市值占比持有上方所选指数，余额零息，每日复合。应收现金红利不算股票。账户在开盘交易，指数按收盘计价，未扣指数换仓费。差值还会受时点、红利和行业分布影响。",
         "The weighted index uses the prior close’s equity exposure and zero-interest cash, compounded daily. Dividends receivable are cash. The account trades at open while the reference uses closes and excludes rebalancing costs. Timing, dividends and sector mix also affect the difference.",
@@ -291,6 +309,7 @@ export function OpportunityComparison({ report, target, trades, review, update }
         </Link> · {index} · {report.cash_version}
       </p>
     </details>
+    {flat && <FlatTradeList starts={starts} interval={key} />}
     {closed && closed.length > 0 && review && <details key={key}>
       <summary className="cursor-pointer py-1 text-primary">{t("核对区间内平仓", "Review trades closed in this period")} · {closed.length}</summary>
       <Table className={tableStyle} aria-label={t("区间平仓逐笔核对", "Trades closed in period")}>

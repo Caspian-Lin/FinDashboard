@@ -20,7 +20,7 @@ export function studyLink(study: SingleStudy, date: string, watch = false, budge
   const params = new URLSearchParams({ mode: "single", study, date });
   if (watch) params.set("watch", "1");
   if (budget !== 5000) params.set("capital", String(budget));
-  for (const key of ["interval", "index"]) {
+  for (const key of ["interval", "index", "basis"]) {
     const value = review?.get(key);
     if (value && value.length <= 24) params.set(key, value);
   }
@@ -50,6 +50,50 @@ export interface ComparisonReport {
   version: string; release: string; checksum: string; cash_version: string;
   windows: Record<string, ReviewWindow>;
   capital_options?: CapitalSummary[];
+  flat_start?: FlatStarts;
+}
+
+interface StartOutcome {
+  net: number; drawdown: number; closed: number; met: number; met_on_cash: number; fees: number;
+}
+export interface FlatStart extends StartOutcome {
+  anchor: string; end: string; continuous_opening: number; continuous_holding: string | null;
+  ending_equity: number; first_entry: string | null; first_symbol: string | null;
+  open: boolean; skipped: number; won: number; confirmed: number;
+  mean_unspent: Rate; fills: number; minimum_charged: number;
+  exposure: NonNullable<ReviewWindow["exposure"]>;
+  equal_opening: StartOutcome & { open: boolean; ending_equity: number };
+  capital_options: (StartOutcome & { budget: number })[];
+}
+export interface FlatStarts {
+  budget: number; version: string; starts_sha256: string; windows: Record<string, FlatStart>;
+}
+export interface FlatTrade {
+  symbol: string; status: string; day: string; entry_day: string | null; confirmed: string | null;
+  entry: number | null; qty: number; exit_day: string | null; exit_price: number | null;
+  fees: Rate; net: Rate; profit: Rate; cash_before: number; invested: Rate;
+}
+interface FlatPage {
+  budget: number; interval: string; version: string; basis: string; starts_sha256: string;
+  verified: boolean; flat: FlatStart; total: number; next_offset: number | null; trades: FlatTrade[];
+}
+
+export async function flatTrades(starts: FlatStarts, interval: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ budget: String(starts.budget), interval });
+  const page = await fetchJSON<FlatPage>("/research/opportunities/single/flat?" + query, { signal });
+  const expected = starts.windows[interval];
+  if (page?.basis !== "flat" || page.verified !== false || page.version !== starts.version ||
+      page.budget !== starts.budget || page.interval !== interval || page.starts_sha256 !== starts.starts_sha256 ||
+      !expected || page.flat?.anchor !== expected.anchor || page.flat?.end !== expected.end ||
+      page.flat?.net !== expected.net || page.next_offset !== null || !Array.isArray(page.trades) ||
+      page.total !== page.trades.length ||
+      page.trades.filter(r => r.status === "closed").length !== expected.closed ||
+      page.trades.some(r => r.day < expected.anchor || r.day > expected.end ||
+        (r.entry_day && (r.entry_day <= r.day || r.entry_day > expected.end)) ||
+        (r.exit_day && (!r.entry_day || r.exit_day < r.entry_day || r.exit_day > expected.end)))) {
+    throw new Error("flat_period_mismatch");
+  }
+  return page.trades;
 }
 
 interface Performance {
@@ -159,6 +203,12 @@ export async function singleReport(study: SingleStudy, budget = 5000) {
       (study === "original" && data.selected.id !== "O") || !data.baseline || !data.latest ||
       ![data.trades, data.equity, data.factors, data.validation, data.gaps].every(Array.isArray)) {
     throw new Error("missing_single_report");
+  }
+  const starts = data.comparison?.flat_start;
+  if (starts && (data.selected.id !== "D" || starts.budget !== data.budget ||
+      !starts.starts_sha256 || Object.entries(data.comparison!.windows).some(([name, w]) =>
+        starts.windows[name]?.anchor !== w.anchor || starts.windows[name]?.end !== w.end))) {
+    throw new Error("flat_period_mismatch");
   }
   return data;
 }

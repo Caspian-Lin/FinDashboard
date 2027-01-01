@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { carryBatch, carryFixture, scanBatch, singleFixture } from "../src/test/single-report";
-import { comparison } from "../src/test/opportunity-comparison";
+import { comparison, startFixture, startPage } from "../src/test/opportunity-comparison";
 import { mockApi, preferences } from "./fixtures";
 
 const endpoint = "/api/research/opportunities/single";
@@ -82,6 +82,51 @@ test("本地 D 复排仅由用户启动，锁定四份发布并从日线返回�
   expect(wire.writes().map(r => r.body)).toEqual([{}, {
     as_of: "2025-04-16", offset: 80, releases: carryBatch(0).releases,
   }]);
+});
+
+test("空仓起步在窄屏保留本金与区间，独立加载记录并可重试", async ({ page }, info) => {
+  await preferences(page, "zh", info.project.name === "research" ? "dark" : "light");
+  await page.setViewportSize({ width: 360, height: 820 });
+  let loads = 0;
+  const wire = await mockApi(page, ({ url }) => {
+    if (url.pathname === endpoint) {
+      const budget = Number(url.searchParams.get("budget")) || 5000;
+      return { json: { ...carryFixture, budget, comparison: startFixture(budget) } };
+    }
+    if (url.pathname === endpoint + "/flat") {
+      const budget = Number(url.searchParams.get("budget"));
+      const period = url.searchParams.get("interval")!;
+      const data = startPage(period, budget);
+      return { json: ++loads === 1 ? { ...data, starts_sha256: "changed" } : data };
+    }
+  });
+  await page.goto("/research/opportunities");
+  const panel = page.getByRole("region", { name: "同期有效性复核" });
+  const flat = panel.getByRole("button", { name: /区间初空仓/ });
+  await expect(flat).toContainText("低于同期国债估算");
+  await flat.click();
+  await panel.getByLabel("比较区间").selectOption("2024");
+  await expect(flat).toContainText("-2.10%");
+  await expect(page).toHaveURL(/basis=flat/);
+  await page.getByLabel("初始资金").selectOption("10000");
+  await expect(flat).toContainText("¥10,000");
+  await expect(flat).toHaveAttribute("aria-pressed", "true");
+  await panel.getByText(/五档本金与同等市值对照/).click();
+  await expect(panel.getByText("+0.76%")).toBeVisible();
+  expect(loads).toBe(0);
+  await panel.getByText(/核对空仓起步/).click();
+  await expect(panel.getByRole("alert")).toContainText("区间记录无法核对");
+  await panel.getByRole("button", { name: "重试" }).click();
+  await expect(panel.getByRole("table", { name: "空仓起步交易记录" })).toContainText("600010.SH");
+  await checkWidth(page);
+  await page.reload();
+  await expect(panel.getByLabel("比较区间")).toHaveValue("2024");
+  await expect(flat).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("初始资金")).toHaveValue("10000");
+  await panel.getByRole("button", { name: /连续账户/ }).click();
+  await expect(panel.getByText(/核对空仓起步/)).toHaveCount(0);
+  expect(loads).toBe(2);
+  expect(wire.writes()).toEqual([]);
 });
 
 test("连续切换区间、指数和本金，复排指定日后从个股返回原比较", async ({ page }, info) => {
