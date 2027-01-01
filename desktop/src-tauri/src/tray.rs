@@ -60,8 +60,20 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
     let preference = ClosePreference::load(root.join("close-behavior"));
     app.manage(preference);
 
-    let show = MenuItem::with_id(app, "show-manager", "打开 FinDashboard", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit-research", "彻底退出", true, None::<&str>)?;
+    let show = MenuItem::with_id(
+        app,
+        "show-manager",
+        "打开 FinDashboard / Open",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit-research",
+        "彻底退出 / Quit and stop service",
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     let mut tray = TrayIconBuilder::with_id("research-manager")
         .tooltip("FinDashboard Research")
@@ -148,24 +160,50 @@ fn request_quit(app: &AppHandle) {
     });
 }
 
+#[cfg(any(windows, test))]
+fn quit_warning(active: Option<usize>) -> Option<String> {
+    let status = match active {
+        Some(0) => return None,
+        Some(count) => format!(
+            "还有 {count} 个后台任务在执行或排队。\nBackground jobs running or queued: {count}."
+        ),
+        None => "无法确认后台任务状态。\nCould not check background jobs.".to_owned(),
+    };
+    Some(format!(
+        "{status}\n\n退出会停止本机研究服务。重开后请在任务中心核对进度。确定退出吗？\n\
+         Quitting stops the local service. Check your jobs after restarting. Quit now?"
+    ))
+}
+
+#[test]
+fn quitting_requires_confirmation_when_jobs_are_active_or_unknown() {
+    assert!(quit_warning(Some(0)).is_none());
+    let active = quit_warning(Some(3)).unwrap();
+    assert!(active.contains("3 个后台任务") && active.contains("queued: 3"));
+    let unknown = quit_warning(None).unwrap();
+    assert!(unknown.contains("无法确认") && unknown.contains("Could not check"));
+    for warning in [active, unknown] {
+        assert!(warning.contains("任务中心") && warning.contains("stops the local service"));
+    }
+}
+
 #[cfg(windows)]
 fn confirm_quit(app: &AppHandle) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
     };
 
-    let message = match crate::desktop_active_research_jobs(app) {
-        Some(0) => return true,
-        Some(count) => format!(
-            "还有 {count} 个后台任务在执行或排队。退出会停止本机研究服务。重新启动后可在任务中心查看恢复结果。\n\n确定退出吗？"
-        ),
-        None => "无法确认后台任务状态。退出会停止本机研究服务。\n\n确定退出吗？".to_owned(),
+    let Some(message) = quit_warning(crate::desktop_active_research_jobs(app)) else {
+        return true;
     };
     show_manager(app);
     let owner = app
         .get_webview_window("management")
         .and_then(|window| window.hwnd().ok());
-    let title: Vec<u16> = "退出 FinDashboard".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "退出 / Quit FinDashboard"
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
     let answer = unsafe {
         MessageBoxW(

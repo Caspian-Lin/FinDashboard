@@ -135,7 +135,7 @@ The MCP registry has no order placement, cancellation, position mutation, broker
 
 ## Quick start
 
-For Windows 11 x64, download the native Research Edition MSIX and its SHA-256 checksums from the same GitHub release. The MSIX includes a private PostgreSQL database, the desktop manager, the research workbench, Agent setup, and a synthetic starter dataset. Installation and local research work offline using the system WebView2 runtime. [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases) · [Windows desktop guide](docs/research-desktop.md)
+For Windows 11 x64, download the native Research Edition MSIX and its SHA-256 checksums from the same GitHub release. Select **Set up and open workspace** on first launch. The manager prepares the local database and opens the workspace when ready. The bundled synthetic example works offline with the system WebView2 runtime. Market data keys and external agents are optional. [GitHub Releases](https://github.com/Caspian-Lin/FinDashboard/releases) · [Windows desktop guide](docs/research-desktop.md)
 
 The source checkout below runs the development stack. For a standalone Docker research server, use the versioned image and Compose configuration. [Docker research server guide](docs/research-edition.md)
 
