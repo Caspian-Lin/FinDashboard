@@ -1,0 +1,480 @@
+{
+  "release": {
+    "release_id": "synthetic-starter-v1",
+    "release_checksum": "581d1fcdb3f25f39313d1f2bbf92fcc8fdaa117122ef5035529364055bb575ae",
+    "version": "v1",
+    "dataset_kind": "bars",
+    "dataset_name": "synthetic-starter-v1",
+    "source": "synthetic-starter",
+    "adjustment": "qfq",
+    "start_date": "2023-01-03",
+    "end_date": "2024-02-29",
+    "symbol_count": 9
+  },
+  "strategy": {
+    "schema_version": "v1",
+    "strategy_id": "synthetic-starter-momentum",
+    "name": "Synthetic starter momentum",
+    "description": "Synthetic starter data only",
+    "strategy_kind": "multi_factor",
+    "universe": {
+      "markets": [
+        "a_share"
+      ],
+      "asset_classes": [
+        "equity"
+      ],
+      "explicit_symbols": [],
+      "min_listing_days": 60,
+      "min_average_amount": null,
+      "min_price": null,
+      "max_price": null,
+      "min_market_cap": null,
+      "max_market_cap": null,
+      "exclude_suspended": true,
+      "exclude_delisted": true,
+      "exclude_st": false,
+      "excluded_event_types": [],
+      "required_data_fields": [
+        "price"
+      ],
+      "min_data_completeness": 0.95,
+      "ranking": null,
+      "selection_limit": 20,
+      "missing_data_policy": "exclude"
+    },
+    "feature_graph": {
+      "nodes": [
+        {
+          "node_id": "momentum",
+          "label": "动量",
+          "kind": "factor",
+          "operator": "identity",
+          "source": "momentum",
+          "inputs": [],
+          "window": null,
+          "weights": [],
+          "lower_percentile": null,
+          "upper_percentile": null,
+          "lag_bars": 0
+        },
+        {
+          "node_id": "volatility",
+          "label": "20 日波动率",
+          "kind": "factor",
+          "operator": "identity",
+          "source": "volatility_20d",
+          "inputs": [],
+          "window": null,
+          "weights": [],
+          "lower_percentile": null,
+          "upper_percentile": null,
+          "lag_bars": 0
+        },
+        {
+          "node_id": "low_risk_score",
+          "label": "低风险得分",
+          "kind": "transform",
+          "operator": "negate",
+          "source": null,
+          "inputs": [
+            "volatility"
+          ],
+          "window": null,
+          "weights": [],
+          "lower_percentile": null,
+          "upper_percentile": null,
+          "lag_bars": 0
+        },
+        {
+          "node_id": "composite",
+          "label": "复合得分",
+          "kind": "composite",
+          "operator": "weighted_sum",
+          "source": null,
+          "inputs": [
+            "momentum",
+            "low_risk_score"
+          ],
+          "window": null,
+          "weights": [
+            0.8,
+            0.2
+          ],
+          "lower_percentile": null,
+          "upper_percentile": null,
+          "lag_bars": 0
+        }
+      ],
+      "outputs": [
+        "composite"
+      ]
+    },
+    "signal_rules": {
+      "rules": [
+        {
+          "rule_id": "top_score_buy",
+          "feature_id": "composite",
+          "comparator": "rank_top",
+          "action": "buy",
+          "threshold": 0.5,
+          "lower_bound": null,
+          "upper_bound": null,
+          "reference_feature_id": null,
+          "validity_bars": 1,
+          "priority": 100,
+          "conflict_group": "default",
+          "rationale": "复合得分前 20% 纳入目标仓位。"
+        },
+        {
+          "rule_id": "bottom_score_sell",
+          "feature_id": "composite",
+          "comparator": "rank_bottom",
+          "action": "sell",
+          "threshold": 0.5,
+          "lower_bound": null,
+          "upper_bound": null,
+          "reference_feature_id": null,
+          "validity_bars": 1,
+          "priority": 10,
+          "conflict_group": "default",
+          "rationale": "复合得分落入后 50% 时退出已有多头。"
+        }
+      ],
+      "conflict_policy": "highest_priority",
+      "default_action": "neutral"
+    },
+    "portfolio_policy": {
+      "allocation_method": "equal_weight",
+      "investable_actions": [
+        "buy"
+      ],
+      "max_positions": 20,
+      "min_target_weight": 0.0,
+      "max_target_weight": 0.08,
+      "target_gross_exposure": 0.95,
+      "target_net_exposure": 0.95,
+      "cash_buffer": 0.05,
+      "rebalance_threshold": 0.02,
+      "constraint_refs": [
+        {
+          "name": "long_only",
+          "limit": null,
+          "rationale": "研究框架只允许多头目标权重。"
+        },
+        {
+          "name": "lot_size",
+          "limit": null,
+          "rationale": "目标仓位须通过资产手数可行性检查。"
+        },
+        {
+          "name": "liquidity",
+          "limit": 0.1,
+          "rationale": "目标仓位受成交量参与率约束。"
+        },
+        {
+          "name": "turnover",
+          "limit": 0.3,
+          "rationale": "单日目标换手上限。"
+        }
+      ]
+    },
+    "risk_exit_policy": {
+      "rules": [
+        {
+          "rule_type": "price_stop_loss",
+          "enabled": false,
+          "threshold": null,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": null,
+          "rationale": "默认关闭个券固定止损。启用前须在样本外验证阈值稳定性。"
+        },
+        {
+          "rule_type": "volatility_stop",
+          "enabled": false,
+          "threshold": null,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": null,
+          "rationale": "默认关闭波动止损。避免未验证的追涨杀跌。"
+        },
+        {
+          "rule_type": "take_profit",
+          "enabled": false,
+          "threshold": null,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": null,
+          "rationale": "默认关闭固定止盈。由反向信号退出。"
+        },
+        {
+          "rule_type": "max_holding_days",
+          "enabled": false,
+          "threshold": null,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": null,
+          "rationale": "趋势策略不设固定持有期。由反向信号退出。"
+        },
+        {
+          "rule_type": "portfolio_drawdown_derisk",
+          "enabled": true,
+          "threshold": 0.15,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": 0.5,
+          "rationale": "组合回撤达到 15% 时把研究目标总敞口降至 50%。"
+        },
+        {
+          "rule_type": "cooldown",
+          "enabled": false,
+          "threshold": null,
+          "lookback": null,
+          "days": null,
+          "target_gross_exposure": null,
+          "rationale": "默认不启用冷却期。由调仓频率控制交易节奏。"
+        }
+      ]
+    },
+    "execution_model": {
+      "timing": "next_open",
+      "matching_model_version": "v2",
+      "commission_rate": 0.0003,
+      "minimum_commission": 5.0,
+      "sell_tax_rate": 0.0005,
+      "slippage_bps": 5.0,
+      "max_volume_participation": 0.1,
+      "enforce_lot_size": true,
+      "enforce_price_limits": true,
+      "reject_same_bar_fill": true
+    },
+    "validation_plan": {
+      "dataset_release_ids": [
+        "synthetic-starter-v1"
+      ],
+      "mode": "rolling",
+      "train_start": "2018-01-01",
+      "train_end": "2021-12-31",
+      "validation_start": "2022-01-01",
+      "validation_end": "2022-12-31",
+      "test_start": "2023-01-01",
+      "test_end": "2024-12-31",
+      "trial_budget": 20,
+      "benchmark_symbol": "FBDEMOIDX.SH",
+      "cost_multipliers": [
+        1.0,
+        2.0
+      ],
+      "require_out_of_sample": true,
+      "require_walk_forward": true
+    },
+    "compatibility": {
+      "issue": 60,
+      "legacy_kind": "multi_factor",
+      "legacy_config_version": "v1"
+    },
+    "code_artifact": null,
+    "screen_artifact_bindings": []
+  },
+  "scope": {
+    "scope_version": "v1",
+    "universe": {
+      "markets": [],
+      "asset_classes": [],
+      "instrument_types": [],
+      "explicit_symbols": [
+        "FBDEMO01.SH",
+        "FBDEMO02.SH",
+        "FBDEMO03.SH",
+        "FBDEMO04.SH",
+        "FBDEMO05.SH",
+        "FBDEMO06.SH",
+        "FBDEMO07.SH",
+        "FBDEMO08.SH"
+      ],
+      "filters": {
+        "min_listing_days": 60,
+        "exclude_suspended": true,
+        "exclude_delisted": true,
+        "exclude_benchmark_only": true
+      }
+    },
+    "decision": {
+      "start": "2024-01-02",
+      "end": "2024-02-23"
+    },
+    "warmup_sessions": 100,
+    "tail_sessions": 1,
+    "benchmarks": [
+      "FBDEMOIDX.SH"
+    ],
+    "datasets": {
+      "required": [
+        "bars"
+      ],
+      "optional": []
+    },
+    "fields": [],
+    "bars_adjustment": "qfq",
+    "release_selection": "locked",
+    "locked_release_ids": [
+      "synthetic-starter-v1"
+    ]
+  },
+  "schedule": {
+    "kind": "weekly"
+  },
+  "capital": 200000,
+  "fee_policy_version": "explicit_overrides_v2",
+  "result": {
+    "strategy_return": 0.01191077500000004,
+    "benchmark_return": 0.03466478972373758,
+    "excess_return": -0.022754014723737538,
+    "max_drawdown": 0.0013674385618739754,
+    "final_equity": "202382.1550000",
+    "commission_paid": "90.0",
+    "tax_paid": "40.8525000",
+    "slippage_paid": "103.9925",
+    "decision_count": 7,
+    "fill_count": 18,
+    "equity_curve": [
+      {
+        "trade_date": "2024-01-02",
+        "equity": "200000"
+      },
+      {
+        "trade_date": "2024-01-03",
+        "equity": "200000"
+      },
+      {
+        "trade_date": "2024-01-04",
+        "equity": "200000"
+      },
+      {
+        "trade_date": "2024-01-05",
+        "equity": "200000"
+      },
+      {
+        "trade_date": "2024-01-08",
+        "equity": "199938.6855"
+      },
+      {
+        "trade_date": "2024-01-09",
+        "equity": "200243.6855"
+      },
+      {
+        "trade_date": "2024-01-10",
+        "equity": "200272.6855"
+      },
+      {
+        "trade_date": "2024-01-11",
+        "equity": "200375.6855"
+      },
+      {
+        "trade_date": "2024-01-12",
+        "equity": "200611.6855"
+      },
+      {
+        "trade_date": "2024-01-15",
+        "equity": "200450.8970000"
+      },
+      {
+        "trade_date": "2024-01-16",
+        "equity": "200670.8970000"
+      },
+      {
+        "trade_date": "2024-01-17",
+        "equity": "200691.8970000"
+      },
+      {
+        "trade_date": "2024-01-18",
+        "equity": "200901.8970000"
+      },
+      {
+        "trade_date": "2024-01-19",
+        "equity": "201032.8970000"
+      },
+      {
+        "trade_date": "2024-01-22",
+        "equity": "201173.5560000"
+      },
+      {
+        "trade_date": "2024-01-23",
+        "equity": "201162.5560000"
+      },
+      {
+        "trade_date": "2024-01-24",
+        "equity": "201357.5560000"
+      },
+      {
+        "trade_date": "2024-01-25",
+        "equity": "201496.5560000"
+      },
+      {
+        "trade_date": "2024-01-26",
+        "equity": "201694.5560000"
+      },
+      {
+        "trade_date": "2024-01-29",
+        "equity": "201706.6905000"
+      },
+      {
+        "trade_date": "2024-01-30",
+        "equity": "201654.6905000"
+      },
+      {
+        "trade_date": "2024-01-31",
+        "equity": "201862.6905000"
+      },
+      {
+        "trade_date": "2024-02-01",
+        "equity": "201808.6905000"
+      },
+      {
+        "trade_date": "2024-02-02",
+        "equity": "201823.6905000"
+      },
+      {
+        "trade_date": "2024-02-05",
+        "equity": "201908.3275000"
+      },
+      {
+        "trade_date": "2024-02-06",
+        "equity": "202038.3275000"
+      },
+      {
+        "trade_date": "2024-02-07",
+        "equity": "201980.3275000"
+      },
+      {
+        "trade_date": "2024-02-08",
+        "equity": "201891.3275000"
+      },
+      {
+        "trade_date": "2024-02-19",
+        "equity": "201762.0525000"
+      },
+      {
+        "trade_date": "2024-02-20",
+        "equity": "201886.0525000"
+      },
+      {
+        "trade_date": "2024-02-21",
+        "equity": "202064.0525000"
+      },
+      {
+        "trade_date": "2024-02-22",
+        "equity": "202256.0525000"
+      },
+      {
+        "trade_date": "2024-02-23",
+        "equity": "202347.0525000"
+      },
+      {
+        "trade_date": "2024-02-26",
+        "equity": "202382.1550000"
+      }
+    ]
+  }
+}

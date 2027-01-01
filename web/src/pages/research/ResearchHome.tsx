@@ -1,6 +1,9 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CandlestickChart, Target, Database, ListTodo, Wrench } from "lucide-react";
+import FirstResearch from "@/components/research/FirstResearch";
+import { STARTER_ID } from "@/lib/release-bundle";
+import { workspaceApi } from "@/lib/research-workspace";
 import TopicOverview from "@/components/research/TopicOverview";
 import { Button } from "@/components/ui/button";
 import { PageContainer } from "@/components/ui/page-container";
@@ -22,6 +25,7 @@ const shortcuts = [
 export default function ResearchHome({ workspace = false }: { workspace?: boolean }) {
   const { tl } = useT();
   const { lang } = useLanguage();
+  const topics = useQuery({ queryKey: ["topics", "overview"], queryFn: () => workspaceApi.topics() });
   const runs = useQuery({
     queryKey: ["research-runs", "home"],
     queryFn: () => researchRunApi.list({ limit: 5, compact: true }),
@@ -31,13 +35,32 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
     queryFn: () => datasetApi.releases({ limit: 5 }),
   });
 
+  const ready = topics.isSuccess && runs.isSuccess && releases.isSuccess;
+  const newWorkspace = ready && topics.data.items.length === 0 && !topics.data.has_more && !runs.data.length;
+  const hasData = releases.data?.some((r) => r.release_id !== STARTER_ID
+    && r.dataset_kind === "bars" && ["passed", "warnings"].includes(r.quality_status)) ?? false;
+
   return (
     <PageContainer>
       <PageHeader title={workspace
         ? tl({ zh: "工作总览", en: "Workspace overview" })
         : tl({ zh: "研究总览", en: "Research overview" })}
       />
-      <TopicOverview />
+      {newWorkspace ? <FirstResearch hasData={hasData} /> : (
+        <>
+          {topics.isPending && <LoadingState rows={2} />}
+          {topics.isError && <ErrorState title={tl({ zh: "暂时无法确认课题，请重新检查", en: "Could not check your topics" })} onRetry={() => void topics.refetch()} />}
+          {topics.isSuccess && <TopicOverview topics={topics.data.items} />}
+          <Link className="inline-flex min-h-11 items-center text-sm text-primary hover:underline sm:min-h-8" to="/research/starter">
+            {tl({ zh: "入门练习与离线样例", en: "Getting started and offline example" })}
+          </Link>
+        </>
+      )}
+      {releases.data?.some((r) => r.release_id === STARTER_ID) && (
+        <Link className="inline-flex min-h-11 items-center text-sm text-primary underline sm:min-h-8" to="/research/starter?practice=1">
+          {tl({ zh: "继续入门练习", en: "Continue exercise" })}
+        </Link>
+      )}
       <nav aria-label={tl({ zh: "常用入口", en: "Frequently used tools" })} className="flex flex-wrap gap-2">
         {shortcuts.map(({ to, label, icon: Icon }) => (
           <Button key={to} variant="outline" className="min-h-11 px-3 sm:min-h-9" asChild>
@@ -45,7 +68,7 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
           </Button>
         ))}
       </nav>
-      <div className="grid gap-5 lg:grid-cols-2">
+      {!newWorkspace && <div className="grid gap-5 lg:grid-cols-2">
         <section aria-labelledby="recent-runs" className="min-w-0">
           <h2 id="recent-runs" className="mb-3 font-semibold">{tl({ zh: "最近研究运行", en: "Recent research runs" })}</h2>
           {runs.isPending && <LoadingState />}
@@ -90,7 +113,7 @@ export default function ResearchHome({ workspace = false }: { workspace?: boolea
             </ul>
           )}
         </section>
-      </div>
+      </div>}
     </PageContainer>
   );
 }

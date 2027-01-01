@@ -129,9 +129,11 @@ test("home, keyboard skip, edition boundaries, and old URLs", async ({ page }, i
   await page.goto("/backtest?preset=example#saved");
   await expect(page).toHaveURL(/\/backtest\?preset=example#saved$/);
 
+  await page.goto("/research?from=old#saved");
+  await expect(page.getByRole("heading", { name: research ? "Research overview" : "研究总览", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/research\?from=old#saved$/);
   for (const legacy of [
     '/research/workbench?topic=' + topicId + '#handoff',
-    "/research",
     "/research/agent-connect",
     "/research/data?tab=releases",
     "/strategies?preset=example#saved",
