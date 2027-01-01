@@ -315,7 +315,14 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   {requested, matched, missing} 成员核对(#238,免拉全量 detail)。
   dataset_release_diff(#252):两份发布标的集 diff,计数精确 + 差集具名清单
   (有界预览),发布后自检并集一致性(如 financial_indicators vs bars 主发布)。
-- 5000 元单持仓研究(#647) 先读 finboard_opportunity_single。默认 study=carry 是 D 连续分红历史探索,
+- 单持仓研究(#647/#657) 先读 finboard_opportunity_single。默认 study=carry 是 D 连续分红历史探索,
+  D 的 budget 限 5000(接口默认)、10000、50000、100000、200000 元。新网页以 50000 元起步。其他方案省略。
+  comparison.windows 的 12m、prior_12m、3m、6m、all 和逐年按收盘对齐。先报起止、净收益、最大回撤和净达标/平仓。
+  met 按含费投入,met_on_cash 按买入前全部现金。rolling_YYYY-MM 为各月末可见的近12个月,相邻窗口高度重叠。
+  day 只筛选决定行,comparison、outcomes 和执行结果是事后证据。
+  indices 是价格指数。cash 为中行活期与上月末三个月国债收益率的日复利估算。与账户之差用百分点。
+  capital_options 按实际可用资金重新核算,列手数限制、买入最低佣金和平均未投入比例。不得事后择优或推断未来。
+  trades[].prior 和 watch.prior 仅含选股收盘前已退出的交易。recent 近365天,same_symbol 是同股已平仓历史。
   extensions 表示原股延长,latest 是账本末日状态,watch 是假设空仓的独立排名。原留段用 study=original。
   给出 annualized_return (252 日)、annualized_return_calendar、sharpe_rf0_ddof1 与 stress_metrics。
   fee_model 是固定试算。latest.position 是账本持仓,watch.reference 假设次日平开,须按试算买入价更新目标。
@@ -332,9 +339,13 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   以 account.completed 为分母区分盈利和净赚至少 20%,列出回撤、年化和夏普。无成交不能报胜率。
   B1 另列 subset_diagnostic.decisions。必须同时交代 recent、double_cost 和高点后未恢复天数。
   多轮使用同一历史,重叠的 overlap 不能当独立交易,小样本比例不能用作未来概率或买入提示。
-  本机 D 重排用 finboard_opportunity_carry_scan。每页 80 只,续页传 as_of、4 个 releases 和 next_offset 对应的 offset。
+  本机 D 重排用 finboard_opportunity_carry_scan。每页 80 只,续页传同一 budget、as_of、4 个 releases 和 next_offset 对应的 offset。
   仅在收齐且末页 ranking.complete 时读 top。ranking.reference 仅示意次日平开。核对日期、检查摘要和已扫数量。假设空仓,没有未来胜率。
 - 手动做多观察(#641) finboard_opportunities 只读。先取 evidence 的历史区间、同日对照和单只资金敏感性。
+  mode=target 传 entry_cents 整数分、budget 整元、target 整数百分比和 cost_model=single 或 screen。
+  区分保本 break_even、名义涨幅 nominal、含费投入净达标 net_target 与全部本金净达标 budget_target。仅算价,不预测。
+  study 查看 rows[].target_review 全期/近365天/此前的触价、收盘确认、退出及净达标,按实际持有期对照沪深300开盘和现金。
+  observed 仅为日线事后核对进度。完整配对前的空值不能解读为失败或从未触及。
   study 查看指定股票阻塞原因与逐笔价格,scan 从头按 next_offset 保持日期、releases 和参数。
   末页 ranking.complete 且命中数相符时才引用 ranking.top。C 筛选与 F 排序独立于单持仓 D/O 复核,分数不表示胜率。
   只适用主板回撤规则 C。跟踪原日命中保持原 study 中 as_of、releases 和方案,加入 follow_until 再核对 receipt 和 follow。
@@ -344,6 +355,10 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   只读原冻结发布和该决策时点可见行。finboard_dataset_sample 按 release 查真实样例
   及字段类型/单位。可直接展示摘要或将结果 url 接到当前 Web 地址供用户查看。
   缺数须披露,辅助观察不能称为策略实际使用的输入或投资建议。
+- 按标的反查发布用 finboard_data_catalog_presence(code,start,end,limit,offset)。起止日按覆盖相交过滤,
+  coverage_pct 属于原发布。保留 warnings。再核对 source、复权和窗口缺口。
+- 探索回测 finboard_backtest_history_get(include_performance=true) 与已完成研究 finboard_run_diagnostics(view="performance")
+  读同区间逐年、trailing_12m、previous_12m。保留 benchmark.source、不可比原因与 cash_returns 缺失,不以零代填。
 - 全局数据目录(✅ #509,只读):finboard_data_catalog_list(数据集列表,
   可按 dataset/status/q 过滤)、finboard_data_catalog_get(单数据集详情:
   fields/field_labels/unit_notes/pit_rule/calendar_market + 最近 releases/batches/

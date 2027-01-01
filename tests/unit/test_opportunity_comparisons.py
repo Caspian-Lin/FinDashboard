@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from scripts.opportunity_comparisons import INDICES, compare, months_before, windows
+from scripts.opportunity_comparisons import (
+    APP,
+    INDICES,
+    build,
+    compare,
+    minimum_charges,
+    months_before,
+    windows,
+)
 
 from finboard_api.routes.opportunities import router
 from finboard_app.cash_reference import cash_returns
@@ -38,6 +46,9 @@ def test_same_rules_recompute_all_lots_and_costs_at_each_balance(capital: int) -
     summary = next(v for v in comparison_data["capital_options"] if v["budget"] == capital)
     assert summary["net"] == pytest.approx(report["selected"]["total_return"])
     assert summary["recent"] == comparison_data["windows"]["12m"]["net"]
+    assert (
+        summary["met_on_cash"] == {5000: 13, 10000: 17, 50000: 19, 100000: 19, 200000: 20}[capital]
+    )
     assert summary["fees"] == pytest.approx(sum(t["fees"] or 0 for t in report["trades"]))
     assert summary["stress"] == report["selected"]["stress_return"]
     assert summary["issues"] == 0
@@ -55,6 +66,11 @@ def test_same_rules_recompute_all_lots_and_costs_at_each_balance(capital: int) -
     execution = summary["execution"]
     assert buys == execution["bought"] == 80
     assert minimum == execution["below_min_commission"]
+    assert execution["fills"] == buys + sum(len(t["sales"]) for t in report["trades"]) == 159
+    assert execution["minimum_charged"] == {5000: 159, 10000: 87}.get(capital, 0)
+    assert execution["minimum_premium"] == {5000: 440.16, 10000: 133.16}.get(capital, 0)
+    for name, value in minimum_charges(report["trades"]).items():
+        assert execution[name] == value
     assert idle / buys == pytest.approx(execution["mean_unspent"])
     assert execution["days_with_lot_exclusions"] == {5000: 18, 10000: 8}.get(capital, 0)
     assert execution["budget_skips"] == 0
@@ -76,6 +92,18 @@ def test_windows_match_frozen_account_and_reference_dates(study: str, budget: in
     assert actual["prior_12m"]["end"] == actual["12m"]["anchor"] == "2025-11-27"
     assert actual["12m"]["indices"]["000300.SH"] == pytest.approx(-0.1002, abs=0.00005)
     assert actual["12m"]["end"] == report["latest"]["day"]
+    assert actual["rolling_2026-11"] == actual["12m"]
+    assert actual["rolling_2025-12"] == actual["2025"]
+    assert sum(k.startswith("rolling_") for k in actual) == 12
+    for k, window in actual.items():
+        if k.startswith("rolling_"):
+            assert window["end"].startswith(k[8:])
+        cash_met = sum(
+            t["profit"] / t["cash_before"] >= 0.05
+            for t in report["trades"]
+            if t["status"] == "closed" and window["anchor"] < t["exit_day"] <= window["end"]
+        )
+        assert cash_met == window["met_on_cash"] <= window["met"] <= window["closed"]
     for year, stats in report["selected"]["by_year"].items():
         w = actual[year]
         assert w["won"] == stats["wins"]
@@ -109,6 +137,33 @@ def test_price_gaps_and_tampered_sources_cannot_generate_comparisons() -> None:
     assert months_before(date(2024, 2, 29), 12) == date(2023, 2, 28)
     short = windows([date(2024, 12, 31), date(2025, 1, 2)])
     assert "3m" not in short
+
+
+def test_minimum_compares_only_filled_buys_and_individual_sales() -> None:
+    assert minimum_charges(
+        [
+            {"entry_day": None, "sales": []},
+            {
+                "entry_day": "2024-05-06",
+                "entry": 10,
+                "qty": 2000,
+                "sales": [{"shares": 100, "price": 11.23}, {"shares": 1900, "price": 20}],
+            },
+            {"entry_day": "2024-06-07", "entry": 10, "qty": 500, "sales": []},
+        ]
+    ) == {"fills": 4, "minimum_charged": 2, "minimum_premium": 8.16}
+
+
+def test_reject_incomplete_or_mislabeled_capital_ledgers(tmp_path: Path) -> None:
+    candidate = tmp_path / "example.json"
+    candidate.write_text("{}", encoding="utf8")
+    with pytest.raises(ValueError, match="comparison_capital_set"):
+        build({}, candidate)
+    ledgers = json.loads((APP / "single_capital_v1.json").read_text(encoding="utf8"))
+    ledgers["200000"]["budget"] = 50000
+    candidate.write_text(json.dumps(ledgers), encoding="utf8")
+    with pytest.raises(ValueError, match="comparison_capital_identity"):
+        build({}, candidate)
 
 
 def test_capital_is_bounded_and_cache_cannot_leak_between_requests() -> None:
@@ -165,6 +220,10 @@ def test_low_frequency_uses_continuous_history_not_restart() -> None:
             )
         )
         review = r["comparison"]["windows"]
+        assert review["rolling_2026-11"] == review["12m"]
+        assert review["all"]["met_on_cash"] == sum(
+            t["profit"] / t["cash_before"] >= 0.2 for t in data["trades"] if t["status"] == "closed"
+        )
         assert review["all"]["closed"] == r["account"]["completed"]
         assert review["all"]["met"] == r["account"]["net_20"]
         assert review["all"]["net"] == pytest.approx(r["account"]["total_return"])

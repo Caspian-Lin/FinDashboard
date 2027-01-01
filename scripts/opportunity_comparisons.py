@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from finboard_app.cash_reference import CASH_SHA256, CASH_VERSION, cash_returns
+from finboard_app.opportunity_comparison import CAPITALS
 from finboard_app.research_diagnostics import interval_metrics
 from finboard_backtest.opportunity_data import _dates, _instrument, _table
 from finboard_backtest.single_account import Row
@@ -59,6 +60,15 @@ def windows(days: list[date]) -> dict[str, tuple[date, date]]:
             periods[key] = (days[bisect_right(days, left)], days[bisect_right(days, right) - 1])
     for year in range(first.year, last.year + 1):
         periods[str(year)] = (max(first, date(year, 1, 1)), min(last, date(year, 12, 31)))
+    last_by_month = {day.strftime("%Y-%m"): day for day in days}
+    for back in reversed(range(12)):
+        label = months_before(last, back).strftime("%Y-%m")
+        month_end = last_by_month.get(label)
+        if month_end is None:
+            continue
+        left = months_before(month_end, 12)
+        if first <= left:
+            periods["rolling_" + label] = (days[bisect_right(days, left)], month_end)
     return periods
 
 
@@ -74,6 +84,12 @@ def compare(account: Row, market: Prices, *, budget: float, target: int) -> dict
     sessions = {d.isoformat() for d in days}
     if any(r["exit_day"] not in sessions for r in trades):
         raise ValueError("comparison_exit_day")
+    if any(
+        not 0 < r["invested"] <= r["cash_before"]
+        or not math.isclose(r["net"], r["profit"] / r["invested"], abs_tol=1e-12)
+        for r in trades
+    ):
+        raise ValueError("comparison_trade_denominator")
     result = {}
     for key, (first, last) in windows(days).items():
         metrics = interval_metrics(points, first, last, Decimal(str(budget)))
@@ -98,6 +114,10 @@ def compare(account: Row, market: Prices, *, budget: float, target: int) -> dict
             "won": sum(r["profit"] > 0 for r in sample),
             "confirmed": sum(bool(r["confirmed"]) for r in sample),
             "met": sum(r["net"] >= target / 100 for r in sample),
+            "met_on_cash": sum(
+                Decimal(str(r["profit"])) * 100 >= Decimal(str(r["cash_before"])) * target
+                for r in sample
+            ),
         }
         if key.isdigit():
             yearly = account.get("selected", account)["by_year"][key]
@@ -110,28 +130,53 @@ def compare(account: Row, market: Prices, *, budget: float, target: int) -> dict
     return result
 
 
+def minimum_charges(trades: list[Row]) -> Row:
+    """Additional nominal commissions on the same fills, before fee rounding."""
+    notionals = [Decimal(str(row["entry"])) * row["qty"] for row in trades if row["entry_day"]]
+    notionals.extend(
+        Decimal(str(sale["price"])) * sale["shares"] for row in trades for sale in row["sales"]
+    )
+    premiums = [max(Decimal(0), Decimal(5) - size * Decimal("0.0003")) for size in notionals]
+    return {
+        "fills": len(notionals),
+        "minimum_charged": sum(p > 0 for p in premiums),
+        "minimum_premium": float(round(sum(premiums, Decimal(0)), 2)),
+    }
+
+
 def build(market: Prices, capital: Path) -> Row:
     digests: dict[str, str] = {}
 
-    def read(path: Path) -> Row:
+    def read(path: Path, *, name: str | None = None) -> Row:
         raw = path.read_text(encoding="utf-8")
-        digests[path.name] = hashlib.sha256(raw.encode()).hexdigest()
+        digests[name or path.name] = hashlib.sha256(raw.encode()).hexdigest()
         result: Row = json.loads(raw)
         return result
 
-    larger = read(capital)
+    larger = read(capital, name="single_capital_v1.json")
+    if set(larger) != {str(b) for b in CAPITALS}:
+        raise ValueError("comparison_capital_set")
     original = read(APP / "single_rank_evidence.json")
     carry = read(APP / "single_carry_evidence.json")
     accounts = {
         "original": original,
         "5000": carry,
-        **{k: v for k, v in larger.items() if k != "5000"},
+        **{str(b): larger[str(b)] for b in CAPITALS[1:]},
     }
-    reports = {}
-    options = []
     for key, account in accounts.items():
         if account["anchors"] != ANCHORS or account["verified"] is not False:
             raise ValueError("comparison_anchors")
+        budget = account["budget"]
+        if key != "original" and (
+            budget != int(key)
+            or account["selected"]["id"] != "D"
+            or account["rules"] != carry["rules"]
+            or account["target_pct"] != carry["target_pct"]
+        ):
+            raise ValueError("comparison_capital_identity")
+    reports = {}
+    options = []
+    for key, account in accounts.items():
         budget = account["budget"]
         review = compare(account, market, budget=budget, target=account["target_pct"])
         reports[key] = review
@@ -140,7 +185,7 @@ def build(market: Prices, capital: Path) -> Row:
             options.append(
                 {
                     "budget": budget,
-                    "execution": larger[key]["execution"],
+                    "execution": {**larger[key]["execution"], **minimum_charges(account["trades"])},
                     "net": review["all"]["net"],
                     "recent": review["12m"]["net"],
                     "drawdown": review["all"]["drawdown"],
@@ -149,6 +194,7 @@ def build(market: Prices, capital: Path) -> Row:
                     "stress": selected["stress_return"],
                     "closed": review["all"]["closed"],
                     "met": review["all"]["met"],
+                    "met_on_cash": review["all"]["met_on_cash"],
                     "issues": len(selected["issues"]) + len(selected["stress_issues"]),
                 }
             )
