@@ -145,6 +145,34 @@ async function loadWorkbench({
   };
 }
 
+test('the Windows installation probe recognizes both languages before setup and restart only', async () => {
+  const probe = readFileSync(path.join(__dirname, '..', '..', 'scripts', 'invoke_research_native_tauri_uia.ps1'), 'utf8');
+  // Read the UIA name filters so a label change cannot silently strand the installer.
+  const names = match => new Set(Array.from(match[1].matchAll(/'([^']+)'/g), entry => entry[1]));
+  const states = names(probe.match(/\$knownStartStates\s*=\s*@\(([^)]*)\)/));
+  const buttons = names(probe.match(/\$startNames\s*=\s*@\(([^)]*)\)/));
+  for (const installed of [false, true]) {
+    const session = await loadWorkbench({ installed, running: false });
+    const node = id => session.nodes.get(id);
+    const check = canStart => {
+      for (const language of ['zh', 'en']) {
+        session.setLanguage(language);
+        const state = node('service-state').textContent;
+        assert.equal(states.has(state), canStart, state);
+        assert.equal(node('start').disabled, !canStart);
+        if (canStart) assert.ok(buttons.has(node('start').textContent), node('start').textContent);
+      }
+    };
+    check(true);
+    const release = session.pauseStatus();
+    const pending = node('service-form').handlers.submit({ preventDefault() {} });
+    check(false);
+    release();
+    await pending;
+    check(false);
+  }
+});
+
 test('first launch waits for its receipt, respects preferences and never opens twice', async () => {
   const session = await loadWorkbench({ installed: false, running: false });
   const node = id => session.nodes.get(id);
