@@ -50,6 +50,10 @@ it("排名需从首批衔接到末批，锁定发布且核对全部匹配数量�
   expect(completedRanking(scan, [{ ...a, next_offset: 2 }, b])).toBeUndefined();
   expect(completedRanking(scan, [a, { ...b, releases: ["other"] }])).toBeUndefined();
   expect(completedRanking(scan, [a, { ...b, rows: a.rows }])).toBeUndefined();
+  expect(completedRanking(scan, [a, { ...b, missing: ["000001.SZ"] }])).toBeUndefined();
+  expect(completedRanking(scan, [{ ...a, checksums: ["c1", "c2", "c3"] }, { ...b, checksums: ["c1", "c2", "new"] }])).toBeUndefined();
+  expect(completedRanking({ ...scan, as_of: "2022-03-07" }, [a, b])).toBeUndefined();
+  expect(completedRanking({ ...scan, releases: ["one", "two", "three"] }, [a, b])).toBeUndefined();
   expect(completedRanking(scan, [a, { ...b, ranking: { ...b.ranking!, complete: false } }])).toBeUndefined();
   expect(completedRanking(scan, [a, { ...b, ranking: { ...b.ranking!, matched: 3 } }])).toBeUndefined();
 });
@@ -66,6 +70,29 @@ it("数据不足时给出下一步，不显示伪造的胜率", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ detail: "opportunity_release_missing" }, { status: 404 })));
   show("/research/opportunities?mode=study&symbols=600000");
   expect(await screen.findByRole("alert")).toHaveTextContent("本机缺少");
-  expect(screen.getByRole("link", { name: "查看数据" })).toHaveAttribute("href", "/data?tab=datasets");
+  const link = screen.getByRole("link", { name: "查看数据" });
+  expect(link).toHaveAttribute("href", expect.stringContaining("lookup=600000.SH"));
+  expect(link).toHaveAttribute("href", expect.stringContaining("opportunity=screen"));
   expect(screen.queryByText("0.00%")).not.toBeInTheDocument();
+});
+
+it("缺少发布的标的不能当作筛选未命中，可带原交易日查覆盖和发布", async () => {
+  const row = scanBatch(0);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...row, total: 1, rows: [], missing: ["600000.SH"], next_offset: null,
+    checksums: ["first", "second", "third"], follow_releases: ["newbars", "newvalues", "newlimits"],
+  })));
+  show("/research/opportunities?mode=study&date=2024-01-02&symbols=600000");
+  expect(await screen.findByText(/未能核对/)).toBeVisible();
+  expect(screen.queryByText(/本次未找到符合条件/)).toBeNull();
+  await userEvent.click(screen.getByText(/不在主板或缺少/));
+  const url = new URL(screen.getByRole("link", { name: "600000.SH" }).getAttribute("href")!, "http://test");
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({
+    tab: "datasets", view: "instruments", lookup: "600000.SH", opportunity: "screen",
+    lookupStart: "2024-01-02", lookupEnd: "2024-01-02",
+  });
+  await userEvent.click(screen.getByText(/本次使用的数据发布/));
+  expect(screen.getByText("SHA-256 first")).toBeVisible();
+  expect(screen.getByRole("link", { name: /交易限制 · newlimits/ })).toHaveAttribute(
+    "href", "/data?tab=datasets&dataset=equity_execution_daily&release=newlimits");
 });

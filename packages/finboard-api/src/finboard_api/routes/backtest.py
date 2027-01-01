@@ -22,6 +22,7 @@ from finboard_api.schemas import (
 )
 from finboard_api.strategy_validation import strategy_info
 from finboard_app.backtest_preflight import describe_backtest_inputs
+from finboard_app.period_performance import backtest_chart_point, backtest_performance
 from finboard_app.selection_schema import FactorSelectionParams
 from finboard_persistence import BackgroundJobPersistenceConflictError, ResearchDatasetRepository
 
@@ -159,6 +160,7 @@ async def get_history(
     fills_limit: int | None = Query(default=None, ge=0),
     fills_offset: int = Query(default=0, ge=0),
     selection_snapshots: str = Query(default="full"),
+    include_performance: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ) -> BacktestHistoryDetailOut:
     """获取单次回测的完整详情。
@@ -168,6 +170,7 @@ async def get_history(
     ``fills_limit``/``fills_offset`` 分页 fills,``selection_snapshots``
     (none|summary|full)裁剪逐决策选股快照(带 selection 的 run 该字段是
     单次响应 MB 级的主膨胀点;summary 为决策时点+状态+计数投影)。
+    include_performance 可选返回从完整历史曲线计算的同期对照。结果不受降采样影响。
     REST 默认全量(网页控制台渲染完整曲线/快照,行为与裁剪参数引入前一致),
     MCP 默认最瘦;落库始终全量,导出文件不受影响。
     """
@@ -211,6 +214,7 @@ async def get_history(
         snapshots_out = [FactorSnapshotOut.model_validate(s) for s in trimmed_selection]
 
     return BacktestHistoryDetailOut(
+        performance=backtest_performance(r) if include_performance else None,
         id=r.id,
         strategy=r.strategy,
         symbols=r.symbols,
@@ -222,7 +226,7 @@ async def get_history(
         selection=FactorSelectionParams.model_validate(r.selection),
         metrics=r.metrics,
         equity_curve=[
-            EquityPointOut(**p)
+            EquityPointOut(**(backtest_chart_point(p) if include_performance else p))
             for p in apply_equity_mode(
                 all_equity,
                 equity_mode=resolved_equity_mode,

@@ -3,7 +3,8 @@
 
 复用 :class:`~finboard_backtest.data_catalog.DataCatalogService`(与 REST
 ``/api/data/catalog`` 同源):目录列表 / 数据集详情 / 覆盖报告 / 发布逐标的 /
-发布引用反查。**只读** —— 不触发 ``dataset_sync``、不发布数据集、不修改任何表。
+标的反查发布 / 发布引用反查。只读,不触发同步或发布。缺失的逐标的索引
+可由目录服务从冻结清单重建(#509)。
 
 MCP 层只做三件事:
 
@@ -20,8 +21,9 @@ MCP 层只做三件事:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -57,6 +59,8 @@ MAX_PAGE_LIMIT = 500
 MAX_CATALOG_QUERY_LENGTH = 128
 #: 逐标的搜索词上限(REST ``q`` max_length=64 同口径)。
 MAX_INSTRUMENT_QUERY_LENGTH = 64
+#: 与 GET /api/data/catalog/instruments/{code} 的上限一致。
+MAX_PRESENCE_PAGE_LIMIT = 200
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +150,18 @@ def _release_id_arg(release_id: str) -> str:
     if not text:
         raise McpToolError("invalid_argument", "release_id 不能为空")
     return text
+
+
+def _presence_date(value: str | None, field: str) -> date | None:
+    if value is None:
+        return None
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() == value:
+            return day
+    except (TypeError, ValueError):
+        pass
+    raise McpToolError("invalid_argument", f"{field} 须为 YYYY-MM-DD 日期")
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +484,56 @@ async def data_coverage_get(
     )
 
 
+async def data_catalog_presence(
+    app: McpAppContext,
+    *,
+    code: str,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> ToolEnvelope:
+    """按完整代码定位有日期交集的冻结发布,不重新计算子窗口覆盖率。"""
+
+    async def _do() -> dict[str, Any]:
+        symbol = code.strip()
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", symbol):
+            raise McpToolError("invalid_argument", "code 须为完整标的代码,最长 64 个字符")
+        # 仅规整数字证券代码的交易所后缀。合约代码可能区分大小写。
+        if re.fullmatch(r"[0-9]{6}\.[a-zA-Z]+", symbol):
+            symbol = symbol.upper()
+        first = _presence_date(start, "start")
+        last = _presence_date(end, "end")
+        if first and last and first > last:
+            raise McpToolError("invalid_argument", "start 不能晚于 end")
+        safe_limit = min(_clamp_limit(limit), MAX_PRESENCE_PAGE_LIMIT)
+        safe_offset = _clamp_offset(offset)
+        if safe_offset > 2**63 - 1:
+            raise McpToolError("invalid_argument", "offset 超过数据库可用范围")
+        async with app.session_maker() as session:
+            try:
+                page = await _service(session).find_instrument_presence(
+                    symbol, start=first, end=last, limit=safe_limit, offset=safe_offset
+                )
+            except CatalogError as exc:
+                raise _catalog_error(exc) from exc
+        return {
+            "code": page.code,
+            "items": [_presence_to_dict(item) for item in page.items],
+            "total": page.total,
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "warnings": list(page.warnings),
+        }
+
+    return await run_tool(
+        audit=app.audit,
+        tool_name="finboard.data_catalog.presence",
+        arguments={"code": code, "start": start, "end": end, "limit": limit, "offset": offset},
+        handler=_do,
+    )
+
+
 async def dataset_release_instruments(
     app: McpAppContext,
     *,
@@ -656,6 +722,30 @@ def register(mcp: MCPServer) -> None:
         )
 
     @mcp.tool(
+        name="finboard_data_catalog_presence",
+        description=(
+            "只读,按完整标的代码 code 反查冻结发布。start、end 可选,格式 YYYY-MM-DD。"
+            "只筛选日期相交的记录,coverage_pct 仍按该标的在原发布中的范围统计。"
+            "每份发布单列 release_id、dataset_kind、version、quality_status、"
+            "published_at、start_date、end_date、coverage_pct、ready。按发布时间倒序,"
+            "limit 1..200(默认 50),offset>=0。返回 code/items/total/limit/offset/warnings。"
+            "索引告警可能意味着结果不全。核对单份发布用 finboard_data_coverage_get。"
+            "不触发 dataset_sync,不发布数据集。"
+        ),
+    )
+    async def _data_catalog_presence(
+        code: str,
+        start: str | None = None,
+        end: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        ctx: Context = None,  # type: ignore[assignment]
+    ) -> ToolEnvelope:
+        return await data_catalog_presence(
+            app_context(ctx), code=code, start=start, end=end, limit=limit, offset=offset
+        )
+
+    @mcp.tool(
         name="finboard_dataset_release_instruments",
         description=(
             "只读:分页查询某份研究数据发布的逐标的覆盖读模型。返回 "
@@ -715,8 +805,10 @@ __all__ = [
     "MAX_CATALOG_QUERY_LENGTH",
     "MAX_INSTRUMENT_QUERY_LENGTH",
     "MAX_PAGE_LIMIT",
+    "MAX_PRESENCE_PAGE_LIMIT",
     "data_catalog_get",
     "data_catalog_list",
+    "data_catalog_presence",
     "data_coverage_get",
     "dataset_release_instruments",
     "dataset_release_references",

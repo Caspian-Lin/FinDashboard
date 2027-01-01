@@ -872,10 +872,12 @@ async def backtest_history_get(
     fills_limit: int | None = 200,
     fills_offset: int = 0,
     selection_snapshots: str = "none",
+    include_performance: bool = False,
 ) -> ToolEnvelope:
     """历史详情(equity 降采样;fills 默认有界 200 条,issue #206;
     选股快照默认不回,只附计数,issue #258)。"""
     async def _do() -> dict[str, Any]:
+        from finboard_app.period_performance import backtest_chart_point, backtest_performance
         from finboard_persistence import BacktestRunRepository
 
         async with app.session_maker() as session:
@@ -883,7 +885,7 @@ async def backtest_history_get(
             row = await repo.get(run_id)
             if row is None:
                 raise McpToolError("not_found", f"回测记录不存在: {run_id}")
-            return _history_detail(
+            detail = _history_detail(
                 row,
                 equity_mode=equity_mode,
                 max_points=max_points,
@@ -891,6 +893,10 @@ async def backtest_history_get(
                 fills_offset=fills_offset,
                 selection_snapshots=selection_snapshots,
             )
+            if include_performance:
+                detail["equity_curve"] = [backtest_chart_point(p) for p in detail["equity_curve"]]
+                detail["performance"] = backtest_performance(row)
+            return detail
 
     return await run_tool(
         audit=app.audit,
@@ -1058,6 +1064,7 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(
         name="finboard_backtest_history_get",
         description=(
+            "include_performance=true 另附全量归档曲线的逐年、最近两段 12 个月的基准及现金对照。结果不受降采样影响。"
             "查询单条回测历史详情。equity_mode(summary 默认:降采样到 "
             "max_points 个关键点,首末点保留;full:完整曲线)、max_points(默认 "
             "200)、fills_limit/fills_offset(fills 分页,默认有界 200 条,"
@@ -1081,6 +1088,7 @@ def register(mcp: MCPServer) -> None:
         fills_limit: int | None = 200,
         fills_offset: int = 0,
         selection_snapshots: str = "none",
+        include_performance: bool = False,
         ctx: Context = None,  # type: ignore[assignment]
     ) -> ToolEnvelope:
         return await backtest_history_get(
@@ -1091,6 +1099,7 @@ def register(mcp: MCPServer) -> None:
             fills_limit=fills_limit,
             fills_offset=fills_offset,
             selection_snapshots=selection_snapshots,
+            include_performance=include_performance,
         )
 
     @mcp.tool(

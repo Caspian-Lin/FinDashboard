@@ -19,6 +19,20 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 
 ### finboard_opportunity_single
 
+**先分清账户起点**。同一窗口同时读 D 的 `comparison.windows` 和 `comparison.flat_start.windows`。前者延续原账本，后者从该段起始收盘以原本金空仓起步，最早下一交易日开盘买入。`continuous_opening` 和 `continuous_holding` 说明老账户当日的市值和持股。`equal_opening` 表示拿到同等市值的纯现金另起，未假设能卖出老持仓。新账户窗口中的 `capital_options` 只对比本段五档空仓起步。两种起点的价格指数、现金与日历相同，仓位指数各自计算。查近期可执行性应优先列出空仓起步、费用、回撤、未平仓和现金差额。各段不可复利拼接。
+
+**按段查交易**。传 `study=carry, budget=50000, flat_interval=12m`，也可用下方任一已有区间键。该模式只返回空仓起步的逐笔记录与对照，按选股日倒序分页，保留未成交与未退出。结果 `basis=flat`，`flat` 为本段重算，`continuous` 为同期连续账户。保持 `starts_sha256` 和 `budget` 不变，续传 `next_offset`，`limit` 为 1–10。不得同时传 `day`，不得用于其他方案。连续账户不传 `flat_interval`。两种记录不能按行号拼接。打开返回的 `link` 恢复该起点与区间。
+
+**先核对时段和本金**。D 的 `budget` 可传 5000（接口默认）、10000、50000、100000 或 200000，其他方案省略。网页首次访问以 5 万元示例打开，已有指定方案和日期的旧链接沿用原档。`comparison.capital_options` 提供五档的首选次数、成交、未投入现金、最低佣金触发次数和双倍成本。各档独立滚动，不能按最终收益挑选最优资金。
+
+**仓位影响**。保留 `indices` 全额持有指数对照。另读 `exposure.mean_weight`（上个收盘日股票市值占比的日均值）、`exposure.indices`（上一收盘权重乘以当日对应价格指数收益，现金零息，逐日复合）。低频账户可长时间空仓。现金红利应收从股票市值中扣除，不模拟指数交易成本。开盘交易与收盘折算有时差，不能从差额直接推断选股能力。
+
+**同期比较**。D、O 读 `comparison.windows`，低频研究读各 `records[].comparison.windows`。键为 `12m`、`prior_12m`、`3m`、`6m`、`all` 和四位年份。时间以 `anchor`、`end` 两个收盘日为准，近期相对冻结末日。先报 `net`、`drawdown`、`met/closed`，再与 `indices["000300.SH"]`、`cash.demand`、`cash.treasury` 同期比较。差额以百分点表达，价格指数未计分红。参照按中行活期与上月末财政部 3 个月国债曲线估算，实际天数、365 日基数、逐日复利。无覆盖返回空值。保持原账户空仓收益和夏普口径。同期连续账本与 2024 年另起本金的 `recent` 不可拼接。
+
+**滚动比较与达标**。同一 `windows` 下的 `rolling_YYYY-MM` 以末 12 个观察月最后可见估值日为终点，各回看一年。相邻窗口重叠，不得解释为独立胜率。`met` 按含费投入、`met_on_cash` 按各笔买入前全部现金计算净达标，分母均为 `closed`。低频研究有单笔 5 万元上限，闲置资金仍计入全部现金。`execution.minimum_premium` 是同样成交额按 5 元最低佣金比单按万三多付的金额，合计后取整到分，未计复利。
+
+**决策时点**。`day` 只筛选决定行，`comparison`、`outcomes` 和执行结果为事后证据。`trades[].prior`、`watch.prior` 仅统计该日收盘已平仓的旧交易。分别读 `recent`（近 365 天的退出）和 `same_symbol`（同股票此前退出），连同观测数、净达标和最差净收益一起陈述。不得用当笔后续表现或全期结论替代当时可见证据。
+
 **5 万元低频单持仓** 用 `{"study":"selective","limit":2}` 对照 B 和 A。以 `next_offset` 续页，不传 day。[四轮比较及逐笔账本](https://github.com/Caspian-Lin/FinDashboard/blob/dev/docs/research/rounds/2026-12-18-selective/report.md)是反复使用同一历史的探索，`verified=false`。从 `records` 读每组 `sessions`。B、A、B1 均为 60 日，H 为 120 日。金额上限为现金与 5 万元的较小者，按 100 股整手。费用同下文 20% 研究。
 
 - 以 `account.completed` 为分母区分净盈利、盘中触及、收盘确认、净赚至少 20% 和净赚 1 万元。列平仓数、跳空等未买入数、年化、夏普、最大回撤和 `underwater.sessions_since_high`，无成交时胜率无定义。不能用 `original_trades` 里保留的交易替代连续账户，也不把 `overlap` 的重叠日期当独立样本。
@@ -38,7 +52,7 @@ Docker 研究版沿用下列工具与授权。安装器默认选择 `readonly`�
 
 只读 `research.read`。固定历史研究，默认取最近 3 个决定日，按倒序 `offset`、`limit=1..10` 分页。`study="carry"`（默认）看 D 连续现金分红与下行风险，`study="original"` 看 O 留段复核。传 `{"study":"original","day":"2024-09-24"}` 可查看从 838 只票中排序的实例，不与非零 offset 混用。无决定的交易日可查当日收盘权益，不得据此推断空仓。该报告已包含后续结果，不可当作当时预测输入。
 
-D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`extensions` 计在同一笔交易内。先看 `latest` 的实际账本末日状态，`watch` 另以 5,000 元空仓假设排名，只反映冻结日期，不能作为当日正在持仓账户的加仓提示。说明 `early` 与完整历年账本的重叠、银行股集中风险和已见窗口。禁止把历史样本胜率或止盈确认率说成未来概率。
+D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`extensions` 计在同一笔交易内。先看 `latest` 的实际账本末日状态，`watch` 另以同档起始本金做空仓假设排名，只反映冻结日期，不能作为当日正在持仓账户的加仓提示。原 5000 元档另说明 `early` 与完整历年账本的重叠、银行股集中风险和已见窗口。禁止把历史样本胜率或止盈确认率说成未来概率。
 
 先说明 `verified=false`、历史区间和 `gaps`，给出 `selected` 的闭合笔数、胜负、期末权益、最大回撤、双倍成本与 `baseline` 对照。`paired` 是同一决定日及现金的对照，其结果不能拼接成账户曲线。`trades[].top` 的各项 `parts` 按 `factors` 顺序，候选内排序分数没有概率含义。原始目标 `initial_target` 与当时有效目标 `target` 可能因分红送转不同。跳空或受限不换股。用 link 跳单持仓复盘，top 内 link 跳查股。不要将 #641 的个股筛查、其他预算或其他规则套用本报告。
 
@@ -46,11 +60,23 @@ D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`exte
 
 ### finboard_opportunity_carry_scan
 
+**默认发布解析**。D 复排和 C 筛查只读取已登记的可用发布，先按截止日倒序。同一截止日，扫描优先标的数多的发布，自选优先在逐标的索引中覆盖更多所查代码的发布，然后按发布时间等稳定排序。检索会继续读取更多批次，64 份为读取批量。不会因一只股票没有数据就将观察日改到更早，也不会把两份行情发布拼起来。指定 `releases` 时优先精确身份，读不到需报告缺口。后续复核同时核对原发布和后续发布。
+
 仅在末页完整且存在首选时读取 `ranking.reference`，按照空仓、次日平开可成交的假设解释股数、买入费用与收盘确认价。缺页、候选不足或不足一手时不得补造目标。
 
-只读 `research.read`。本机按 D 的固定 5,000 元空仓假设复排。空参取已登记的未复权日线、指标、执行证据与公司行动的最近共同交易日，也可传 `as_of`。从零开始，按返回的 `next_offset` 续传 `offset`，保持 `as_of`、四个 `releases` 及其顺序不变。每批核对 `receipt`、`checksums` 和 `total`。累计 `scanned` 等于 `total`，末页没有后续且 `ranking.complete=true` 才可引用 `ranking.top`。少于五只可比时没有首选，数据缺失或进程切换时不可沿用局部结果。只指本次主发布覆盖的沪深主板名册。说明 `quality`、日期、`age_days` 与未验证状态。不要把这次观察混作固定报告成交，持有中不追加仓位。每只的 `link` 可跳查股。若要做前向观察，按课题流程追加精确数据引用、日期、方法、结果摘要与凭据摘要；不记录账户和对话正文。
+只读 `research.read`。本机按 D 的空仓假设复排。可选 `budget` 与 D 的五档一致，默认 5000。每页传同一档，并核对响应里的 `budget`。`ranking.prior` 仅在四份身份与账本一致且日期落在账本期间时可用。空参取已登记的未复权日线、指标、执行证据与公司行动的最近共同交易日，也可传 `as_of`。从零开始，按返回的 `next_offset` 续传 `offset`，保持 `as_of`、四个 `releases` 及其顺序不变。每批核对 `receipt`、`checksums` 和 `total`。累计 `scanned` 等于 `total`，末页没有后续且 `ranking.complete=true` 才可引用 `ranking.top`。少于五只可比时没有首选，数据缺失或进程切换时不可沿用局部结果。只指本次主发布覆盖的沪深主板名册。说明 `quality`、日期、`age_days` 与未验证状态。不要把这次观察混作固定报告成交，持有中不追加仓位。每只的 `link` 可跳查股。若要做前向观察，按课题流程追加精确数据引用、日期、方法、结果摘要与凭据摘要；不记录账户和对话正文。
 
 ## 手动做多观察与复核 (#641)
+
+**独立试算**。调用 `finboard_opportunities` 时可传 `{"mode":"target","entry_cents":1000,"budget":50000,"target":5,"cost_model":"single"}`。价格用整数分，预算为 1 至 500000 元整数，目标为 1 至 30 的整数百分比。只算费用，无需证券和日期。单持仓用 `single`，规则 C 用 `screen`，过户费和费用取整不同。若不足一手，`budget_short` 只给一手成本。否则区分 `break_even`、`nominal`、`net_target`、`budget_target` 四种卖价。后两者分别按含费实际投入和全部本金计算。报价假设一次成交，`filled=false`，不预测价格。
+
+**自填卖价**。在同一请求中可选 `exit_cents`，与 `entry_cents` 一样须为 1 至 100000000 的整数分。独立试算的 `capital_options` 返回同一入场、费用、目标和假设卖价下的五档预算。逐档读 `status`，可买入时 `hypothetical` 给出净盈亏、`met`（按含费投入）和 `budget_met`（按全部预算）。`vs_net_cents` 和 `vs_budget_cents` 分别为假设卖价减对应最低净达标价，单位为分/股，负值表示不足。未给卖价或该档不足一手时无 `hypothetical`。不向历史筛查传卖价。
+
+显式试算且整手可买时，`lot_window.lower_budget` 至 `upper_budget` 为同股数的整元预算闭区间，最高 50 万元。按 `lot_window.exit_cents` 的同一卖价（未自填时用名义涨幅价），`lower_budget_return` 为下限预算的净收益率，`minimum_sides` 与 `minimum_premium` 为当前买卖两边最低佣金生效次数和按万三计算的取整前额外费用。`next_cost` 为加一手后的全部含费买入金额，`next.budget` 为对应的最小整元预算。`next` 为空表示超过试算上限。预算不足一手或历史平开预览不含 `lot_window`。只解释整手和余款影响，不据此推荐补资。
+
+**个股证据**。`study` 的 `rows[].target_review` 按观察日分 `all`、`recent`（截至样本末日 365 天）、`earlier`。触价和确认看路径数，净达标看已完成配对退出数。按参考入场开盘到实际退出开盘比较 `comparisons.market`（同一发布沪深 300）、`demand`、`treasury`。覆盖不足时不报均值和超额。区分零达标与零退出。跟踪 `follow.observed` 及样例的 `observed` 是日线事后核对，含触价、收盘确认、退出参考和受阻原因。配对结果等待整段路径，空值不能推断此前没有触价。后续信息不回填原观察时点。
+
+**逐笔预算**。核对 `target_review.budget` 与请求一致。每段的 `met`、`mean_net`、`comparisons` 使用含费投入。另读同段 `on_budget` 和其中的 `mean_unspent`，全预算净收益按原成交股数、原含费投入和零息余额逐笔计算，参照采用全额。自选每次使用同一预算，不串成连续账户。`examples[]` 与 `follow` 的 `invested`、`budget_return`、`budget_hold`、`budget_met` 在完整配对后可读。旧服务缺这些字段时不沿用投入收益充当预算收益。
 
 仅检查主板回撤规则 C。访谈的趋势、质量、任意组合、其他市场或不支持的参数不得用此规则代验。先说明适用范围。持有到期看 hold_win_rate，按止盈尝试退出看 history.win_rate，观察期相对参考入场的最大不利波动看 worst_excursion 及有效路径数 adverse_paths。other_days 是同股票其他合格日期的独立非重叠对照，不能混作同日全市场对照。
 
@@ -81,7 +107,7 @@ D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`exte
 
 | 工具 | 参数 | 返回/限制 |
 |---|---|---|
-| finboard_run_diagnostics | run_id,start,end,yearly=true | period/years/markdown同源；净收益、252交易日年化与calendar次口径、rf0/ddof1、费用、实际成交边界、shortfall/requested_notional；最多100年/10000权益点，SQL先检查字节 |
+| finboard_run_diagnostics | run_id,start,end,yearly=true,view="full" | 默认返回 period/years/markdown 同源收益与费用，252 交易日年化、日历年化、rf0/ddof1。最多 100 年、10000 权益点，SQL 先检查字节。已完成运行可用 view="performance" 只读同期对照、最近两个 12 个月、冻结基准和现金参照。优先检查 benchmark.status、reason、period.status 与 provenance，缺数不改用其他发布。view="capital" 按决策日读已归档三档可执行性，至多 10000 次决策，不分年。先报 assessed/decisions、missing、inconsistent 和运行中无法归期的 undated_in_run。各档以相同输入从纯现金试算，resolved_vs_lowest / additional_vs_lowest 是相对 10 万档解除 / 新增阻塞的次数。minimum_lot 仅计明确提及最小交易单位的受阻决策。均值只含可行决策。用 first_blocked.day 调 finboard_run_day 核对原运行。不能将三档视作三条收益曲线。 |
 | finboard_run_compare | run_ids（2–6个）,allowed_differences | 返回 `controlled_difference`、`confounded` 或 `incomparable`。维度可选 `datasets`、`factors`、`schedule`、`capital`、`strategy`、`portfolio`、`risk`、`fee`、`benchmark`、`code`。`initial_capital` 映射为 `capital`。换数据始终是 `confounded`，长值返回摘要。 |
 | finboard_decision_projection | run_id,stage,decision_id?,symbol?,fields?,limit=100,offset=0 | SQL 白名单投影分页，最多 200 条/256 KiB，带总数、偏移、原 trace 和 checksum。`orders` 可选 `raw_open` 和 `instruction_id`。 |
 | finboard_run_daily_ledger | run_id,start,end,limit=100,offset=0 | 只读日账本，SQL 按交易日闭区间投影分页，含无调仓日。每页最多 200 行/256 KiB，附结果校验和 |
@@ -515,6 +541,10 @@ MACD 和财报是独立辅助观察。解释策略实际依据须回查运行决
   batch/warnings 等
 - 未知 dataset / status → `invalid_argument`
 - `equity_execution_daily` 和 `corporate_actions` 通过冻结发布包导入，分别保存日频执行约束和实施事件。回测的独立原价绑定与公司行动账本仍按 `verified_raw` 拒绝规则处理。
+
+### finboard_data_catalog_presence
+
+按单个完整标的代码反查冻结发布，作用域 `research.read`。例如 `{"code":"000001.SZ","start":"2025-01-01","end":"2025-12-31","limit":50,"offset":0}`。日期可选，使用相交筛选。结果按发布时间倒序，`coverage_pct` 是该标的在原发布中的覆盖率。检查 `warnings`，索引缺失时不得推断标的不存在。用 `finboard_data_coverage_get` 和 `finboard_dataset_release_instruments` 继续核实实际窗口、来源和复权。
 
 ### finboard_data_catalog_get
 查询单个数据集的目录详情(按 dataset key,无分页)。
@@ -1216,6 +1246,7 @@ research_run 管线轻路由(#174)。
   end, capital, metrics, ...}]`
 
 ### finboard_backtest_history_get(只读)
+可选 `include_performance=true` 读取 `performance`。使用历史全量曲线计算后再对传输曲线降采样。核对实际 `benchmark.source`、`period`、`years`、`trailing_12m`、`previous_12m` 和 `cash_returns`。短历史、基准缺失或日期不齐需说明原因，不填零。
 查询单条回测历史详情(equity 默认降采样,fills 分页,选股快照默认不回)。
 - 参数:`run_id: int`、`equity_mode: str = "summary"`、`max_points: int = 200`、
   `fills_limit: int | None = 200`(默认有界 200 条,#206;`null` 返回全部)、

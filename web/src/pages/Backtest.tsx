@@ -16,8 +16,10 @@ import InfoHint, { HintLabel } from "../components/InfoHint";
 import FactorSelectionForm from "../components/FactorSelectionForm";
 import StrategyParamForm from "../components/StrategyParamForm";
 import { StrategyPresetsPanel } from "./Strategies";
+import { PeriodComparison } from "@/components/research/report/PeriodComparison";
+import { benchmarkName, matchesPerformance, revealReportSection } from "@/lib/period-performance";
 import { Button } from "@/components/ui/button";
-import { readWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
+import { readWorkbenchState, useWorkbenchState, writeWorkbenchState } from "@/lib/workbench-state";
 import { MasterDetailLayout, MasterList, MasterListItem } from "@/components/ui/master-list";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import {
@@ -49,12 +51,12 @@ import {
   DEFAULT_FACTOR_SELECTION,
   type BacktestHistoryItem,
   type BacktestRunRequest,
-  type BacktestResult,
   type FactorSelectionInput,
+  isJobRecovering,
   isJobRunning,
 } from "../lib/api";
 import { INFO_HINTS } from "../lib/infoHints";
-import { formatPercent } from "@/lib/utils";
+import { formatCurrency, formatPercent } from "@/lib/utils";
 import { useT, type LocalizedText } from "@/i18n";
 
 const MARKETS: { value: string; label: LocalizedText }[] = [
@@ -77,11 +79,16 @@ function formatHistoryTime(iso: string) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function historyId(value: string | null) {
+  const id = Number(value);
+  return value && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(id) ? id : null;
+}
+
 export default function Backtest() {
-  const { tl } = useT();
+  const { tl, lang } = useT();
   const qc = useQueryClient();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [strategy, setStrategy] = useState("ma_cross");
   const [strategyParams, setStrategyParams] = useState<StrategyParams>({});
   const [strategyErrors, setStrategyErrors] = useState<StrategyFieldErrors>({});
@@ -89,6 +96,11 @@ export default function Backtest() {
   const [start, setStart] = useState("2024-01-01");
   const [end, setEnd] = useState(new Date().toISOString().slice(0, 10));
   const [capital, setCapital] = useState("100000");
+  const [adjust, setAdjust] = useState("qfq");
+  const [benchmark, setBenchmark] = useState("");
+  const [equalWeight, setEqualWeight] = useState(true);
+  const benchmarkCode = benchmark.trim().toUpperCase();
+  const benchmarkInvalid = !!benchmarkCode && !/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(benchmarkCode);
   const [selection, setSelection] = useState<FactorSelectionInput>({
     ...DEFAULT_FACTOR_SELECTION,
   });
@@ -111,24 +123,29 @@ export default function Backtest() {
   const handleMarket = useCallback((v: string) => { setMarketFilter(v); resetPage(); }, [resetPage]);
   const handleType = useCallback((v: string) => { setTypeFilter(v); resetPage(); }, [resetPage]);
 
-  // 结果视图: 当前结果或历史记录
-  const [activeResult, setActiveResult] = useState<BacktestResult | null>(null);
-  const [activeHistoryId, setActiveHistoryId] = useState<number | null>(null);
-  const previousHistoryId = useRef(Number(readWorkbenchState("backtest:selected-history")));
+  const [previousHistoryId, setPreviousHistoryId] = useState(() =>
+    historyId(readWorkbenchState("backtest:selected-history")));
   // 历史删除的二次确认目标(null=未打开确认弹窗)
   const [deleteTarget, setDeleteTarget] = useState<BacktestHistoryItem | null>(null);
   // 策略预设抽屉(原独立「策略预设」页并入)
   const [presetsOpen, setPresetsOpen] = useState(false);
   // 回测配置卡默认折叠:结果优先,摘要行常驻可一键运行
-  const [configOpen, setConfigOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(() => searchParams.has("preset") || !!location.state?.strategyDraft);
+  const configRef = useRef<HTMLDivElement>(null);
+  const showConfiguration = () => {
+    setConfigOpen(true);
+    requestAnimationFrame(() => revealReportSection(configRef.current));
+  };
   // 回测已迁移到统一任务队列(#144):POST /backtest/run 返回 JobOut,前端轮询
   // /api/jobs/{job_id},succeeded 后用 result_ref(run_id) 查历史详情拿 BacktestResult。
-  const [backtestJobId, setBacktestJobId] = useState<string | null>(null);
+  const jobParameter = searchParams.get("job");
+  const backtestJobId = jobParameter && /^BJ-[\w-]+$/.test(jobParameter) ? jobParameter : null;
 
-  const { data: strategies } = useQuery({
+  const strategyQuery = useQuery({
     queryKey: ["strategies"],
     queryFn: api.getStrategies,
   });
+  const strategies = strategyQuery.data;
   const backtestStrategies = useMemo(
     () => strategies?.filter((item) => item.supports_backtest) ?? [],
     [strategies],
@@ -139,12 +156,13 @@ export default function Backtest() {
   );
 
   const presetParam = searchParams.get("preset");
-  const presetId = presetParam && /^\d+$/.test(presetParam) ? Number(presetParam) : null;
-  const { data: requestedPreset } = useQuery({
+  const presetId = historyId(presetParam);
+  const presetQuery = useQuery({
     queryKey: ["strategy-preset", presetId],
     queryFn: () => api.getStrategyPreset(presetId as number),
     enabled: presetId !== null,
   });
+  const requestedPreset = presetQuery.data;
   const requestedPresetDefinition = requestedPreset
     ? backtestStrategies.find((item) => item.kind === requestedPreset.strategy)
     : undefined;
@@ -196,7 +214,7 @@ export default function Backtest() {
       return;
     }
 
-    if (Object.keys(strategyParams).length === 0 && strategyDefinition) {
+    if (Object.keys(strategyParams).length === 0 && strategyDefinition && strategyDefinition.params.length) {
       setStrategyParams(defaultStrategyParams(strategyDefinition));
       appliedConfig.current = `default:${strategyDefinition.kind}`;
     }
@@ -215,10 +233,33 @@ export default function Backtest() {
     refetchInterval: false,
   });
   const history = historyQuery.data;
+  const [historyFilter, setHistoryFilter] = useWorkbenchState("backtest-history:filter", "");
+  const term = historyFilter.trim().toLowerCase();
+  const exactId = term.startsWith("#") ? historyId(term.slice(1)) : null;
+  const filteredHistory = useMemo(() => !term ? history : history?.filter(item => {
+    if (exactId) return item.id === exactId;
+    const title = strategies?.find(strategy => strategy.kind === item.strategy)?.name;
+    return [item.strategy, title, item.start, item.end].some(value => value?.toLowerCase().includes(term))
+      || item.symbols.some(code => code.toLowerCase().includes(term));
+  }), [term, history, exactId, strategies]);
+  const linkedHistory = historyId(searchParams.get("history"));
+  const invalidLink = (searchParams.has("history") && !linkedHistory) ||
+    (searchParams.has("job") && !backtestJobId) ||
+    (searchParams.has("preset") && !presetId) ||
+    [linkedHistory, backtestJobId, presetId].filter(Boolean).length > 1;
+  const activeHistoryId = backtestJobId || invalidLink ? null : linkedHistory ?? (
+    !searchParams.has("preset") && !location.state?.strategyDraft &&
+    history?.some(item => item.id === previousHistoryId) ? previousHistoryId : null
+  );
+  const openHistory = useCallback((id: number | null) => {
+    setPreviousHistoryId(id);
+    writeWorkbenchState("backtest:selected-history", id ? String(id) : null);
+    setSearchParams(id ? { history: String(id) } : {}, { replace: true, state: null });
+  }, [setSearchParams]);
 
   // 标的列表(搜索 + 筛选统一走分页端点)
   const hasSearch = searchQuery.length >= 2;
-  const { data: listData } = useQuery({
+  const listQuery = useQuery({
     queryKey: ["instruments-list", hasSearch ? searchQuery : "", marketFilter, typeFilter, page],
     queryFn: () =>
       api.getInstruments({
@@ -230,6 +271,7 @@ export default function Backtest() {
       }),
   });
 
+  const listData = listQuery.data;
   const totalCount = listData?.total ?? 0;
 
   const candidateList = useMemo(() => listData?.items ?? [], [listData]);
@@ -247,104 +289,88 @@ export default function Backtest() {
     onSuccess: (job) => {
       backtestPreview.reset();
       setStrategyErrors({});
-      // 清空旧结果,进入"运行中"态;真正的 BacktestResult 在任务完成后由 detailQuery 注入。
-      setActiveResult(null);
-      setActiveHistoryId(null);
-      setBacktestJobId(job.job_id);
+      // A reload resumes the existing job via GET only.
+      setSearchParams({ job: job.job_id }, { replace: true, state: null });
     },
     onError: (error) => setStrategyErrors(strategyFieldErrorsFrom(error)),
   });
 
   // 轮询回测任务直到终态。result_ref 是 run_id(数字字符串)。
-  const { data: backtestJob } = useQuery({
+  const jobQuery = useQuery({
     queryKey: ["job", backtestJobId],
     queryFn: () => api.getJob(backtestJobId as string),
-    enabled: Boolean(backtestJobId),
-    refetchInterval: (query) => (isJobRunning(query.state.data) ? 1500 : false),
+    enabled: Boolean(backtestJobId) && !invalidLink,
+    refetchInterval: ({ state }) => isJobRunning(state.data) || isJobRecovering(state.data)
+      ? 1500 : false,
   });
+  const backtestJob = !invalidLink && jobQuery.data?.kind === "backtest_run" &&
+    jobQuery.data.job_id === backtestJobId ? jobQuery.data : undefined;
+  const backtestRunId = backtestJob?.status === "succeeded"
+    ? historyId(backtestJob.result_ref) : null;
 
-  const backtestRunId =
-    backtestJob && !isJobRunning(backtestJob) && backtestJob.status === "succeeded" && backtestJob.result_ref
-      ? Number(backtestJob.result_ref)
-      : null;
-
-  // 任务完成后,用 run_id 拉历史详情,重构成 BacktestResult 注入 activeResult。
-  const { data: backtestDetail } = useQuery({
-    queryKey: ["backtest-history", backtestRunId],
-    queryFn: () => api.getBacktestHistoryDetail(backtestRunId as number),
-    enabled: backtestRunId !== null,
-    staleTime: Infinity,
-  });
-
-  const appliedJobRunId = useRef<number | null>(null);
   useEffect(() => {
-    if (!backtestDetail || appliedJobRunId.current === backtestDetail.id) return;
-    appliedJobRunId.current = backtestDetail.id;
-    setActiveResult({
-      metrics: backtestDetail.metrics,
-      equity_curve: backtestDetail.equity_curve,
-      fills: backtestDetail.fills,
-      summary: backtestDetail.summary,
-      run_id: backtestDetail.id,
-      selection_snapshots: backtestDetail.selection_snapshots,
-      dataset_versions: backtestDetail.dataset_versions,
-      factor_version: backtestDetail.factor_version,
-    });
-    setFillsPage(0);
-    setActiveHistoryId(backtestDetail.id);
-    qc.invalidateQueries({ queryKey: ["backtest-history"] });
-  }, [backtestDetail, qc]);
+    if (backtestRunId === null) return;
+    openHistory(backtestRunId);
+    void qc.invalidateQueries({ queryKey: ["backtest-history"], exact: true });
+  }, [backtestRunId, qc, openHistory]);
 
-  const loadHistory = useMutation({
-    mutationFn: (id: number) => api.getBacktestHistoryDetail(id),
-    onSuccess: (detail) => {
-      setActiveResult({
-        metrics: detail.metrics,
-        equity_curve: detail.equity_curve,
-        fills: detail.fills,
-        summary: detail.summary,
-        run_id: detail.id,
-        selection_snapshots: detail.selection_snapshots,
-        dataset_versions: detail.dataset_versions,
-        factor_version: detail.factor_version,
-      });
-      setFillsPage(0);
-      setActiveHistoryId(detail.id);
-      writeWorkbenchState("backtest:selected-history", String(detail.id));
-      setStrategy(detail.strategy);
-      const definition = backtestStrategies.find(
-        (item) => item.kind === detail.strategy,
-      );
-      setStrategyParams(
-        definition
-          ? { ...defaultStrategyParams(definition), ...detail.params }
-          : detail.params,
-      );
-      setStrategyErrors({});
-      setSelectedSymbols(detail.symbols);
-      setStart(detail.start);
-      setEnd(detail.end);
-      setCapital(detail.capital);
-      setSelection(detail.selection);
+  // Key by selected ID so a slower request cannot overwrite a newer selection.
+  // A deep link can also address a record outside the 30 recent rows.
+  const detailQuery = useQuery({
+    queryKey: ["backtest-history", activeHistoryId],
+    queryFn: async ({ signal }) => {
+      const detail = await api.getBacktestHistoryDetail(activeHistoryId as number, signal);
+      if (detail.id !== activeHistoryId) throw new Error("backtest_history_mismatch");
+      return detail;
     },
+    enabled: activeHistoryId !== null,
+    retry: false,
+    refetchOnWindowFocus: false,
   });
-
-  const restoreHistory = loadHistory.mutate;
+  const result = detailQuery.isError ? undefined : detailQuery.data;
+  const restored = useRef<number | null>(null);
   useEffect(() => {
-    if (!history || !previousHistoryId.current) return;
-    const id = previousHistoryId.current;
-    previousHistoryId.current = 0;
-    if (history.some((item) => item.id === id)) restoreHistory(id);
-  }, [history, restoreHistory]);
+    if (!result) {
+      restored.current = null;
+      return;
+    }
+    if (restored.current === result.id) return;
+    restored.current = result.id;
+    writeWorkbenchState("backtest:selected-history", String(result.id));
+    setFillsPage(0);
+    setStrategy(result.strategy);
+    const definition = backtestStrategies.find((item) => item.kind === result.strategy);
+    setStrategyParams(definition
+      ? { ...defaultStrategyParams(definition), ...result.params } : result.params);
+    setStrategyErrors({});
+    setSelectedSymbols(result.symbols);
+    setStart(result.start);
+    setEnd(result.end);
+    setCapital(result.capital);
+    setAdjust(result.adjust);
+    setSelection(result.selection);
+    setBenchmark(result.benchmark_config?.symbol ?? "");
+    setEqualWeight(result.benchmark_config?.equal_weight_universe ?? true);
+    // Missing historical assumptions must never inherit the previous selection.
+    setCommissionRate(result.fee_assumptions?.commission_rate ?? "0.0003");
+    setCommissionMin(result.fee_assumptions?.commission_min ?? "1");
+    setStampTaxRate(result.fee_assumptions?.stamp_tax_rate ?? "0.0005");
+    setSlippageBps(result.fee_assumptions?.slippage_bps ?? "0");
+  }, [backtestStrategies, result]);
 
   const deleteHistory = useMutation({
-    mutationFn: (id: number) => api.deleteBacktestHistory(id),
+    mutationFn: async (id: number) => {
+      const response = await api.deleteBacktestHistory(id);
+      if (!response.ok) throw new Error("backtest_delete_failed");
+    },
     onSuccess: (_result, id) => {
       if (String(id) === readWorkbenchState("backtest:selected-history")) {
         writeWorkbenchState("backtest:selected-history", null);
       }
+      if (id === activeHistoryId) openHistory(null);
+      qc.removeQueries({ queryKey: ["backtest-history", id] });
       setDeleteTarget(null);
-      qc.invalidateQueries({ queryKey: ["backtest-history"] });
+      void qc.invalidateQueries({ queryKey: ["backtest-history"], exact: true });
     },
   });
 
@@ -367,8 +393,9 @@ export default function Backtest() {
     },
   });
 
-  const result = activeResult;
   const m = result?.metrics;
+  const comparison = result && matchesPerformance(result.performance, result.id, result.start, result.end)
+    ? result.performance : null;
 
   // 交易明细分页:10 条/页;新结果载入时回第一页,越界由 clamp 兜底
   const FILLS_PAGE_SIZE = 10;
@@ -378,9 +405,10 @@ export default function Backtest() {
     Math.ceil((result?.fills.length ?? 0) / FILLS_PAGE_SIZE),
   );
   const fillsPageClamped = Math.min(fillsPage, fillsPageCount - 1);
-  const backtestRunning = runBacktest.isPending || isJobRunning(backtestJob);
+  const backtestRunning = runBacktest.isPending || jobQuery.isLoading || isJobRunning(backtestJob) ||
+    isJobRecovering(backtestJob) || backtestRunId !== null;
   const backtestFailed =
-    backtestJob && !isJobRunning(backtestJob) && backtestJob.status !== "succeeded"
+    backtestJob && !backtestRunning && backtestJob.status !== "succeeded"
       ? backtestJob
       : null;
 
@@ -390,14 +418,12 @@ export default function Backtest() {
     setStrategyParams(definition ? defaultStrategyParams(definition) : {});
     setStrategyErrors({});
     runBacktest.reset();
-    setBacktestJobId(null);
-    appliedJobRunId.current = null;
     appliedConfig.current = `manual:${kind}`;
   };
 
   const startBacktest = () => {
-    if (!strategyDefinition) return;
-    const errors = validateStrategyParams(strategyDefinition, strategyParams);
+    if (!strategyDefinition || benchmarkInvalid) return;
+    const errors = validateStrategyParams(strategyDefinition, strategyParams, lang);
     setStrategyErrors(errors);
     if (Object.keys(errors).length > 0) {
       // 校验失败时展开配置卡,让字段级错误可见(错误展示在 StrategyParamForm 内)
@@ -411,6 +437,10 @@ export default function Backtest() {
       start,
       end,
       capital,
+      adjust,
+      ...(benchmarkCode || !equalWeight ? {
+        benchmark: { symbol: benchmarkCode || null, equal_weight_universe: equalWeight },
+      } : {}),
       params: normalizeStrategyParams(strategyDefinition, strategyParams),
       selection,
       commission_rate: commissionRate,
@@ -422,24 +452,34 @@ export default function Backtest() {
 
   // 配置摘要(折叠态也可见):策略名 / 标的数 / 区间 / 资金
   const strategyName = strategyDefinition?.name ?? strategy;
+  const previewKind = backtestPreview.data?.request.strategy;
+  const previewName = backtestStrategies.find(item => item.kind === previewKind)?.name ?? previewKind;
   const capitalNum = Number(capital);
   const capitalDisplay = Number.isFinite(capitalNum) ? capitalNum.toLocaleString() : capital;
+  const commissionFloor = Number(commissionMin);
+  const floorThreshold = commissionFloor / Number(commissionRate);
+  const floorRatio = 2 * commissionFloor / capitalNum;
+  const incompleteHistory = result && (!result.benchmark_config ||
+    typeof result.benchmark_config.equal_weight_universe !== "boolean" ||
+    result.fee_assumptions?.commission_rate == null || result.fee_assumptions.commission_min == null ||
+    result.fee_assumptions.stamp_tax_rate == null || result.fee_assumptions.slippage_bps == null);
   const configSummary = [
     strategyName,
-    tl({ zh: `${selectedSymbols.length} 标的`, en: `${selectedSymbols.length} symbols` }),
+    tl({ zh: `${selectedSymbols.length} 标的`, en: `${selectedSymbols.length} ${selectedSymbols.length === 1 ? "symbol" : "symbols"}` }),
     `${start} ~ ${end}`,
     `¥${capitalDisplay}`,
+    benchmarkCode || tl({ zh: "自动基准", en: "Auto benchmark" }),
   ].join(" · ");
 
   // 回测配置卡(可折叠,默认折叠):摘要行常驻,折叠态也能一键运行
   const configCard = (
-    <div className="rounded-lg border border-border bg-card">
-      <div className="flex flex-wrap items-center gap-2 px-5 py-4">
+    <div ref={configRef} className="scroll-mt-3 rounded-lg border border-border bg-card">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <button
           type="button"
           onClick={() => setConfigOpen((v) => !v)}
           aria-expanded={configOpen}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          className="flex min-h-11 min-w-0 grow basis-72 flex-wrap items-center gap-2 text-left sm:min-h-9"
         >
           <ChevronDown
             className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
@@ -449,14 +489,17 @@ export default function Backtest() {
           <h2 className="text-base font-semibold text-foreground">
             {tl({ zh: "回测配置", en: "Backtest Configuration" })}
           </h2>
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          <span className="min-w-0 grow basis-56 break-words text-xs leading-5 text-muted-foreground">
             {configSummary}
           </span>
         </button>
         <Button
           size="sm"
           onClick={startBacktest}
-          disabled={backtestRunning || backtestPreview.isPending || selectedSymbols.length === 0}
+          className="min-h-11 max-w-full whitespace-normal max-sm:w-full sm:min-h-9"
+          disabled={invalidLink || backtestRunning || jobQuery.isError || backtestPreview.isPending ||
+            detailQuery.isLoading || !strategyDefinition || benchmarkInvalid || selectedSymbols.length === 0 ||
+            (presetId !== null && !requestedPresetDefinition)}
         >
           {backtestRunning
             ? tl({
@@ -468,6 +511,14 @@ export default function Backtest() {
               : tl({ zh: "预检探索回测", en: "Preview Exploratory Backtest" })}
         </Button>
       </div>
+      {incompleteHistory && <p className="px-4 pb-3 text-sm text-warning">{tl({
+        zh: "这条历史记录未完整保存基准或费用。缺项已用表单默认值填入，请先核对。",
+        en: "Archived benchmark or costs are incomplete. Review form defaults used for missing fields.",
+      })}</p>}
+      {strategyQuery.isError && <ErrorState message={tl({ zh: "无法载入策略", en: "Could not load strategies" })}
+        onRetry={() => void strategyQuery.refetch()} />}
+      {presetQuery.isError && <ErrorState message={tl({ zh: "无法载入指定预设", en: "Could not load this preset" })}
+        onRetry={() => void presetQuery.refetch()} />}
       {(backtestPreview.error || runBacktest.error || backtestFailed) && (
         <div className="space-y-1 px-5 pb-4">
           {backtestPreview.error && <p role="alert" className="text-sm text-destructive">{backtestPreview.error.message}</p>}
@@ -541,6 +592,43 @@ export default function Backtest() {
                 className="w-full border border-input bg-card text-foreground rounded px-3 py-2 text-sm"
               />
             </div>
+            <div>
+              <label className="text-sm font-medium" htmlFor="backtest-benchmark">
+                {tl({ zh: "对照基准代码（选填）", en: "Benchmark symbol (optional)" })}
+              </label>
+              <input id="backtest-benchmark" type="text" value={benchmark} maxLength={32}
+                placeholder={tl({ zh: "如 000300.SH", en: "e.g. 000300.SH" })}
+                className="mt-1 w-full rounded border border-input bg-card px-3 py-2 text-sm"
+                aria-invalid={benchmarkInvalid} aria-describedby="benchmark-guide"
+                onChange={event => { setBenchmark(event.target.value); setEqualWeight(true); }} />
+              <p id="benchmark-guide" className={benchmarkInvalid
+                ? "mt-1 text-xs text-destructive" : "mt-1 text-xs leading-5 text-muted-foreground"}>
+                {benchmarkInvalid ? tl({ zh: "请填写单个完整代码。", en: "Enter a single symbol." })
+                  : benchmarkCode ? tl({
+                    zh: "单独读取买入持有行情，不加入候选池。缺数时保留空值。",
+                    en: "Read separately for buy and hold. This adds no candidates. Missing prices stay blank.",
+                  }) : tl({
+                    zh: equalWeight ? "留空时依次取逐期选股池等权、静态池等权或首个有行情的标的。" : "沿用历史设置，跳过静态池等权。",
+                    en: equalWeight ? "Auto uses equal-weight selections, then the static universe, then the first symbol with bars." : "Using the archived setting to skip the static universe.",
+                  })}
+              </p>
+            </div>
+            <div>
+              <label className="text-sm font-medium" htmlFor="backtest-adjust">
+                {tl({ zh: "行情口径", en: "Price adjustment" })}
+              </label>
+              <select id="backtest-adjust" value={adjust}
+                onChange={event => setAdjust(event.target.value)}
+                className="mt-1 w-full rounded border border-input bg-card px-3 py-2 text-sm">
+                <option value="qfq">{tl({ zh: "前复权", en: "Forward adjusted" })} · qfq</option>
+                <option value="none">{tl({ zh: "原价", en: "Unadjusted" })} · none</option>
+                {!["none", "qfq"].includes(adjust) && <option value={adjust}>{adjust}</option>}
+              </select>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">{tl({
+                zh: "探索回测按数据源可用行情回放。原价回放不自动补记分红送股。",
+                en: "Replay uses available bars. Raw prices do not add dividend or bonus-share cash flows.",
+              })}</p>
+            </div>
           </div>
 
           {requestedPreset && requestedPresetDefinition && (
@@ -600,7 +688,7 @@ export default function Backtest() {
                   hint={INFO_HINTS.backtest.commissionRate}
                   labelClassName="text-xs text-muted-foreground"
                 >
-                  {tl({ zh: "佣金率(万N)", en: "Commission rate (per 10k)" })}
+                  {tl({ zh: "佣金率（小数）", en: "Commission rate (decimal)" })}
                 </HintLabel>
                 <input
                   id="backtest-commission-rate"
@@ -667,13 +755,23 @@ export default function Backtest() {
             </div>
             <p className="text-xs text-muted-foreground/70 mt-1">
               {tl({
-                zh: "ETF 免印花税(填 0);股票卖出收万5。佣金 = max(成交额 × 佣金率, 最低佣金)。",
-                en: "ETFs are exempt from stamp tax (enter 0); sells on stocks are charged 0.05%. Commission = max(trade value × rate, minimum commission).",
+                zh: "佣金取成交额乘费率与最低佣金的较大值。请按所选资产核对卖出税和滑点。",
+                en: "Commission is the larger of the minimum and notional times the rate. Check sell tax and slippage for these assets.",
               })}
             </p>
           </details>
+          {commissionFloor > 0 && capitalNum > 0 && Number.isFinite(floorRatio) &&
+            Number.isFinite(floorThreshold) && floorThreshold > 0 && (
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">{tl({
+              zh: `按当前输入，单笔低于 ¥${formatCurrency(floorThreshold)} 时适用最低佣金。各买卖一次至少 ¥${formatCurrency(commissionFloor * 2)}，占本金 ${(floorRatio * 100).toFixed(3)}%。按 A 股 100 股一手试算时，请另留费用。`,
+              en: `Below ¥${formatCurrency(floorThreshold)} per trade the minimum applies. One buy and one sell cost at least ¥${formatCurrency(commissionFloor * 2)} (${(floorRatio * 100).toFixed(3)}% of capital) in commissions. Allow for fees when sizing 100-share A-share lots.`,
+            })}</p>
+          )}
 
           {/* Symbol selector */}
+          {listQuery.isError && <ErrorState className="mt-3 p-3"
+            message={tl({ zh: "标的目录未能载入。已选代码不变。", en: "Could not load symbols. The selection is unchanged." })}
+            onRetry={() => void listQuery.refetch()} />}
           <SymbolSelector
             searchQuery={searchQuery}
             setSearchQuery={handleSearch}
@@ -699,44 +797,63 @@ export default function Backtest() {
   );
 
   // 结果区:指标卡 / 候选池审计 / 权益曲线 / 成交明细(主列首位,配置卡之前)
-  const resultsSection = m ? (
+  const resultsSection = m && result ? (
     <>
             <section className="space-y-3 rounded-lg border bg-card p-4" aria-label={tl({ zh: "探索回测结果", en: "Exploratory backtest results" })}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-semibold">{tl({ zh: "探索回测结果", en: "Exploratory backtest results" })}</h2>
-                <Link className="text-sm text-primary underline" to="/research/experiments">{tl({ zh: "查看正式 OOS 实验", en: "Review formal OOS experiments" })}</Link>
+                <h2 className="font-semibold">{tl({ zh: "探索回测结果", en: "Exploratory backtest results" })} · #{result.id}</h2>
+                <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={showConfiguration}>
+                  {tl({ zh: "查看或修改配置", en: "Review configuration" })}
+                </Button>
               </div>
+              <p className="break-words text-sm">{result.strategy} · {result.start} – {result.end} · ¥{formatCurrency(Number(result.capital))} · {result.adjust}</p>
+              <p className="break-words text-sm text-muted-foreground">{result.symbols.slice(0, 6).join(" · ")}
+                {result.symbols.length > 6 && tl({ zh: ` 等 ${result.symbols.length} 个标的`, en: ` … ${result.symbols.length} symbols total` })}
+              </p>
               <dl className="grid gap-2 text-sm sm:grid-cols-3">
-                <div><dt className="text-muted-foreground">{tl({ zh: "基准收益", en: "Benchmark return" })}</dt><dd>{formatPercent(m.benchmark_return)}</dd></div>
-                <div><dt className="text-muted-foreground">{tl({ zh: "相对基准", en: "Benchmark comparison" })}</dt><dd>{m.benchmark_return == null ? tl({ zh: "基准证据缺失", en: "Benchmark evidence missing" }) : formatPercent(m.excess_return)}</dd></div>
+                <div><dt className="text-muted-foreground">{tl({ zh: "期末权益", en: "Final equity" })}</dt><dd className="tabular-nums">¥{formatCurrency(Number(m.final_equity))}</dd></div>
+                <div><dt className="text-muted-foreground">{tl({ zh: "实际基准来源", en: "Benchmark used" })}</dt>
+                  <dd className="break-all">{m.benchmark_return == null ? tl({ zh: "基准证据缺失", en: "Benchmark evidence missing" })
+                    : tl(benchmarkName(m.benchmark_source, result.benchmark_config?.symbol))}</dd></div>
                 <div><dt className="text-muted-foreground">{tl({ zh: "已计佣金 / 印花税", en: "Commission / stamp tax paid" })}</dt><dd className="tabular-nums">{m.commission_paid ?? "—"} / {m.stamp_tax_paid ?? "—"}</dd></div>
               </dl>
+              <p className="text-xs leading-5 text-muted-foreground">
+                {tl({ zh: "探索回测仅供历史复盘。", en: "Exploratory results are historical. " })}
+                <Link className="text-primary underline" to="/research/experiments">{tl({ zh: "查看正式 OOS 实验", en: "Review formal OOS experiments" })}</Link>
+              </p>
             </section>
+            {comparison ? <PeriodComparison key={result.id} data={comparison} /> : (
+              <p className="text-sm text-muted-foreground">{tl({
+                zh: "这份归档暂时无法核对逐年表现。下方为原始全期指标。",
+                en: "Yearly comparison is unavailable. Original full-period metrics follow.",
+              })} {tl({ zh: "归档基准收益", en: "Archived benchmark return" })} {formatPercent(m.benchmark_return)}
+                {" · "}{tl({ zh: "超额收益", en: "Excess return" })} {formatPercent(m.benchmark_return == null ? null : m.excess_return)}
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <MetricCard label={tl({ zh: "总收益", en: "Total return" })} value={`${(m.total_return * 100).toFixed(2)}%`} positive={m.total_return >= 0} />
-              <MetricCard label={tl({ zh: "年化", en: "Annualized" })} value={`${(m.annualized_return * 100).toFixed(2)}%`} positive={m.annualized_return >= 0} />
-              <MetricCard label={tl({ zh: "夏普", en: "Sharpe" })} value={m.sharpe_ratio.toFixed(2)} />
-              <MetricCard label={tl({ zh: "最大回撤", en: "Max drawdown" })} value={`${(m.max_drawdown * 100).toFixed(2)}%`} positive={false} />
+              <MetricCard label={tl({ zh: "总收益", en: "Total return" })} value={formatPercent(m.total_return)} positive={m.total_return >= 0} />
+              <MetricCard label={tl({ zh: "日历年化", en: "Calendar CAGR" })} value={formatPercent(m.annualized_return)} positive={m.annualized_return >= 0} />
+              <MetricCard label={tl({ zh: "夏普", en: "Sharpe" })} value={m.sharpe_ratio?.toFixed(2) ?? "—"} />
+              <MetricCard label={tl({ zh: "最大回撤", en: "Max drawdown" })} value={formatPercent(m.max_drawdown)} positive={false} />
               <MetricCard
                 label={m.win_rate_version === "fifo_symbol_net_v2"
                   ? tl({ zh: "扣费胜率", en: "Net win rate" })
                   : tl({ zh: "历史胜率", en: "Legacy win rate" })}
                 value={m.win_rate == null ? "—" : `${(m.win_rate * 100).toFixed(1)}%`}
               />
-              <MetricCard label={tl({ zh: "交易次数", en: "Trades" })} value={String(m.trade_count)} />
-              <MetricCard label={tl({ zh: "换手率", en: "Turnover" })} value={m.turnover.toFixed(2)} />
-              <MetricCard
-                label={tl({ zh: "超额收益", en: "Excess return" })}
-                value={
-                  m.excess_return !== null
-                    ? `${(m.excess_return * 100).toFixed(2)}%`
-                    : "—"
-                }
-                positive={m.excess_return !== null && m.excess_return >= 0}
-              />
+              <MetricCard label={tl({ zh: "交易次数", en: "Trades" })} value={String(m.trade_count ?? "—")} />
+              <MetricCard label={tl({ zh: "换手率", en: "Turnover" })} value={m.turnover?.toFixed(2) ?? "—"} />
+              <MetricCard label={tl({ zh: "零利率夏普", en: "Sharpe at 0%" })} value={m.sharpe_rf0?.toFixed(2) ?? "—"} />
             </div>
 
             <p className="text-sm text-muted-foreground">
+              {m.risk_free_annual == null ? tl({
+                zh: "这份历史记录没有保存夏普的利率假设，跨版本比较请谨慎。",
+                en: "This record lacks the Sharpe rate assumption. Use caution when comparing versions. ",
+              }) : tl({
+                zh: `归档夏普采用年利率 ${formatPercent(m.risk_free_annual)} 和总体标准差。零利率夏普用样本标准差，与正式研究的日频口径一致。`,
+                en: `Archived Sharpe uses ${formatPercent(m.risk_free_annual)} annually and population deviation. Sharpe at 0% uses sample deviation, matching daily research reports. `,
+              })}
               {m.win_rate_version === "fifo_symbol_net_v2"
                 ? tl({
                   zh: `${m.realized_pairs ? `盈利 ${m.profitable_pairs} / ${m.realized_pairs} 个已平仓配对。` : "尚无已平仓配对。"}同一标的按买入先后配对，每次部分平仓单独计数，扣除双边佣金和税费。成交价已含滑点。`,
@@ -764,8 +881,10 @@ export default function Backtest() {
                   </span>
                 </div>
                 <div className="mt-4 max-h-56 divide-y divide-border overflow-y-auto">
-                  {result.selection_snapshots.map((snapshot) => (
-                    <div
+                  {result.selection_snapshots.map((snapshot) => {
+                    const count = "selected_symbol_count" in snapshot
+                      ? snapshot.selected_symbol_count : snapshot.selected_symbols.length;
+                    return <div
                       key={snapshot.checksum}
                       className="grid gap-1 py-2 text-sm sm:grid-cols-[7rem_7rem_1fr]"
                     >
@@ -784,13 +903,13 @@ export default function Backtest() {
                       <span className="text-foreground">
                         {snapshot.status === "published"
                           ? tl({
-                              zh: `${snapshot.selected_symbols.length} 个标的`,
-                              en: `${snapshot.selected_symbols.length} symbols`,
+                              zh: `${count} 个标的`,
+                              en: `${count} symbols`,
                             })
                           : snapshot.skip_reason}
                       </span>
-                    </div>
-                  ))}
+                    </div>;
+                  })}
                 </div>
               </div>
             )}
@@ -810,8 +929,8 @@ export default function Backtest() {
                     />
                     <Legend />
                     <Line type="monotone" dataKey="equity" stroke="hsl(var(--chart-1))" name={tl({ zh: "策略", en: "Strategy" })} dot={false} strokeWidth={2} />
-                    {result.equity_curve.some((p) => p.benchmark !== null) && (
-                      <Line type="monotone" dataKey="benchmark" stroke="hsl(var(--muted-foreground))" name={tl({ zh: "买入持有", en: "Buy & hold" })} dot={false} strokeWidth={1.5} strokeDasharray="5 5" />
+                    {result.equity_curve.some((p) => p.benchmark != null) && (
+                      <Line type="monotone" dataKey="benchmark" stroke="hsl(var(--muted-foreground))" name={tl(benchmarkName(m.benchmark_source, result.benchmark_config?.symbol))} dot={false} strokeWidth={1.5} strokeDasharray="5 5" />
                     )}
                   </LineChart>
                 </ResponsiveContainer>
@@ -894,8 +1013,8 @@ export default function Backtest() {
   const heading = {
     title: tl({ zh: "回测", en: "Backtest" }),
     description: tl({
-      zh: "历史行情回放 + 纸面撮合;回测任务进入统一队列,可在「任务中心」跟踪。",
-      en: "Historical bar replay + paper matching; backtest jobs enter the unified queue and can be tracked in the Task Center.",
+      zh: "回放历史行情，比较策略、基准和现金。",
+      en: "Compare historical returns with a benchmark and cash.",
     }),
     actions: (
       <div className="flex flex-wrap gap-2">
@@ -913,19 +1032,27 @@ export default function Backtest() {
         storageKey="backtest"
         heading={heading}
         detailKey={activeHistoryId}
+        linkedDetail={activeHistoryId?.toString() ?? backtestJobId}
         initialDetail
         sidebar={
           <MasterList
             listKey="backtest-history"
             title={tl({ zh: "回测历史", en: "Backtest History" })}
-            count={history?.length}
+            count={filteredHistory?.length}
             toolbar={
-              <p className="text-xs text-muted-foreground/70">
-                {tl({
-                  zh: "只收录成功完成的回测;失败或被拒的任务不写入历史,可在「任务中心」查看。",
-                  en: "Only successfully completed backtests are recorded; failed or rejected jobs are not listed here and can be viewed in the Task Center.",
-                })}
-              </p>
+              <div className="space-y-2">
+                <input type="search" aria-label={tl({ zh: "筛选回测历史", en: "Filter backtest history" })}
+                  className="min-h-11 w-full rounded-md border border-input bg-background px-2 text-sm sm:min-h-9"
+                  placeholder={tl({ zh: "代码、策略、日期或 #编号", en: "Symbol, strategy, date or #ID" })}
+                  value={historyFilter} onChange={event => setHistoryFilter(event.target.value)} />
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {tl({
+                    zh: "筛选最近 30 条成功记录，输入 #编号 可查更早的回测。",
+                    en: "Filter the last 30 successful runs. Use #ID for older records. ",
+                  })}
+                  <Link to="/jobs?kind=backtest_run&status=failed" className="text-primary underline">{tl({ zh: "查失败任务", en: "See failed jobs" })}</Link>
+                </p>
+              </div>
             }
           >
             {historyQuery.isLoading ? (
@@ -935,17 +1062,26 @@ export default function Backtest() {
                 message={tl({ zh: "无法加载回测历史", en: "Could not load backtest history" })}
                 onRetry={() => void historyQuery.refetch()}
               />
-            ) : history?.length ? (
-              history.map((h) => (
+            ) : filteredHistory?.length ? (
+              filteredHistory.map((h) => (
                 <HistoryCard
                   key={h.id}
                   item={h}
                   active={h.id === activeHistoryId}
-                  loading={loadHistory.isPending && loadHistory.variables === h.id}
-                  onClick={() => loadHistory.mutate(h.id)}
-                  onDelete={() => setDeleteTarget(h)}
+                  loading={detailQuery.isLoading && activeHistoryId === h.id}
+                  onClick={() => openHistory(h.id)}
+                  onDelete={() => { deleteHistory.reset(); setDeleteTarget(h); }}
                 />
               ))
+            ) : exactId ? (
+              <MasterListItem selected={activeHistoryId === exactId} onClick={() => openHistory(exactId)}>
+                {tl({ zh: "按编号查回测", en: "Look up backtest" })} #{exactId}
+              </MasterListItem>
+            ) : term ? (
+              <EmptyState title={tl({ zh: "没有匹配的回测", en: "No matching runs" })}
+                action={<Button variant="outline" size="sm" onClick={() => setHistoryFilter("")}>
+                  {tl({ zh: "清除筛选", en: "Clear filter" })}
+                </Button>} />
             ) : (
               <EmptyState title={tl({ zh: "暂无历史记录", en: "No history yet" })} />
             )}
@@ -953,9 +1089,27 @@ export default function Backtest() {
         }
       >
         <div className="flex min-w-0 flex-col gap-6">
+          {backtestJobId && <Link to={"/jobs?" + new URLSearchParams({ job: backtestJobId })}
+            className="break-all text-sm text-primary underline">{tl({ zh: "查看回测任务", en: "View backtest job" })} · {backtestJobId}</Link>}
+          {(invalidLink || (jobQuery.data && !backtestJob) ||
+            (backtestJob?.status === "succeeded" && !backtestRunId)) && (
+            <EmptyState title={tl({ zh: "找不到对应的回测结果", en: "Backtest result unavailable" })}
+              action={<Button variant="outline" onClick={() => openHistory(null)}>
+                {tl({ zh: "返回回测配置", en: "Back to setup" })}
+              </Button>} />
+          )}
+          {jobQuery.isError && <ErrorState title={tl({ zh: "无法读取任务进度", en: "Job status unavailable" })}
+            message={tl({ zh: "重试只读取原任务，不会重复提交。", en: "Retrying reads the same job without resubmitting." })}
+            onRetry={() => void jobQuery.refetch()} />}
+          {detailQuery.isLoading && <LoadingState rows={4} />}
+          {detailQuery.isError && <ErrorState
+            title={tl({ zh: "无法读取回测记录", en: "Backtest record unavailable" })}
+            message={tl({ zh: `请重试或从列表选择其他记录。当前编号 #${activeHistoryId}`, en: `Retry #${activeHistoryId} or choose a different record.` })}
+            onRetry={() => void detailQuery.refetch()} />}
           {resultsSection}
           {configCard}
-          {!m && (
+          {!m && !invalidLink && !jobQuery.isError && !detailQuery.isLoading && !detailQuery.isError &&
+            (!backtestJobId || backtestRunning) && (
             <EmptyState
               title={
                 backtestRunning
@@ -969,10 +1123,15 @@ export default function Backtest() {
                       en: `The job is in the unified queue${backtestJob?.phase ? ` (${backtestJob.phase})` : ""}; the result will appear here when it completes. Track progress in the Task Center.`,
                     })
                   : tl({
-                      zh: "展开「回测配置」设置参数后点击「运行回测」,或从左侧回测历史载入一次运行。",
-                      en: "Expand Backtest Configuration, set parameters and press \"Run backtest\", or load a previous run from the history list.",
+                      zh: "先核对标的、日期和费用，再预检并确认启动。也可以打开历史记录查看逐年表现。",
+                      en: "Review symbols, dates and costs, then preview and confirm. Or open a past run to compare yearly returns.",
                     })
               }
+              action={!backtestRunning && !configOpen && (
+                <Button variant="outline" onClick={showConfiguration}>
+                  {tl({ zh: "设置回测参数", en: "Configure backtest" })}
+                </Button>
+              )}
             />
           )}
         </div>
@@ -992,7 +1151,7 @@ export default function Backtest() {
           {backtestPreview.data && (
             <dl className="space-y-2 text-sm">
               <div><dt className="text-muted-foreground">{tl({ zh: "策略与口径", en: "Strategy and rules" })}</dt>
-                <dd>{strategyName} · {backtestPreview.data.matching.matching_model_version} / {backtestPreview.data.matching.asset_rules_version}</dd></div>
+                <dd>{previewName} · {backtestPreview.data.matching.matching_model_version} / {backtestPreview.data.matching.asset_rules_version}</dd></div>
               <div><dt className="text-muted-foreground">{tl({ zh: "数据来源与窗口", en: "Source and window" })}</dt>
                 <dd>{backtestPreview.data.provider_name} · {backtestPreview.data.request.start} – {backtestPreview.data.request.end}</dd></div>
               {Object.keys(backtestPreview.data.request.selection.dataset_versions).length > 0 && (
@@ -1001,7 +1160,10 @@ export default function Backtest() {
                     .map(([name, version]) => `${name} · ${version}`).join(" / ")}</dd></div>
               )}
               <div><dt className="text-muted-foreground">{tl({ zh: "基准（配置）", en: "Configured benchmark" })}</dt>
-                <dd>{backtestPreview.data.benchmark.symbol ?? tl({ zh: "等权候选池", en: "Equal-weight candidate pool" })}</dd></div>
+                <dd>{backtestPreview.data.benchmark.symbol ?? tl({ zh: "自动选择，实际来源见结果", en: "Automatic. Check the source in results." })}</dd></div>
+              <div><dt className="text-muted-foreground">{tl({ zh: "资金与标的", en: "Capital and symbols" })}</dt>
+                <dd className="break-words">¥{formatCurrency(Number(backtestPreview.data.request.capital))} · {backtestPreview.data.request.symbols.slice(0, 4).join(", ")}
+                  {backtestPreview.data.request.symbols.length > 4 && " …"} ({backtestPreview.data.request.symbols.length}) · {backtestPreview.data.request.adjust ?? "qfq"}</dd></div>
               <div><dt className="text-muted-foreground">{tl({ zh: "佣金率 / 最低佣金 / 卖出税 / 滑点", en: "Commission rate / minimum / sell tax / slippage" })}</dt>
                 <dd className="tabular-nums">{backtestPreview.data.request.commission_rate} / {backtestPreview.data.request.commission_min} / {backtestPreview.data.request.stamp_tax_rate} / {backtestPreview.data.request.slippage_bps} bps</dd></div>
             </dl>
@@ -1056,6 +1218,9 @@ export default function Backtest() {
               </div>
             </div>
           )}
+          {deleteHistory.isError && <p role="alert" className="text-sm text-destructive">
+            {tl({ zh: "未能删除记录，请重试。", en: "Could not delete this record. Please retry." })}
+          </p>}
           <DialogFooter>
             <Button
               variant="outline"
@@ -1172,7 +1337,7 @@ function SymbolSelector({
 
   return (
     <div className="mt-4 border rounded-lg p-4 bg-background">
-      <div className="flex items-center justify-between mb-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
           <span>
             {tl({ zh: "标的选择", en: "Symbol Selection" })}{" "}
@@ -1180,7 +1345,7 @@ function SymbolSelector({
           </span>
           <InfoHint content={INFO_HINTS.backtest.symbols} />
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <SelectAllResultsButton
             totalCount={totalCount}
             isPending={selectAllCandidates.isPending}
@@ -1199,7 +1364,7 @@ function SymbolSelector({
 
       {/* Search + filter row */}
       <div className="mb-2 flex flex-wrap gap-2">
-        <label className="flex min-w-0 flex-1 items-center gap-2">
+        <label className="flex min-w-0 grow basis-48 items-center gap-2">
           <span className="sr-only">{tl({ zh: "搜索代码/名称", en: "Search code or name" })}</span>
           <input
             placeholder={tl({ zh: "搜索代码/名称(至少2字符)...", en: "Search code or name (min 2 chars)..." })}
@@ -1279,7 +1444,8 @@ function SymbolSelector({
               {selectedSymbols.map((code) => (
                 <span key={code} className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-2 py-0.5 font-mono text-xs text-primary">
                   {code}
-                  <button onClick={() => toggleSymbol(code)} className="text-primary hover:text-primary">×</button>
+                  <button aria-label={tl({ zh: "移除 " + code, en: "Remove " + code })}
+                    onClick={() => toggleSymbol(code)} className="px-1 py-1 text-primary">×</button>
                 </span>
               ))}
             </div>
@@ -1300,7 +1466,7 @@ function SymbolSelector({
               placeholder={tl({ zh: "新标的组名称...", en: "New watchlist name..." })}
               value={newWlName}
               onChange={(e) => setNewWlName(e.target.value)}
-              className="flex-1 border border-input bg-card text-foreground rounded px-2 py-1 text-sm placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring outline-none"
+              className="min-w-0 flex-1 border border-input bg-card text-foreground rounded px-2 py-1 text-sm placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring outline-none"
             />
             <button
               onClick={() => newWlName.trim() && createWl.mutate(newWlName.trim())}
@@ -1360,7 +1526,7 @@ function HistoryCard({
     >
       <div className="flex items-start justify-between">
         <div className="min-w-0">
-          <div className="text-xs font-mono text-muted-foreground truncate">{item.strategy}</div>
+          <div className="text-xs font-mono text-muted-foreground truncate">#{item.id} · {item.strategy}</div>
           <div className="text-xs text-muted-foreground/70 mt-0.5">
             {tl({ zh: `${item.symbols.length} 标的 · ${item.start.slice(0, 10)} ~ ${item.end.slice(0, 10)}`, en: `${item.symbols.length} symbols · ${item.start.slice(0, 10)} ~ ${item.end.slice(0, 10)}` })}
           </div>
@@ -1419,9 +1585,9 @@ function MetricCard({
   const color =
     positive === undefined ? "" : positive ? "text-success" : "text-destructive";
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
+    <div className="min-w-0 break-words rounded-lg border border-border bg-card p-4">
       <div className="text-muted-foreground text-sm">{label}</div>
-      <div className={`text-xl font-bold mt-1 ${color}`}>{value}</div>
+      <div className={`mt-1 break-all text-lg font-semibold tabular-nums sm:text-xl ${color}`}>{value}</div>
     </div>
   );
 }

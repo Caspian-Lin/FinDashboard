@@ -23,7 +23,10 @@ import { useT } from "@/i18n";
 import type { LocalizedText } from "@/i18n";
 import { CATALOG_DATASET_LABELS, CATALOG_STATUSES, catalogApi } from "@/lib/data-catalog";
 import { CATALOG_STATUS_META } from "@/lib/data-labels";
+import { pageOffset } from "@/lib/data-links";
 import { formatDateTime, timeAgo } from "@/lib/utils";
+import { InstrumentLookup } from "./InstrumentLookup";
+import { OpportunityInputs } from "./OpportunityInputs";
 import type { DataTabProps } from "./DataBase";
 
 const PAGE_SIZE = 20;
@@ -46,14 +49,14 @@ const ResearchDataOps = React.lazy(() => import("@/components/data/ResearchDataO
  * 面板(`ResearchDataOps`)原样挂载,行情拉取 / 财务 / 三表 / 分红 / 转债 /
  * 标的与发布向导保持可达。
  */
-export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataTabProps) {
-  const { tl } = useT();
+export function DatasetsTab({ params, setParams, entries, entriesLoading, entriesError, reload, onOpenRelease }: DataTabProps) {
+  const { tl, lang } = useT();
   const [detailKey, setDetailKey] = React.useState<string | null>(null);
   const [keyword, setKeyword] = React.useState(() => params.get("q") ?? "");
   // 来源是非枚举输入:必须受控,否则 reset() 后保留旧显示值,失焦时又把旧值写回 URL。
   const [sourceInput, setSourceInput] = React.useState(() => params.get("source") ?? "");
 
-  const view = params.get("view") === "ops" ? "ops" : "catalog";
+  const view = params.get("view") === "ops" ? "ops" : params.get("view") === "instruments" ? "instruments" : "catalog";
   const dataset = params.get("dataset");
   const status = params.get("status");
   const source = params.get("source");
@@ -61,7 +64,8 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
   const start = params.get("start");
   const end = params.get("end");
   const q = params.get("q");
-  const offset = Math.max(0, Number.parseInt(params.get("offset") ?? "", 10) || 0);
+  const offset = pageOffset(params.get("offset"), PAGE_SIZE);
+  const invalidWindow = Boolean(start && end && start > end);
 
   React.useEffect(() => {
     setKeyword(q ?? "");
@@ -85,12 +89,11 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
         limit: PAGE_SIZE,
         offset,
       }),
-    enabled: view === "catalog",
+    enabled: view === "catalog" && !invalidWindow,
   });
 
   const setView = (next: string) => {
-    if (next === "ops") setParams({ view: "ops", sub: params.get("sub") ?? "bars", offset: null });
-    else setParams({ view: null, sub: null });
+    setParams({ view: next === "catalog" ? null : next, sub: next === "ops" ? params.get("sub") ?? "bars" : null });
   };
 
   const setFilter = (patch: Record<string, string | null>) => {
@@ -111,16 +114,23 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
       <Tabs value={view} onValueChange={setView}>
         <TabsList className="h-auto max-w-full justify-start overflow-x-auto">
           <TabsTrigger value="catalog">{tl({ zh: "数据目录", en: "Catalog" })}</TabsTrigger>
-          <TabsTrigger value="ops">{tl({ zh: "分类操作(旧版入口)", en: "Operations (legacy)" })}</TabsTrigger>
+          <TabsTrigger value="instruments">{tl({ zh: "按标的查发布", en: "By symbol" })}</TabsTrigger>
+          <TabsTrigger value="ops">{tl({ zh: "分类操作", en: "Operations" })}</TabsTrigger>
         </TabsList>
       </Tabs>
 
-      {view === "ops" ? (
+      {view === "instruments" ? (
+        <>
+          <OpportunityInputs params={params} entries={entries} entriesLoading={entriesLoading} entriesError={entriesError}
+            reload={reload} onDataset={setDetailKey} />
+          <InstrumentLookup params={params} setParams={setParams} />
+        </>
+      ) : view === "ops" ? (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
             {tl({
-              zh: "旧「数据与标的」操作面板:行情拉取、每日指标、财务与三表、分红、转债、标的生命周期与发布向导。内部逻辑未改写,只是换了挂载位置。",
-              en: "The legacy data operations panel: market fetch, daily metrics, financials, dividends, convertibles, instrument lifecycle, and the release wizard. Logic is unchanged; only its mount point moved.",
+              zh: "按类别下载、核验并发布数据。开始前请核对来源、日期和配额。",
+              en: "Download, verify and publish data by category. Check the source, dates and quota before starting.",
             })}
           </p>
           <React.Suspense fallback={<LoadingState rows={5} />}>
@@ -264,8 +274,8 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
                 {tl({
-                  zh: "状态与覆盖率均来自服务端目录接口;过滤在服务端执行。",
-                  en: "Status and coverage come from the catalog API; filtering runs server-side.",
+                  zh: "点击数据集名称可核对发布、单位和可见时间。按股票代码查数据，请切换到“按标的查发布”。",
+                  en: "Select a dataset to inspect releases, units and availability times. For an exact symbol, use By symbol.",
                 })}
               </p>
               {hasFilters && (
@@ -277,7 +287,11 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
             </div>
           </section>
 
-          {query.isLoading ? (
+          {invalidWindow ? (
+            <p role="alert" className="text-sm text-destructive">
+              {tl({ zh: "开始日期不能晚于结束日期，请调整筛选范围。", en: "The start date cannot follow the end date. Adjust the date range." })}
+            </p>
+          ) : query.isLoading ? (
             <LoadingState rows={6} />
           ) : query.isError ? (
             <ErrorState
@@ -294,7 +308,11 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
                   : tl({ zh: "目录尚未登记数据集。", en: "The catalog has no datasets yet." })
               }
               action={
-                hasFilters ? (
+                offset > 0 ? (
+                  <Button variant="outline" size="sm" onClick={() => setParams({ offset: null })}>
+                    {tl({ zh: "返回筛选结果首页", en: "First page of results" })}
+                  </Button>
+                ) : hasFilters ? (
                   <Button variant="outline" size="sm" onClick={reset}>
                     {tl({ zh: "清除筛选", en: "Clear filters" })}
                   </Button>
@@ -323,7 +341,13 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
                       <TableRow key={entry.key}>
                         <TableCell>
                           <div className="space-y-0.5">
-                            <p className="font-medium">{entry.title}</p>
+                            <button
+                              type="button"
+                              className="min-h-10 text-left font-medium text-primary hover:underline sm:min-h-7"
+                              onClick={() => setDetailKey(entry.key)}
+                            >
+                              {lang === "zh" ? entry.title : entry.title_en}
+                            </button>
                             <p className="font-mono text-xs text-muted-foreground">{entry.key}</p>
                           </div>
                         </TableCell>
@@ -345,7 +369,7 @@ export function DatasetsTab({ params, setParams, entries, onOpenRelease }: DataT
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {entry.updated_at ? `${formatDateTime(entry.updated_at)}` : "—"}
-                          {entry.updated_at && <span className="ml-1">({timeAgo(entry.updated_at)})</span>}
+                          {entry.updated_at && <span className="ml-1">({timeAgo(entry.updated_at, lang)})</span>}
                         </TableCell>
                         <TableCell>
                           <Badge variant="secondary">{entry.release?.source ?? entry.source ?? "—"}</Badge>

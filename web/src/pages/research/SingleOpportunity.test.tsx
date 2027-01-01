@@ -29,7 +29,7 @@ it("旧服务忽略探索参数时明确展示 O，不能冒充 D", async () => 
   expect(await screen.findByText(/当前服务未提供 D/)).toBeVisible();
   expect(screen.getByRole("button", { name: /O · 市场转强/ })).toHaveAttribute("aria-pressed", "true");
   expect(requests).toHaveBeenCalledTimes(1);
-  expect(requests).toHaveBeenCalledWith("/api/research/opportunities/single?study=carry", expect.anything());
+  expect(requests).toHaveBeenCalledWith("/api/research/opportunities/single?study=carry&budget=50000", expect.anything());
 });
 
 it("旧服务拒绝 study 参数时回到原始接口，服务异常不静默改用另一份报告", async () => {
@@ -47,7 +47,7 @@ it("旧服务拒绝 study 参数时回到原始接口，服务异常不静默改
 
 it("探索报告分开续持与开仓，并说明冻结日空仓假设", async () => {
   const user = userEvent.setup();
-  const requests = show(carryFixture, "");
+  const requests = show(carryFixture, "?mode=single&study=carry");
   expect(await screen.findByText(/尚未正式验证/)).toBeVisible();
   expect(screen.queryByText(/未通过历史检验|早期检验未通过/)).not.toBeInTheDocument();
   expect(screen.getByText(/资金与持仓均未重置/)).toBeVisible();

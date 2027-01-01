@@ -1,5 +1,6 @@
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { formatCoverage } from "@/lib/data-labels";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface CoverageBarProps {
@@ -26,8 +27,9 @@ export function CoverageBar({
   className,
 }: CoverageBarProps) {
   const { tl, lang } = useT();
-  const known = coveragePct !== null && Number.isFinite(coveragePct);
-  const pct = known ? Math.max(0, Math.min(1, coveragePct)) * 100 : null;
+  const display = formatCoverage(coveragePct);
+  const known = display !== "—" && coveragePct !== null;
+  const pct = known ? coveragePct * 100 : null;
   const tone =
     pct === null
       ? "bg-muted-foreground/40"
@@ -48,14 +50,14 @@ export function CoverageBar({
           aria-label={
             known
               ? tl({
-                  zh: `覆盖率 ${pct?.toFixed(1)}%,分母 ${denominator}`,
-                  en: `Coverage ${pct?.toFixed(1)}%, denominator ${denominator}`,
+                  zh: `覆盖率 ${display}，分母 ${denominator}`,
+                  en: `Coverage ${display}, denominator ${denominator}`,
                 })
               : tl({ zh: "覆盖率未计算", en: "Coverage not computed" })
           }
         >
           <span className="flex items-center justify-between gap-2 font-mono text-xs">
-            <span>{known ? `${pct?.toFixed(1)}%` : "—"}</span>
+            <span>{display}</span>
             {typeof missingSessions === "number" && typeof expectedSessions === "number" && (
               <span className="text-muted-foreground">
                 {tl({ zh: "缺", en: "miss" })} {missingSessions}/{expectedSessions}
@@ -65,7 +67,7 @@ export function CoverageBar({
           <span className="h-1.5 w-full overflow-hidden rounded-full bg-secondary" aria-hidden="true">
             <span
               className={cn("block h-full rounded-full", tone)}
-              style={{ width: `${known ? Math.max(2, pct ?? 0) : 0}%` }}
+              style={{ width: `${pct ?? 0}%` }}
             />
           </span>
         </span>
@@ -73,7 +75,7 @@ export function CoverageBar({
       <TooltipContent>
         <p className="font-medium">
           {known
-            ? tl({ zh: "覆盖率", en: "Coverage" }) + `: ${pct?.toFixed(1)}%`
+            ? tl({ zh: "覆盖率", en: "Coverage" }) + `: ${display}`
             : tl({ zh: "覆盖率未计算", en: "Coverage not computed" })}
         </p>
         <p className="mt-1">
@@ -82,12 +84,12 @@ export function CoverageBar({
         {typeof missingSessions === "number" && typeof expectedSessions === "number" && (
           <p className="mt-1">
             {lang === "zh"
-              ? `缺口 ${missingSessions} / 期望 ${expectedSessions} 交易日`
-              : `Gaps ${missingSessions} / expected ${expectedSessions} sessions`}
+              ? `缺口 ${missingSessions} / 期望 ${expectedSessions}`
+              : `Missing ${missingSessions} / expected ${expectedSessions}`}
           </p>
         )}
         <p className="mt-1 text-muted-foreground">
-          {tl({ zh: "数值由服务端计算,前端不自算。", en: "Computed server-side; the UI never derives it." })}
+          {tl({ zh: "覆盖率按原发布或同步批次的范围统计。", en: "Coverage uses the original release or batch scope." })}
         </p>
       </TooltipContent>
     </Tooltip>

@@ -96,6 +96,26 @@ beforeEach(() => {
 });
 
 describe("任务中心页", () => {
+  it.each([
+    ["succeeded", "查看回测结果 #87", "/backtest?history=87"],
+    ["running", "跟踪原回测任务", "/backtest?job=BJ-TEST000000000001"],
+  ] as const)("从 %s 回测直达现有结果或任务", async (status, label, href) => {
+    const job = makeJob({ kind: "backtest_run", status, result_ref: status === "succeeded" ? "87" : null });
+    vi.mocked(api.listJobs).mockResolvedValue(listResult([job]));
+    renderWithProviders(<Jobs />, [`/jobs?job=${job.job_id}`]);
+    expect(await screen.findByRole("link", { name: label })).toHaveAttribute("href", href);
+    expect(api.startFlamegraph).not.toHaveBeenCalled();
+    expect(api.cancelJob).not.toHaveBeenCalled();
+  });
+
+  it("无效的回测结果引用不生成可点击链接", async () => {
+    const job = makeJob({ kind: "backtest_run", status: "succeeded", result_ref: "87&job=BJ-other" });
+    vi.mocked(api.listJobs).mockResolvedValue(listResult([job]));
+    renderWithProviders(<Jobs />, [`/jobs?job=${job.job_id}`]);
+    await screen.findByText("87&job=BJ-other");
+    expect(screen.queryByRole("link", { name: /查看回测结果/ })).toBeNull();
+  });
+
   it("深链可读当前列表外的归档任务，并链接到关联证据", async () => {
     const archived = makeJob({ archived_at: "2026-08-16T08:10:00Z", status: "failed", error_summary: "工作器中断" });
     vi.mocked(api.listJobs).mockResolvedValue(listResult([]));

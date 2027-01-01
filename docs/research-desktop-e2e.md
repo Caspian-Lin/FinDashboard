@@ -27,6 +27,21 @@ uv sync --locked --all-packages --no-install-workspace
     -Msix C:/test/current.msix -EvidenceDirectory .tmp/tauri-evidence
 ```
 
+### 小规模发布的首轮研究
+
+Windows 原生研究版的 worker 和 [Docker 研究版](research-edition.md#构建与复测)沿用相同的 32 个标的门槛。行情主发布少于 32 个标的时，用进程内路径预建价格特征。达到 32 个时沿用原来的进程池设置。门槛按发布清单计数，不能按本次勾选的股票数推断。若启动 worker 时已设置 `FINBOARD_RESEARCH_PRICE_FEATURE_PROCESS_MIN_SYMBOLS`，沿用所给值。设为 0 可以恢复原门槛。独立的进程数为 0 时仍不启动进程池。通用源码配置保持不变。
+
+核对时分开报告启动、导入、排队、worker 与结果可读时间。先在隔离环境导入一次入门样例，保留实际运行的冻结 manifest、发布内容和数据版本。参照[研究运行性能复测](research/research-run-performance.md)，对同一底库制作独立副本，使用相同的 `--run-key` 和 `--cache-state uncontrolled`，将 `scripts.benchmark_research_run` 的 `--process-workers` 依次设为 4、0、0、4、4、0，后五轮都以首轮结果作 `--compare`。另用 `scripts.smoke_research_native` 验证包内 worker 的实际默认值和结果。不可把研究计算的耗时当作应用的启动耗时。
+
+2027-01-01 的 [#657](https://github.com/Caspian-Lin/FinDashboard/issues/657) 对照使用 Windows 11、PostgreSQL 16、入门样例的 8 只合成股票与 1 个基准。两条计算路径各 3 轮。首决策计时到首个账本进度回调，端到端计时覆盖协调器执行。P95 按样本中相邻次序统计量线性插值，进程树 RSS 每 0.25 秒采样。样本很小，缓存未控制，结果仅描述本机这组输入。
+
+| 计算路径 | 首决策中位数 | 执行耗时中位数 / P95 | 各轮峰值 RSS 的中位数 | 每轮产物载荷 |
+|---|---:|---:|---:|---:|
+| 4 个进程 | 3.123 秒 | 3.371 / 3.629 秒 | 753.16 MiB | 81,103 字节 |
+| 进程内 | 0.198 秒 | 0.407 / 0.457 秒 | 164.92 MiB | 81,103 字节 |
+
+6 轮各 7 个决策，92 个产物的阶段、决策标识后缀及校验和逐项一致。冻结输入摘要为 `b3a7af1e97431e9b183314796969a87767f900aadbd6805b5768daccde768a0d`，结果摘要为 `1c6537f2639edd00927313c222ebc17499c7f04479d17283650fbd508b450813`。无实盘写入。未修改预取、分批、重试、账本或组合约束。
+
 ### 启停和卸载性能复测
 
 附加 `-PreserveAndReinstall` 覆盖从管理台保留卸载、同渠道重装并读回研究工件，再彻底卸载。安装时间从调用部署开始至当前用户注册到目标版本。管理台时间从应用进程启动至主题控件可操作。首次启动和已有库重启分别记录启动点击到 HTTP 网关就绪、迁移及恢复耗时、状态文件就绪。工作台从点击打开到 WebView2 读出课题空态或已保存的样例课题。停服务从点击至监听关闭及本实例子进程退出分别计时。两种卸载从点击确认至注册移除及目录状态符合预期。

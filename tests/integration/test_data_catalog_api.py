@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -10,10 +10,12 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from finboard_api.deps import get_db_session
 from finboard_api.routes.data_catalog import router
+from finboard_app.config import Settings
+from finboard_backtest.feature_snapshot_jobs import FeatureSnapshotJobManager
 from finboard_data.datasets import CatalogDataset
 from finboard_data.releases import (
     ReleaseDatasetKind,
@@ -21,6 +23,10 @@ from finboard_data.releases import (
     ResearchDatasetRelease,
     default_execution_metadata,
 )
+from finboard_mcp.audit import AuditRecorder
+from finboard_mcp.context import McpAppContext
+from finboard_mcp.tools.data_catalog import data_catalog_presence
+from finboard_persistence import session_factory
 from finboard_persistence.dataset_release_repo import ResearchDatasetReleaseRepository
 from finboard_shared.types import (
     AssetClass,
@@ -164,6 +170,40 @@ async def test_catalog_instruments_and_presence(client: AsyncClient) -> None:
     assert resp.status_code == 200
     coverage = resp.json()
     assert coverage["symbols_with_gaps"] == 1
+
+
+async def test_presence_mcp_agrees_with_catalog_on_overlap_and_original_coverage(
+    client: AsyncClient,
+    _engine: AsyncEngine,  # noqa: PT019
+    readonly_mcp: Callable[[], None],
+) -> None:
+    readonly_mcp()
+    app = McpAppContext(
+        settings=Settings(),
+        session_maker=session_factory(_engine),
+        audit=AuditRecorder(),
+        engine=_engine,
+        feature_snapshot_jobs=FeatureSnapshotJobManager(),
+    )
+    code = "APIT509.SH"
+    for at, expected in (("2024-01-01", 0), ("2024-01-02", 1), ("2024-01-05", 1), ("2024-01-06", 0)):
+        resp = await client.get(
+            f"/api/data/catalog/instruments/{code}", params={"start": at, "end": at}
+        )
+        env = await data_catalog_presence(app, code=code, start=at, end=at)
+        assert env.status == "ok", env.error
+        assert resp.status_code == 200
+        body = resp.json()
+        assert env.data["total"] == body["total"] == expected
+        if expected:
+            assert len(env.data["items"]) == len(body["items"]) == 1
+            item = env.data["items"][0]
+            assert item["release_id"] == body["items"][0]["release_id"] == _RELEASE_ID
+            assert item["coverage_pct"] == body["items"][0]["coverage_pct"] == 0.75
+            assert (item["start_date"], item["end_date"]) == ("2024-01-02", "2024-01-05")
+    page = await data_catalog_presence(app, code=code, limit=1, offset=1)
+    assert page.data["total"] == 1
+    assert not page.data["items"]
 
 
 async def test_catalog_unknown_release_404(client: AsyncClient) -> None:

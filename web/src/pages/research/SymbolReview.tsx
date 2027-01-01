@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, LoaderCircle, Search } from "lucide-react";
 import { SymbolChart } from "@/components/research/SymbolChart";
 import { Gap, SourceLink, SymbolFundamentals } from "@/components/research/SymbolFundamentals";
@@ -10,6 +10,7 @@ import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useT } from "@/i18n";
+import { useReviewState } from "@/lib/data-navigation";
 import { queryString, shanghaiTime, symbolApi, symbolUrl, type SymbolReviewData } from "@/lib/symbol-review";
 
 function SymbolSearch({ release, date, showList }: {
@@ -87,9 +88,7 @@ function Review({ data, date, limit, onLimit }: {
 }) {
   const { tl, lang } = useT();
   const navigate = useNavigate();
-  const { state } = useLocation();
-  const originalStudy = typeof state?.opportunity === "string" && state.opportunity.startsWith("/research/opportunities?")
-    ? state.opportunity : null;
+  const origin = useReviewState();
   const source = data.sources.bars;
   const last = data.bars.at(-1);
   const target = date ?? shanghaiTime(data.as_of).slice(0, 10);
@@ -97,7 +96,9 @@ function Review({ data, date, limit, onLimit }: {
     && ["sse_main", "szse_main"].includes(source.listing_board);
   const adjustment = (key: string) => lang === "zh"
     ? ({ none: "不复权", qfq: "前复权", hfq: "后复权" }[key] ?? key) : key;
-  const chooseDay = (day: string) => navigate(symbolUrl(data.symbol, { release: source.release_id, date: day }));
+  const changeView = (release: string, day?: string | null) =>
+    navigate(symbolUrl(data.symbol, { release, date: day }), { state: origin });
+  const chooseDay = (day: string) => changeView(source.release_id, day);
   const unit = lang === "zh" ? ({ stock: "股", etf: "份", futures: "张", convertible: "张" }[source.instrument_type] ?? "") : "";
   const choices = data.releases.some((item) => item.release_id === source.release_id)
     ? data.releases : [source, ...data.releases];
@@ -126,7 +127,7 @@ function Review({ data, date, limit, onLimit }: {
               <span>{tl({ zh: "日线发布", en: "Daily release" })}</span>
               <select className="block h-9 w-72 max-w-full truncate rounded-md border bg-card px-2 text-sm" value={source.release_id}
                 title={source.release_id}
-                onChange={(event) => navigate(symbolUrl(data.symbol, { release: event.target.value, date }))}>
+                onChange={(event) => changeView(event.target.value, date)}>
                 {choices.map((item) => (
                   <option key={item.release_id} value={item.release_id}>
                     {adjustment(item.adjustment)} · {item.start_date} — {item.end_date}{choices.length > 1 ? " · " + item.release_id : ""}
@@ -140,7 +141,7 @@ function Review({ data, date, limit, onLimit }: {
                 if (event.target.value) chooseDay(event.target.value);
               }} />
             </label>
-            <Button variant="outline" onClick={() => navigate(symbolUrl(data.symbol, { release: source.release_id }))}>
+            <Button variant="outline" onClick={() => changeView(source.release_id)}>
               {tl({ zh: "最新", en: "Latest" })}
             </Button>
           </div>
@@ -158,11 +159,10 @@ function Review({ data, date, limit, onLimit }: {
         {data.run && <Button asChild size="sm" variant="outline">
           <Link to={symbolUrl(data.symbol, { release: source.release_id })}>{tl({ zh: "退出运行，查看后续走势", en: "Leave run to inspect later bars" })}</Link>
         </Button>}
-        {!data.run && mainBoard && last && (
+        {!data.run && !origin && mainBoard && last && (
           <Button variant="outline" size="sm" asChild>
-            <Link to={originalStudy ?? "/research/opportunities?" + queryString({ mode: "study", symbols: data.symbol, date: last.date })}
-              state={originalStudy ? { budget: state.budget } : null}>
-              {originalStudy ? tl({ zh: "返回原止盈复盘", en: "Return to study" }) : tl({ zh: "止盈复盘", en: "Take-profit study" })}
+            <Link to={"/research/opportunities?" + queryString({ mode: "study", symbols: data.symbol, date: last.date })}>
+              {tl({ zh: "止盈复盘", en: "Take-profit study" })}
             </Link>
           </Button>
         )}
@@ -223,6 +223,7 @@ function Review({ data, date, limit, onLimit }: {
 export default function SymbolReview() {
   const { tl } = useT();
   const [params] = useSearchParams();
+  const origin = useReviewState();
   const symbol = params.get("symbol");
   const date = params.get("date");
   const release = params.get("release");
@@ -238,13 +239,20 @@ export default function SymbolReview() {
   return (
     <PageContainer className="min-w-0 space-y-4">
       <PageHeader title={tl({ zh: "查股与复盘", en: "Symbol review" })} wrapActions
-        actions={<Button asChild variant="outline">
-          <Link to={run ? "/research/runs?" + queryString({ run, tab: "report", date, stage: "orders", symbol }) : sampleUrlForReturn(release, symbol, review.data?.as_of)}>
+        actions={<>
+        {!run && origin && <Button asChild variant="outline">
+          <Link to={origin.opportunity} state={{ budget: origin.budget, account: origin.account }}>
             <ArrowLeft className="mr-2 size-4" />
+            {tl({ zh: "返回原止盈复盘", en: "Return to study" })}
+          </Link>
+        </Button>}
+        <Button asChild variant="outline">
+          <Link to={run ? "/research/runs?" + queryString({ run, tab: "report", date, stage: "orders", symbol }) : sampleUrlForReturn(release, symbol, review.data?.as_of)}>
+            {(run || !origin) && <ArrowLeft className="mr-2 size-4" />}
             {run ? tl({ zh: "返回决策复盘", en: "Back to decision" }) : release
               ? tl({ zh: "查看日线发布", en: "View release" }) : tl({ zh: "数据基座", en: "Data base" })}
           </Link>
-        </Button>} />
+        </Button></>} />
       {!run && <SymbolSearch key={symbol} release={release} date={date} showList={!symbol} />}
       {run && !symbol && <EmptyState title={tl({ zh: "请从运行复盘中选择标的。", en: "Select a symbol from the run report." })} />}
       {symbol && review.isPending && (

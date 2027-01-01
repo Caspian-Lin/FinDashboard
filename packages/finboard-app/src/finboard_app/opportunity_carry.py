@@ -1,4 +1,4 @@
-"""Read-only, bounded re-ranking of an empty CNY 5,000 account against local releases."""
+"""Read-only re-ranking of a cash-only account against local releases."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_app.opportunity_comparison import CAPITALS, prior_outcomes
 from finboard_app.opportunity_ranking import RankingCache
 from finboard_app.opportunity_study import (
     BUSY,
@@ -24,12 +25,13 @@ from finboard_app.opportunity_study import (
     Row,
     _release,
     resolve,
+    single_report,
 )
 from finboard_app.single_account_metrics import entry_reference
 from finboard_backtest.opportunity_data import Sample, eligible_stock
 from finboard_backtest.single_account import INITIAL
 from finboard_backtest.single_durability import income_rule, income_signals, minimum_yield
-from finboard_backtest.single_market import assemble_market
+from finboard_backtest.single_market import ANCHORS, assemble_market
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import DatasetReleaseError
 from finboard_persistence.models import ResearchDatasetReleaseModel as Release
@@ -41,11 +43,14 @@ RANKING = RankingCache(income_rule(), policy=POLICY, minimum=5)
 class CarryScan(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     as_of: date | None = None
+    budget: int = Field(default=int(INITIAL), strict=True)
     releases: tuple[Key, Key, Key, Key] | None = None
     offset: int = Field(0, ge=0, lt=10000, strict=True)
 
     @model_validator(mode="after")
     def page(self) -> CarryScan:
+        if self.budget not in CAPITALS:
+            raise ValueError("opportunity_unsupported_capital")
         if self.offset and (self.offset % PAGE or not self.releases or self.as_of is None):
             raise ValueError("opportunity_page_scope")
         if self.releases and len(set(self.releases)) != 4:
@@ -60,7 +65,7 @@ async def resolve_carry(session: AsyncSession, q: CarryScan) -> Anchors:
             mode="scan",
             as_of=q.as_of,
             releases=q.releases[:3] if q.releases else None,
-            budget=int(INITIAL),
+            budget=q.budget,
             sessions=20,
             target=5,
             offset=q.offset,
@@ -82,8 +87,8 @@ async def resolve_carry(session: AsyncSession, q: CarryScan) -> Anchors:
         await session.execute(
             query.order_by(
                 Release.end_date.desc(),
-                Release.published_at.desc(),
                 Release.symbol_count.desc(),
+                Release.published_at.desc(),
                 Release.release_id,
             ).limit(1)
         )
@@ -119,8 +124,12 @@ def rank_page(root: Path, q: CarryScan, anchors: Anchors, now: datetime) -> Row:
         floor = minimum_yield(market, end.year)
     except ValueError as exc:
         raise ValueError("opportunity_dividend_history") from exc
-    hits = income_signals(market, len(market.days) - 1, floor, INITIAL, 1, sample.bars.release_id)
-    key = hashlib.sha256(json.dumps([POLICY, anchors, str(end), universe]).encode()).hexdigest()
+    hits = income_signals(market, len(market.days) - 1, floor, q.budget, 1, sample.bars.release_id)
+    # Preserve legacy receipts at ¥5,000. Pages from other balances must never interleave.
+    identity: list[object] = [POLICY, anchors, str(end), universe]
+    if q.budget != INITIAL:
+        identity.append(q.budget)
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     ranking = RANKING.record(
         key, offset=q.offset, total=len(universe), size=PAGE, scanned=len(stocks), hits=hits
     )
@@ -128,14 +137,19 @@ def rank_page(root: Path, q: CarryScan, anchors: Anchors, now: datetime) -> Row:
         first = ranking["top"][0]
         name, exact = name_at_decision(sample.bars.instrument(first["symbol"]), end)
         ranking["reference"] = entry_reference(
-            first, INITIAL, income_rule().target, name=name if exact else None
+            first, q.budget, income_rule().target, name=name if exact else None
+        )
+        ranking["prior"] = (
+            prior_outcomes(single_report("carry", budget=q.budget), end, first["symbol"])
+            if dict(anchors) == ANCHORS
+            else {"status": "different_releases"}
         )
     offset = q.offset + len(stocks)
     return {
         "policy": POLICY,
         "as_of": str(end),
         "age_days": (now.date() - end).days,
-        "budget": INITIAL,
+        "budget": float(q.budget),
         "empty_start": True,
         "verified": False,
         "scanned": len(stocks),

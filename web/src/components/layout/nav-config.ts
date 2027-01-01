@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldAlert,
   SlidersHorizontal,
+  Target,
   TestTube,
   TrendingUp,
   Wrench,
@@ -85,6 +86,8 @@ export const researchTools: ResearchTool[] = [
 ];
 
 const topicNav: NavItem = { to: "/research/topics", label: { zh: "课题", en: "Topics" }, icon: BookOpen };
+const opportunityNav: NavItem = { to: "/research/opportunities", label: { zh: "选股与目标价", en: "Stocks & targets" }, icon: Target };
+const backtestNav: NavItem = { to: "/backtest", label: { zh: "探索回测", en: "Exploratory backtest" }, icon: TrendingUp };
 const dataNav: NavItem = { to: "/data", label: { zh: "数据基座", en: "Data Base" }, icon: Database };
 const jobsNav: NavItem = { to: "/jobs", label: { zh: "任务与审计", en: "Tasks & audit" }, icon: ListTodo };
 const liveNav: NavItem = { to: "/live", label: { zh: "实盘", en: "Live trading" }, icon: Activity, restricted: true };
@@ -104,9 +107,8 @@ export const livePages: NavItem[] = [
 ];
 
 export function primaryNavigation(researchEdition: boolean): NavItem[] {
-  return researchEdition
-    ? [topicNav, dataNav, jobsNav, settingsNav]
-    : [topicNav, dataNav, jobsNav, liveNav, settingsNav];
+  const research = [topicNav, opportunityNav, backtestNav, dataNav, jobsNav];
+  return researchEdition ? [...research, settingsNav] : [...research, liveNav, settingsNav];
 }
 
 export function availableResearchTools(researchEdition: boolean): ResearchTool[] {

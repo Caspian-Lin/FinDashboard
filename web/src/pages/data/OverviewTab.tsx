@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
 import { ArrowRight, Database, FolderClock, Gauge, ListTodo, Settings2, Wrench } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { useT } from "@/i18n";
 import type { LocalizedText } from "@/i18n";
 import type { CatalogEntry } from "@/lib/data-catalog";
 import { statusHint } from "@/lib/data-labels";
-import { dataHref } from "@/lib/data-links";
+import { dataHref, dataOrigin } from "@/lib/data-links";
 import { formatDateTime, timeAgo } from "@/lib/utils";
 import type { DataTabProps } from "./DataBase";
 
@@ -31,15 +31,50 @@ const STATUS_SUMMARY: {
 ];
 
 /** 概览:状态卡 + 全局缺口摘要 + 最近发布 + 快捷入口 + 课题数据视图。 */
-export function OverviewTab({ entries, entriesLoading, entriesError, entriesErrorMessage, reload, params, setParams }: DataTabProps) {
-  const { tl, lang } = useT();
-  const [topicInput, setTopicInput] = React.useState(() => params.get("topic") ?? "");
+export function OverviewTab(props: DataTabProps) {
+  const { params, setParams } = props;
+  const { tl } = useT();
   const topicId = params.get("topic");
+  const [topicInput, setTopicInput] = React.useState(topicId ?? "");
+  React.useEffect(() => setTopicInput(topicId ?? ""), [topicId]);
+  return (
+    <div className="min-w-0 space-y-5">
+      {topicId && <TopicDataCard topicId={topicId} />}
+      <CatalogOverview {...props} />
+      <form
+        className="flex flex-wrap items-end gap-3 border-t pt-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const next = topicInput.trim();
+          setParams({ topic: next || null, ...(next !== topicId ? { fromRun: null } : {}) });
+        }}
+        aria-label={tl({ zh: "课题数据视图查询", en: "Topic data scope lookup" })}
+      >
+        <div className="min-w-0 space-y-1.5">
+          <Label htmlFor="data-topic-input">{tl({ zh: "课题 ID", en: "Topic ID" })}</Label>
+          <Input id="data-topic-input" value={topicInput}
+            onChange={(event) => setTopicInput(event.target.value)}
+            placeholder="RT-..." className="w-72 max-w-full font-mono" />
+        </div>
+        <Button type="submit" variant="outline" disabled={!topicInput.trim()}>
+          {tl({ zh: "查看数据范围", en: "Show data scope" })}
+        </Button>
+        {topicId && (
+          <Button type="button" variant="ghost" onClick={() => setParams({ topic: null, fromRun: null })}>
+            {tl({ zh: "清除", en: "Clear" })}
+          </Button>
+        )}
+        <Link className="inline-flex min-h-10 items-center text-sm text-primary underline underline-offset-4" to="/research/topics">
+          {tl({ zh: "从课题列表查找", en: "Find a topic" })}
+        </Link>
+      </form>
+    </div>
+  );
+}
 
-  React.useEffect(() => {
-    setTopicInput(topicId ?? "");
-  }, [topicId]);
-
+function CatalogOverview({ entries, entriesLoading, entriesError, entriesErrorMessage, reload, params }: DataTabProps) {
+  const { tl, lang } = useT();
+  const origin = dataOrigin(params);
   const counts = React.useMemo(() => {
     const map: Record<string, number> = {};
     for (const entry of entries) map[entry.status] = (map[entry.status] ?? 0) + 1;
@@ -68,7 +103,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
         (entry) =>
           entry.status !== "usable" ||
           entry.warnings.length > 0 ||
-          (entry.coverage_pct !== null && entry.coverage_pct < 0.995),
+          entry.coverage_pct === null || entry.coverage_pct < 1,
       )
       .sort((a, b) => {
         const bySeverity = (severity[a.status] ?? 9) - (severity[b.status] ?? 9);
@@ -91,19 +126,19 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
 
   const quickLinks: { href: string; label: LocalizedText; description: LocalizedText; icon: React.ReactNode }[] = [
     {
-      href: dataHref({ tab: "datasets" }),
+      href: dataHref({ ...origin, tab: "datasets" }),
       label: { zh: "数据集目录", en: "Datasets" },
       description: { zh: "按数据集 / 状态 / 来源筛选并下钻详情", en: "Filter and drill into dataset detail" },
       icon: <Database className="h-4 w-4" />,
     },
     {
-      href: dataHref({ tab: "sync" }),
+      href: dataHref({ ...origin, tab: "sync" }),
       label: { zh: "同步与发布", en: "Sync & Publish" },
       description: { zh: "同步状态、发布与共享补数", en: "Sync status, publishing, and shared backfill" },
       icon: <FolderClock className="h-4 w-4" />,
     },
     {
-      href: dataHref({ tab: "tech" }),
+      href: dataHref({ ...origin, tab: "tech" }),
       label: { zh: "技术详情", en: "Tech detail" },
       description: { zh: "质量、分区、批次、单位、复权、PIT 与 manifest", en: "Quality, partitions, batches, units, PIT, manifest" },
       icon: <Wrench className="h-4 w-4" />,
@@ -146,13 +181,18 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
         icon={<Database className="h-8 w-8" />}
         title={tl({ zh: "目录为空", en: "Empty catalog" })}
         description={tl({
-          zh: "尚未登记任何数据集。检查后端 /api/data/catalog 是否可达。",
-          en: "No datasets are registered. Check that /api/data/catalog is reachable.",
+          zh: "尚未登记数据集。可先在同步与发布页查看数据包导入方式。",
+          en: "No datasets registered. Open Sync & Publish to check data import options.",
         })}
         action={
-          <Button variant="outline" size="sm" onClick={reload}>
-            {tl({ zh: "重试", en: "Retry" })}
-          </Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button asChild variant="outline" size="sm">
+              <Link to={dataHref({ ...origin, tab: "sync" }) + "#release-bundles"}>
+                {tl({ zh: "导入研究数据", en: "Import research data" })}
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" onClick={reload}>{tl({ zh: "重试", en: "Retry" })}</Button>
+          </div>
         }
       />
     );
@@ -165,7 +205,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
           {STATUS_SUMMARY.map((item) => {
             const count = (counts as Record<string, number>)[item.status] ?? 0;
             const filterStatus =
-              item.status === "other" ? null : item.status === "usable" ? null : item.status;
+              item.status === "other" ? null : item.status;
             return (
               <Card key={item.status}>
                 <CardContent className="flex items-center justify-between gap-3 pt-5">
@@ -175,7 +215,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
                   </div>
                   {filterStatus ? (
                     <Button asChild variant="ghost" size="sm">
-                      <Link to={dataHref({ tab: "datasets", status: filterStatus })} aria-label={tl({ zh: `筛选 ${tl(item.label)}`, en: `Filter ${tl(item.label)}` })}>
+                      <Link to={dataHref({ ...origin, tab: "datasets", status: filterStatus })} aria-label={tl({ zh: `筛选 ${tl(item.label)}`, en: `Filter ${tl(item.label)}` })}>
                         <ArrowRight className="h-4 w-4" />
                       </Link>
                     </Button>
@@ -195,7 +235,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
             })}{" "}
             <Link
               className="text-primary underline underline-offset-2"
-              to={dataHref({ tab: "datasets", status: "unknown" })}
+              to={dataHref({ ...origin, tab: "datasets", status: "unknown" })}
             >
               {tl({ zh: "查看", en: "View" })}
             </Link>
@@ -216,7 +256,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
               </CardDescription>
             </div>
             <Button asChild variant="ghost" size="sm">
-              <Link to={dataHref({ tab: "datasets" })}>{tl({ zh: "全部", en: "All" })}</Link>
+              <Link to={dataHref({ ...origin, tab: "datasets" })}>{tl({ zh: "全部", en: "All" })}</Link>
             </Button>
           </CardHeader>
           <CardContent>
@@ -224,8 +264,8 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
               <EmptyState
                 title={tl({ zh: "没有可见缺口", en: "No visible gaps" })}
                 description={tl({
-                  zh: "全部数据集都有可用发布且覆盖完整。",
-                  en: "Every dataset has a usable release and full coverage.",
+                  zh: "当前目录摘要未报告缺口，仍需预检具体标的和日期。",
+                  en: "No gaps reported in this summary. Check the exact symbols and dates before a run.",
                 })}
               />
             ) : (
@@ -234,7 +274,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
                   <li key={entry.key} className="flex flex-wrap items-center gap-2 py-2 text-sm">
                     <Link
                       className="min-w-0 truncate font-medium text-primary underline underline-offset-2"
-                      to={dataHref({ tab: "datasets", dataset: entry.key })}
+                      to={dataHref({ ...origin, tab: "datasets", dataset: entry.key })}
                     >
                       {lang === "zh" ? entry.title : entry.title_en}
                     </Link>
@@ -244,7 +284,13 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
                       denominator={entry.denominator}
                       className="ml-auto w-32"
                     />
-                    <span className="w-full text-xs text-muted-foreground">
+                    {entry.release && entry.coverage_pct !== null && entry.coverage_pct < 1 && (
+                      <Link className="inline-flex min-h-9 items-center text-xs text-primary underline underline-offset-2"
+                        to={dataHref({ ...origin, tab: "datasets", dataset: entry.key, release: entry.release.release_id, missing: "1" })}>
+                        {tl({ zh: "查看缺失记录", en: "Inspect missing records" })}
+                      </Link>
+                    )}
+                    <span className="w-full break-words text-xs text-muted-foreground">
                       {entry.warnings[0] ?? statusHint(entry.status, lang)}
                     </span>
                   </li>
@@ -258,7 +304,10 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
           <CardHeader>
             <CardTitle className="text-base">{tl({ zh: "最近发布", en: "Recent releases" })}</CardTitle>
             <CardDescription>
-              {tl({ zh: "按发布时间倒序;点击进入发布详情。", en: "Newest first; click to open release detail." })}
+              {tl({
+                zh: "按发布时间倒序。发布窗口内仍可能缺失部分标的或日期。",
+                en: "Sorted by publication time. Some symbols or dates may be missing within a release window.",
+              })}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -266,21 +315,31 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
               <EmptyState
                 title={tl({ zh: "尚无发布", en: "No releases yet" })}
                 description={tl({
-                  zh: "先同步数据,再在「同步与发布」发起冻结发布。",
-                  en: "Sync data first, then create a frozen release from Sync & Publish.",
+                  zh: "导入已有研究数据包，或先同步数据再发布。",
+                  en: "Import a data bundle, or sync and publish your data.",
                 })}
               />
             ) : (
               <ul className="divide-y divide-border">
                 {recent.map((entry) => (
                   <li key={entry.key} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                    <span className="font-mono text-xs">{entry.release.release_id}</span>
-                    <Badge variant="secondary">{lang === "zh" ? entry.title : entry.title_en}</Badge>
-                    <span className="text-xs text-muted-foreground">
-                      {formatDateTime(entry.release.published_at)} · {timeAgo(entry.release.published_at, lang)}
-                    </span>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <Badge variant="secondary">{lang === "zh" ? entry.title : entry.title_en}</Badge>
+                        <span className="break-words text-xs text-muted-foreground">
+                          {entry.release.source}{entry.key === "bars" && ` · ${entry.release.adjustment}`}
+                        </span>
+                      </div>
+                      <p className="font-medium tabular-nums">
+                        {tl({ zh: "发布窗口", en: "Release window" })} {entry.release.start_date} → {entry.release.end_date}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {tl({ zh: "发布于", en: "Published" })} {formatDateTime(entry.release.published_at)} · {timeAgo(entry.release.published_at, lang)}
+                      </p>
+                      <p className="break-all font-mono text-xs text-muted-foreground">{entry.release.release_id}</p>
+                    </div>
                     <Button asChild variant="ghost" size="sm" className="ml-auto">
-                      <Link to={dataHref({ tab: "datasets", dataset: entry.key, release: entry.release.release_id })}>
+                      <Link to={dataHref({ ...origin, tab: "datasets", dataset: entry.key, release: entry.release.release_id })}>
                         {tl({ zh: "查看", en: "Open" })}
                       </Link>
                     </Button>
@@ -296,7 +355,7 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
         <CardHeader>
           <CardTitle className="text-base">{tl({ zh: "快捷入口", en: "Quick links" })}</CardTitle>
           <CardDescription>
-            {tl({ zh: "现有同步 / 发布 / 任务入口保持可达;本页只做导航。", en: "Existing sync, publish, and job entry points stay reachable; this page only navigates." })}
+            {tl({ zh: "查找已有数据、导入数据包或查看任务进度。", en: "Find existing data, import bundles or track jobs." })}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -321,42 +380,6 @@ export function OverviewTab({ entries, entriesLoading, entriesError, entriesErro
         </CardContent>
       </Card>
 
-      <form
-        className="flex flex-wrap items-end gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setParams({ topic: topicInput.trim() || null });
-        }}
-        aria-label={tl({ zh: "课题数据视图查询", en: "Topic data scope lookup" })}
-      >
-        <div className="space-y-1.5">
-          <Label htmlFor="data-topic-input">{tl({ zh: "课题 ID", en: "Topic ID" })}</Label>
-          <Input
-            id="data-topic-input"
-            value={topicInput}
-            onChange={(event) => setTopicInput(event.target.value)}
-            placeholder="RT-..."
-            className="w-72 max-w-full font-mono"
-            aria-describedby="data-topic-hint"
-          />
-        </div>
-        <Button type="submit" variant="outline">
-          {tl({ zh: "查看数据范围", en: "Show data scope" })}
-        </Button>
-        {topicId && (
-          <Button type="button" variant="ghost" onClick={() => setParams({ topic: null })}>
-            {tl({ zh: "清除", en: "Clear" })}
-          </Button>
-        )}
-        <p id="data-topic-hint" className="w-full text-xs text-muted-foreground">
-          {tl({
-            zh: "课题详情页也会展示同一张卡片(只读,不写课题)。",
-            en: "The research topic page shows the same card (read-only; never writes the topic).",
-          })}
-        </p>
-      </form>
-
-      <TopicDataCard topicId={topicId} />
     </div>
   );
 }

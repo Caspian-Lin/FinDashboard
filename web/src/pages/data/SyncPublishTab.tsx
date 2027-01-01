@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { DataLink as Link } from "@/components/data/DataLink";
 import type { ReactNode } from "react";
 import { FolderClock, HardDriveDownload, ListTodo, Settings2, UploadCloud } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +10,7 @@ import { StatusPill } from "@/components/data/StatusPill";
 import { useT } from "@/i18n";
 import type { LocalizedText } from "@/i18n";
 import { statusHint } from "@/lib/data-labels";
-import { dataHref } from "@/lib/data-links";
+import { dataHref, dataOrigin } from "@/lib/data-links";
 import { formatDateTime } from "@/lib/utils";
 import type { DataTabProps } from "./DataBase";
 import { ReleaseBundlePanel } from "./ReleaseBundlePanel";
@@ -33,6 +33,8 @@ export function SyncPublishTab({
 }: DataTabProps) {
   const { tl, lang } = useT();
   const topicId = params.get("topic");
+  const origin = dataOrigin(params);
+  const showRequestFirst = Boolean(topicId || origin.fromRun || origin.opportunity || params.get("backfill") || params.get("lookup"));
 
   // 目录未就绪时不能渲染「全部数据集均处于可研究状态」这类健康文案:
   // 首加载(entries=[]+loading)与 500(entries=[])都会走到 pending.length===0。
@@ -44,22 +46,22 @@ export function SyncPublishTab({
       href: "/settings",
       label: { zh: "同步计划与预算设置", en: "Sync plan & budget settings" },
       description: {
-        zh: "市场/资产范围、来源优先级与调度时间的唯一保存位置(#525 设置总入口)",
-        en: "The only place to save market/asset scope, source priority, and schedules (#525)",
+        zh: "配置市场、资产范围、来源优先级与调度时间",
+        en: "Configure markets, asset scope, source priority and schedules",
       },
       icon: <Settings2 className="h-4 w-4" />,
     },
     {
-      href: dataHref({ tab: "datasets", view: "ops", sub: "bars" }),
+      href: dataHref({ ...origin, tab: "datasets", view: "ops", sub: "bars" }),
       label: { zh: "行情拉取与发布向导", en: "Market fetch & release wizard" },
       description: {
-        zh: "批量下载、质量修复、冻结发布(旧操作面板原样保留)",
-        en: "Bulk download, quality repair, frozen release (legacy panel, unchanged)",
+        zh: "批量下载、质量修复与冻结发布",
+        en: "Bulk downloads, quality repair and frozen releases",
       },
       icon: <HardDriveDownload className="h-4 w-4" />,
     },
     {
-      href: dataHref({ tab: "datasets", view: "ops", sub: "metrics" }),
+      href: dataHref({ ...origin, tab: "datasets", view: "ops", sub: "metrics" }),
       label: { zh: "研究数据集同步", en: "Research dataset sync" },
       description: {
         zh: "每日指标 / 财务指标 / 三表 / 分红 / 可转债的批次与发布",
@@ -84,6 +86,10 @@ export function SyncPublishTab({
 
   return (
     <div className="space-y-4">
+      {showRequestFirst && <BackfillRequestCard
+        key={JSON.stringify([origin, params.get("lookup"), params.get("lookupStart"), params.get("lookupEnd")])}
+        topicId={topicId}
+      />}
       <ReleaseBundlePanel entries={entries} onImported={reload} />
       <Alert>
         <FolderClock className="h-4 w-4" />
@@ -108,9 +114,15 @@ export function SyncPublishTab({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {pending.length === 0 ? (
+            {entries.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                {tl({ zh: "全部数据集均处于可研究状态。", en: "Every dataset is currently usable." })}
+                {tl({ zh: "目录为空，暂无可核对的同步状态。请先导入数据或查看分类操作。", en: "No catalog entries to check yet. Import data or open Operations." })}
+              </p>
+            ) : pending.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {origin.opportunity
+                  ? tl({ zh: "目录状态可用，仍需核对实际发布、交易日和标的覆盖。", en: "Check the exact releases, trading calendar and symbol coverage before screening." })
+                  : tl({ zh: "全部数据集均处于可研究状态。", en: "Every dataset is currently usable." })}
               </p>
             ) : (
               <ul className="divide-y divide-border">
@@ -118,7 +130,7 @@ export function SyncPublishTab({
                   <li key={entry.key} className="flex flex-wrap items-center gap-2 py-2 text-sm">
                     <Link
                       className="font-medium text-primary underline underline-offset-2"
-                      to={dataHref({ tab: "datasets", dataset: entry.key })}
+                      to={dataHref({ ...origin, tab: "datasets", dataset: entry.key })}
                     >
                       {lang === "zh" ? entry.title : entry.title_en}
                     </Link>
@@ -143,9 +155,9 @@ export function SyncPublishTab({
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">{tl({ zh: "既有入口", en: "Existing entry points" })}</CardTitle>
+            <CardTitle className="text-base">{tl({ zh: "数据准备", en: "Data preparation" })}</CardTitle>
             <CardDescription>
-              {tl({ zh: "本阶段不迁移写操作,只保证可达。", en: "Writes are not migrated in this phase; only kept reachable." })}
+              {tl({ zh: "按数据类型选择操作或查看既有任务。", en: "Choose an operation or inspect an existing job." })}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -171,7 +183,7 @@ export function SyncPublishTab({
         </Card>
       </div>
 
-      <BackfillRequestCard key={topicId ?? "global"} topicId={topicId} />
+      {!showRequestFirst && <BackfillRequestCard key="global" topicId={null} />}
     </div>
   );
 }

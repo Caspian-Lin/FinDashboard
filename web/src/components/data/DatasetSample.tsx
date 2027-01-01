@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { useT } from "@/i18n";
+import { useReviewState } from "@/lib/data-navigation";
 import { shanghaiTime, symbolApi, symbolUrl } from "@/lib/symbol-review";
 
 interface Props {
@@ -19,6 +20,7 @@ interface Props {
 /** 按字段纵排，把真实值和口径摆在一起。样例仅在可见的抽屉按需读取。 */
 export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease }: Props) {
   const { tl, lang } = useT();
+  const review = useReviewState();
   const [filter, setFilter] = useState("");
   const [ordinal, setOrdinal] = useState(0);
   const query = useQuery({
@@ -27,7 +29,15 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
     staleTime: 120_000,
     retry: false,
   });
-  const sample = query.data;
+  // A malformed sample should leave the release header, coverage and retry action usable.
+  const data = query.data;
+  const invalid = query.isSuccess && (
+    !data?.source || data.source.release_id !== release || (symbol && data.source.symbol !== symbol)
+    || !Array.isArray(data.fields) || !Array.isArray(data.rows)
+    || data.fields.some((field) => typeof field?.key !== "string" || typeof field.label !== "string")
+    || data.rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))
+  );
+  const sample = invalid || query.isError ? undefined : data;
   const source = sample?.source;
   const needle = filter.trim().toLowerCase();
   const fields = sample?.fields
@@ -45,6 +55,13 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
         )}
       </div>
       {query.isPending && <LoadingState rows={3} />}
+      {invalid && <ErrorState
+        message={tl({
+          zh: "样例格式异常或与所选发布、标的不符。可重试，或继续核对下方发布信息。",
+          en: "Invalid sample or mismatched release or symbol. Retry, or check the release details below.",
+        })}
+        onRetry={() => void query.refetch()}
+      />}
       {query.isError && <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />}
       {source && sample && (
         <>
@@ -68,7 +85,7 @@ export function DatasetSample({ release, symbol, asOf, reviewUrl, onOpenRelease 
               </Button>
             ) : source.kind === "bars" && (
               <Button variant="outline" size="sm" asChild>
-                <Link to={symbolUrl(source.symbol, { release, date: asOf ? shanghaiTime(asOf).slice(0, 10) : undefined })}>
+                <Link state={review} to={symbolUrl(source.symbol, { release, date: asOf ? shanghaiTime(asOf).slice(0, 10) : undefined })}>
                   {tl({ zh: "查看日线与财务", en: "Chart and financials" })}<ArrowUpRight className="ml-1 size-4" />
                 </Link>
               </Button>

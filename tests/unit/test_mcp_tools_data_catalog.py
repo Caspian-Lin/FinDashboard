@@ -5,7 +5,7 @@
 
 * dataclass → dict 序列化(release / batch / entry / instrument / presence /
   reference),``Decimal`` 一律 ``float``,日期/时间 ISO 字符串;
-* ``register(mcp)`` 精确暴露 5 个只读工具(其余工具不在本模块注册);
+* ``register(mcp)`` 精确暴露目录只读工具(其余工具不在本模块注册);
 * 入参防御性收敛(limit 1..500 / offset>=0 / q 截断)与未知 dataset/status
   的 ``invalid_argument``;
 * ``CatalogError`` 映射(``release_not_found`` → ``not_found``,其余 →
@@ -31,6 +31,7 @@ from finboard_backtest.data_catalog.contracts import (
     CoverageReport,
     DatasetDetail,
     InstrumentPage,
+    PresencePage,
     ReferencePage,
 )
 from finboard_backtest.feature_snapshot_jobs import FeatureSnapshotJobManager
@@ -296,6 +297,7 @@ class TestSerializers:
 _EXPECTED_TOOLS = {
     "finboard_data_catalog_list",
     "finboard_data_catalog_get",
+    "finboard_data_catalog_presence",
     "finboard_data_coverage_get",
     "finboard_dataset_release_instruments",
     "finboard_dataset_release_references",
@@ -317,14 +319,16 @@ class _FakeMCPServer:
 
 
 class TestRegister:
-    def test_registers_exactly_five_readonly_tools(self) -> None:
+    def test_registers_readonly_catalog_tools(self) -> None:
         fake = _FakeMCPServer()
         catalog_tools.register(cast("MCPServer", fake))
         assert set(fake.tools) == _EXPECTED_TOOLS
-        assert len(fake.tools) == 5
         for name, description in fake.tools.items():
             assert "只读" in description, name
-            assert "1..500" in description or "无分页" in description, name
+            if name == "finboard_data_catalog_presence":
+                assert "1..200" in description
+            else:
+                assert "1..500" in description or "无分页" in description, name
             assert "不触发 dataset_sync" in description, name
 
 
@@ -450,6 +454,69 @@ class TestCoverage:
         assert env.error is not None
         assert env.error.kind == "not_found"
         assert "REL-X" in env.error.message
+
+
+class TestInstrumentPresence:
+    async def test_returns_exact_code_and_original_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        page = PresencePage(
+            code="000001.SZ", items=(_presence(),), total=2, warnings=("有索引缺失",)
+        )
+        service = _fake_service(find_instrument_presence=page)
+        monkeypatch.setattr(catalog_tools, "_service", lambda session: service)
+        app = _make_app()
+        env = await catalog_tools.data_catalog_presence(
+            app, code=" 000001.sz ", start="2024-01-04", end="2024-01-04", limit=501, offset=-1
+        )
+        assert env.status == "ok", env.error
+        service.find_instrument_presence.assert_awaited_once_with(
+            "000001.SZ", start=date(2024, 1, 4), end=date(2024, 1, 4), limit=200, offset=0
+        )
+        assert env.data == {
+            "code": "000001.SZ", "total": 2, "offset": 0, "limit": 200,
+            "warnings": ["有索引缺失"], "items": [catalog_tools._presence_to_dict(_presence())],
+        }
+        assert env.data["items"][0]["start_date"] == "2024-01-02"
+        assert env.data["items"][0]["coverage_pct"] == 0.75
+        assert app.audit.records[0].tool_name == "finboard.data_catalog.presence"
+
+    async def test_preserves_case_and_returns_empty_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        page = PresencePage(code="cu2505.SHF", items=(), total=0)
+        service = _fake_service(find_instrument_presence=page)
+        monkeypatch.setattr(catalog_tools, "_service", lambda session: service)
+        env = await catalog_tools.data_catalog_presence(_make_app(), code=page.code)
+        service.find_instrument_presence.assert_awaited_once_with(
+            page.code, start=None, end=None, limit=50, offset=0
+        )
+        assert env.status == "ok"
+        assert env.data["total"] == 0
+        assert env.data["items"] == []
+        assert env.data["warnings"] == []
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"code": " "}, {"code": "bad/code"}, {"code": "x" * 65},
+            {"code": "TEST", "start": "2024-02-30"}, {"code": "TEST", "end": "20250101"},
+            {"code": "TEST", "start": "2024-02-29", "end": "2024-01-01"},
+            {"code": "TEST", "offset": 2**63},
+        ],
+    )
+    async def test_rejects_invalid_requests_before_loading_indexes(
+        self, args: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service = MagicMock()
+        monkeypatch.setattr(catalog_tools, "_service", service)
+        app = _make_app()
+        env = await catalog_tools.data_catalog_presence(app, **args)
+        assert env.status == "error"
+        assert env.error is not None
+        assert env.error.kind == "invalid_argument"
+        service.assert_not_called()
+        assert len(app.audit.records) == 1
 
 
 class TestReleaseInstruments:

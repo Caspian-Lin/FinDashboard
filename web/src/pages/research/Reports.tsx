@@ -250,7 +250,7 @@ export default function Reports() {
     const next = new URLSearchParams(params);
     next.delete("run");
     next.delete("session");
-    for (const key of ["date", "stage", "offset", "symbol"]) next.delete(key);
+    for (const key of ["date", "stage", "offset", "symbol", "period_from", "period_to", "cash_basis", "annual"]) next.delete(key);
     if (value === "simulation") next.set("source", "simulation");
     else next.delete("source");
     if (id) next.set(value === "simulation" ? "session" : "run", id);

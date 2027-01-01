@@ -3,6 +3,14 @@
 本文件记录 `finboard-mcp` 包的 MCP 工具分阶段扩展计划。每个阶段对应一个 issue,
 按研究流程顺序(数据 → 因子 → 策略 → 回测 → 模拟 → portfolio)推进。
 
+## 同期参照与研究工作台 (#657)
+
+- `finboard_opportunity_single` 增加 D 的五档本金、按年和近期对照、选股时已知平仓记录，以及低频策略的连续账户比较。用 `flat_interval` 分页核对 D 区间初空仓的独立记录、连续账户和同等市值重算。[计算与限制](../../docs/research/rounds/2027-01-01-opportunity-review/report.md)
+- 正式研究报告的 `finboard_run_diagnostics(view="capital")` 按冻结决策对照三档资金的可执行性。单列缺失、解除与新增阻塞，保留首次受阻日期供 `finboard_run_day` 继续复核。无撮合或重算。
+- `finboard_opportunity_carry_scan` 的分页与排名按本金隔离。`finboard_opportunities` 支持独立目标价试算、五档预算对比、整手预算区间与下一手的成本、自填卖价的净盈亏与达标差额、分期净达标及跟踪进度。
+- `finboard_run_diagnostics(view="performance")` 与 `finboard_backtest_history_get(include_performance=true)` 按同一估值区间对照冻结基准与现金参照。
+- `finboard_data_catalog_presence` 通过逐标的索引反查发布。以上均使用 `research.read`，不启动研究或变更账户。
+
 ## 多因子单持仓复核 (#647)
 
 #655 复用 `finboard_opportunity_single(study="selective")`，按组只读查询[5 万元低频单持仓比较](../../docs/research/rounds/2026-12-18-selective/report.md)。同时核对扣费达标、分段、空仓、资金回撤与长时间未恢复的风险。B1 附全部决定日。限已用历史的探索。

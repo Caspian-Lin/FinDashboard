@@ -275,6 +275,14 @@ export const catalogApi = {
   },
   release: (releaseId: string) =>
     fetchJSON<CatalogRelease>(`/data/catalog/releases/${encodeURIComponent(releaseId)}`),
+  presence: (
+    code: string,
+    params: { start?: string; end?: string; limit: number; offset: number },
+    signal?: AbortSignal,
+  ) => fetchJSON<PresencePage>(
+    `/data/catalog/instruments/${encodeURIComponent(code)}?${query(params)}`,
+    { signal },
+  ),
   releaseInstruments: (
     releaseId: string,
     params?: {
@@ -314,6 +322,8 @@ export const CATALOG_DATASET_LABELS: Record<string, { zh: string; en: string }> 
   convertible_metrics: { zh: "可转债指标", en: "Convertible metrics" },
   income_statements: { zh: "利润表", en: "Income statements" },
   industry_memberships: { zh: "历史行业成员", en: "Historical industry membership" },
+  equity_execution_daily: { zh: "股票日频执行约束", en: "Equity daily execution constraints" },
+  corporate_actions: { zh: "股票公司行动", en: "Equity corporate actions" },
   balance_sheets: { zh: "资产负债表", en: "Balance sheets" },
   cashflow_statements: { zh: "现金流量表", en: "Cashflow statements" },
   dividends: { zh: "分红送股", en: "Dividends" },

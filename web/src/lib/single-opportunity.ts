@@ -2,6 +2,13 @@ import { ApiError, fetchJSON } from "@/lib/api";
 import type { RankedPool, Rate } from "@/lib/opportunities";
 
 export type SingleStudy = "carry" | "original";
+export const capitalLevels = [5000, 10000, 50000, 100000, 200000];
+
+/** Only a fresh visit uses the same starting balance as the low-frequency study. */
+export function openingCapital(params: URLSearchParams) {
+  if (params.has("capital")) return Number(params.get("capital"));
+  return params.has("study") || params.has("date") ? 5000 : 50000;
+}
 
 export function studyFrom(params: URLSearchParams): SingleStudy {
   const study = params.get("study");
@@ -9,10 +16,84 @@ export function studyFrom(params: URLSearchParams): SingleStudy {
   return study === "original" || (!study && params.has("date")) ? "original" : "carry";
 }
 
-export function studyLink(study: SingleStudy, date: string, watch = false) {
+export function studyLink(study: SingleStudy, date: string, watch = false, budget = 5000, review?: URLSearchParams, rankDate = "") {
   const params = new URLSearchParams({ mode: "single", study, date });
   if (watch) params.set("watch", "1");
+  if (budget !== 5000) params.set("capital", String(budget));
+  for (const key of ["interval", "index", "basis"]) {
+    const value = review?.get(key);
+    if (value && value.length <= 24) params.set(key, value);
+  }
+  if (watch && rankDate) params.set("rankDate", rankDate);
   return "/research/opportunities?" + params;
+}
+
+export interface ReviewWindow {
+  anchor: string; end: string; net: number; drawdown: number;
+  indices: Record<string, Rate>;
+  exposure?: { mean_weight: number; indices: Record<string, Rate> };
+  cash: { demand: Rate; treasury: Rate };
+  closed: number; won: number; confirmed: number; met: number; met_on_cash?: number;
+}
+
+export interface CapitalSummary {
+  budget: number; net: number; recent: number; drawdown: number; stress: number;
+  signals: number; fees: number; closed: number; met: number; met_on_cash?: number; issues: number;
+  execution: {
+    bought: number; below_min_commission: number; mean_unspent: Rate; fee_per_turnover: Rate;
+    days_with_lot_exclusions: number; excluded_stock_days: number; budget_skips: number;
+    fills?: number; minimum_charged?: number; minimum_premium?: number;
+  };
+}
+
+export interface ComparisonReport {
+  version: string; release: string; checksum: string; cash_version: string;
+  windows: Record<string, ReviewWindow>;
+  capital_options?: CapitalSummary[];
+  flat_start?: FlatStarts;
+}
+
+interface StartOutcome {
+  net: number; drawdown: number; closed: number; met: number; met_on_cash: number; fees: number;
+}
+export interface FlatStart extends StartOutcome {
+  anchor: string; end: string; continuous_opening: number; continuous_holding: string | null;
+  ending_equity: number; first_entry: string | null; first_symbol: string | null;
+  open: boolean; skipped: number; won: number; confirmed: number;
+  mean_unspent: Rate; fills: number; minimum_charged: number;
+  exposure: NonNullable<ReviewWindow["exposure"]>;
+  equal_opening: StartOutcome & { open: boolean; ending_equity: number };
+  capital_options: (StartOutcome & { budget: number })[];
+}
+export interface FlatStarts {
+  budget: number; version: string; starts_sha256: string; windows: Record<string, FlatStart>;
+}
+export interface FlatTrade {
+  symbol: string; status: string; day: string; entry_day: string | null; confirmed: string | null;
+  entry: number | null; qty: number; exit_day: string | null; exit_price: number | null;
+  fees: Rate; net: Rate; profit: Rate; cash_before: number; invested: Rate;
+}
+interface FlatPage {
+  budget: number; interval: string; version: string; basis: string; starts_sha256: string;
+  verified: boolean; flat: FlatStart; total: number; next_offset: number | null; trades: FlatTrade[];
+}
+
+export async function flatTrades(starts: FlatStarts, interval: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ budget: String(starts.budget), interval });
+  const page = await fetchJSON<FlatPage>("/research/opportunities/single/flat?" + query, { signal });
+  const expected = starts.windows[interval];
+  if (page?.basis !== "flat" || page.verified !== false || page.version !== starts.version ||
+      page.budget !== starts.budget || page.interval !== interval || page.starts_sha256 !== starts.starts_sha256 ||
+      !expected || page.flat?.anchor !== expected.anchor || page.flat?.end !== expected.end ||
+      page.flat?.net !== expected.net || page.next_offset !== null || !Array.isArray(page.trades) ||
+      page.total !== page.trades.length ||
+      page.trades.filter(r => r.status === "closed").length !== expected.closed ||
+      page.trades.some(r => r.day < expected.anchor || r.day > expected.end ||
+        (r.entry_day && (r.entry_day <= r.day || r.entry_day > expected.end)) ||
+        (r.exit_day && (!r.entry_day || r.exit_day < r.entry_day || r.exit_day > expected.end)))) {
+    throw new Error("flat_period_mismatch");
+  }
+  return page.trades;
 }
 
 interface Performance {
@@ -40,7 +121,17 @@ export interface SingleStats extends Performance {
   by_year?: Record<string, { wins: number; closed: number; return: number }>;
 }
 
+interface PriorCounts {
+  closed: number; met: number; profitable: number; last_exit: string | null; worst_net: Rate;
+}
+
+export type PriorOutcomes = {
+  status: "observed"; day: string; symbol: string; target: number; recent_start: string;
+  recent: PriorCounts; same_symbol: PriorCounts;
+} | { status: "different_releases" | "outside_ledger" };
+
 export interface Ranking {
+  prior?: PriorOutcomes;
   day: string;
   pool: number;
   top: RankedPool["top"];
@@ -63,6 +154,7 @@ export interface SingleTrade extends Ranking {
 }
 
 export interface SingleReport {
+  comparison?: ComparisonReport;
   version: string;
   verified: boolean;
   historical_passed?: boolean;
@@ -92,20 +184,31 @@ export interface SingleReport {
   watch?: Ranking & { budget: number; reference?: EntryReference };
 }
 
-export async function singleReport(study: SingleStudy) {
+export async function singleReport(study: SingleStudy, budget = 5000) {
   const path = "/research/opportunities/single";
+  if (!capitalLevels.includes(budget) || (study === "original" && budget !== 5000)) {
+    throw new Error("unsupported_capital");
+  }
+  const extra = budget === 5000 ? "" : "&budget=" + budget;
   let data: SingleReport;
   try {
-    data = await fetchJSON<SingleReport>(study === "carry" ? path + "?study=carry" : path);
+    data = await fetchJSON<SingleReport>(study === "carry" ? path + "?study=carry" + extra : path);
   } catch (error) {
     // Older services may reject a study argument, or ignore it and return O.
     if (study !== "carry" || !(error instanceof ApiError) || ![400, 404, 422].includes(error.status)) throw error;
     data = await fetchJSON<SingleReport>(path);
   }
   if (!data?.selected || !["O", "D"].includes(data.selected.id) ||
+      (data.budget !== budget && !(data.budget === 5000 && !data.comparison)) ||
       (study === "original" && data.selected.id !== "O") || !data.baseline || !data.latest ||
       ![data.trades, data.equity, data.factors, data.validation, data.gaps].every(Array.isArray)) {
     throw new Error("missing_single_report");
+  }
+  const starts = data.comparison?.flat_start;
+  if (starts && (data.selected.id !== "D" || starts.budget !== data.budget ||
+      !starts.starts_sha256 || Object.entries(data.comparison!.windows).some(([name, w]) =>
+        starts.windows[name]?.anchor !== w.anchor || starts.windows[name]?.end !== w.end))) {
+    throw new Error("flat_period_mismatch");
   }
   return data;
 }

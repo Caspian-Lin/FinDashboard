@@ -18,11 +18,27 @@ from urllib.parse import urlencode
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from finboard_app.opportunity_comparison import (
+    attach_prior,
+    capital_ledger,
+    comparison,
+    flat_period,
+)
 from finboard_app.opportunity_ranking import SCAN_RANKS
-from finboard_app.single_account_metrics import enrich_single
+from finboard_app.opportunity_targets import (
+    TARGET_BUDGET_LIMIT,
+    CostModel,
+    benchmark_openings,
+    budget_case,
+    compare_target_budgets,
+    observed_progress,
+    target_quote,
+    target_review,
+)
+from finboard_app.single_account_metrics import attach_terms, enrich_single
 from finboard_backtest.opportunities import (
     COST,
     POLICY,
@@ -33,7 +49,7 @@ from finboard_backtest.opportunities import (
     independent,
     summary,
 )
-from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, eligible_stock
+from finboard_backtest.opportunity_data import CLOCK, KINDS, Sample, Tape, Vector, eligible_stock
 from finboard_backtest.single_rank import RankSignal
 from finboard_backtest.strategy_spec.universe_precheck import name_at_decision
 from finboard_data.releases import (
@@ -59,19 +75,33 @@ ROUTE = "/research/opportunities"
 
 class OpportunityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["evidence", "study", "scan"] = "evidence"
+    mode: Literal["evidence", "study", "scan", "target"] = "evidence"
     symbols: tuple[Stock, ...] = Field(default=(), max_length=20)
     as_of: date | None = None
     follow_until: date | Literal["latest"] | None = None
     follow_releases: tuple[Key, Key, Key] | None = None
     releases: tuple[Key, Key, Key] | None = None
-    budget: int = Field(5000, ge=1, le=500000, strict=True)
+    budget: int = Field(5000, ge=1, le=TARGET_BUDGET_LIMIT, strict=True)
     sessions: Literal[5, 10, 20] = 10
     target: int = Field(5, ge=1, le=30, strict=True)
     offset: int = Field(0, ge=0, le=100000, strict=True)
+    entry_cents: int | None = Field(default=None, ge=1, le=100000000, strict=True)
+    exit_cents: int | None = Field(default=None, ge=1, le=100000000, strict=True)
+    cost_model: CostModel | None = None
 
     @model_validator(mode="after")
     def scope(self) -> OpportunityRequest:
+        if self.mode == "target":
+            if (
+                self.entry_cents is None
+                or self.cost_model is None
+                or self.as_of
+                or self.releases
+                or self.sessions != 10
+            ):
+                raise ValueError("opportunity_target_scope")
+        elif self.entry_cents is not None or self.exit_cents is not None or self.cost_model is not None:
+            raise ValueError("opportunity_target_scope")
         if (self.mode == "study") != bool(self.symbols) or len(set(self.symbols)) != len(
             self.symbols
         ):
@@ -96,8 +126,16 @@ class OpportunityRequest(BaseModel):
         return self
 
 
-def single_report(study: str = "original") -> Row:
+def single_report(study: str = "original", *, budget: int = 5000) -> Row:
     """Frozen read model. No mutable cache or work dispatched by a page view."""
+    if budget != 5000:
+        if study != "carry":
+            raise ValueError("opportunity_unsupported_capital")
+        account = capital_ledger(budget)
+        attach_terms(account, account.pop("first_name"))
+        account["comparison"] = comparison(str(budget))
+        attach_prior(account)
+        return account
     if study == "carry":
         filename, version = "single_carry_evidence.json", "single_carry_647_v1"
     elif study == "original":
@@ -109,6 +147,10 @@ def single_report(study: str = "original") -> Row:
     if report["version"] != version or report["verified"] is not False:
         raise ValueError("opportunity_unexpected_single_report")
     enrich_single(report, raw, study)
+    report["comparison"] = comparison(
+        str(budget) if study == "carry" else "original", source=(filename, raw)
+    )
+    attach_prior(report)
     return report
 
 
@@ -171,6 +213,10 @@ def _selective_page(offset: int, limit: int) -> Row:
     data: Row = json.loads(raw)
     records = data.pop("records")
     stop = offset + limit
+    for row in records[offset:stop]:
+        row["comparison"] = comparison(
+            "selective_" + row["id"], source=("selective_evidence.json", raw)
+        )
     return {
         **data,
         "records": records[offset:stop],
@@ -185,11 +231,39 @@ def _selective_page(offset: int, limit: int) -> Row:
     }
 
 
+def selective_report() -> Row:
+    """Public projection of the same bounded, immutable research records used by MCP."""
+    data = _selective_page(0, 30)
+    if data["next_offset"] is not None:
+        raise ValueError("opportunity_selective_limit")
+    records = []
+    for row in data["records"]:
+        summary = {k: row[k] for k in ("id", "name", "sessions", "comparison", "ledger_sha256")}
+        for key in ("account", "early", "recent", "double_cost"):
+            summary[key] = {
+                k: row[key][k] for k in (
+                    "start", "end", "signals", "completed", "profitable", "touched", "confirmed",
+                    "net_20", "net_20_wilson", "total_return", "max_drawdown", "skipped", "open",
+                )
+            }
+        records.append(summary)
+    return {**data, "records": records}
+
+
 def single_page(
-    day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original"
+    day: str | None = None, offset: int = 0, limit: int = 3, *, study: str = "original",
+    budget: int | None = None, flat_interval: str | None = None,
 ) -> Row:
     if offset < 0 or offset > 10000 or not 1 <= limit <= 10 or (day and offset):
         raise ValueError("opportunity_single_page")
+    if flat_interval is not None:
+        if study != "carry" or day is not None:
+            raise ValueError("opportunity_start_interval")
+        return flat_period(
+            5000 if budget is None else budget, flat_interval, offset=offset, limit=limit
+        )
+    if budget is not None and study not in ("carry", "original"):
+        raise ValueError("opportunity_unsupported_capital")
     if study == "selective":
         if day is not None:
             raise ValueError("opportunity_selective_frozen")
@@ -198,7 +272,7 @@ def single_page(
         if day is not None:
             raise ValueError("opportunity_large_move_frozen")
         return _large_move_page(offset, limit)
-    data = single_report(study)
+    data = single_report(study, budget=5000 if budget is None else budget)
     rows = data.pop("trades")
     curve = data.pop("equity")
     data.pop("validation")
@@ -215,6 +289,8 @@ def single_page(
         "extended": sum(bool(t.get("extensions")) for t in closed),
     }
     params = {"mode": "single", "study": study}
+    if budget is not None and budget != 5000:
+        params["capital"] = str(budget)
     if day is not None:
         value = next((q["value"] for q in curve if q["day"] == day), None)
         if value is None:
@@ -266,36 +342,63 @@ async def resolve(session: AsyncSession, q: OpportunityRequest) -> Anchors:
         query = query.where(Release.release_id.in_(q.releases))
     if q.as_of:
         query = query.where(Release.start_date <= q.as_of, Release.end_date >= q.as_of)
-    rows = await session.execute(
-        query.order_by(
-            Release.end_date.desc(),
-            Release.published_at.desc(),
-            Release.symbol_count.desc(),
-            Release.release_id,
-        ).limit(64)
-    )
-    headers = rows.all()
-    unknown = [rid for rid, digest, _ in headers if (rid, digest) not in _KINDS]
-    if unknown:
-        kinds = await session.execute(
-            select(
-                Release.release_id,
-                Release.release_checksum,
-                Release.manifest["dataset_kind"].as_string(),
-            ).where(Release.release_id.in_(unknown))
-        )
-        if len(_KINDS) > 256:
-            known = {(rid, digest) for rid, digest, _ in headers}
-            for old in list(_KINDS):
-                if old not in known:
-                    _KINDS.pop(old, None)
-        for rid, digest, kind in kinds:
-            _KINDS[rid, digest] = kind or "bars"
+    query = query.order_by(Release.end_date.desc())
+    if not q.releases:
+        # A narrow backfill with the same end date must not displace a broader
+        # scan release or one covering the requested stocks. Never change dates
+        # to improve coverage, and never change the caller's frozen identities.
+        day = q.as_of if q.as_of is not None else Release.end_date
+        # A one-day patch cannot supply even 21 calendar days. The actual
+        # session count and remaining coverage are still checked in Sample.
+        query = query.order_by((Release.start_date <= day - timedelta(days=20)).desc())
+        if q.symbols:
+            matched = (
+                select(func.count(Instrument.code))
+                .where(
+                    Instrument.release_id == Release.release_id,
+                    Instrument.code.in_(q.symbols),
+                    Instrument.ready.is_(True),
+                    Instrument.start_date <= day,
+                    Instrument.end_date >= day,
+                )
+                .correlate(Release)
+                .scalar_subquery()
+            )
+            query = query.order_by(
+                matched.desc(), Release.published_at.desc(), Release.symbol_count.desc()
+            )
+        else:
+            query = query.order_by(Release.symbol_count.desc(), Release.published_at.desc())
+    query = query.order_by(Release.release_id)
     found: dict[str, tuple[str, str]] = {}
-    for rid, digest, has_clock in headers:
-        kind = _KINDS.get((rid, digest))
-        if kind in KINDS and (kind != "bars" or has_clock):
-            found.setdefault(kind, (rid, digest))
+    # Stream a consistent set of headers. 64 is a fetch size, never the
+    # number of releases beyond which a valid dataset disappears.
+    stream = await session.stream(query.execution_options(yield_per=64))
+    try:
+        async for headers in stream.partitions(64):
+            known = {(rid, digest): _KINDS.get((rid, digest)) for rid, digest, _ in headers}
+            unknown = [rid for (rid, _), kind in known.items() if not kind]
+            if unknown:
+                kinds = await session.execute(
+                    select(
+                        Release.release_id,
+                        Release.release_checksum,
+                        Release.manifest["dataset_kind"].as_string(),
+                    ).where(Release.release_id.in_(unknown))
+                )
+                for rid, digest, kind in kinds:
+                    known[rid, digest] = kind or "bars"
+                if len(_KINDS) + len(unknown) > 256:
+                    _KINDS.clear()
+                _KINDS.update({k: v for k, v in known.items() if v})
+            for rid, digest, has_clock in headers:
+                kind = known[rid, digest]
+                if kind is not None and kind in KINDS and (kind != "bars" or has_clock):
+                    found.setdefault(kind, (rid, digest))
+            if len(found) == len(KINDS):
+                break
+    finally:
+        await stream.close()
     if not all(k in found for k in KINDS):
         raise LookupError("opportunity_release_missing")
     result = tuple(found[k] for k in KINDS)
@@ -331,7 +434,9 @@ def number(value: float) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
+def _review(
+    t: Tape, p: Plan, rule: str, *, scan: bool, openings: Vector | None = None
+) -> Row | None:
     f = features(t, p)
     flags = f.mask(rule)
     if scan and not flags[-1]:
@@ -371,6 +476,15 @@ def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
     if scan:
         return result
 
+    result["target_review"] = target_review(t.days, scored, p.target, openings, budget=p.budget)
+    if hit:
+        result["flat_open"] = target_quote(
+            entry_cents=round(float(price) * 100),
+            budget=p.budget,
+            target=p.target,
+            cost_model="screen",
+        )
+
     # Paired counterfactuals for this stock, never substituted for the market-wide evidence.
     closed = scored["status"] == "closed"
     result["hold_win_rate"] = float((scored["hold"][closed] > 0).mean()) if closed.any() else None
@@ -401,6 +515,7 @@ def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
             {
                 "day": session(day),
                 "status": str(scored["status"][j]),
+                "observed": observed_progress(t, scored, j, p),
                 "entry": entry,
                 "entry_day": session(day + 1) if entry is not None else None,
                 "shares": int(scored["shares"][j]),
@@ -411,6 +526,7 @@ def _review(t: Tape, p: Plan, rule: str, *, scan: bool) -> Row | None:
                 "exit_price": number(t.opening[sale]) if sale >= 0 else None,
                 "net": number(scored["net"][j]),
                 "hold": number(scored["hold"][j]),
+                **budget_case(scored, j, p),
             }
         )
     return result
@@ -436,13 +552,16 @@ def _follow(t: Tape, updated: Tape, p: Plan) -> Row:
 
     return {
         "status": str(event["status"][0]),
+        "observed": observed_progress(updated, event, 0, p),
         "entry": number(event["entry"][0]),
+        "shares": int(event["shares"][0]),
         "target": number(event["target"][0]),
         "exit_day": session("exit"),
         "touch": session("touch"),
         "confirmation": session("confirm"),
         "net": number(event["net"][0]),
         "hold": number(event["hold"][0]),
+        **budget_case(event, 0, p),
     }
 
 
@@ -463,6 +582,7 @@ def inspect_sample(
     rows: list[Row] = []
     missing: list[str] = []
     rid = sample.bars.release_id
+    openings = None if scan else benchmark_openings(sample)
 
     def review(code: str) -> tuple[Tape | None, Row | None]:
         try:
@@ -471,7 +591,7 @@ def inspect_sample(
             if str(exc) == "opportunity_main_board_only" or isinstance(exc, ReleaseCapabilityError):
                 return None, None
             raise
-        row = _review(tape, plan, rule, scan=scan)
+        row = _review(tape, plan, rule, scan=scan, openings=openings)
         return tape, row
 
     # Map preserves page order. Thread count and input batch are both capped.
@@ -511,6 +631,7 @@ def inspect_sample(
                     )
             if future is not None and row["matched"]:
                 row["follow"] = _follow(tape, future.read(code), plan)
+                row.pop("flat_open", None)
             rows.append(row)
     releases = [sample.bars, sample.metrics, sample.execution]
     keys = [r.release_id for r in releases]
@@ -620,6 +741,13 @@ def study(
 
 
 async def opportunities(session: AsyncSession, q: OpportunityRequest) -> Row:
+    if q.mode == "target":
+        if q.entry_cents is None or q.cost_model is None:
+            raise ValueError("opportunity_target_scope")
+        return compare_target_budgets(
+            entry_cents=q.entry_cents, budget=q.budget, target=q.target, cost_model=q.cost_model,
+            exit_cents=q.exit_cents,
+        )
     if q.mode == "evidence":
         return evidence()
     anchors = await resolve(session, q)

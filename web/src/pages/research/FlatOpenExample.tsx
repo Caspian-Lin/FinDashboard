@@ -1,8 +1,9 @@
 import { price } from "@/lib/opportunities";
 import type { EntryReference } from "@/lib/single-opportunity";
 import { useText } from "./opportunity-labels";
+import { TargetCalculator } from "./TargetCalculator";
 
-export function FlatOpenExample({ example, first }: { example?: EntryReference; first?: string }) {
+export function FlatOpenExample({ example, first, budget = 5000 }: { example?: EntryReference; first?: string; budget?: number }) {
   const t = useText();
   if (!example || example.symbol !== first || example.filled !== false ||
       example.basis !== "if_next_open_equals_close" || !example.qty || example.target == null || example.fees == null) return null;
@@ -16,5 +17,7 @@ export function FlatOpenExample({ example, first }: { example?: EntryReference; 
       `预计买入费用 ¥${price(example.fees)}。此处未成交，开盘价变化需重算。买入后最早下一交易日收盘确认，再于下一可卖开盘尝试退出。`,
       `Estimated entry costs ¥${price(example.fees)}. No fill is recorded. Recalculate at the opening price. Confirm from the next session’s close and attempt to exit at the next tradable open.`,
     )}</p>
+    <TargetCalculator key={[first, example.entry, budget].join("-")} close={example.entry}
+      budget={budget} target={5} costModel="single" />
   </div>;
 }

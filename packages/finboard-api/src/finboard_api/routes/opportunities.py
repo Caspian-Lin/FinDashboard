@@ -7,15 +7,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_api.deps import get_db_session
 from finboard_app.opportunity_carry import CarryScan, scan_carry
-from finboard_app.opportunity_study import OpportunityRequest, opportunities, single_report
+from finboard_app.opportunity_comparison import flat_period
+from finboard_app.opportunity_study import (
+    OpportunityRequest,
+    opportunities,
+    selective_report,
+    single_report,
+)
 
 router = APIRouter(prefix="/api/research/opportunities", tags=["research-opportunities"])
 
 
 @router.get("/single")
-def single(study: Literal["carry", "original"] = "original") -> dict[str, Any]:
+def single(study: Literal["carry", "original"] = "original", budget: int = 5000) -> dict[str, Any]:
     """One precomputed history, no all-market scan on the request path."""
-    return single_report(study)
+    try:
+        return single_report(study, budget=budget)
+    except ValueError as exc:
+        if str(exc) == "opportunity_unsupported_capital":
+            raise HTTPException(422, str(exc)) from exc
+        raise
+
+
+@router.get("/single/flat")
+def flat(budget: int, interval: str) -> dict[str, Any]:
+    """Interval-specific D fills, kept separate from the continuous account."""
+    try:
+        return flat_period(budget, interval)
+    except ValueError as exc:
+        if str(exc) in {"opportunity_unsupported_capital", "opportunity_start_interval"}:
+            raise HTTPException(422, str(exc)) from exc
+        raise
+
+
+@router.get("/selective")
+def selective() -> dict[str, Any]:
+    """Compact account comparisons without ranking variants by their outcomes."""
+    return selective_report()
 
 
 @router.post("")

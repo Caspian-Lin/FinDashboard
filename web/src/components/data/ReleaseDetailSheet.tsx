@@ -1,7 +1,8 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { DatasetSample } from "@/components/data/DatasetSample";
+import { ReviewLink } from "@/components/data/DataLink";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -15,15 +16,15 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { CoverageBar } from "@/components/data/CoverageBar";
 import { Pager } from "@/components/data/Pager";
 import { ReleaseReferencesPanel } from "@/components/data/ReleaseReferences";
 import { useT } from "@/i18n";
 import { catalogApi } from "@/lib/data-catalog";
+import { useReviewState } from "@/lib/data-navigation";
 import { symbolUrl } from "@/lib/symbol-review";
-import { RELEASE_KIND_DATASET, dataHref } from "@/lib/data-links";
+import { RELEASE_KIND_DATASET, dataHref, dataOrigin, opportunityCutoff, pageOffset } from "@/lib/data-links";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 
 const INSTRUMENT_PAGE = 20;
@@ -38,21 +39,38 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
   const { tl, lang } = useT();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [filter, setFilter] = React.useState("");
+  const review = useReviewState();
+  const topic = params.get("topic");
+  const filter = params.get("releaseQ")?.trim().slice(0, 64) ?? "";
   const sample = React.useRef<HTMLDivElement>(null);
   const symbol = params.get("symbol") || undefined;
-  const asOf = params.get("as_of") || undefined;
+  const asOf = params.get("as_of") || opportunityCutoff(params);
   const reviewUrl = symbol && params.has("review_date")
     ? symbolUrl(symbol, { run: params.get("review_run"), date: params.get("review_date"), release: params.get("review_release") })
     : undefined;
-  const [missingOnly, setMissingOnly] = React.useState(false);
-  const [offset, setOffset] = React.useState(0);
+  const missingOnly = params.get("missing") === "1";
+  const offset = pageOffset(params.get("releaseOffset"), INSTRUMENT_PAGE);
+  const indexFirst = !symbol && Boolean(missingOnly || filter);
+  const showSample = React.useRef(false);
 
   React.useEffect(() => {
-    setOffset(0);
-    setMissingOnly(false);
-    setFilter("");
-  }, [releaseId]);
+    if (symbol && showSample.current) {
+      showSample.current = false;
+      sample.current?.focus();
+      sample.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [symbol]);
+
+  function setIndex(query: string, gaps: boolean, page = 0) {
+    const next = new URLSearchParams(params);
+    if (query) next.set("releaseQ", query);
+    else next.delete("releaseQ");
+    if (gaps) next.set("missing", "1");
+    else next.delete("missing");
+    if (page) next.set("releaseOffset", String(page));
+    else next.delete("releaseOffset");
+    setParams(next, { replace: true, state: review });
+  }
 
   const release = useQuery({
     queryKey: ["data-catalog", "release", releaseId],
@@ -90,6 +108,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
               en: "Examples come from this frozen release. Switch symbols to inspect fields, values and visibility times.",
             })}
           </SheetDescription>
+          <ReviewLink />
         </SheetHeader>
 
         {release.isLoading ? (
@@ -101,9 +120,9 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
             onRetry={() => release.refetch()}
           />
         ) : release.data ? (
-          <div className="mt-6 space-y-6">
-            <div ref={sample} tabIndex={-1}>
-              <DatasetSample key={release.data.release_id} release={release.data.release_id} symbol={symbol} asOf={asOf} reviewUrl={reviewUrl} />
+          <div className="mt-6 flex min-w-0 flex-col gap-6 [overflow-wrap:anywhere]">
+            {!indexFirst && <div ref={sample} tabIndex={-1}>
+              <DatasetSample key={JSON.stringify([release.data.release_id, symbol, asOf])} release={release.data.release_id} symbol={symbol} asOf={asOf} reviewUrl={reviewUrl} />
               <a className="mt-2 inline-block text-sm text-primary hover:underline" href="#release-instruments"
                 onClick={(event) => {
                   event.preventDefault();
@@ -111,7 +130,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 }}>
                 {tl({ zh: "查找其他标的样例", en: "Find another symbol" })}
               </a>
-            </div>
+            </div>}
             <section className="space-y-3" aria-label={tl({ zh: "发布头", en: "Release header" })}>
               <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                 <Field label={tl({ zh: "数据集", en: "Dataset" })} value={release.data.dataset_name} />
@@ -158,6 +177,16 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                {topic && release.data.release_checksum && release.data.version && (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to={"/research/topics?" + new URLSearchParams({
+                      topic, section: "timeline", citeRelease: release.data.release_id,
+                      citeVersion: release.data.version, citeChecksum: release.data.release_checksum,
+                    })}>
+                      {tl({ zh: "带回课题核验", en: "Verify in topic" })}
+                    </Link>
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"
@@ -166,7 +195,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                     // 跳到技术详情:URL 里去掉 release 后抽屉自然关闭。
                     // 不要在这里再调 onClose():它用当前(旧)render 的 params
                     // 重建 URL,会把刚写进去的 tab=tech 覆盖掉。
-                    navigate(dataHref({ tab: "tech", dataset: datasetKey }));
+                    navigate(dataHref({ tab: "tech", dataset: datasetKey, ...dataOrigin(params) }), { state: review });
                   }}
                   disabled={!datasetKey}
                 >
@@ -194,8 +223,8 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                   />
                   <p className="text-xs text-muted-foreground">
                     {tl({
-                      zh: `${coverage.data.symbols_with_gaps} 个标的含缺口 · 缺口交易日 ${coverage.data.missing_sessions} · 分母 ${coverage.data.denominator}`,
-                      en: `${coverage.data.symbols_with_gaps} symbols with gaps · ${coverage.data.missing_sessions} missing sessions · denominator ${coverage.data.denominator}`,
+                      zh: `${coverage.data.symbols_with_gaps} 个标的含缺口 · 缺失数 ${coverage.data.missing_sessions} · 分母 ${coverage.data.denominator}`,
+                      en: `${coverage.data.symbols_with_gaps} symbols with gaps · ${coverage.data.missing_sessions} missing records · denominator ${coverage.data.denominator}`,
                     })}
                   </p>
                   {coverage.data.warnings.length > 0 && (
@@ -209,7 +238,13 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
               ) : null}
             </section>
 
-            <section className="space-y-3" aria-label={tl({ zh: "逐标的索引", en: "Per-instrument index" })}>
+            <section className={indexFirst ? "order-first min-w-0 space-y-3" : "min-w-0 space-y-3"} aria-label={tl({ zh: "逐标的索引", en: "Per-instrument index" })}>
+              {indexFirst && <p className="text-xs leading-5 text-muted-foreground">
+                {tl({
+                  zh: "缺口筛选仅显示缺失数大于零的标的。标的就绪后可以查看样例。",
+                  en: "Missing only lists records with a positive missing count. Samples require a ready symbol.",
+                })}
+              </p>}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">
                   {tl({ zh: "逐标的索引", en: "Per-instrument index" })}
@@ -218,10 +253,7 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                   <Checkbox
                     id="release-missing-only"
                     checked={missingOnly}
-                    onCheckedChange={(value) => {
-                      setMissingOnly(value === true);
-                      setOffset(0);
-                    }}
+                    onCheckedChange={(value) => setIndex(filter, value === true)}
                   />
                   <Label htmlFor="release-missing-only" className="text-xs">
                     {tl({ zh: "仅看缺口", en: "Missing only" })}
@@ -230,14 +262,23 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
               </div>
               <form className="flex gap-2" onSubmit={(event) => {
                 event.preventDefault();
-                setFilter(String(new FormData(event.currentTarget).get("q") ?? "").trim());
-                setOffset(0);
+                setIndex(String(new FormData(event.currentTarget).get("q") ?? "").trim(), missingOnly);
               }}>
-                <Input id="release-instruments" name="q" type="search" maxLength={64}
+                <Input key={JSON.stringify([releaseId, filter])} defaultValue={filter} id="release-instruments" name="q" type="search" maxLength={64}
                   placeholder={tl({ zh: "代码或名称", en: "Code or name" })}
                   aria-label={tl({ zh: "搜索发布标的", en: "Search release symbols" })} />
                 <Button type="submit" variant="secondary">{tl({ zh: "查找", en: "Find" })}</Button>
               </form>
+              {(missingOnly || filter || offset > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="break-all text-muted-foreground">
+                    {filter && tl({ zh: "检索词 " + filter, en: "Search term " + filter })}
+                  </span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setIndex("", false)}>
+                    {tl({ zh: "清除标的筛选", en: "Clear symbol filters" })}
+                  </Button>
+                </div>
+              )}
               {instruments.isLoading ? (
                 <LoadingState rows={3} />
               ) : instruments.isError ? (
@@ -247,6 +288,11 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 />
               ) : (instruments.data?.items.length ?? 0) === 0 ? (
                 <EmptyState
+                  action={offset > 0 && (
+                    <Button variant="outline" size="sm" onClick={() => setIndex(filter, missingOnly)}>
+                      {tl({ zh: "返回标的首页", en: "First page of symbols" })}
+                    </Button>
+                  )}
                   title={tl({ zh: "没有匹配的标的", en: "No matching instruments" })}
                   description={tl({
                     zh: "该发布在当前过滤条件下没有逐标的明细。",
@@ -255,52 +301,42 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 />
               ) : (
                 <>
-                  <div className="overflow-hidden rounded-lg border border-border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>{tl({ zh: "标的", en: "Symbol" })}</TableHead>
-                          <TableHead>{tl({ zh: "覆盖", en: "Coverage" })}</TableHead>
-                          <TableHead>{tl({ zh: "缺/期望", en: "Missing" })}</TableHead>
-                          <TableHead>{tl({ zh: "状态", en: "Status" })}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {instruments.data?.items.map((item) => (
-                          <TableRow key={item.code}>
-                            <TableCell className="font-mono text-xs">
-                              <button type="button"
-                                className="min-h-9 text-left text-primary hover:underline disabled:text-muted-foreground"
-                                disabled={!item.ready || !item.row_count}
-                                onClick={() => {
-                                  const next = new URLSearchParams(params);
-                                  next.set("symbol", item.code);
-                                  setParams(next, { replace: true });
-                                  sample.current?.focus();
-                                  sample.current?.scrollIntoView?.({ block: "start" });
-                                }}>
-                                {item.code} {item.name} · {tl({ zh: "看样例", en: "Sample" })}
-                              </button>
-                            </TableCell>
-                            <TableCell>
-                              <CoverageBar coveragePct={item.coverage_pct} denominator={coverage.data?.denominator ?? ""} />
-                            </TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {item.missing_sessions}/{item.expected_sessions}
-                            </TableCell>
-                            <TableCell>
-                              <StatusBadge status={item.ready ? "ready" : "warning"} />
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
+                  <ul className="divide-y rounded-lg border">
+                    {instruments.data?.items.map((item) => (
+                      <li key={item.code} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-xs">
+                        <button type="button"
+                          className="min-h-11 w-full text-left text-sm text-primary hover:underline disabled:text-muted-foreground sm:min-h-9 sm:w-auto sm:flex-1"
+                          disabled={!item.ready || !item.row_count}
+                          onClick={() => {
+                            const next = new URLSearchParams(params);
+                            next.set("symbol", item.code);
+                            if (symbol === item.code) {
+                              sample.current?.focus();
+                              sample.current?.scrollIntoView?.({ block: "start" });
+                            } else {
+                              showSample.current = true;
+                              setParams(next, { replace: true, state: review });
+                            }
+                          }}>
+                          <span className="font-mono">{item.code}</span>{" "}{item.name} · {item.ready && item.row_count
+                            ? tl({ zh: "看样例", en: "Sample" })
+                            : tl({ zh: "暂无可用样例", en: "Sample unavailable" })}
+                        </button>
+                        <CoverageBar coveragePct={item.coverage_pct} denominator={coverage.data?.denominator ?? ""}
+                          missingSessions={item.missing_sessions} expectedSessions={item.expected_sessions}
+                          className="min-w-40 flex-1 sm:max-w-52" />
+                        <Badge className="whitespace-nowrap" variant={item.ready ? "success" : "warning"}>
+                          {item.ready ? tl({ zh: "已就绪", en: "Ready" }) : tl({ zh: "未就绪", en: "Not ready" })}
+                        </Badge>
+                        {!!item.issues?.length && <p className="w-full break-words text-warning">{item.issues.join(" / ")}</p>}
+                      </li>
+                    ))}
+                  </ul>
                   <Pager
                     total={instruments.data?.total ?? 0}
                     limit={INSTRUMENT_PAGE}
                     offset={offset}
-                    onChange={setOffset}
+                    onChange={(page) => setIndex(filter, missingOnly, page)}
                     disabled={instruments.isFetching}
                   />
                 </>
@@ -316,8 +352,8 @@ export function ReleaseDetailSheet({ releaseId, onClose }: ReleaseDetailSheetPro
                 {lang === "zh" ? "只读" : "read-only"}
               </Badge>
               {tl({
-                zh: "目录不触发同步或发布;写入口仍在「同步与发布」与旧操作面板。",
-                en: "The catalog never triggers sync or publish; write entry points remain in Sync & Publish.",
+                zh: "查看样例和覆盖情况不会触发同步或发布。",
+                en: "Inspecting samples and coverage does not start a sync or publish a release.",
               })}
             </div>
           </div>
