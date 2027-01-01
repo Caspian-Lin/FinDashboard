@@ -53,6 +53,7 @@ def register(mcp: MCPServer) -> None:
         description=(
             "D 连续分红。用本机已登记数据按空仓复排,每页 80 只。"
             "budget 为 5000(默认)、10000、50000、100000、200000 元之一,分页必须同档。"
+            "未指定发布时优先最新截止日,同日优先覆盖范围大的发布。"
             "续页原样传 as_of、4 个 releases,offset 取 next_offset。只在末页 ranking.complete 时展示前三。"
             "ranking.reference 按次日平开假设试算首选股数和目标。仅研究,无独立验证,没有下单能力。"
         ),
@@ -127,6 +128,7 @@ def register(mcp: MCPServer) -> None:
             "手动做多研究。evidence 看历史,study 传 1-20 个沪深主板代码,scan 每页 80 只。"
             "保持 releases、as_of、参数和 next_offset。只在末页 ranking.complete 时引用 C 筛选 F 排名。"
             "study 的 target_review 按观察日分全期、近 365 日和此前,净达标率只看完成退出。"
+            "默认按最新截止日解析,同日优先覆盖更多所查代码或更大扫描范围。显式发布不替换。"
             "各段按含费投入,另读 on_budget 以全预算计入空闲资金,对照净达标与配对超额。"
             "案例和跟进的 budget_return、budget_met 需在完整配对后读取。"
             "comparisons 用入场至退出开盘的沪深300、活期和3个月国债参照,缺配对不报超额。"

@@ -325,6 +325,7 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   capital_options 按实际可用资金重新核算,列手数限制、买入最低佣金和平均未投入比例。不得事后择优或推断未来。
   trades[].prior 和 watch.prior 仅含选股收盘前已退出的交易。recent 近365天,same_symbol 是同股已平仓历史。
   extensions 表示原股延长,latest 是账本末日状态,watch 是假设空仓的独立排名。原留段用 study=original。
+  复排和自选默认按发布截止日倒序,同日优先覆盖更多自选代码或更大扫描范围。显式 releases 不得替换。
   给出 annualized_return (252 日)、annualized_return_calendar、sharpe_rf0_ddof1 与 stress_metrics。
   fee_model 是固定试算。latest.position 是账本持仓,watch.reference 假设次日平开,须按试算买入价更新目标。
   两个研究均未独立验证,注明期限、历史集中度和末日,持有中不能添加新仓。

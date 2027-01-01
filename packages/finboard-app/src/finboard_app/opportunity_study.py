@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finboard_app.opportunity_comparison import attach_prior, capital_ledger, comparison
@@ -328,36 +328,63 @@ async def resolve(session: AsyncSession, q: OpportunityRequest) -> Anchors:
         query = query.where(Release.release_id.in_(q.releases))
     if q.as_of:
         query = query.where(Release.start_date <= q.as_of, Release.end_date >= q.as_of)
-    rows = await session.execute(
-        query.order_by(
-            Release.end_date.desc(),
-            Release.published_at.desc(),
-            Release.symbol_count.desc(),
-            Release.release_id,
-        ).limit(64)
-    )
-    headers = rows.all()
-    unknown = [rid for rid, digest, _ in headers if (rid, digest) not in _KINDS]
-    if unknown:
-        kinds = await session.execute(
-            select(
-                Release.release_id,
-                Release.release_checksum,
-                Release.manifest["dataset_kind"].as_string(),
-            ).where(Release.release_id.in_(unknown))
-        )
-        if len(_KINDS) > 256:
-            known = {(rid, digest) for rid, digest, _ in headers}
-            for old in list(_KINDS):
-                if old not in known:
-                    _KINDS.pop(old, None)
-        for rid, digest, kind in kinds:
-            _KINDS[rid, digest] = kind or "bars"
+    query = query.order_by(Release.end_date.desc())
+    if not q.releases:
+        # A narrow backfill with the same end date must not displace a broader
+        # scan release or one covering the requested stocks. Never change dates
+        # to improve coverage, and never change the caller's frozen identities.
+        day = q.as_of if q.as_of is not None else Release.end_date
+        # A one-day patch cannot supply even 21 calendar days. The actual
+        # session count and remaining coverage are still checked in Sample.
+        query = query.order_by((Release.start_date <= day - timedelta(days=20)).desc())
+        if q.symbols:
+            matched = (
+                select(func.count(Instrument.code))
+                .where(
+                    Instrument.release_id == Release.release_id,
+                    Instrument.code.in_(q.symbols),
+                    Instrument.ready.is_(True),
+                    Instrument.start_date <= day,
+                    Instrument.end_date >= day,
+                )
+                .correlate(Release)
+                .scalar_subquery()
+            )
+            query = query.order_by(
+                matched.desc(), Release.published_at.desc(), Release.symbol_count.desc()
+            )
+        else:
+            query = query.order_by(Release.symbol_count.desc(), Release.published_at.desc())
+    query = query.order_by(Release.release_id)
     found: dict[str, tuple[str, str]] = {}
-    for rid, digest, has_clock in headers:
-        kind = _KINDS.get((rid, digest))
-        if kind in KINDS and (kind != "bars" or has_clock):
-            found.setdefault(kind, (rid, digest))
+    # Stream a consistent set of headers. 64 is a fetch size, never the
+    # number of releases beyond which a valid dataset disappears.
+    stream = await session.stream(query.execution_options(yield_per=64))
+    try:
+        async for headers in stream.partitions(64):
+            known = {(rid, digest): _KINDS.get((rid, digest)) for rid, digest, _ in headers}
+            unknown = [rid for (rid, _), kind in known.items() if not kind]
+            if unknown:
+                kinds = await session.execute(
+                    select(
+                        Release.release_id,
+                        Release.release_checksum,
+                        Release.manifest["dataset_kind"].as_string(),
+                    ).where(Release.release_id.in_(unknown))
+                )
+                for rid, digest, kind in kinds:
+                    known[rid, digest] = kind or "bars"
+                if len(_KINDS) + len(unknown) > 256:
+                    _KINDS.clear()
+                _KINDS.update({k: v for k, v in known.items() if v})
+            for rid, digest, has_clock in headers:
+                kind = known[rid, digest]
+                if kind is not None and kind in KINDS and (kind != "bars" or has_clock):
+                    found.setdefault(kind, (rid, digest))
+            if len(found) == len(KINDS):
+                break
+    finally:
+        await stream.close()
     if not all(k in found for k in KINDS):
         raise LookupError("opportunity_release_missing")
     result = tuple(found[k] for k in KINDS)

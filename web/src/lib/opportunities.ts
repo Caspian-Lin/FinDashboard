@@ -2,8 +2,7 @@ import { fetchJSON } from "./api";
 import { dataHref } from "./data-links";
 
 export function coverageLink(study: "screen" | "carry", symbol?: string, day?: string | null) {
-  return dataHref({ tab: "datasets", view: "instruments", lookup: symbol, lookupStart: day, lookupEnd: day }) +
-    "&opportunity=" + study;
+  return dataHref({ tab: "datasets", view: "instruments", lookup: symbol, lookupStart: day, lookupEnd: day, opportunity: study });
 }
 
 export type Rate = number | null;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, LoaderCircle, Search } from "lucide-react";
 import { SymbolChart } from "@/components/research/SymbolChart";
 import { Gap, SourceLink, SymbolFundamentals } from "@/components/research/SymbolFundamentals";
@@ -10,6 +10,7 @@ import { PageContainer } from "@/components/ui/page-container";
 import { PageHeader } from "@/components/ui/page-header";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useT } from "@/i18n";
+import { useReviewState } from "@/lib/data-navigation";
 import { queryString, shanghaiTime, symbolApi, symbolUrl, type SymbolReviewData } from "@/lib/symbol-review";
 
 function SymbolSearch({ release, date, showList }: {
@@ -82,22 +83,12 @@ function SymbolSearch({ release, date, showList }: {
   );
 }
 
-function useStudyOrigin() {
-  const { state } = useLocation();
-  if (typeof state?.opportunity !== "string" || !state.opportunity.startsWith("/research/opportunities?")) return;
-  return {
-    opportunity: state.opportunity,
-    budget: Number.isSafeInteger(state.budget) && state.budget > 0 && state.budget <= 500000 ? state.budget : undefined,
-    account: typeof state.account === "string" ? state.account : undefined,
-  };
-}
-
 function Review({ data, date, limit, onLimit }: {
   data: SymbolReviewData; date: string | null; limit: number; onLimit: (limit: number) => void;
 }) {
   const { tl, lang } = useT();
   const navigate = useNavigate();
-  const origin = useStudyOrigin();
+  const origin = useReviewState();
   const source = data.sources.bars;
   const last = data.bars.at(-1);
   const target = date ?? shanghaiTime(data.as_of).slice(0, 10);
@@ -232,7 +223,7 @@ function Review({ data, date, limit, onLimit }: {
 export default function SymbolReview() {
   const { tl } = useT();
   const [params] = useSearchParams();
-  const origin = useStudyOrigin();
+  const origin = useReviewState();
   const symbol = params.get("symbol");
   const date = params.get("date");
   const release = params.get("release");

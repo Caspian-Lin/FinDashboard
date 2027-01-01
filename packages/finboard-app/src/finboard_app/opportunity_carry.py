@@ -87,8 +87,8 @@ async def resolve_carry(session: AsyncSession, q: CarryScan) -> Anchors:
         await session.execute(
             query.order_by(
                 Release.end_date.desc(),
-                Release.published_at.desc(),
                 Release.symbol_count.desc(),
+                Release.published_at.desc(),
                 Release.release_id,
             ).limit(1)
         )
