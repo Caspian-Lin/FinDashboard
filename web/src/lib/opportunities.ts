@@ -44,9 +44,17 @@ export interface Evidence {
   };
   latest: { symbol: string; name: string; close: number }[];
 }
+export interface VisibleProgress {
+  basis: "daily_postcheck"; filled: false; as_of: string;
+  state: "awaiting_open" | "no_entry" | "watching" | "awaiting_exit" | "path_blocked" | "exit_blocked" | "exit_reference";
+  entry_day: string | null; checked_sessions: number;
+  touch: string | null; confirmation: string | null; trigger: "confirmation" | "expiry" | null;
+  reference_day: string | null; reference_open: Rate; blocked_at: string | null; blocked_by: string | null;
+}
 interface Example {
   day: string; status: string; entry_day: string | null; entry: Rate; shares: number; target: Rate;
   touch: string | null; confirmation: string | null; exit_day: string | null; exit_price: Rate; net: Rate; hold: Rate;
+  observed?: VisibleProgress;
 }
 export interface Observation {
   name: string | null; symbol: string; matched: boolean; blocked_by: string[];
@@ -60,7 +68,7 @@ export interface Observation {
   adverse_paths: number;
   worst_excursion: Rate;
   examples: Example[];
-  follow?: Pick<Example, "status" | "entry" | "target" | "exit_day" | "touch" | "confirmation" | "net" | "hold">;
+  follow?: Pick<Example, "status" | "entry" | "target" | "exit_day" | "touch" | "confirmation" | "net" | "hold" | "observed">;
 }
 export interface TargetPeriod {
   start: string; end: string;

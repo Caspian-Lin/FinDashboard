@@ -26,6 +26,7 @@ from finboard_app.opportunity_ranking import SCAN_RANKS
 from finboard_app.opportunity_targets import (
     CostModel,
     benchmark_openings,
+    observed_progress,
     target_quote,
     target_review,
 )
@@ -472,6 +473,7 @@ def _review(
             {
                 "day": session(day),
                 "status": str(scored["status"][j]),
+                "observed": observed_progress(t, scored, j, p),
                 "entry": entry,
                 "entry_day": session(day + 1) if entry is not None else None,
                 "shares": int(scored["shares"][j]),
@@ -507,6 +509,7 @@ def _follow(t: Tape, updated: Tape, p: Plan) -> Row:
 
     return {
         "status": str(event["status"][0]),
+        "observed": observed_progress(updated, event, 0, p),
         "entry": number(event["entry"][0]),
         "target": number(event["target"][0]),
         "exit_day": session("exit"),

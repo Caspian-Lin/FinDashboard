@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError } from "@/lib/api";
 import { completedRanking, matchesTarget, parseStocks, pct, price, requestFrom, review, targetPrice, type Evidence, type Observation, type Observations, type Study } from "@/lib/opportunities";
 import { EvidenceView, Rates } from "./OpportunityEvidence";
+import { ObservedProgress, PairingNote } from "./ObservedProgress";
 import { OpportunityBudgets } from "./OpportunityBudgets";
 import { TargetCalculator } from "./TargetCalculator";
 import { TargetHistory } from "./TargetHistory";
@@ -62,13 +63,17 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
     {!drill && !item.follow && item.price != null && item.price > 0 &&
       <TargetCalculator close={item.price} budget={plan.plan.budget} target={plan.plan.target} costModel="screen" preview={preview} />}
     {item.follow && <div className="space-y-1 bg-muted p-3 text-xs leading-relaxed">
-      <strong>{t("查看后续", "Follow-up through")} {plan.follow_until} · {label(item.follow.status)}</strong>
-      <p>{t("参考开盘", "Entry")} {price(item.follow.entry)} · {t("目标价", "Target")} {price(item.follow.target)} · {t("触价", "Touch")} {item.follow.touch ?? "—"} · {t("收盘确认", "Confirmation")} {item.follow.confirmation ?? "—"}</p>
-      <p>{t("退出日", "Exited")} {item.follow.exit_day ?? "—"} · {t("净收益", "Net")} {pct(item.follow.net)} · {t("持有到期", "Hold")} {pct(item.follow.hold)}</p>
+      <strong>{t("查看后续", "Follow-up through")} {plan.follow_until} · {t("到期配对", "Hold comparison")} · {label(item.follow.status)}</strong>
+      <p>{t("参考开盘", "Entry")} {price(item.follow.entry)} · {t("目标价", "Target")} {price(item.follow.target)}
+        {!item.follow.observed && <> · {t("触价", "Touch")} {item.follow.touch ?? "—"} · {t("收盘确认", "Confirmation")} {item.follow.confirmation ?? "—"}</>}</p>
+      {item.follow.observed && <ObservedProgress data={item.follow.observed} cutoff={plan.follow_until} paired={item.follow.status} />}
+      {(!item.follow.observed || item.follow.status === "closed") &&
+        <p>{t("退出日", "Exited")} {item.follow.exit_day ?? "—"} · {t("净收益", "Net")} {pct(item.follow.net)} · {t("持有到期", "Hold")} {pct(item.follow.hold)}</p>}
       {item.follow.status === "closed" && item.follow.net != null && <p className="font-semibold">
         {item.follow.net >= plan.plan.target / 100 - 1e-12
           ? t("扣费后达到目标", "Met net target") : t("扣费后未达目标", "Missed net target")} · {plan.plan.target}%
       </p>}
+      <PairingNote />
     </div>}
     {drill ? <Button variant="outline" size="sm" onClick={drill}>{t("查看这只股票的历史", "Study this stock")}</Button> : <>
       {netReview ? <TargetHistory report={netReview} /> : <Rates data={history} />}
@@ -82,12 +87,20 @@ function StockRow({ item, plan, drill }: { item: Observation; plan: Observations
       {!netReview && history.closed < 30 && <p>{t("完整记录少于 30 笔，个股比例容易受单次涨跌影响。", "Fewer than 30 complete cases. One move can materially change the rate.")}</p>}
       {examples.length > 0 && <details>
         <summary className="cursor-pointer py-2 font-medium">{t("最近的观察记录", "Recent cases")} ({examples.length})</summary>
+        <PairingNote />
         <ol className="divide-y text-xs">
           {examples.map(e => <li key={e.day} className="grid grid-cols-1 gap-1 py-3 leading-5 sm:grid-cols-2 lg:grid-cols-4">
-            <div><Link to={asOf(e.day)} className="inline-block py-1 text-primary underline">{e.day}</Link><p>{label(e.status)}</p></div>
+            <div><Link to={asOf(e.day)} className="inline-block py-1 text-primary underline">{e.day}</Link><p>{t("配对", "Pair")} · {label(e.status)}</p></div>
             <div>{t("参考入场", "Reference entry")} {e.entry_day || "—"}<p>{e.entry !== null ? "¥" + price(e.entry) + " × " + e.shares : "—"}</p></div>
-            <div>{t("目标", "Target")} {price(e.target)} · {t("触价", "Touch")} {e.touch ?? "—"}<p>{t("收盘确认", "Confirmed")} {e.confirmation ?? "—"}</p></div>
-            <div>{t("退出", "Exit")} {e.exit_day || "—"} · {price(e.exit_price)}<p>{t("净收益", "Net")} {pct(e.net)} · {t("持有", "Hold")} {pct(e.hold)}</p></div>
+            <div>{t("目标", "Target")} {price(e.target)}
+              {!e.observed && <> · {t("触价", "Touch")} {e.touch ?? "—"}<p>{t("收盘确认", "Confirmed")} {e.confirmation ?? "—"}</p></>}
+            </div>
+            <div>{!e.observed && <p>{t("退出", "Exit")} {e.exit_day || "—"} · {price(e.exit_price)}</p>}
+              {(!e.observed || e.status === "closed") && <p>{t("净收益", "Net")} {pct(e.net)} · {t("持有", "Hold")} {pct(e.hold)}</p>}
+            </div>
+            {e.observed && <div className="col-span-full">
+              <ObservedProgress data={e.observed} cutoff={plan.as_of} paired={e.status} />
+            </div>}
           </li>)}
         </ol>
       </details>}
@@ -207,6 +220,18 @@ function StockLookup() {
   const request = requestFrom(params, location.state?.budget ?? 5000);
   const [budget, setBudget] = useState(String(request?.budget ?? 5000));
   const [invalid, setInvalid] = useState(false);
+  const [criteriaEdited, setCriteriaEdited] = useState(false);
+  const changed = request && (criteriaEdited || Number(budget) !== request.budget);
+  const checkInputs = (event: FormEvent<HTMLFormElement>) => {
+    if (!request) return;
+    const form = new FormData(event.currentTarget);
+    setCriteriaEdited(
+      form.get("date") !== (request.as_of ?? "") ||
+      Number(form.get("sessions")) !== request.sessions ||
+      Number(form.get("target")) !== request.target ||
+      parseStocks(String(form.get("symbols"))).join(",") !== request.symbols.join(","),
+    );
+  };
   // Individual screens keep their own parameters and do not change the fixed account study.
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -229,7 +254,7 @@ function StockLookup() {
   return <div className="space-y-4">
     <p className="text-sm">{t("规则 C 单独试算每只股票。完整扫描后按 F 权重比较候选，结果与 D、O 两个单只滚动回测分开。", "Rule C screens individual stocks. A complete scan compares matches using F weights, separately from studies D and O.")}</p>
     <TargetCalculator budget={request?.budget ?? 5000} target={request?.target ?? 5} costModel="screen" />
-    <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit}>
+    <form key={"form-" + location.key} className="space-y-3 rounded-md border bg-card p-3 text-sm sm:p-4" onSubmit={submit} onChange={checkInputs}>
       <div className="grid min-w-0 grid-cols-3 gap-2 text-xs sm:gap-3 sm:text-sm md:grid-cols-6 xl:grid-cols-[2fr_1.2fr_1fr_1fr_1fr] [&_label]:min-w-0 [&_label]:space-y-1.5">
         <label className="col-span-3 xl:col-span-1"><span>{t("股票代码，最多 20 只", "Stock codes, up to 20")}</span>
           <Input name="symbols" autoComplete="off" maxLength={260} defaultValue={request?.symbols.join(", ")} placeholder="000001, 600000" /></label>
@@ -245,8 +270,8 @@ function StockLookup() {
           <Input type="number" name="target" required min={1} max={30} defaultValue={request?.target ?? 5} /></label>
       </div>
       <OpportunityBudgets value={budget} choose={setBudget} />
-      {request && Number(budget) !== request.budget && <p role="status" className="text-xs">
-        {t("下方仍是上次预算的结果。请重新复盘或扫描以更新手数、筛选和收益。", "Results still use the previous budget. Review or scan again to update lots, eligibility and returns.")}
+      {changed && <p role="status" className="text-xs">
+        {t("条件已修改，已隐藏上次结果。请重新复盘或扫描以更新手数、筛选和收益。", "Inputs changed. Previous results hidden. Review or scan again to update lots, eligibility and returns.")}
       </p>}
       {invalid && <p role="alert">{t("请输入 1–20 个主板股票代码，用逗号或空格分开。", "Enter 1–20 main-board codes separated by commas or spaces.")}</p>}
       <div className="flex flex-wrap items-center gap-2">
@@ -262,7 +287,7 @@ function StockLookup() {
         <p className="mt-2">{t("佣金双边万三，每边最低 5 元，滑点各千一，卖税按千一压力假设。不含排队、冲击或全部杂费。自定义参数的复盘不能沿用历史信号统计的结果。", "0.03% commission (¥5 minimum each side), 0.1% slippage each side, assumed 0.1% sell tax. No queue, impact or other fees. Fixed evidence does not apply to custom parameters.")}</p>
       </details>
     </form>
-    {request && <StudyResults key={location.key} query={request} drill={drill} />}
+    {request && !changed && <StudyResults key={location.key} query={request} drill={drill} />}
   </div>;
 }
 

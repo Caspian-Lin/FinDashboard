@@ -9,8 +9,16 @@ from typing import Any, Literal
 import numpy as np
 
 from finboard_app.cash_reference import CASH_VERSION, cash_returns
-from finboard_backtest.opportunities import COST
-from finboard_backtest.opportunity_data import CLOCK, Sample, Vector, _aligned, _instrument, _table
+from finboard_backtest.opportunities import COST, Plan
+from finboard_backtest.opportunity_data import (
+    CLOCK,
+    Sample,
+    Tape,
+    Vector,
+    _aligned,
+    _instrument,
+    _table,
+)
 from finboard_backtest.single_account import fees
 
 type CostModel = Literal["screen", "single"]
@@ -101,6 +109,81 @@ def target_quote(*, entry_cents: int, budget: int, target: int, cost_model: Cost
         "net_target": minimum_sale(invested * target / 100),
         # This is one hypothetical trade. Unspent cash earns no interest.
         "budget_target": minimum_sale(Decimal(budget) * target / 100),
+    }
+
+
+def observed_progress(t: Tape, events: dict[str, Vector], index: int, plan: Plan) -> Row:
+    """Read the visible prefix without requiring a full path or a matched hold exit.
+
+    The historical study's paired labels deliberately remain untouched. In
+    particular a later interruption cannot erase a close already observed, and
+    no unpaired cash flow is counted as a return. A usable daily opening print
+    is retrospective evidence only, never proof of an executable auction fill.
+    """
+    signal = int(events["day"][index])
+    entry = signal + 1
+    progress: Row = {
+        "basis": "daily_postcheck",
+        "filled": False,
+        "as_of": str(t.days[-1]),
+        "entry_day": None,
+        "checked_sessions": 0,
+        "touch": None,
+        "confirmation": None,
+        "trigger": None,
+        "reference_day": None,
+        "reference_open": None,
+        "blocked_at": None,
+        "blocked_by": None,
+    }
+    if entry >= len(t.days):
+        return {**progress, "state": "awaiting_open"}
+
+    def blocked(day: int, state: str, reason: str) -> Row:
+        return {**progress, "state": state, "blocked_at": str(t.days[day]), "blocked_by": reason}
+
+    def gap(day: int) -> str | None:
+        if not np.isfinite(t.factor[day]) or t.factor[day] <= 0:
+            return "missing_factor"
+        if t.factor[day] != t.factor[signal]:
+            return "factor_changed"
+        if not t.tradable[day]:
+            return "halt_or_missing"
+        return None
+
+    # Reuse the original day-one reference, including eligibility, lot and gap checks.
+    if not np.isfinite(events["entry"][index]):
+        return blocked(entry, "no_entry", gap(entry) or str(events["status"][index]))
+    progress.update(entry_day=str(t.days[entry]), checked_sessions=1)
+    target = events["target"][index]
+    due = signal + plan.sessions
+    for day in range(entry + 1, min(due + 1, len(t.days))):
+        if reason := gap(day):
+            return blocked(day, "path_blocked", reason)
+        progress["checked_sessions"] = day - signal
+        if progress["touch"] is None and t.high[day] >= target:
+            progress["touch"] = str(t.days[day])
+        if t.close[day] >= target:
+            progress.update(confirmation=str(t.days[day]), trigger="confirmation")
+            due = day
+            break
+
+    if due >= len(t.days):
+        return {**progress, "state": "watching"}
+    if progress["confirmation"] is None:
+        progress["trigger"] = "expiry"
+    opening = due + 1
+    if opening >= len(t.days):
+        return {**progress, "state": "awaiting_exit"}
+    if reason := gap(opening):
+        return blocked(opening, "exit_blocked", reason)
+    if t.opening[opening] <= t.down[opening]:
+        return blocked(opening, "exit_blocked", "limit_down")
+    return {
+        **progress,
+        "state": "exit_reference",
+        "reference_day": str(t.days[opening]),
+        "reference_open": float(t.opening[opening]),
     }
 
 

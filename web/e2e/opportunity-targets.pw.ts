@@ -63,3 +63,52 @@ test("independent calculation works without stock data and clears old outputs on
   expect(wire.writes().map(request => request.body.mode)).toEqual(["target"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("后续价与原日证据分开，未提交的新日期不会沿用旧日试算", async ({ page }) => {
+  await preferences(page, "zh", "light");
+  const wire = await mockApi(page, ({ url, body }) => {
+    if (url.pathname !== endpoint) return;
+    const day = String(body.as_of);
+    const progress = {
+      basis: "daily_postcheck", filled: false, as_of: day, state: "awaiting_open",
+      entry_day: null, checked_sessions: 0, touch: null, confirmation: null, trigger: null,
+      reference_day: null, reference_open: null, blocked_at: null, blocked_by: null,
+    };
+    const follow = body.follow_until ? {
+      status: "pending", entry: 10, target: 10.5, touch: null, confirmation: null, exit_day: null, net: null, hold: null,
+      observed: { ...progress, as_of: "2024-02-19", entry_day: "2024-02-06", state: "exit_reference",
+        checked_sessions: 3, touch: "2024-02-07", confirmation: "2024-02-08", trigger: "confirmation",
+        reference_day: "2024-02-19", reference_open: 10.45 },
+    } : null;
+    return { json: {
+      as_of: day, start: "2020-01-02", total: 1, scanned: 1, next_offset: null, age_days: 40,
+      plan: body, releases: ["bars", "metrics", "execution"], quality: [], missing: [],
+      follow_until: follow?.observed.as_of, rows: [{
+        name: "样例", symbol: "000001.SZ", price: 10, matched: true, blocked_by: [], one_lot: 1006,
+        link: "/research/symbol?symbol=000001.SZ", history: { total: 1, closed: 0, states: {}, paths: 0 },
+        examples: [{ day, status: "awaiting_open", entry: null, target: null, shares: 0, observed: progress }],
+        flat_open: follow ? undefined : quote5k, follow, adverse_paths: 0,
+      }],
+    } };
+  });
+  await page.goto("/research/opportunities?mode=study&symbols=000001&date=2024-02-05");
+  const stock = page.getByRole("article");
+  await expect(stock.getByText(/按此卖出净收益/)).toBeVisible();
+  const date = page.locator('input[name="date"]');
+  await date.fill("2024-03-01");
+  await expect(page.getByText(/已隐藏上次结果/)).toBeVisible();
+  await expect(stock).toHaveCount(0);
+  await date.fill("2024-02-05");
+  await expect(stock).toBeVisible();
+  expect(wire.writes()).toHaveLength(1);
+  await page.getByRole("button", { name: "用后续行情复核命中记录" }).click();
+  await expect(stock.getByRole("group", { name: "截至当日的观察进度" })).toContainText("退出开盘参考 2024-02-19 · ¥10.45");
+  await expect(stock.getByText(/盘中触价 2024-02-07/)).toContainText("收盘确认 2024-02-08");
+  await expect(stock.getByText(/尚无完整配对/)).toBeVisible();
+  await expect(stock.getByText(/扣费后达到目标|扣费后未达目标/)).toHaveCount(0);
+  await stock.getByText(/最近的观察记录/).click();
+  await expect(stock.getByRole("listitem")).toContainText("截至 2024-02-05 · 尚无入场日行情");
+  await expect(stock.getByRole("listitem")).not.toContainText("2024-02-19");
+  expect(wire.writes().map(request => request.body.mode)).toEqual(["study", "study"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

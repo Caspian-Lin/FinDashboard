@@ -15,8 +15,13 @@ from pydantic import ValidationError
 from finboard_api.deps import get_db_session
 from finboard_api.routes.opportunities import router
 from finboard_app.cash_reference import cash_returns
-from finboard_app.opportunity_study import OpportunityRequest, _review
-from finboard_app.opportunity_targets import CostModel, target_quote, target_review
+from finboard_app.opportunity_study import OpportunityRequest, _follow, _review
+from finboard_app.opportunity_targets import (
+    CostModel,
+    observed_progress,
+    target_quote,
+    target_review,
+)
 from finboard_backtest.opportunities import Plan, evaluate
 from finboard_backtest.opportunity_data import Tape, Vector
 from finboard_backtest.single_account import fees, lots, target_price
@@ -235,10 +240,129 @@ def test_empty_slice_is_not_zero_and_signal_day_gets_only_a_hypothetical_quote()
     assert row["flat_open"]["entry_cents"] == 910
     assert row["flat_open"]["filled"] is False
     assert row["examples"][0]["entry"] is None
+    assert row["examples"][0]["observed"]["state"] == "awaiting_open"
+    assert row["examples"][0]["observed"]["as_of"] == str(t.days[-1])
     scan = _review(t, Plan(), "C", scan=True)
     assert scan
     assert "target_review" not in scan
     assert "flat_open" not in scan
+
+
+@pytest.mark.parametrize(
+    ("cut", "state", "checked", "touch", "confirmation", "reference"),
+    [
+        (0, "awaiting_open", 0, None, None, None),
+        (1, "watching", 1, None, None, None),
+        (2, "watching", 2, 2, None, None),
+        (3, "awaiting_exit", 3, 2, 3, None),
+        (4, "exit_reference", 3, 2, 3, 4),
+        (5, "exit_reference", 3, 2, 3, 4),
+        (6, "exit_reference", 3, 2, 3, 4),
+    ],
+)
+def test_visible_prefix_includes_only_known_daily_events(
+    cut: int,
+    state: str,
+    checked: int,
+    touch: int | None,
+    confirmation: int | None,
+    reference: int | None,
+) -> None:
+    t = _tape(cut + 1)
+    t.high[1:3] = 10.6  # Day-one high is not yet eligible.
+    t.high[3:4] = t.close[3:4] = 10.55
+    t.opening[4:5] = 10.25
+    plan = Plan(sessions=5)
+    events = evaluate(t, np.array([0]), plan)
+    visible = observed_progress(t, events, 0, plan)
+    assert visible["state"] == state
+    assert visible["as_of"] == str(t.days[cut])
+    assert visible["checked_sessions"] == checked
+    assert visible["touch"] == (str(t.days[touch]) if touch is not None else None)
+    assert visible["confirmation"] == (
+        str(t.days[confirmation]) if confirmation is not None else None
+    )
+    assert visible["reference_day"] == (str(t.days[reference]) if reference is not None else None)
+    assert visible["reference_open"] == (10.25 if reference is not None else None)
+    assert visible["filled"] is False
+    assert {"net", "hold"}.isdisjoint(visible)
+    if cut < 6:
+        assert events["confirm"][0] == -1
+        assert events["exit"][0] == -1
+        assert np.isnan(events["net"][0])
+    else:
+        assert events["exit"][0] == 4
+        assert events["confirm"][0] == 3
+
+
+@pytest.mark.parametrize(
+    ("field", "index", "value", "state", "reason"),
+    [
+        ("opening", 1, 10.5, "no_entry", "entry_gap"),
+        ("factor", 1, 1.1, "no_entry", "factor_changed"),
+        ("factor", 3, 1.1, "path_blocked", "factor_changed"),
+        ("factor", 3, np.nan, "path_blocked", "missing_factor"),
+        ("tradable", 3, False, "path_blocked", "halt_or_missing"),
+        ("factor", 4, 1.1, "exit_blocked", "factor_changed"),
+        ("tradable", 4, False, "exit_blocked", "halt_or_missing"),
+        ("opening", 4, 9, "exit_blocked", "limit_down"),
+    ],
+)
+def test_visible_prefix_reports_the_first_obstruction_and_keeps_prior_facts(
+    field: str,
+    index: int,
+    value: float,
+    state: str,
+    reason: str,
+) -> None:
+    t = _tape(7)
+    t.high[2:4] = 10.6
+    t.close[3] = 10.5
+    getattr(t, field)[index] = value
+    plan = Plan(sessions=5)
+    event = evaluate(t, np.array([0]), plan)
+    visible = observed_progress(t, event, 0, plan)
+    assert visible["state"] == state
+    assert visible["blocked_at"] == str(t.days[index])
+    assert visible["blocked_by"] == reason
+    assert visible["touch"] == (str(t.days[2]) if index > 2 else None)
+    assert visible["confirmation"] == (str(t.days[3]) if index > 3 else None)
+    assert visible["reference_open"] is None
+
+
+def test_early_exit_reference_survives_a_later_corporate_action_or_failed_control() -> None:
+    before = _tape(21)
+    plan = Plan(sessions=5)
+    for field, day, value in (("factor", 25, 1.1), ("opening", 26, 9)):
+        later = _tape(27)
+        later.high[22] = later.close[22] = 10.5
+        later.opening[23] = 10.25
+        getattr(later, field)[day] = value
+        result = _follow(before, later, plan)
+        assert result["status"] in {"incomplete_path", "exit_unavailable"}
+        assert result["exit_day"] is result["net"] is result["hold"] is None
+        visible = result["observed"]
+        assert visible["state"] == "exit_reference"
+        assert visible["trigger"] == "confirmation"
+        assert visible["entry_day"] == str(later.days[21])
+        assert visible["confirmation"] == str(later.days[22])
+        assert visible["reference_day"] == str(later.days[23])
+        assert visible["reference_open"] == 10.25
+        assert visible["as_of"] == str(later.days[26])
+
+
+def test_touch_without_confirmation_uses_only_the_open_after_expiry() -> None:
+    before = _tape(21)
+    for length in (26, 27):
+        later = _tape(length)
+        later.high[22] = 10.6
+        result = _follow(before, later, Plan(sessions=5))
+        visible = result["observed"]
+        assert visible["trigger"] == "expiry"
+        assert visible["touch"] == str(later.days[22])
+        assert visible["confirmation"] is None
+        assert visible["state"] == ("awaiting_exit" if length == 26 else "exit_reference")
+        assert visible["reference_day"] == (None if length == 26 else str(later.days[26]))
 
 
 def test_read_only_http_quote_requires_no_data() -> None:
