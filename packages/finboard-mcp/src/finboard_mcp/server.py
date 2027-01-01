@@ -346,6 +346,8 @@ finboard_topic_write(operation="append") 追加轮次 + finboard_memory_remember
   mode=target 传 entry_cents 整数分、budget 整元、target 整数百分比和 cost_model=single 或 screen。
   区分保本 break_even、名义涨幅 nominal、含费投入净达标 net_target 与全部本金净达标 budget_target。仅算价,不预测。
   study 查看 rows[].target_review 全期/近365天/此前的触价、收盘确认、退出及净达标,按实际持有期对照沪深300开盘和现金。
+  逐段的 on_budget 用原成交股数折算全部预算净收益和配对超额,空闲现金零息。核对预算后再与含费投入比较。
+  examples 和 follow 仅完整配对后有 budget_return / budget_hold / budget_met,未完成保留空值。
   observed 仅为日线事后核对进度。完整配对前的空值不能解读为失败或从未触及。
   study 查看指定股票阻塞原因与逐笔价格,scan 从头按 next_offset 保持日期、releases 和参数。
   末页 ranking.complete 且命中数相符时才引用 ranking.top。C 筛选与 F 排序独立于单持仓 D/O 复核,分数不表示胜率。

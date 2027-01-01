@@ -127,6 +127,8 @@ def register(mcp: MCPServer) -> None:
             "手动做多研究。evidence 看历史,study 传 1-20 个沪深主板代码,scan 每页 80 只。"
             "保持 releases、as_of、参数和 next_offset。只在末页 ranking.complete 时引用 C 筛选 F 排名。"
             "study 的 target_review 按观察日分全期、近 365 日和此前,净达标率只看完成退出。"
+            "各段按含费投入,另读 on_budget 以全预算计入空闲资金,对照净达标与配对超额。"
+            "案例和跟进的 budget_return、budget_met 需在完整配对后读取。"
             "comparisons 用入场至退出开盘的沪深300、活期和3个月国债参照,缺配对不报超额。"
             "examples[].observed 截至原观察日,follow.observed 截至后续日。"
             "日线事后核对的触价、确认、开盘参考并非成交,仅原 closed 计入净达标率。"

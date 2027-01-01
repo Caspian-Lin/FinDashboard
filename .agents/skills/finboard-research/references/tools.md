@@ -66,6 +66,8 @@ D 每 20 日复核，未触发目标且仍排第一可原股延长两次。`exte
 
 **个股证据**。`study` 的 `rows[].target_review` 按观察日分 `all`、`recent`（截至样本末日 365 天）、`earlier`。触价和确认看路径数，净达标看已完成配对退出数。按参考入场开盘到实际退出开盘比较 `comparisons.market`（同一发布沪深 300）、`demand`、`treasury`。覆盖不足时不报均值和超额。区分零达标与零退出。跟踪 `follow.observed` 及样例的 `observed` 是日线事后核对，含触价、收盘确认、退出参考和受阻原因。配对结果等待整段路径，空值不能推断此前没有触价。后续信息不回填原观察时点。
 
+**逐笔预算**。核对 `target_review.budget` 与请求一致。每段的 `met`、`mean_net`、`comparisons` 使用含费投入。另读同段 `on_budget` 和其中的 `mean_unspent`，全预算净收益按原成交股数、原含费投入和零息余额逐笔计算，参照采用全额。自选每次使用同一预算，不串成连续账户。`examples[]` 与 `follow` 的 `invested`、`budget_return`、`budget_hold`、`budget_met` 在完整配对后可读。旧服务缺这些字段时不沿用投入收益充当预算收益。
+
 仅检查主板回撤规则 C。访谈的趋势、质量、任意组合、其他市场或不支持的参数不得用此规则代验。先说明适用范围。持有到期看 hold_win_rate，按止盈尝试退出看 history.win_rate，观察期相对参考入场的最大不利波动看 worst_excursion 及有效路径数 adverse_paths。other_days 是同股票其他合格日期的独立非重叠对照，不能混作同日全市场对照。
 
 `finboard_opportunities` 要求 `research.read`。只读。用户在外部 Harness 里问“会不会涨、多少天、何处止盈”时，先澄清市场、预算、观察期、能否次日开盘参与和是否只看收盘。默认值只用于示范。无需用户理解研究任务或下载原始数据。按下面的顺序回复。
